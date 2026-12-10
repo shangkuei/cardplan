@@ -120,8 +120,9 @@ fn missing_required_fields_are_reported() {
 
 #[test]
 fn null_means_no_value() {
-    let got =
-        errors(schema().validate_request(&json!({"model": null, "effort": null}), "/fields/extra"));
+    let got = errors(
+        schema().validate_request(&json!({"model": null, "effort": "low"}), "/fields/extra"),
+    );
     assert_eq!(
         got,
         vec![("/fields/extra/model".into(), FieldReason::Required)]
@@ -224,5 +225,29 @@ fn whole_floats_outside_the_integer_range_are_not_integers() {
                 expected: FieldType::Scalar(ScalarType::Integer)
             }
         )]
+    );
+}
+
+#[test]
+fn a_whole_float_is_compared_exactly_with_a_large_integer() {
+    let def = SchemaDef::parse(
+        &json!({"properties": {"n": {"type": "integer", "enum": [9007199254740993u64]}}}),
+        Layer::Project,
+        &[],
+    )
+    .unwrap();
+    let s = merge("extra", Some(&def), None).unwrap();
+    assert_eq!(
+        errors(s.validate_request(&json!({"n": 9007199254740992.0}), "/f")),
+        vec![("/f/n".into(), FieldReason::NotInEnum)]
+    );
+}
+
+#[test]
+fn an_object_of_only_nulls_clears_like_an_empty_object() {
+    assert!(
+        schema()
+            .validate_request(&json!({"model": null, "effort": null}), "/fields/extra")
+            .is_ok()
     );
 }

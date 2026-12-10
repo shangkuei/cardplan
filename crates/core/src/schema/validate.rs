@@ -7,13 +7,14 @@ use crate::error::{Error, FieldError, FieldReason};
 
 impl DataSchema {
     /// Validates the value a write sends for this schema, at JSON Pointer `path`.
-    /// `null` and `{}` clear the schema and are accepted here; whether the
+    /// `null`, `{}` and an object of only `null`s clear the schema and are
+    /// accepted here; whether the
     /// card may be left without it is checked on the result with
     /// [`DataSchema::validate_value`].
     pub fn validate_request(&self, value: &Value, path: &str) -> Result<(), Error> {
         match value {
             Value::Null => Ok(()),
-            Value::Object(obj) if obj.is_empty() => Ok(()),
+            Value::Object(obj) if obj.values().all(Value::is_null) => Ok(()),
             Value::Object(obj) => finish(self.check_object(obj, path, false)),
             _ => finish(vec![error(path.into(), FieldReason::NotAnObject)]),
         }
