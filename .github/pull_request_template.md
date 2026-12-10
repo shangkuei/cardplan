@@ -18,7 +18,7 @@
 
 ## Review rounds
 
-<!-- Local review rounds run (/code-review and the code-reviewer subagent), the instruction-file review when AGENTS.md or CLAUDE.md changed (skills, verdict, head SHA), the Codex review on each head SHA, and every declined or deferred finding with its reason. -->
+<!-- Local review rounds run (/code-review and the code-reviewer subagent), the instruction-file review when AGENTS.md or CLAUDE.md changed (skills, verdict, the commit it ran on), the Codex review on each head SHA, and every declined or deferred finding with its reason. -->
 
 ## Not verified
 
@@ -34,5 +34,6 @@
 - [ ] Local checks pass; required checks pass on the head commit
 - [ ] Touches an owned path: owner review requested
 - [ ] Opened by an agent: the authoring session is not the reviewer
-- [ ] Before merge: Codex review clean on the head SHA, or the owner's acceptance or waiver recorded
+- [ ] AGENTS.md or CLAUDE.md changed: instruction-file review ran after the last change to either file
+- [ ] Before merge: Codex review clean on the head SHA (or the owner's waiver recorded), and the owner accepted any declined or deferred Codex finding
 - [ ] No plan item codes, other project names, design text or non-seed data
