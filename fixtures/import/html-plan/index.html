@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>Seed plan</title>
+</head>
+<body>
+<main id="board"></main>
+<pre id="common-text"></pre>
+
+<script type="text/plain" id="common-template">種子共用開場：{CODE}　{TITLE}。
+- 種子規則一。
+- 種子規則二。</script>
+
+<script type="text/plain" id="prompt-A">種子參考文字 A。
+- 種子項目。</script>
+
+<script type="text/plain" id="prompt-B">種子提示 B。
+- 種子項目一。
+- 種子項目二。</script>
+
+<script type="text/plain" id="prompt-C">種子提示 C（等 B）。
+- 種子項目。</script>
+
+<script>
+  const STATES = ['todo', 'doing', 'review', 'merged']
+  const STATE_WORD = { todo: '狀態一', doing: '狀態二', review: '狀態三', merged: '狀態四' }
+
+  const ITEMS = [
+    {
+      code: 'A', title: '種子項目 A', wave: 1, size: '小', deps: [], reference: true,
+      scope: ['種子範圍 A-1。'],
+      found: ['種子發現 A-1。'],
+      decide: [],
+      files: ['path/a/'],
+      reserved: '種子保留 A',
+      retest: '種子重測 A',
+    },
+    {
+      code: 'B', title: '種子項目 B', wave: 1, size: '大', deps: [], key: true,
+      scope: ['種子範圍 B-1。', '種子範圍 B-2。'],
+      found: ['種子發現 B-1。'],
+      decide: ['種子待決 B-1。'],
+      files: ['path/b/', 'path/c/'],
+      reserved: 'R-1～3',
+      retest: '種子重測 B',
+    },
+    {
+      code: 'C', title: '種子項目 C', wave: 2, size: '中', deps: ['B'], soft: '種子軟依賴 C', anytime: true,
+      scope: ['種子範圍 C-1。'],
+      found: ['種子發現 C-1。'],
+      decide: ['種子待決 C-1。'],
+      files: ['path/d.md', 'path/e/'],
+      reserved: 'R-4～5',
+      retest: '種子重測 C',
+    },
+  ]
+
+  const MILESTONES = [
+    { code: 'M1', title: '種子里程碑一', deps: ['A', 'B'], wave: 2, text: '種子里程碑說明一。' },
+    { code: 'M2', title: '種子里程碑二', deps: [], wave: 3, text: '種子里程碑說明二。' },
+  ]
+
+  const DECISIONS = [
+    ['B', '種子問題 B', '種子建議 B', '種子負責人 B'],
+    ['M2', '種子問題 M2', '種子建議 M2', '種子負責人 M2'],
+  ]
+
+  const state = {}
+  for (const item of ITEMS) state[item.code] = { state: 'todo', note: '', updatedAt: '' }
+
+  document.getElementById('common-text').textContent =
+    document.getElementById('common-template').textContent
+</script>
+</body>
+</html>
