@@ -13,11 +13,13 @@ fn roles_are_read_by_role_not_by_field_name() {
             "plain": {"type": "string"}
         }}),
         Layer::Project,
+        &[],
     )
     .unwrap();
     let other = SchemaDef::parse(
         &json!({"properties": {"m": {"type": "string", "x-role": "model"}}}),
         Layer::Project,
+        &[],
     )
     .unwrap();
     let extra = merge("extra", Some(&def), None).unwrap();
