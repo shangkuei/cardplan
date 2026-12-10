@@ -177,10 +177,10 @@ impl Card {
 
 impl Card {
     /// The values of the role-tagged fields in `schemas`: the schemas the
-    /// card's type applies, already checked with `check_type_roles` (if a
-    /// role repeats anyway, the first schema keeps it). Empty
-    /// strings, empty arrays and `null` count as no value; tombstones and
-    /// absent schemas are skipped.
+    /// card's type applies, already checked with `check_type_roles`. A role
+    /// belongs to the first schema that declares it, even when the card has
+    /// no value there. Empty strings, empty arrays and `null` count as no
+    /// value, and tombstones count as absent.
     pub fn roles(&self, schemas: &[&DataSchema]) -> BTreeMap<Role, Value> {
         let mut out = BTreeMap::new();
         let mut taken = BTreeSet::new();
