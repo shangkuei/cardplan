@@ -395,3 +395,49 @@ fn field_names_exclude_title_builtins_and_plugins() {
         ]
     );
 }
+
+#[test]
+fn only_the_project_layer_sets_title_and_description() {
+    let schema = json!({
+        "title": "Extra",
+        "properties": {
+            "a": {"type": "string", "title": "A", "description": "about a"}
+        }
+    });
+    assert!(SchemaDef::parse(&schema, Layer::Project, &[]).is_ok());
+    let err = SchemaDef::parse(&schema, Layer::Plan, &[]).unwrap_err();
+    assert_eq!(
+        reasons(err),
+        vec![
+            (
+                "/title".into(),
+                IncompatibleReason::KeywordNotForLayer("title".into())
+            ),
+            (
+                "/properties/a/description".into(),
+                IncompatibleReason::KeywordNotForLayer("description".into())
+            ),
+            (
+                "/properties/a/title".into(),
+                IncompatibleReason::KeywordNotForLayer("title".into())
+            ),
+        ]
+    );
+}
+
+#[test]
+fn schema_title_and_description_must_be_strings() {
+    let err = SchemaDef::parse(
+        &json!({"title": 1, "description": ["x"], "properties": {}}),
+        Layer::Project,
+        &[],
+    )
+    .unwrap_err();
+    assert_eq!(
+        reasons(err),
+        vec![
+            ("/description".into(), IncompatibleReason::Malformed),
+            ("/title".into(), IncompatibleReason::Malformed),
+        ]
+    );
+}

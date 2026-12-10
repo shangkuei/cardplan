@@ -580,3 +580,72 @@ fn a_plan_edit_may_not_change_a_type() {
         )
     );
 }
+
+#[test]
+fn schema_level_title_and_description_may_not_change() {
+    let old = project(json!({"title": "Extra", "description": "old", "properties": {}}));
+    let new = project(json!({"title": "More", "properties": {}}));
+    let got: Vec<_> = reasons(check_compatible_change(&old, &new).unwrap_err())
+        .into_iter()
+        .map(|(_, p, r)| (p, r))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (
+                "/title".into(),
+                IncompatibleReason::ChangeNotAllowed("title".into())
+            ),
+            (
+                "/description".into(),
+                IncompatibleReason::ChangeNotAllowed("description".into())
+            ),
+        ]
+    );
+}
+
+#[test]
+fn plan_edits_that_move_a_merged_limit_are_refused() {
+    let p = project(json!({"properties": {"s": {"type": "string", "maxLength": 10}}}));
+    let none = plan(json!({"properties": {}}));
+    let lower = plan(json!({"properties": {"s": {"maxLength": 5}}}));
+    let higher = plan(json!({"properties": {"s": {"maxLength": 50}}}));
+    let changed = (
+        "/properties/s/maxLength".to_owned(),
+        IncompatibleReason::LimitChanged("maxLength".into()),
+    );
+    assert_eq!(
+        single(check_plan_change("extra", &p, &none, &lower).unwrap_err()),
+        changed
+    );
+    assert_eq!(
+        single(check_plan_change("extra", &p, &lower, &none).unwrap_err()),
+        changed
+    );
+    // The smaller limit still wins, so the merged schema does not change.
+    assert!(check_plan_change("extra", &p, &none, &higher).is_ok());
+}
+
+#[test]
+fn plan_edits_may_not_drop_required_or_an_only_enum() {
+    let p = project(json!({"properties": {"a": {"type": "string"}}}));
+    let old = plan(json!({"properties": {"a": {"enum": ["x"]}}, "required": ["a"]}));
+    let new = plan(json!({"properties": {}}));
+    let got: Vec<_> = reasons(check_plan_change("extra", &p, &old, &new).unwrap_err())
+        .into_iter()
+        .map(|(_, p, r)| (p, r))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (
+                "/properties/a/enum".into(),
+                IncompatibleReason::ChangeNotAllowed("enum".into())
+            ),
+            (
+                "/required/a".into(),
+                IncompatibleReason::ChangeNotAllowed("required".into())
+            ),
+        ]
+    );
+}

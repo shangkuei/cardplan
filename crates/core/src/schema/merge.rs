@@ -10,6 +10,8 @@ use crate::error::{Error, Incompatibility, IncompatibleReason};
 #[derive(Debug, Clone, PartialEq)]
 pub struct DataSchema {
     pub name: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
     pub fields: BTreeMap<String, Field>,
     pub required: BTreeSet<String>,
 }
@@ -98,6 +100,8 @@ pub fn merge(
     }
     Ok(DataSchema {
         name: name.to_owned(),
+        title: project.title.clone(),
+        description: project.description.clone(),
         fields,
         required,
     })
@@ -151,8 +155,9 @@ fn merge_field(
         enum_values,
         max_length: min_limit(p.max_length, q.max_length),
         max_items: min_limit(p.max_items, q.max_items),
-        title: q.title.clone().or_else(|| p.title.clone()),
-        description: q.description.clone().or_else(|| p.description.clone()),
+        // Only the project layer sets display text.
+        title: p.title.clone(),
+        description: p.description.clone(),
         indexed: p.indexed || q.indexed,
         role,
     })
@@ -220,6 +225,17 @@ pub fn check_compatible_change(old: &SchemaDef, new: &SchemaDef) -> Result<(), E
 
 fn compat_issues(old: &SchemaDef, new: &SchemaDef) -> Vec<Incompatibility> {
     let mut issues = Vec::new();
+    for (key, a, b) in [
+        ("title", &old.title, &new.title),
+        ("description", &old.description, &new.description),
+    ] {
+        if a != b {
+            issues.push(issue_at(
+                format!("/{key}"),
+                IncompatibleReason::ChangeNotAllowed(key.into()),
+            ));
+        }
+    }
     for (field_name, before) in &old.properties {
         let path = format!("/properties/{}", token(field_name));
         let Some(after) = new.properties.get(field_name) else {
@@ -326,6 +342,8 @@ impl DataSchema {
             })
             .collect();
         SchemaDef {
+            title: self.title.clone(),
+            description: self.description.clone(),
             properties,
             required: self.required.clone(),
         }
