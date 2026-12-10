@@ -25,7 +25,7 @@ fn target(code: &str, class: StateClass) -> LinkTarget {
         code: code.to_owned(),
         class,
         merged: false,
-        decision: None,
+        valid_decision: None,
     }
 }
 
@@ -34,7 +34,7 @@ fn merged_target(code: &str, class: StateClass) -> LinkTarget {
         code: code.to_owned(),
         class,
         merged: true,
-        decision: None,
+        valid_decision: None,
     }
 }
 
@@ -43,7 +43,7 @@ fn decision_target(code: &str, class: StateClass, valid: bool) -> LinkTarget {
         code: code.to_owned(),
         class,
         merged: false,
-        decision: Some(valid),
+        valid_decision: Some(valid),
     }
 }
 
@@ -295,10 +295,23 @@ fn a_decision_gate_needs_a_done_card_with_a_valid_decision() {
 }
 
 #[test]
-fn a_merged_decision_target_does_not_satisfy_the_gate_without_a_valid_decision() {
-    let mut gate = decision_target("D1", Open, false);
-    gate.merged = true;
-    assert!(!gate.satisfies_gate());
+fn merging_does_not_satisfy_a_decision_gate() {
+    for valid in [false, true] {
+        let mut gate = decision_target("D1", Open, valid);
+        gate.merged = true;
+        assert!(!gate.satisfies_gate(), "valid {valid}");
+    }
+}
+
+#[test]
+fn ignore_gates_skips_an_open_decision_gate() {
+    let mv = Workflow::merge()
+        .check_transition("review", "merged", Actor::Session)
+        .unwrap();
+    assert_eq!(
+        check_gates(mv, &[decision_target("D1", Done, false)], true),
+        Ok(())
+    );
 }
 
 #[test]
@@ -527,13 +540,13 @@ fn matches_the_database_page_for_every_open_card_and_two_deps() {
                                         code: "X2".to_owned(),
                                         class: wf.class_of(a_state).unwrap(),
                                         merged: a_merged,
-                                        decision: None,
+                                        valid_decision: None,
                                     },
                                     LinkTarget {
                                         code: "X1".to_owned(),
                                         class: wf.class_of(b_state).unwrap(),
                                         merged: b_merged,
-                                        decision: None,
+                                        valid_decision: None,
                                     },
                                 ],
                             );

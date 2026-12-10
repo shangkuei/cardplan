@@ -20,9 +20,11 @@ pub struct LinkTarget {
     pub class: StateClass,
     /// Whether the target has been merged into another card.
     pub merged: bool,
-    /// For a target whose type records a decision when done: whether it has a valid
-    /// decision (neither superseded nor reopened). `None` for any other target.
-    pub decision: Option<bool>,
+    /// `Some(valid)` when the target's type records a decision when done, where `valid`
+    /// says whether it has a decision that is neither superseded nor reopened (`false`
+    /// also when none is recorded yet). `None` only when the target's type records no
+    /// decision.
+    pub valid_decision: Option<bool>,
 }
 
 impl LinkTarget {
@@ -34,7 +36,7 @@ impl LinkTarget {
     /// Whether a finish link to this target is satisfied: a decision target needs the
     /// done class and a valid decision; any other target needs to be closed.
     pub fn satisfies_gate(&self) -> bool {
-        match self.decision {
+        match self.valid_decision {
             Some(valid) => self.class == StateClass::Done && valid,
             None => self.is_closed(),
         }
