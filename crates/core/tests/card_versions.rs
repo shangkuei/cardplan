@@ -96,7 +96,7 @@ fn null_members_are_not_stored() {
 #[test]
 fn setting_the_title_bumps_only_the_title_version() {
     let mut card = card_with(json!({"extra": {"_v": 1, "a": 1}}));
-    card.set_title("新標題");
+    card.set_title("新標題").unwrap();
     assert_eq!(card.title, "新標題");
     assert_eq!(card.title_v, 3);
     assert_eq!(card.versions()["extra"], 1);
@@ -265,4 +265,28 @@ fn a_whole_float_version_still_counts() {
     assert_eq!(card.versions()["extra"], 4);
     card.write_data_schema("extra", &json!({"a": 2})).unwrap();
     assert_eq!(card.fields["extra"]["_v"], json!(5));
+}
+
+#[test]
+fn an_unreadable_stored_version_is_never_reset() {
+    let mut card = card_with(json!({"extra": {"a": 1, "_v": 4.5}}));
+    let err = card
+        .write_data_schema("extra", &json!({"a": 2}))
+        .unwrap_err();
+    assert_eq!(err.code(), "version_conflict");
+    assert_eq!(card.fields["extra"], json!({"a": 1, "_v": 4.5}));
+    // No ifVersion value can match it.
+    for given in [0, 4] {
+        let err = card
+            .check_if_version(&[], &keys(&["extra"]), &versions(&[("extra", given)]))
+            .unwrap_err();
+        assert_eq!(err.code(), "version_conflict");
+    }
+}
+
+#[test]
+fn a_version_at_the_limit_is_refused_instead_of_wrapping() {
+    let mut card = card_with(json!({"extra": {"_v": u64::MAX}}));
+    assert!(card.write_data_schema("extra", &json!({"a": 1})).is_err());
+    assert_eq!(card.fields["extra"], json!({"_v": u64::MAX}));
 }

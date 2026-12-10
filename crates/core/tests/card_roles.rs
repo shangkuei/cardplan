@@ -79,3 +79,38 @@ fn the_first_schema_keeps_a_role_used_twice() {
     assert_eq!(card.roles(&[&a, &b])[&Role::Prompt], json!("one"));
     assert_eq!(card.roles(&[&b, &a])[&Role::Prompt], json!("two"));
 }
+
+#[test]
+fn an_empty_first_value_still_owns_the_role() {
+    let a = merge(
+        "first",
+        Some(
+            &SchemaDef::parse(
+                &json!({"properties": {"p": {"type": "string", "x-role": "prompt"}}}),
+                Layer::Project,
+                &[],
+            )
+            .unwrap(),
+        ),
+        None,
+    )
+    .unwrap();
+    let b = merge(
+        "second",
+        Some(
+            &SchemaDef::parse(
+                &json!({"properties": {"q": {"type": "string", "x-role": "prompt"}}}),
+                Layer::Project,
+                &[],
+            )
+            .unwrap(),
+        ),
+        None,
+    )
+    .unwrap();
+    let mut card = Card::new(1, "K1", "t");
+    card.write_data_schema("first", &json!({"p": ""})).unwrap();
+    card.write_data_schema("second", &json!({"q": "two"}))
+        .unwrap();
+    assert!(card.roles(&[&a, &b]).is_empty());
+}

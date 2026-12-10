@@ -40,7 +40,7 @@ impl Card {
             if name == TITLE_KEY || name == AUDIT_KEY {
                 continue;
             }
-            if let Some(v) = version_of(value) {
+            if let Ok(Some(v)) = stored_version(value) {
                 out.insert(name.clone(), v);
             }
         }
@@ -83,7 +83,12 @@ impl Card {
                 reason: FieldReason::NotAnObject,
             }]));
         }
-        let next = self.fields.get(name).and_then(version_of).unwrap_or(0) + 1;
+        let stored = match self.fields.get(name).map(stored_version) {
+            None | Some(Ok(None)) => 0,
+            Some(Ok(Some(v))) => v,
+            Some(Err(())) => return Err(stuck(name, 0)),
+        };
+        let next = stored.checked_add(1).ok_or_else(|| stuck(name, stored))?;
         let mut stored: Map<String, Value> = value
             .as_object()
             .map(|o| {
@@ -99,9 +104,13 @@ impl Card {
     }
 
     /// Sets the title and bumps its version.
-    pub fn set_title(&mut self, title: &str) {
+    pub fn set_title(&mut self, title: &str) -> Result<(), Error> {
+        self.title_v = self
+            .title_v
+            .checked_add(1)
+            .ok_or_else(|| stuck(TITLE_KEY, self.title_v))?;
         self.title = title.to_owned();
-        self.title_v += 1;
+        Ok(())
     }
 
     /// Checks a write's `ifVersion` against this card. `applied` names the
@@ -122,7 +131,10 @@ impl Card {
             .collect();
         let known = |k: &String| {
             k != AUDIT_KEY
-                && (current.contains_key(k) || applied.contains(&k.as_str()) || changed.contains(k))
+                && (current.contains_key(k)
+                    || self.fields.contains_key(k)
+                    || applied.contains(&k.as_str())
+                    || changed.contains(k))
         };
         let unknown: Vec<String> = if_version.keys().filter(|k| !known(k)).cloned().collect();
         if !unknown.is_empty() {
@@ -139,9 +151,16 @@ impl Card {
         let conflicts: Vec<VersionMismatch> = changed
             .iter()
             .filter_map(|key| {
-                let actual = current.get(key.as_str()).copied().unwrap_or(0);
                 let expected = if_version[key.as_str()];
-                (expected != actual).then(|| VersionMismatch {
+                // A stored version that cannot be read never matches.
+                let unreadable = key != TITLE_KEY
+                    && self.fields.get(key.as_str()).map(stored_version) == Some(Err(()));
+                let actual = if unreadable {
+                    u64::MAX
+                } else {
+                    current.get(key.as_str()).copied().unwrap_or(0)
+                };
+                (unreadable || expected != actual).then(|| VersionMismatch {
                     key: key.clone(),
                     expected,
                     actual,
@@ -164,12 +183,15 @@ impl Card {
     /// absent schemas are skipped.
     pub fn roles(&self, schemas: &[&DataSchema]) -> BTreeMap<Role, Value> {
         let mut out = BTreeMap::new();
+        let mut taken = BTreeSet::new();
         for schema in schemas {
-            let Some(value) = self.live(&schema.name) else {
-                continue;
-            };
+            let value = self.live(&schema.name);
             for (name, field) in &schema.fields {
-                let (Some(role), Some(v)) = (field.role, value.get(name)) else {
+                let Some(role) = field.role else { continue };
+                if !taken.insert(role) {
+                    continue;
+                }
+                let Some(v) = value.and_then(|value| value.get(name)) else {
                     continue;
                 };
                 let empty = match v {
@@ -179,7 +201,7 @@ impl Card {
                     _ => false,
                 };
                 if !empty {
-                    out.entry(role).or_insert_with(|| v.clone());
+                    out.insert(role, v.clone());
                 }
             }
         }
@@ -187,12 +209,28 @@ impl Card {
     }
 }
 
-fn version_of(value: &Value) -> Option<u64> {
-    let v = value.get(VERSION_KEY)?;
+/// The stored version of a schema value: `Ok(None)` when it has none,
+/// `Err(())` when `_v` is present but not a version the server could write.
+fn stored_version(value: &Value) -> Result<Option<u64>, ()> {
+    let Some(v) = value.get(VERSION_KEY) else {
+        return Ok(None);
+    };
     // The server writes integers; accept a whole float a store may return.
-    v.as_u64().or_else(|| {
-        v.as_f64()
-            .filter(|f| f.fract() == 0.0 && *f >= 0.0 && *f < 2f64.powi(53))
-            .map(|f| f as u64)
-    })
+    v.as_u64()
+        .or_else(|| {
+            v.as_f64()
+                .filter(|f| f.fract() == 0.0 && *f >= 0.0 && *f < 2f64.powi(53))
+                .map(|f| f as u64)
+        })
+        .map(Some)
+        .ok_or(())
+}
+
+/// A conflict no `ifVersion` can satisfy, for a version that cannot advance.
+fn stuck(key: &str, expected: u64) -> Error {
+    Error::VersionConflict(vec![VersionMismatch {
+        key: key.to_owned(),
+        expected,
+        actual: u64::MAX,
+    }])
 }
