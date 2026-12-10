@@ -424,3 +424,20 @@ fn only_the_project_layer_sets_title_and_description() {
         ]
     );
 }
+
+#[test]
+fn schema_title_and_description_must_be_strings() {
+    let err = SchemaDef::parse(
+        &json!({"title": 1, "description": ["x"], "properties": {}}),
+        Layer::Project,
+        &[],
+    )
+    .unwrap_err();
+    assert_eq!(
+        reasons(err),
+        vec![
+            ("/description".into(), IncompatibleReason::Malformed),
+            ("/title".into(), IncompatibleReason::Malformed),
+        ]
+    );
+}
