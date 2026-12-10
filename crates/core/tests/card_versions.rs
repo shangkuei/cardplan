@@ -248,3 +248,21 @@ fn a_field_named_like_the_title_key_does_not_hide_the_title_version() {
     let card = card_with(json!({"title": {"_v": 9}}));
     assert_eq!(card.versions()["title"], 2);
 }
+
+#[test]
+fn reserved_names_are_not_data_schemas() {
+    let mut card = card_with(json!({}));
+    for name in ["title", "audit", "workflow"] {
+        let err = card.write_data_schema(name, &json!({"a": 1})).unwrap_err();
+        assert_eq!(err.code(), "field_invalid", "{name}");
+    }
+    assert!(card.fields.is_empty());
+}
+
+#[test]
+fn a_whole_float_version_still_counts() {
+    let mut card = card_with(json!({"extra": {"a": 1, "_v": 4.0}}));
+    assert_eq!(card.versions()["extra"], 4);
+    card.write_data_schema("extra", &json!({"a": 2})).unwrap();
+    assert_eq!(card.fields["extra"]["_v"], json!(5));
+}

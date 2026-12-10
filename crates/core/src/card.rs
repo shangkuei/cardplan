@@ -4,7 +4,7 @@ use serde_json::{Map, Value};
 
 use crate::error::{Error, FieldError, FieldReason, VersionMismatch};
 pub use crate::schema::{AUDIT_KEY, TITLE_KEY};
-use crate::schema::{DataSchema, Role};
+use crate::schema::{DataSchema, RESERVED_NAMES, Role};
 
 /// The key under which each schema value stores its version.
 pub const VERSION_KEY: &str = "_v";
@@ -66,12 +66,20 @@ impl Card {
 
     /// Replaces a data schema value and bumps its version. `null` or `{}`
     /// clears it, leaving a tombstone so the version keeps counting up.
-    /// Validate the request first; `null` members are dropped. A value that
+    /// Validate the request first, and write only schemas the write changes,
+    /// since each call bumps the version; `null` members are dropped. A value that
     /// is neither `null` nor an object is refused and nothing changes.
     pub fn write_data_schema(&mut self, name: &str, value: &Value) -> Result<(), Error> {
+        let path = format!("/fields/{}", name.replace('~', "~0").replace('/', "~1"));
+        if RESERVED_NAMES.contains(&name) {
+            return Err(Error::FieldInvalid(vec![FieldError {
+                path,
+                reason: FieldReason::Unknown,
+            }]));
+        }
         if !(value.is_null() || value.is_object()) {
             return Err(Error::FieldInvalid(vec![FieldError {
-                path: format!("/fields/{}", name.replace('~', "~0").replace('/', "~1")),
+                path,
                 reason: FieldReason::NotAnObject,
             }]));
         }
@@ -150,7 +158,8 @@ impl Card {
 
 impl Card {
     /// The values of the role-tagged fields in `schemas`: the schemas the
-    /// card's type applies, already checked with `check_type_roles`. Empty
+    /// card's type applies, already checked with `check_type_roles` (if a
+    /// role repeats anyway, the first schema keeps it). Empty
     /// strings, empty arrays and `null` count as no value; tombstones and
     /// absent schemas are skipped.
     pub fn roles(&self, schemas: &[&DataSchema]) -> BTreeMap<Role, Value> {
@@ -170,7 +179,7 @@ impl Card {
                     _ => false,
                 };
                 if !empty {
-                    out.insert(role, v.clone());
+                    out.entry(role).or_insert_with(|| v.clone());
                 }
             }
         }
@@ -179,5 +188,11 @@ impl Card {
 }
 
 fn version_of(value: &Value) -> Option<u64> {
-    value.get(VERSION_KEY).and_then(Value::as_u64)
+    let v = value.get(VERSION_KEY)?;
+    // The server writes integers; accept a whole float a store may return.
+    v.as_u64().or_else(|| {
+        v.as_f64()
+            .filter(|f| f.fract() == 0.0 && *f >= 0.0 && *f < 2f64.powi(53))
+            .map(|f| f as u64)
+    })
 }

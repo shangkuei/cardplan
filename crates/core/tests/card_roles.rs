@@ -42,3 +42,40 @@ fn roles_are_read_by_role_not_by_field_name() {
         ]
     );
 }
+
+#[test]
+fn the_first_schema_keeps_a_role_used_twice() {
+    let a = merge(
+        "first",
+        Some(
+            &SchemaDef::parse(
+                &json!({"properties": {"p": {"type": "string", "x-role": "prompt"}}}),
+                Layer::Project,
+                &[],
+            )
+            .unwrap(),
+        ),
+        None,
+    )
+    .unwrap();
+    let b = merge(
+        "second",
+        Some(
+            &SchemaDef::parse(
+                &json!({"properties": {"q": {"type": "string", "x-role": "prompt"}}}),
+                Layer::Project,
+                &[],
+            )
+            .unwrap(),
+        ),
+        None,
+    )
+    .unwrap();
+    let mut card = Card::new(1, "K1", "t");
+    card.write_data_schema("first", &json!({"p": "one"}))
+        .unwrap();
+    card.write_data_schema("second", &json!({"q": "two"}))
+        .unwrap();
+    assert_eq!(card.roles(&[&a, &b])[&Role::Prompt], json!("one"));
+    assert_eq!(card.roles(&[&b, &a])[&Role::Prompt], json!("two"));
+}
