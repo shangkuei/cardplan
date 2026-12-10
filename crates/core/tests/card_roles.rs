@@ -28,9 +28,10 @@ fn roles_are_read_by_role_not_by_field_name() {
     card.write_data_schema(
         "extra",
         &json!({"instruction": "Do it", "questions": ["Which?"], "blank": "", "none": [], "plain": "x"}),
-    );
-    card.write_data_schema("gone", &json!({"m": "opus"}));
-    card.write_data_schema("gone", &Value::Null);
+    ).unwrap();
+    card.write_data_schema("gone", &json!({"m": "opus"}))
+        .unwrap();
+    card.write_data_schema("gone", &Value::Null).unwrap();
 
     let roles = card.roles(&[&extra, &gone]);
     assert_eq!(

@@ -61,7 +61,7 @@ fn writing_a_schema_replaces_it_and_bumps_only_its_version() {
     let mut card = card_with(
         json!({"extra": {"a": 1, "b": 2, "_v": 1}, "workflow": {"_v": 5, "state": "todo"}}),
     );
-    card.write_data_schema("extra", &json!({"a": 3}));
+    card.write_data_schema("extra", &json!({"a": 3})).unwrap();
     assert_eq!(card.fields["extra"], json!({"a": 3, "_v": 2}));
     assert_eq!(card.versions()["workflow"], 5);
     assert_eq!(card.title_v, 2);
@@ -70,25 +70,26 @@ fn writing_a_schema_replaces_it_and_bumps_only_its_version() {
 #[test]
 fn a_new_schema_starts_at_version_one() {
     let mut card = card_with(json!({}));
-    card.write_data_schema("extra", &json!({"a": 1}));
+    card.write_data_schema("extra", &json!({"a": 1})).unwrap();
     assert_eq!(card.fields["extra"], json!({"a": 1, "_v": 1}));
 }
 
 #[test]
 fn clearing_leaves_a_tombstone_and_re_adding_continues_its_version() {
     let mut card = card_with(json!({"extra": {"a": 1, "_v": 3}}));
-    card.write_data_schema("extra", &Value::Null);
+    card.write_data_schema("extra", &Value::Null).unwrap();
     assert_eq!(card.fields["extra"], json!({"_v": 4}));
-    card.write_data_schema("extra", &json!({}));
+    card.write_data_schema("extra", &json!({})).unwrap();
     assert_eq!(card.fields["extra"], json!({"_v": 5}));
-    card.write_data_schema("extra", &json!({"a": 2}));
+    card.write_data_schema("extra", &json!({"a": 2})).unwrap();
     assert_eq!(card.fields["extra"], json!({"a": 2, "_v": 6}));
 }
 
 #[test]
 fn null_members_are_not_stored() {
     let mut card = card_with(json!({}));
-    card.write_data_schema("extra", &json!({"a": 1, "b": null}));
+    card.write_data_schema("extra", &json!({"a": 1, "b": null}))
+        .unwrap();
     assert_eq!(card.fields["extra"], json!({"a": 1, "_v": 1}));
 }
 
@@ -209,4 +210,41 @@ fn audit_is_never_a_version_key_even_when_listed_as_applied() {
         .check_if_version(&["audit"], &BTreeSet::new(), &versions(&[("audit", 0)]))
         .unwrap_err();
     assert_eq!(err, Error::IfVersionUnknown(vec!["audit".into()]));
+}
+
+#[test]
+fn audit_in_the_changed_keys_needs_no_if_version() {
+    let card = card_with(json!({"workflow": {"_v": 3}}));
+    assert!(
+        card.check_if_version(
+            &[],
+            &keys(&["workflow", "audit"]),
+            &versions(&[("workflow", 3)])
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn a_changed_key_is_always_known() {
+    // A schema the type does not apply and the card never held, cleared by the write.
+    let card = card_with(json!({}));
+    assert!(
+        card.check_if_version(&[], &keys(&["gone"]), &versions(&[("gone", 0)]))
+            .is_ok()
+    );
+}
+
+#[test]
+fn writing_a_non_object_is_refused_and_keeps_the_data() {
+    let mut card = card_with(json!({"extra": {"a": 1, "_v": 3}}));
+    let err = card.write_data_schema("extra", &json!(["a"])).unwrap_err();
+    assert_eq!(err.code(), "field_invalid");
+    assert_eq!(card.fields["extra"], json!({"a": 1, "_v": 3}));
+}
+
+#[test]
+fn a_field_named_like_the_title_key_does_not_hide_the_title_version() {
+    let card = card_with(json!({"title": {"_v": 9}}));
+    assert_eq!(card.versions()["title"], 2);
 }

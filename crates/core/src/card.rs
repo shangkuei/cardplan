@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
-use crate::error::{Error, VersionMismatch};
+use crate::error::{Error, FieldError, FieldReason, VersionMismatch};
 pub use crate::schema::{AUDIT_KEY, TITLE_KEY};
 use crate::schema::{DataSchema, Role};
 
@@ -37,6 +37,9 @@ impl Card {
     pub fn versions(&self) -> BTreeMap<String, u64> {
         let mut out = BTreeMap::from([(TITLE_KEY.to_owned(), self.title_v)]);
         for (name, value) in &self.fields {
+            if name == TITLE_KEY || name == AUDIT_KEY {
+                continue;
+            }
             if let Some(v) = version_of(value) {
                 out.insert(name.clone(), v);
             }
@@ -63,12 +66,15 @@ impl Card {
 
     /// Replaces a data schema value and bumps its version. `null` or `{}`
     /// clears it, leaving a tombstone so the version keeps counting up.
-    /// Validate the request first; `null` members are dropped.
-    pub fn write_data_schema(&mut self, name: &str, value: &Value) {
-        debug_assert!(
-            value.is_null() || value.is_object(),
-            "validate before writing"
-        );
+    /// Validate the request first; `null` members are dropped. A value that
+    /// is neither `null` nor an object is refused and nothing changes.
+    pub fn write_data_schema(&mut self, name: &str, value: &Value) -> Result<(), Error> {
+        if !(value.is_null() || value.is_object()) {
+            return Err(Error::FieldInvalid(vec![FieldError {
+                path: format!("/fields/{name}"),
+                reason: FieldReason::NotAnObject,
+            }]));
+        }
         let next = self.fields.get(name).and_then(version_of).unwrap_or(0) + 1;
         let mut stored: Map<String, Value> = value
             .as_object()
@@ -81,6 +87,7 @@ impl Card {
             .unwrap_or_default();
         stored.insert(VERSION_KEY.to_owned(), Value::from(next));
         self.fields.insert(name.to_owned(), Value::Object(stored));
+        Ok(())
     }
 
     /// Sets the title and bumps its version.
@@ -99,8 +106,15 @@ impl Card {
         if_version: &BTreeMap<String, u64>,
     ) -> Result<(), Error> {
         let current = self.versions();
+        // `audit` is filled by the store and never versioned.
+        let changed: BTreeSet<String> = changed
+            .iter()
+            .filter(|k| *k != AUDIT_KEY)
+            .cloned()
+            .collect();
         let known = |k: &String| {
-            k != AUDIT_KEY && (current.contains_key(k) || applied.contains(&k.as_str()))
+            k != AUDIT_KEY
+                && (current.contains_key(k) || applied.contains(&k.as_str()) || changed.contains(k))
         };
         let unknown: Vec<String> = if_version.keys().filter(|k| !known(k)).cloned().collect();
         if !unknown.is_empty() {
@@ -108,7 +122,7 @@ impl Card {
         }
         let missing: Vec<String> = changed
             .iter()
-            .filter(|k| !if_version.contains_key(*k))
+            .filter(|k| !if_version.contains_key(k.as_str()))
             .cloned()
             .collect();
         if !missing.is_empty() {
@@ -117,8 +131,8 @@ impl Card {
         let conflicts: Vec<VersionMismatch> = changed
             .iter()
             .filter_map(|key| {
-                let actual = current.get(key).copied().unwrap_or(0);
-                let expected = if_version[key];
+                let actual = current.get(key.as_str()).copied().unwrap_or(0);
+                let expected = if_version[key.as_str()];
                 (expected != actual).then(|| VersionMismatch {
                     key: key.clone(),
                     expected,
@@ -136,7 +150,7 @@ impl Card {
 
 impl Card {
     /// The values of the role-tagged fields in `schemas` (the schemas the
-    /// card's type applies). Empty strings, empty arrays and `null` count as
+    /// card's type applies, already checked with `check_type_roles`). Empty strings, empty arrays and `null` count as
     /// no value; tombstones and absent schemas are skipped.
     pub fn roles(&self, schemas: &[&DataSchema]) -> BTreeMap<Role, Value> {
         let mut out = BTreeMap::new();
