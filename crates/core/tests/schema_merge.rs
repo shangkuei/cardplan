@@ -535,20 +535,6 @@ fn a_plan_may_not_remove_its_own_field() {
 }
 
 #[test]
-fn a_new_project_schema_is_still_checked_against_plan_extensions() {
-    let new = project(json!({"properties": {"b": {"type": "string"}}}));
-    let ext = plan(json!({"properties": {"b": {"type": "integer"}}}));
-    assert_eq!(
-        reasons(check_project_change("extra", None, &new, &[("round1", &ext)]).unwrap_err()),
-        vec![(
-            Some("round1".into()),
-            "/properties/b/type".into(),
-            IncompatibleReason::TypeChanged
-        )]
-    );
-}
-
-#[test]
 fn first_extension_may_not_require_an_undeclared_field() {
     let p = project(json!({"properties": {"a": {"type": "string"}}}));
     let ext = plan(json!({"required": ["zzz"]}));
@@ -738,5 +724,19 @@ fn a_plan_issue_with_a_different_reason_on_the_same_path_is_kept() {
                 IncompatibleReason::MissingType
             ),
         ]
+    );
+}
+
+#[test]
+fn a_new_project_schema_with_existing_plan_extensions_is_refused() {
+    let new = project(json!({"properties": {"b": {"type": "string", "maxLength": 1}}}));
+    let ext = plan(json!({"properties": {"b": {"type": "string"}}}));
+    assert_eq!(
+        reasons(check_project_change("extra", None, &new, &[("round1", &ext)]).unwrap_err()),
+        vec![(
+            Some("round1".into()),
+            "".into(),
+            IncompatibleReason::NoProjectSchema
+        )]
     );
 }

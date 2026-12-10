@@ -14,7 +14,14 @@ impl DataSchema {
     pub fn validate_request(&self, value: &Value, path: &str) -> Result<(), Error> {
         match value {
             Value::Null => Ok(()),
-            Value::Object(obj) if obj.values().all(Value::is_null) => Ok(()),
+            // All nulls clear the schema: keep the per-key checks, but the
+            // required check applies to the card that results.
+            Value::Object(obj) if obj.values().all(Value::is_null) => finish(
+                self.check_object(obj, path, false)
+                    .into_iter()
+                    .filter(|e| e.reason != FieldReason::Required)
+                    .collect(),
+            ),
             Value::Object(obj) => finish(self.check_object(obj, path, false)),
             _ => finish(vec![error(path.into(), FieldReason::NotAnObject)]),
         }
