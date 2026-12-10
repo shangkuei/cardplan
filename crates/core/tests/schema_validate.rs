@@ -251,3 +251,16 @@ fn an_object_of_only_nulls_clears_like_an_empty_object() {
             .is_ok()
     );
 }
+
+#[test]
+fn a_null_clear_still_refuses_unknown_keys_and_versions() {
+    let got =
+        errors(schema().validate_request(&json!({"modle": null, "_v": null}), "/fields/extra"));
+    assert_eq!(
+        got,
+        vec![
+            ("/fields/extra/_v".into(), FieldReason::VersionNotWritable),
+            ("/fields/extra/modle".into(), FieldReason::Unknown),
+        ]
+    );
+}

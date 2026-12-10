@@ -392,15 +392,16 @@ pub fn check_project_change(
     let mut issues = old.map(|old| compat_issues(old, new)).unwrap_or_default();
     let project_issues = issues.clone();
     for (plan, ext) in plans {
-        let found = match merge(name, Some(new), Some(ext)) {
-            Err(Error::SchemaIncompatible(found)) => found,
-            Err(_) => Vec::new(),
+        let found = match (old, merge(name, Some(new), Some(ext))) {
+            // A plan extends an existing project schema, so a new project
+            // schema with extensions already in place is refused.
+            (None, _) => vec![issue_at(String::new(), IncompatibleReason::NoProjectSchema)],
+            (_, Err(Error::SchemaIncompatible(found))) => found,
+            (_, Err(_)) => Vec::new(),
             // The plan's merged schema must change compatibly too, so the
             // project cannot tighten a field the plan defines itself.
-            // A failed `before` merge cannot happen while every project change
-            // goes through this check, which keeps each extension mergeable.
-            Ok(after) => match old.map(|old| merge(name, Some(old), Some(ext))) {
-                Some(Ok(before)) => {
+            (Some(old), Ok(after)) => match merge(name, Some(old), Some(ext)) {
+                Ok(before) => {
                     let mut before = before.to_def();
                     let mut after = after.to_def();
                     // Only the project sets display text, so it cannot clash
@@ -410,7 +411,9 @@ pub fn check_project_change(
                     }
                     compat_issues(&before, &after)
                 }
-                _ => Vec::new(),
+                // Fail closed if the stored extension no longer merges.
+                Err(Error::SchemaIncompatible(found)) => found,
+                Err(_) => Vec::new(),
             },
         };
         issues.extend(
