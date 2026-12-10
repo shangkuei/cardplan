@@ -16,6 +16,8 @@ pub enum Layer {
 /// One layer's definition of a data schema, as written by `schema put`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SchemaDef {
+    pub title: Option<String>,
+    pub description: Option<String>,
     pub properties: BTreeMap<String, FieldDef>,
     pub required: BTreeSet<String>,
 }
@@ -100,7 +102,11 @@ fn parse_schema(
                 path,
                 IncompatibleReason::KeywordNotForLayer(key.clone()),
             )),
-            "title" | "description" if value.is_string() => {}
+            "title" | "description" if !value.is_string() => {
+                issues.push(issue_at(path, IncompatibleReason::Malformed))
+            }
+            "title" => def.title = value.as_str().map(str::to_owned),
+            "description" => def.description = value.as_str().map(str::to_owned),
             "type" if value == "object" => {}
             "additionalProperties" if value == false => {}
             _ => issues.push(issue_at(
