@@ -649,3 +649,55 @@ fn plan_edits_may_not_drop_required_or_an_only_enum() {
         ]
     );
 }
+
+#[test]
+fn a_project_change_may_not_tighten_a_field_a_plan_defines() {
+    let old = project(json!({"properties": {"a": {"type": "string"}}}));
+    let ext = plan(json!({"properties": {
+        "b": {"type": "string", "maxLength": 50},
+        "c": {"type": "string"}
+    }}));
+    let new = project(json!({"properties": {
+        "a": {"type": "string"},
+        "b": {"type": "string", "maxLength": 10},
+        "c": {"type": "string", "enum": ["x"]}
+    }}));
+    assert_eq!(
+        reasons(check_project_change("extra", Some(&old), &new, &[("round1", &ext)]).unwrap_err()),
+        vec![
+            (
+                Some("round1".into()),
+                "/properties/b/maxLength".into(),
+                IncompatibleReason::LimitChanged("maxLength".into())
+            ),
+            (
+                Some("round1".into()),
+                "/properties/c/enum".into(),
+                IncompatibleReason::EnumNarrowed
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_project_may_take_over_a_plan_field_with_display_text() {
+    let old = project(json!({"properties": {}}));
+    let ext = plan(json!({"properties": {"b": {"type": "string"}}}));
+    let new = project(json!({"properties": {"b": {"type": "string", "title": "B"}}}));
+    assert!(check_project_change("extra", Some(&old), &new, &[("round1", &ext)]).is_ok());
+}
+
+#[test]
+fn a_project_issue_is_not_repeated_for_each_plan() {
+    let old = project(json!({"properties": {"a": {"type": "string", "maxLength": 5}}}));
+    let ext = plan(json!({"properties": {"b": {"type": "string"}}}));
+    let new = project(json!({"properties": {"a": {"type": "string", "maxLength": 9}}}));
+    assert_eq!(
+        reasons(check_project_change("extra", Some(&old), &new, &[("round1", &ext)]).unwrap_err()),
+        vec![(
+            None,
+            "/properties/a/maxLength".into(),
+            IncompatibleReason::LimitChanged("maxLength".into())
+        )]
+    );
+}

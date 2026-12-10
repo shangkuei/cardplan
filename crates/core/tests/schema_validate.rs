@@ -187,3 +187,42 @@ fn a_request_holding_only_a_version_is_refused() {
         "{got:?}"
     );
 }
+
+#[test]
+fn large_integers_are_compared_exactly() {
+    let def = SchemaDef::parse(
+        &json!({"properties": {"n": {"type": "integer", "enum": [9007199254740993u64]}}}),
+        Layer::Project,
+        &[],
+    )
+    .unwrap();
+    let s = merge("extra", Some(&def), None).unwrap();
+    assert!(
+        s.validate_request(&json!({"n": 9007199254740993u64}), "/f")
+            .is_ok()
+    );
+    assert_eq!(
+        errors(s.validate_request(&json!({"n": 9007199254740992u64}), "/f")),
+        vec![("/f/n".into(), FieldReason::NotInEnum)]
+    );
+}
+
+#[test]
+fn whole_floats_outside_the_integer_range_are_not_integers() {
+    let def = SchemaDef::parse(
+        &json!({"properties": {"n": {"type": "integer"}}}),
+        Layer::Project,
+        &[],
+    )
+    .unwrap();
+    let s = merge("extra", Some(&def), None).unwrap();
+    assert_eq!(
+        errors(s.validate_request(&json!({"n": 1e300}), "/f")),
+        vec![(
+            "/f/n".into(),
+            FieldReason::WrongType {
+                expected: FieldType::Scalar(ScalarType::Integer)
+            }
+        )]
+    );
+}
