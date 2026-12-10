@@ -148,7 +148,8 @@ impl DataSchema {
 
 /// Checks a project layer change against its old version (`None` for a new
 /// schema) and against every plan's extension of it. Whether each role is
-/// still used once per type is the caller's check, with [`check_type_roles`].
+/// still used once per type is the caller's check, with
+/// [`check_type_roles`](super::check_type_roles).
 pub fn check_project_change(
     name: &str,
     old: Option<&SchemaDef>,
