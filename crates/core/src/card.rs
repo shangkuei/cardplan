@@ -71,7 +71,7 @@ impl Card {
     pub fn write_data_schema(&mut self, name: &str, value: &Value) -> Result<(), Error> {
         if !(value.is_null() || value.is_object()) {
             return Err(Error::FieldInvalid(vec![FieldError {
-                path: format!("/fields/{name}"),
+                path: format!("/fields/{}", name.replace('~', "~0").replace('/', "~1")),
                 reason: FieldReason::NotAnObject,
             }]));
         }
@@ -149,9 +149,10 @@ impl Card {
 }
 
 impl Card {
-    /// The values of the role-tagged fields in `schemas` (the schemas the
-    /// card's type applies, already checked with `check_type_roles`). Empty strings, empty arrays and `null` count as
-    /// no value; tombstones and absent schemas are skipped.
+    /// The values of the role-tagged fields in `schemas`: the schemas the
+    /// card's type applies, already checked with `check_type_roles`. Empty
+    /// strings, empty arrays and `null` count as no value; tombstones and
+    /// absent schemas are skipped.
     pub fn roles(&self, schemas: &[&DataSchema]) -> BTreeMap<Role, Value> {
         let mut out = BTreeMap::new();
         for schema in schemas {
