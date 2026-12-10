@@ -6,11 +6,11 @@ use cardplan_core::schema::{
 use serde_json::{Value, json};
 
 fn project(v: Value) -> SchemaDef {
-    SchemaDef::parse(&v, Layer::Project).unwrap()
+    SchemaDef::parse(&v, Layer::Project, &[]).unwrap()
 }
 
 fn plan(v: Value) -> SchemaDef {
-    SchemaDef::parse(&v, Layer::Plan).unwrap()
+    SchemaDef::parse(&v, Layer::Plan, &[]).unwrap()
 }
 
 fn reasons(err: Error) -> Vec<(Option<String>, String, IncompatibleReason)> {
@@ -258,11 +258,58 @@ fn compatible_changes_are_accepted() {
         "b": {"type": "string", "x-indexed": true, "x-role": "summary"}
     }, "required": ["a"]}));
     let new = project(json!({"properties": {
-        "a": {"type": "string", "enum": ["x", "y"], "maxLength": 20, "title": "A"},
+        "a": {"type": "string", "enum": ["x", "y"], "maxLength": 10},
         "b": {"type": "string", "x-role": "source"},
         "c": {"type": "integer", "x-indexed": true}
-    }}));
+    }, "required": ["a"]}));
     assert!(check_compatible_change(&old, &new).is_ok());
+}
+
+#[test]
+fn loosening_changes_outside_the_allowed_list_are_refused() {
+    let old = project(json!({"properties": {
+        "e": {"type": "string", "enum": ["x"]},
+        "l": {"type": "array", "items": {"type": "string"}, "maxItems": 3},
+        "s": {"type": "string", "maxLength": 10, "title": "S", "description": "old"}
+    }, "required": ["s"]}));
+    let new = project(json!({"properties": {
+        "e": {"type": "string"},
+        "l": {"type": "array", "items": {"type": "string"}},
+        "s": {"type": "string", "maxLength": 20, "title": "T", "description": "new"}
+    }}));
+    let got: Vec<_> = reasons(check_compatible_change(&old, &new).unwrap_err())
+        .into_iter()
+        .map(|(_, p, r)| (p, r))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (
+                "/properties/e/enum".into(),
+                IncompatibleReason::ChangeNotAllowed("enum".into())
+            ),
+            (
+                "/properties/l/maxItems".into(),
+                IncompatibleReason::LimitChanged("maxItems".into())
+            ),
+            (
+                "/properties/s/maxLength".into(),
+                IncompatibleReason::LimitChanged("maxLength".into())
+            ),
+            (
+                "/properties/s/title".into(),
+                IncompatibleReason::ChangeNotAllowed("title".into())
+            ),
+            (
+                "/properties/s/description".into(),
+                IncompatibleReason::ChangeNotAllowed("description".into())
+            ),
+            (
+                "/required/s".into(),
+                IncompatibleReason::ChangeNotAllowed("required".into())
+            ),
+        ]
+    );
 }
 
 #[test]
@@ -334,11 +381,11 @@ fn narrowing_enum_or_limits_after_creation_is_incompatible() {
             ),
             (
                 "/properties/l/maxItems".into(),
-                IncompatibleReason::LimitNarrowed("maxItems".into())
+                IncompatibleReason::LimitChanged("maxItems".into())
             ),
             (
                 "/properties/s/maxLength".into(),
-                IncompatibleReason::LimitNarrowed("maxLength".into())
+                IncompatibleReason::LimitChanged("maxLength".into())
             ),
         ]
     );
@@ -451,7 +498,7 @@ fn a_later_plan_edit_may_not_narrow_a_project_field() {
         vec![
             (
                 "/properties/note/maxLength".into(),
-                IncompatibleReason::LimitNarrowed("maxLength".into())
+                IncompatibleReason::LimitChanged("maxLength".into())
             ),
             (
                 "/properties/status/enum".into(),
@@ -463,11 +510,12 @@ fn a_later_plan_edit_may_not_narrow_a_project_field() {
 }
 
 #[test]
-fn a_plan_may_restate_the_inherited_type_or_drop_its_override() {
+fn a_plan_may_restate_the_inherited_type_or_drop_its_enum_override() {
     let p = project(json!({"properties": {"status": {"type": "string", "enum": ["a", "b"]}}}));
     let old = plan(json!({"properties": {"status": {"enum": ["a"]}}}));
     let restated = plan(json!({"properties": {"status": {"type": "string", "enum": ["a"]}}}));
     assert!(check_plan_change("extra", &p, &old, &restated).is_ok());
+    // Dropping the override only adds the project's enum values back.
     let dropped = plan(json!({"properties": {}}));
     assert!(check_plan_change("extra", &p, &old, &dropped).is_ok());
 }

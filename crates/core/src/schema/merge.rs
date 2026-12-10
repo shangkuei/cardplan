@@ -204,9 +204,9 @@ pub fn check_type_roles(schemas: &[&DataSchema]) -> Result<(), Error> {
     }
 }
 
-/// Checks that `new` is a compatible change of `old` within one layer: fields
-/// may be added (not required), enums and limits may widen, and `x-indexed`,
-/// `x-role`, `title` and `description` may change.
+/// Checks that `new` is a compatible change of `old` within one layer. Only
+/// new optional fields, new enum values and `x-indexed` or `x-role` changes
+/// are allowed.
 /// Use it for the project layer; a plan's extension is checked on the merged
 /// result with [`check_plan_change`].
 pub fn check_compatible_change(old: &SchemaDef, new: &SchemaDef) -> Result<(), Error> {
@@ -233,28 +233,49 @@ fn compat_issues(old: &SchemaDef, new: &SchemaDef) -> Vec<Incompatibility> {
             ));
             continue;
         }
-        let narrowed = match (&before.enum_values, &after.enum_values) {
-            (None, Some(_)) => true,
-            (Some(a), Some(b)) => !a.iter().all(|v| contains(b, v)),
-            _ => false,
-        };
-        if narrowed {
-            issues.push(issue_at(
+        match (&before.enum_values, &after.enum_values) {
+            (None, Some(_)) => issues.push(issue_at(
                 format!("{path}/enum"),
                 IncompatibleReason::EnumNarrowed,
-            ));
+            )),
+            (Some(a), Some(b)) if !a.iter().all(|v| contains(b, v)) => issues.push(issue_at(
+                format!("{path}/enum"),
+                IncompatibleReason::EnumNarrowed,
+            )),
+            (Some(_), None) => issues.push(issue_at(
+                format!("{path}/enum"),
+                IncompatibleReason::ChangeNotAllowed("enum".into()),
+            )),
+            _ => {}
         }
         for (key, a, b) in [
             ("maxItems", before.max_items, after.max_items),
             ("maxLength", before.max_length, after.max_length),
         ] {
-            if limit_narrowed(a, b) {
+            if a != b {
                 issues.push(issue_at(
                     format!("{path}/{key}"),
-                    IncompatibleReason::LimitNarrowed(key.into()),
+                    IncompatibleReason::LimitChanged(key.into()),
                 ));
             }
         }
+        for (key, a, b) in [
+            ("title", &before.title, &after.title),
+            ("description", &before.description, &after.description),
+        ] {
+            if a != b {
+                issues.push(issue_at(
+                    format!("{path}/{key}"),
+                    IncompatibleReason::ChangeNotAllowed(key.into()),
+                ));
+            }
+        }
+    }
+    for removed in old.required.difference(&new.required) {
+        issues.push(issue_at(
+            format!("/required/{}", token(removed)),
+            IncompatibleReason::ChangeNotAllowed("required".into()),
+        ));
     }
     for added in new.required.difference(&old.required) {
         issues.push(issue_at(
@@ -263,14 +284,6 @@ fn compat_issues(old: &SchemaDef, new: &SchemaDef) -> Vec<Incompatibility> {
         ));
     }
     issues
-}
-
-fn limit_narrowed(before: Option<u64>, after: Option<u64>) -> bool {
-    match (before, after) {
-        (None, Some(_)) => true,
-        (Some(a), Some(b)) => b < a,
-        _ => false,
-    }
 }
 
 /// Checks a later change of a plan's extension by comparing the merged

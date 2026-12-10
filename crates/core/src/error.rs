@@ -123,7 +123,11 @@ pub enum IncompatibleReason {
     EnumNarrowed,
     /// Both layers set `enum` and they share no value.
     EmptyEnum,
-    LimitNarrowed(String),
+    /// `maxLength` or `maxItems` changed after creation.
+    LimitChanged(String),
+    /// A change outside the allowed list (new optional fields, new enum
+    /// values, `x-indexed`, `x-role`); names the keyword.
+    ChangeNotAllowed(String),
     /// Existing cards do not satisfy the definition; lists their codes.
     CardsDoNotConform(Vec<String>),
 }

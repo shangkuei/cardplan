@@ -35,9 +35,10 @@ pub struct FieldDef {
 
 impl SchemaDef {
     /// Parses one layer's definition, refusing anything outside the subset.
-    pub fn parse(json: &Value, layer: Layer) -> Result<SchemaDef, Error> {
+    /// `plugins` names the enabled plugins, whose names fields may not use.
+    pub fn parse(json: &Value, layer: Layer, plugins: &[&str]) -> Result<SchemaDef, Error> {
         let mut issues = Vec::new();
-        let def = parse_schema(json, layer, &mut issues);
+        let def = parse_schema(json, layer, plugins, &mut issues);
         if issues.is_empty() {
             Ok(def)
         } else {
@@ -48,28 +49,21 @@ impl SchemaDef {
 
 /// Checks a data schema name: `[a-z][a-z0-9_]*`, not reserved and not a plugin's.
 pub fn check_schema_name(name: &str, plugins: &[&str]) -> Result<(), Error> {
-    let issue = if let Err(issue) = check_field_name(name) {
-        issue
-    } else if RESERVED_NAMES.contains(&name) || plugins.contains(&name) {
-        issue_at(String::new(), IncompatibleReason::ReservedName)
-    } else {
-        return Ok(());
-    };
-    Err(Error::SchemaIncompatible(vec![Incompatibility {
-        path: String::new(),
-        ..issue
-    }]))
+    check_field_name(name, plugins).map_err(|issue| Error::SchemaIncompatible(vec![issue]))
 }
 
-/// Checks a field name: `[a-z][a-z0-9_]*`.
-pub fn check_field_name(name: &str) -> Result<(), Incompatibility> {
+/// Checks a field name; the same rule as schema names. The returned issue
+/// has an empty path for the caller to fill in.
+pub fn check_field_name(name: &str, plugins: &[&str]) -> Result<(), Incompatibility> {
     let mut chars = name.chars();
-    let ok = chars.next().is_some_and(|c| c.is_ascii_lowercase())
+    let well_formed = chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-    if ok {
-        Ok(())
-    } else {
+    if !well_formed {
         Err(issue_at(String::new(), IncompatibleReason::BadName))
+    } else if RESERVED_NAMES.contains(&name) || plugins.contains(&name) {
+        Err(issue_at(String::new(), IncompatibleReason::ReservedName))
+    } else {
+        Ok(())
     }
 }
 
@@ -86,7 +80,12 @@ pub(crate) fn token(s: &str) -> String {
     s.replace('~', "~0").replace('/', "~1")
 }
 
-fn parse_schema(json: &Value, layer: Layer, issues: &mut Vec<Incompatibility>) -> SchemaDef {
+fn parse_schema(
+    json: &Value,
+    layer: Layer,
+    plugins: &[&str],
+    issues: &mut Vec<Incompatibility>,
+) -> SchemaDef {
     let mut def = SchemaDef::default();
     let Some(obj) = json.as_object() else {
         issues.push(issue_at(String::new(), IncompatibleReason::Malformed));
@@ -112,7 +111,7 @@ fn parse_schema(json: &Value, layer: Layer, issues: &mut Vec<Incompatibility>) -
             let mut roles: BTreeSet<Role> = BTreeSet::new();
             for (name, field) in props {
                 let path = format!("/properties/{}", token(name));
-                if let Err(issue) = check_field_name(name) {
+                if let Err(issue) = check_field_name(name, plugins) {
                     issues.push(Incompatibility { path, ..issue });
                     continue;
                 }
