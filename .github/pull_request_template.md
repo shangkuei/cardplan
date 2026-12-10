@@ -34,6 +34,6 @@
 - [ ] Local checks pass; required checks pass on the head commit
 - [ ] Touches an owned path: owner review requested
 - [ ] Opened by an agent: the authoring session is not the reviewer
-- [ ] AGENTS.md or CLAUDE.md changed: instruction-file review ran after the last change to either file
+- [ ] AGENTS.md or CLAUDE.md changed: instruction-file review ran on or after the last change to either file
 - [ ] Before merge: Codex review clean on the head SHA (or the owner's waiver recorded), and the owner accepted any declined or deferred Codex finding
 - [ ] No plan item codes, other project names, design text or non-seed data
