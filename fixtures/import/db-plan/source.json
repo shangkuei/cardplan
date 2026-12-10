@@ -1,0 +1,10 @@
+{
+  "title": "Seed plan (database-backed page)",
+  "kind": "seed",
+  "note": "Synthetic data in the shape of a plan page whose cards live in its database: collections cards, status and meta, one document per line as the artifact database lists them. Not captured from any real page; its cases follow a structure-only profile of a real plan.",
+  "collections": {
+    "cards": 9,
+    "status": 8,
+    "meta": 1
+  }
+}
