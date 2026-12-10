@@ -330,7 +330,12 @@ pub(crate) fn scalar_matches(ty: ScalarType, value: &Value) -> bool {
         ScalarType::Boolean => value.is_boolean(),
         ScalarType::Number => value.is_number(),
         ScalarType::Integer => {
-            value.is_i64() || value.is_u64() || value.as_f64().is_some_and(|f| f.fract() == 0.0)
+            // Whole floats count when they fit in 64 bits (`1.0` is an integer).
+            value.is_i64()
+                || value.is_u64()
+                || value
+                    .as_f64()
+                    .is_some_and(|f| f.fract() == 0.0 && f >= -(2f64.powi(63)) && f < 2f64.powi(64))
         }
     }
 }

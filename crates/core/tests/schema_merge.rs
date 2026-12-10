@@ -649,3 +649,32 @@ fn plan_edits_may_not_drop_required_or_an_only_enum() {
         ]
     );
 }
+
+#[test]
+fn a_project_change_may_not_tighten_a_field_a_plan_defines() {
+    let old = project(json!({"properties": {"a": {"type": "string"}}}));
+    let ext = plan(json!({"properties": {
+        "b": {"type": "string", "maxLength": 50},
+        "c": {"type": "string"}
+    }}));
+    let new = project(json!({"properties": {
+        "a": {"type": "string"},
+        "b": {"type": "string", "maxLength": 10},
+        "c": {"type": "string", "enum": ["x"]}
+    }}));
+    assert_eq!(
+        reasons(check_project_change("extra", Some(&old), &new, &[("round1", &ext)]).unwrap_err()),
+        vec![
+            (
+                Some("round1".into()),
+                "/properties/b/maxLength".into(),
+                IncompatibleReason::LimitChanged("maxLength".into())
+            ),
+            (
+                Some("round1".into()),
+                "/properties/c/enum".into(),
+                IncompatibleReason::EnumNarrowed
+            ),
+        ]
+    );
+}

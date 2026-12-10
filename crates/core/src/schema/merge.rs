@@ -172,8 +172,10 @@ fn min_limit(a: Option<u64>, b: Option<u64>) -> Option<u64> {
 
 /// Enum membership, with numbers compared by value so `1` matches `1.0`.
 pub(crate) fn contains(values: &[Value], v: &Value) -> bool {
-    values.iter().any(|x| match (x.as_f64(), v.as_f64()) {
-        (Some(a), Some(b)) if x.is_number() && v.is_number() => a == b,
+    values.iter().any(|x| match (x, v) {
+        (Value::Number(a), Value::Number(b)) if a.is_f64() || b.is_f64() => {
+            a.as_f64() == b.as_f64()
+        }
         _ => x == v,
     })
 }
@@ -361,12 +363,20 @@ pub fn check_project_change(
 ) -> Result<(), Error> {
     let mut issues = old.map(|old| compat_issues(old, new)).unwrap_or_default();
     for (plan, ext) in plans {
-        if let Err(Error::SchemaIncompatible(found)) = merge(name, Some(new), Some(ext)) {
-            issues.extend(found.into_iter().map(|i| Incompatibility {
-                plan: Some((*plan).to_owned()),
-                ..i
-            }));
-        }
+        let found = match merge(name, Some(new), Some(ext)) {
+            Err(Error::SchemaIncompatible(found)) => found,
+            Err(_) => Vec::new(),
+            // The plan's merged schema must change compatibly too, so the
+            // project cannot tighten a field the plan defines itself.
+            Ok(after) => match old.map(|old| merge(name, Some(old), Some(ext))) {
+                Some(Ok(before)) => compat_issues(&before.to_def(), &after.to_def()),
+                _ => Vec::new(),
+            },
+        };
+        issues.extend(found.into_iter().map(|i| Incompatibility {
+            plan: Some((*plan).to_owned()),
+            ..i
+        }));
     }
     if issues.is_empty() {
         Ok(())
