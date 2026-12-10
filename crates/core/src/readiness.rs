@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::workflow::{Move, StateClass};
+use crate::workflow::{Actor, Move, StateClass};
 
 /// The parts of a card that decide its own readiness.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,9 +159,13 @@ impl fmt::Display for NotReady {
 
 impl std::error::Error for NotReady {}
 
-/// Refuses a move into the active class unless the card is ready; `force` skips the check.
-pub fn check_ready(mv: Move, readiness: &Readiness, force: bool) -> Result<(), NotReady> {
-    if force || !mv.enters(StateClass::Active) || *readiness == Readiness::Ready {
+/// Refuses a move into the active class unless the card is ready; only the owner's force
+/// skips the check.
+pub fn check_ready(mv: Move, readiness: &Readiness, actor: Actor) -> Result<(), NotReady> {
+    if actor == Actor::OwnerForce
+        || !mv.enters(StateClass::Active)
+        || *readiness == Readiness::Ready
+    {
         return Ok(());
     }
     Err(NotReady {

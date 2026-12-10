@@ -258,8 +258,8 @@ fn entering_active_requires_ready() {
     let mv = Workflow::merge()
         .check_transition("todo", "doing", Actor::Session)
         .unwrap();
-    assert_eq!(check_ready(mv, &Readiness::Ready, false), Ok(()));
-    let err = check_ready(mv, &wait(&["X1"]), false).unwrap_err();
+    assert_eq!(check_ready(mv, &Readiness::Ready, Actor::Session), Ok(()));
+    let err = check_ready(mv, &wait(&["X1"]), Actor::Session).unwrap_err();
     assert_eq!(
         err,
         NotReady {
@@ -274,7 +274,7 @@ fn force_skips_the_ready_check() {
     let mv = Workflow::merge()
         .check_transition("todo", "doing", Actor::OwnerForce)
         .unwrap();
-    assert_eq!(check_ready(mv, &wait(&["X1"]), true), Ok(()));
+    assert_eq!(check_ready(mv, &wait(&["X1"]), Actor::OwnerForce), Ok(()));
 }
 
 #[test]
@@ -289,21 +289,71 @@ fn moves_that_do_not_enter_active_skip_the_ready_check() {
     ] {
         let mv = wf.check_transition(from, to, Actor::Session).unwrap();
         assert_eq!(
-            check_ready(mv, &wait(&["X1"]), false),
+            check_ready(mv, &wait(&["X1"]), Actor::Session),
             Ok(()),
             "{from} -> {to}"
         );
     }
     let in_place = Move::InPlace;
-    assert_eq!(check_ready(in_place, &wait(&["X1"]), false), Ok(()));
+    assert_eq!(
+        check_ready(in_place, &wait(&["X1"]), Actor::Session),
+        Ok(())
+    );
+}
+
+#[test]
+fn owner_without_force_cannot_start_a_card_that_is_not_ready() {
+    let enter_active = Move::Change {
+        from: Open,
+        to: Active,
+    };
+    for r in [
+        Readiness::Closed,
+        Readiness::Later,
+        Readiness::Doing,
+        wait(&["X1"]),
+    ] {
+        assert_eq!(
+            check_ready(enter_active, &r, Actor::Owner),
+            Err(NotReady {
+                readiness: r.clone()
+            }),
+            "{}",
+            r.as_str()
+        );
+    }
+}
+
+#[test]
+fn parked_or_done_cards_entering_active_are_not_ready() {
+    // A custom workflow may list parked -> active or done -> active for the owner.
+    for (from, r) in [(Parked, Readiness::Later), (Done, Readiness::Closed)] {
+        let mv = Move::Change { from, to: Active };
+        assert_eq!(
+            check_ready(mv, &r, Actor::Owner),
+            Err(NotReady {
+                readiness: r.clone()
+            })
+        );
+        assert_eq!(check_ready(mv, &r, Actor::OwnerForce), Ok(()));
+    }
+}
+
+#[test]
+fn a_session_cannot_skip_the_ready_check() {
+    let mv = Move::Change {
+        from: Open,
+        to: Active,
+    };
+    assert!(check_ready(mv, &wait(&["X1"]), Actor::Session).is_err());
 }
 
 // ---- same answers as the two legacy plan pages ----
 //
-// Ports of the readiness functions of the two kinds of plan page that imported plans come
-// from: a database-backed page (states todo/doing/review/done/deferred, cards may be merged
-// into another) and a static page (states todo/doing/review/merged). Every combination of
-// a card and two start dependencies is compared with the core answer.
+// Ports of the readiness functions of two legacy plan pages: one with states
+// todo/doing/review/done/deferred whose cards may be merged into another, and one with
+// states todo/doing/review/merged. Every combination of a card and two start dependencies
+// is compared with the core answer.
 
 #[derive(Debug, PartialEq)]
 enum LegacyKind {
@@ -362,7 +412,8 @@ fn matches_the_database_page_for_every_open_card_and_two_deps() {
     let mut compared = 0;
     for card_state in states {
         for card_merged in [false, true] {
-            // The page has no "closed" answer: done and merged cards leave its board.
+            // Deliberate difference: core answers `closed` for done and merged cards, which
+            // the legacy function has no answer for, so those cards are not compared.
             if card_state == "done" || card_merged {
                 continue;
             }
@@ -454,8 +505,8 @@ fn matches_the_static_page_for_every_unstarted_card_and_two_deps() {
 
 #[test]
 fn a_dependency_in_another_workflow_uses_its_own_classes() {
-    // A start link may cross plans in the same project, so the two cards can follow
-    // different workflows; only the target's class matters.
+    // The card and its dependency follow different workflows; only the target's class
+    // matters.
     let merge = Workflow::merge();
     let deferrable = Workflow::deferrable();
     let dep_done = target("X1", merge.class_of("merged").unwrap());

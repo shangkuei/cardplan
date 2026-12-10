@@ -1,13 +1,12 @@
 use std::collections::HashSet;
 use std::fmt;
 
-/// The class a workflow state belongs to. Readiness and claims are computed from the
-/// class, so every workflow answers them the same way.
+/// The class a workflow state belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StateClass {
     /// Not started.
     Open,
-    /// Claimed, or running elsewhere without a claim.
+    /// In progress.
     Active,
     /// Finished; satisfies dependencies.
     Done,
@@ -250,7 +249,7 @@ impl Workflow {
         Ok(Self { def, done })
     }
 
-    /// The built-in `merge` workflow: work that ends in a merged pull request.
+    /// The built-in `merge` workflow, whose done state is `merged`.
     pub fn merge() -> Self {
         Self::new(builtin(
             "merge",
@@ -270,7 +269,7 @@ impl Workflow {
         .expect("built-in workflow is valid")
     }
 
-    /// The built-in `deferrable` workflow: work that ends in done and may be deferred.
+    /// The built-in `deferrable` workflow, whose done state is `done` and parked state `deferred`.
     pub fn deferrable() -> Self {
         Self::new(builtin(
             "deferrable",
