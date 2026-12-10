@@ -1,0 +1,94 @@
+# AGENTS.md
+
+Instructions for agents (and people) working on cardplan.
+
+## Workspace
+
+| Path | Crate |
+| --- | --- |
+| `crates/core/` | `cardplan-core` (lib; must build for `wasm32-unknown-unknown`) |
+| `bins/cardplan/` | `cardplan` (CLI; may depend only on `cardplan-core`) |
+| `crates/server/` | `cardplan-server` (lib + bin) |
+
+The design is kept outside this repository; the owner points each session to it. If the code and the design disagree, the design wins; say so in your PR.
+
+## Checks (CI runs all of these)
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --all-features --locked
+cargo build -p cardplan-core --target wasm32-unknown-unknown --locked
+scripts/check-cli-deps.sh   # cardplan links nothing but cardplan-core and client crates
+```
+
+Toolchain: latest stable (`rust-toolchain.toml`); CI: GitHub Actions (`.github/workflows/ci.yml`).
+
+## Working conventions
+
+- Tests first for every rule you implement (red, then green).
+- Code, comments, commit messages and PR text in English; UI labels in Traditional Chinese (繁體中文).
+- Commits, PR titles and PR bodies never mention plan item codes or the names of other projects.
+- Data committed to this repository is seed data only.
+- No design text (architecture, high-level or low-level design), design links or design document names in the repository.
+
+## Pull requests
+
+These rules apply to every PR, whoever or whatever opens it.
+
+### Raising
+
+- Branch from `main`. Name it `<type>/<short-topic>` (`feat/`, `fix/`, `chore/`, `docs/`, `test/`, `refactor/`); an agent session may use the branch name its harness assigns.
+- One concern per PR. Size counts changed code lines only; tests, docs, generated files and lockfiles don't count.
+  - Up to 1,000 code lines by default. 500–1,000 is the usual size for a feature; smaller is fine.
+  - 1,000–1,500 code lines: only with the owner's explicit approval for this PR, asked before it opens. Say in the body that it was approved.
+  - Over 1,500: split into sequential PRs.
+- Open as a draft. The draft state tracks the local work, in both directions:
+  - **Ready** only once every item below holds on the pushed head.
+  - **Back to draft** as soon as local work starts again (a review finding to weigh or fix, a bug, a red or pending local check), until the items hold again.
+
+  Raise checklist:
+  - [ ] Local checks pass (the commands under *Checks* above). Don't push a commit you know fails locally.
+  - [ ] The body fills every section of `.github/pull_request_template.md`. A PR missing a section is not ready.
+  - [ ] Anything not verified is named in the body, with the reason.
+  - [ ] No unrelated changes (formatting, renames, drive-by fixes) in the diff.
+  - [ ] No plan item codes, other project names, design text or links, or non-seed data.
+- Never push to a branch you did not open unless its author asked.
+
+### Reviewing
+
+- Before pushing, run local review rounds with the code-review skill (or a reviewer agent) on `main...HEAD`, each round in a fresh context. Weigh every finding first: how likely the case is, what happens when it occurs, what the fix costs (complexity, risk, new state), and whether it is one instance of a class. Then classify it:
+  - **Fix**: correct and in scope. Fix it and run the next round.
+  - **Decline**: wrong, or rare and low impact with a fix that costs more than the failure. Record the evidence or the weighing.
+  - **Defer**: valid but out of scope, or a systematic fix for a whole class. Open a follow-up issue listing the sites.
+  - **Needs human**: a product or design choice, a conflict with an owner decision or the design, or a finding that returns after it was fixed or declined.
+- Stop when a round has nothing to fix. Ask the owner, with the open items and their history, on any Needs human item or after 3 rounds that still return blocking findings. Rounds count across the whole PR.
+- During rounds, run the tests each fix touched. Run the full local checks once, after the last round and right before the push.
+- Record the rounds, and every declined or deferred finding with its reason, in the PR body.
+- Every PR needs the owner's approval on its head commit before merge. The session that authored a PR does not review or approve it.
+- A reviewing agent gets the base and head SHAs, the `--stat` file list and the requirements, not the author's session. It stays read-only, reports findings as blocking or non-blocking with `file:line`, and posts comment reviews only (verdict in the body), never approvals or request-changes reviews. A clean review whose file list doesn't match the PR's diff is a failed review; run it again.
+- An approval covers its head commit. New commits need a fresh review of those commits.
+- Answering review: ask about every unclear comment before changing anything; check each comment against the code; push back with evidence when it is wrong. Close each thread with fix, commit, push, a reply naming the commit SHA, then resolve.
+- Owned paths (see `.github/CODEOWNERS`) always need the owner: CI config, scripts, toolchain and dependency manifests, migrations and seed data, deployment, and these policy files.
+
+### Merging
+
+A PR merges only when all of these are true on its head commit:
+
+- [ ] Every required check is green on the head commit. Pending means wait.
+- [ ] Any failed or red non-required check was classified (defect, flake, infrastructure, outdated pin, other) before a re-run, and the classification is in the PR. One re-run of a classified flake is fine; re-running until green is not.
+- [ ] `main` is green, so a red base isn't blamed on this PR.
+- [ ] The owner approved this head commit, and no review requests changes.
+- [ ] Every review thread is resolved.
+- [ ] The branch contains the `main` tip.
+- [ ] Not a draft, and the title has no WIP or DO NOT MERGE marker.
+
+Who merges: the owner, or an agent only with the owner's explicit instruction naming this PR. An instruction from an earlier conversation or for another PR does not carry over. An agent merges with the reviewed head SHA (`gh api -X PUT repos/shangkuei/cardplan/pulls/<n>/merge -f sha=<reviewed-sha> -f merge_method=squash`) so a later push makes the merge fail. No native auto-merge.
+
+Fix red checks forward: a new commit on the same branch, with the PR back in draft until the fix is pushed and the raise checklist holds again. Don't amend pushed commits or force-push a branch under review, except to rebase onto `main`, and note the rebase in a PR comment. Never skip, disable or quarantine a test to get green.
+
+Merge method: squash. The branch is deleted after merge.
+
+### Known gaps
+
+- Agent sessions push and open PRs with the owner's GitHub account, so the host cannot tell an agent's approval from the owner's, and the owner cannot approve those PRs on GitHub (an author can't approve their own PR). Until agents get their own bot or App identity, "the owner approved" means the owner's explicit go-ahead in the PR or the project thread, and the owner merges through the admin bypass. This rule is prose only.

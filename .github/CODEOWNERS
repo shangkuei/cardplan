@@ -1,0 +1,14 @@
+# Every PR needs the owner (human-only merge policy; see AGENTS.md › Pull requests).
+*                       @adavis10006
+
+# Paths that always need the owner, whatever the policy becomes.
+/.github/               @adavis10006
+/scripts/               @adavis10006
+/Cargo.toml             @adavis10006
+/Cargo.lock             @adavis10006
+/**/Cargo.toml          @adavis10006
+/rust-toolchain.toml    @adavis10006
+/migrations/            @adavis10006
+/deploy/                @adavis10006
+/AGENTS.md              @adavis10006
+/CLAUDE.md              @adavis10006
