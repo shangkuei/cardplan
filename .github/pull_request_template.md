@@ -1,0 +1,37 @@
+<!-- No plan item codes, other project names or design text in this PR. Keep every section; write "None" where it applies. -->
+
+## Summary
+
+<!-- What changed and why, in the project's terms. -->
+
+## Linked issues
+
+<!-- Closes #… / Refs #…, or None. -->
+
+## Acceptance criteria
+
+<!-- Each criterion as a checklist item, with the evidence that it holds. -->
+
+## Evidence
+
+<!-- Before and after on the same behavior: test output, measurements. Name each check you ran. -->
+
+## Review rounds
+
+<!-- Local review rounds run, and every declined or deferred finding with its reason. -->
+
+## Not verified
+
+<!-- Anything you could not check, and why. None if everything was checked. -->
+
+## Merge risk
+
+<!-- Who or what is affected. What does a revert recover? Anything a revert does not undo (migrations, published artifacts)? -->
+
+## Checklist
+
+- [ ] One concern; no unrelated changes in the diff
+- [ ] Local checks pass; required checks pass on the head commit
+- [ ] Touches an owned path: owner review requested
+- [ ] Opened by an agent: the authoring session is not the reviewer
+- [ ] No plan item codes, other project names, design text or non-seed data
