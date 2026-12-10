@@ -1,0 +1,168 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::{Map, Value};
+
+use crate::error::{Error, VersionMismatch};
+pub use crate::schema::{AUDIT_KEY, TITLE_KEY};
+use crate::schema::{DataSchema, Role};
+
+/// The key under which each schema value stores its version.
+pub const VERSION_KEY: &str = "_v";
+
+/// A card: an id, a project-unique code, a title and fields grouped by schema.
+/// Each schema value in `fields` carries its own `_v`; the title has `title_v`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Card {
+    pub id: i64,
+    pub code: String,
+    pub title: String,
+    pub title_v: u64,
+    pub fields: Map<String, Value>,
+}
+
+impl Card {
+    /// A card with only its title, at title version 1.
+    pub fn new(id: i64, code: &str, title: &str) -> Card {
+        Card {
+            id,
+            code: code.to_owned(),
+            title: title.to_owned(),
+            title_v: 1,
+            fields: Map::new(),
+        }
+    }
+
+    /// Every version key with its current version: the title and each schema
+    /// that has a `_v`, tombstones included.
+    pub fn versions(&self) -> BTreeMap<String, u64> {
+        let mut out = BTreeMap::from([(TITLE_KEY.to_owned(), self.title_v)]);
+        for (name, value) in &self.fields {
+            if let Some(v) = version_of(value) {
+                out.insert(name.clone(), v);
+            }
+        }
+        out
+    }
+
+    /// Whether `name` holds only a version: a cleared schema.
+    pub fn is_tombstone(&self, name: &str) -> bool {
+        self.fields
+            .get(name)
+            .and_then(Value::as_object)
+            .is_some_and(|o| o.len() == 1 && o.contains_key(VERSION_KEY))
+    }
+
+    /// The stored value of `name`, or `None` when absent or a tombstone.
+    pub fn live(&self, name: &str) -> Option<&Value> {
+        if self.is_tombstone(name) {
+            None
+        } else {
+            self.fields.get(name)
+        }
+    }
+
+    /// Replaces a data schema value and bumps its version. `null` or `{}`
+    /// clears it, leaving a tombstone so the version keeps counting up.
+    /// Validate the request first; `null` members are dropped.
+    pub fn write_data_schema(&mut self, name: &str, value: &Value) {
+        debug_assert!(
+            value.is_null() || value.is_object(),
+            "validate before writing"
+        );
+        let next = self.fields.get(name).and_then(version_of).unwrap_or(0) + 1;
+        let mut stored: Map<String, Value> = value
+            .as_object()
+            .map(|o| {
+                o.iter()
+                    .filter(|(k, v)| !v.is_null() && *k != VERSION_KEY)
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        stored.insert(VERSION_KEY.to_owned(), Value::from(next));
+        self.fields.insert(name.to_owned(), Value::Object(stored));
+    }
+
+    /// Sets the title and bumps its version.
+    pub fn set_title(&mut self, title: &str) {
+        self.title = title.to_owned();
+        self.title_v += 1;
+    }
+
+    /// Checks a write's `ifVersion` against this card. `applied` names the
+    /// schemas the card's effective type applies after the write; `changed`
+    /// is every key the write changes. Keys known but unchanged are ignored.
+    pub fn check_if_version(
+        &self,
+        applied: &[&str],
+        changed: &BTreeSet<String>,
+        if_version: &BTreeMap<String, u64>,
+    ) -> Result<(), Error> {
+        let current = self.versions();
+        let known = |k: &String| {
+            k != AUDIT_KEY && (current.contains_key(k) || applied.contains(&k.as_str()))
+        };
+        let unknown: Vec<String> = if_version.keys().filter(|k| !known(k)).cloned().collect();
+        if !unknown.is_empty() {
+            return Err(Error::IfVersionUnknown(unknown));
+        }
+        let missing: Vec<String> = changed
+            .iter()
+            .filter(|k| !if_version.contains_key(*k))
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            return Err(Error::IfVersionMissing(missing));
+        }
+        let conflicts: Vec<VersionMismatch> = changed
+            .iter()
+            .filter_map(|key| {
+                let actual = current.get(key).copied().unwrap_or(0);
+                let expected = if_version[key];
+                (expected != actual).then(|| VersionMismatch {
+                    key: key.clone(),
+                    expected,
+                    actual,
+                })
+            })
+            .collect();
+        if conflicts.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::VersionConflict(conflicts))
+        }
+    }
+}
+
+impl Card {
+    /// The values of the role-tagged fields in `schemas` (the schemas the
+    /// card's type applies). Empty strings, empty arrays and `null` count as
+    /// no value; tombstones and absent schemas are skipped.
+    pub fn roles(&self, schemas: &[&DataSchema]) -> BTreeMap<Role, Value> {
+        let mut out = BTreeMap::new();
+        for schema in schemas {
+            let Some(value) = self.live(&schema.name) else {
+                continue;
+            };
+            for (name, field) in &schema.fields {
+                let (Some(role), Some(v)) = (field.role, value.get(name)) else {
+                    continue;
+                };
+                let empty = match v {
+                    Value::Null => true,
+                    Value::String(s) => s.is_empty(),
+                    Value::Array(a) => a.is_empty(),
+                    _ => false,
+                };
+                if !empty {
+                    out.insert(role, v.clone());
+                }
+            }
+        }
+        out
+    }
+}
+
+fn version_of(value: &Value) -> Option<u64> {
+    value.get(VERSION_KEY).and_then(Value::as_u64)
+}
