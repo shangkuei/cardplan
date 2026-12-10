@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use super::def::{check_keywords, issue_at, token};
+use super::def::{check_keywords, issue_at, scalar_matches, token};
 use super::{FieldDef, FieldType, Role, SchemaDef};
 use crate::error::{Error, Incompatibility, IncompatibleReason};
 
@@ -132,6 +132,21 @@ fn merge_field(
         ));
         return None;
     }
+    // Check the plan's own values before intersecting hides them.
+    if let (Some(FieldType::Scalar(ty)), Some(values)) = (p.ty, &q.enum_values) {
+        let before = issues.len();
+        for (i, v) in values.iter().enumerate() {
+            if !scalar_matches(ty, v) {
+                issues.push(issue_at(
+                    format!("{path}/enum/{i}"),
+                    IncompatibleReason::BadEnumValue,
+                ));
+            }
+        }
+        if issues.len() > before {
+            return None;
+        }
+    }
     let enum_values = match (&p.enum_values, &q.enum_values) {
         (Some(a), Some(b)) => {
             // An empty intersection is reported by `check_keywords`.
@@ -173,11 +188,24 @@ fn min_limit(a: Option<u64>, b: Option<u64>) -> Option<u64> {
 /// Enum membership, with numbers compared by value so `1` matches `1.0`.
 pub(crate) fn contains(values: &[Value], v: &Value) -> bool {
     values.iter().any(|x| match (x, v) {
-        (Value::Number(a), Value::Number(b)) if a.is_f64() || b.is_f64() => {
-            a.as_f64() == b.as_f64()
-        }
+        (Value::Number(a), Value::Number(b)) => match (exact_int(a), exact_int(b)) {
+            (Some(a), Some(b)) => a == b,
+            _ => a.as_f64() == b.as_f64(),
+        },
         _ => x == v,
     })
+}
+
+/// The exact integer a JSON number stands for, including whole floats.
+fn exact_int(n: &serde_json::Number) -> Option<i128> {
+    if let Some(i) = n.as_i64() {
+        return Some(i.into());
+    }
+    if let Some(u) = n.as_u64() {
+        return Some(u.into());
+    }
+    let f = n.as_f64()?;
+    (f.fract() == 0.0 && f.abs() < 2f64.powi(100)).then_some(f as i128)
 }
 
 fn incompatible(issues: Vec<Incompatibility>) -> Error {

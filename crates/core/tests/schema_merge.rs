@@ -701,3 +701,42 @@ fn a_project_issue_is_not_repeated_for_each_plan() {
         )]
     );
 }
+
+#[test]
+fn plan_enum_values_are_type_checked_before_intersecting() {
+    let p = project(json!({"properties": {"lane": {"type": "string", "enum": ["a", "b"]}}}));
+    let pl = plan(json!({"properties": {"lane": {"enum": ["a", 5]}}}));
+    assert_eq!(
+        single(merge("extra", Some(&p), Some(&pl)).unwrap_err()),
+        (
+            "/properties/lane/enum/1".into(),
+            IncompatibleReason::BadEnumValue
+        )
+    );
+}
+
+#[test]
+fn a_plan_issue_with_a_different_reason_on_the_same_path_is_kept() {
+    let old = project(json!({"properties": {"a": {"type": "string"}}}));
+    let ext = plan(json!({"properties": {"a": {"maxLength": 5}}}));
+    // The project removes the field: the project layer reports FieldRemoved,
+    // and the plan's override no longer has a type to inherit.
+    let new = project(json!({"properties": {}}));
+    let got =
+        reasons(check_project_change("extra", Some(&old), &new, &[("round1", &ext)]).unwrap_err());
+    assert_eq!(
+        got,
+        vec![
+            (
+                None,
+                "/properties/a".into(),
+                IncompatibleReason::FieldRemoved
+            ),
+            (
+                Some("round1".into()),
+                "/properties/a".into(),
+                IncompatibleReason::MissingType
+            ),
+        ]
+    );
+}
