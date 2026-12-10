@@ -53,18 +53,30 @@ These rules apply to every PR, whoever or whatever opens it.
   - [ ] Anything not verified is named in the body, with the reason.
   - [ ] No unrelated changes (formatting, renames, drive-by fixes) in the diff.
   - [ ] No plan item codes, other project names, design text or links, or non-seed data.
+  - [ ] If `AGENTS.md` or `CLAUDE.md` changed: the instruction-file review (see *Reviewing*) ran on the latest change to either file.
 - Never push to a branch you did not open unless its author asked.
 
 ### Reviewing
 
-- Before pushing, run local review rounds with the code-review skill (or a reviewer agent) on `main...HEAD`, each round in a fresh context. Weigh every finding first: how likely the case is, what happens when it occurs, what the fix costs (complexity, risk, new state), and whether it is one instance of a class. Then classify it:
+- Before pushing, run local review rounds on `main...HEAD`. Each round runs both local reviewers, each in a fresh context:
+  - the `/code-review` skill, and
+  - a new `engineering-skills:code-reviewer` subagent, given only the review handoff below.
+
+  Weigh every finding first: how likely the case is, what happens when it occurs, what the fix costs (complexity, risk, new state), and whether it is one instance of a class. Then classify it:
   - **Fix**: correct and in scope. Fix it and run the next round.
   - **Decline**: wrong, or rare and low impact with a fix that costs more than the failure. Record the evidence or the weighing.
   - **Defer**: valid but out of scope, or a systematic fix for a whole class. Open a follow-up issue listing the sites.
   - **Needs human**: a product or design choice, a conflict with an owner decision or the design, or a finding that returns after it was fixed or declined.
 - Stop when a round has nothing to fix. Ask the owner, with the open items and their history, on any Needs human item or after 3 rounds that still return blocking findings. Rounds count across the whole PR.
 - During rounds, run the tests each fix touched. Run the full local checks once, after the last round and right before the push.
+- A PR that changes `AGENTS.md` or `CLAUDE.md` also gets an instruction-file review after the last local round: a fresh subagent using the `engineering-skills:context-engineering` skill (plus `engineering-skills:pr-review-and-merge-policy` when the Pull requests section changes). Its fixes go through another local round. Run it again when a later commit changes either file.
 - Record the rounds, and every declined or deferred finding with its reason, in the PR body.
+- PR review with Codex, after the PR is marked ready:
+  - Comment `@codex review` on the PR, and again for every new head SHA (a new commit or a rebase). A review covers only the commit it ran on. Don't rely on automatic reviews.
+  - Match the verdict to the head: Codex's reply names the reviewed commit; it must be the PR's current head SHA.
+  - **Clean**: a reply saying "Didn't find any major issues" on the current head SHA, with no new inline comments.
+  - **Findings**: every inline comment (P0 to P3, nits included) is a finding. Move the PR back to draft and take the findings through the local rounds, which keep counting. Fix forward, reply on each thread with the fixing commit SHA, resolve it, mark ready again once the raise checklist holds, then comment `@codex review` on the new head.
+  - **No review**: any other outcome (a usage-limit or error reply, a request to set up an environment, or no reply) means no review ran. That is not clean; tell the owner what Codex said.
 - Every PR needs the owner's approval on its head commit before merge. The session that authored a PR does not review or approve it.
 - A reviewing agent gets the base and head SHAs, the `--stat` file list and the requirements, not the author's session. It stays read-only, reports findings as blocking or non-blocking with `file:line`, and posts comment reviews only (verdict in the body), never approvals or request-changes reviews. A clean review whose file list doesn't match the PR's diff is a failed review; run it again.
 - An approval covers its head commit. New commits need a fresh review of those commits.
@@ -78,6 +90,7 @@ A PR merges only when all of these are true on its head commit:
 - [ ] Every required check is green on the head commit. Pending means wait.
 - [ ] Any failed or red non-required check was classified (defect, flake, infrastructure, outdated pin, other) before a re-run, and the classification is in the PR. One re-run of a classified flake is fine; re-running until green is not.
 - [ ] `main` is green, so a red base isn't blamed on this PR.
+- [ ] Codex came back clean on this head commit (see *Reviewing*).
 - [ ] The owner approved this head commit, and no review requests changes.
 - [ ] Every review thread is resolved.
 - [ ] The branch contains the `main` tip.

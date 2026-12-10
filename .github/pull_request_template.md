@@ -18,7 +18,7 @@
 
 ## Review rounds
 
-<!-- Local review rounds run, and every declined or deferred finding with its reason. -->
+<!-- Local review rounds run (/code-review and the code-reviewer subagent), the Codex review on each head SHA, and every declined or deferred finding with its reason. -->
 
 ## Not verified
 
@@ -34,4 +34,5 @@
 - [ ] Local checks pass; required checks pass on the head commit
 - [ ] Touches an owned path: owner review requested
 - [ ] Opened by an agent: the authoring session is not the reviewer
+- [ ] Codex review clean on the head SHA (`@codex review` posted on it)
 - [ ] No plan item codes, other project names, design text or non-seed data
