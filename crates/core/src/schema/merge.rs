@@ -362,26 +362,56 @@ pub fn check_project_change(
     plans: &[(&str, &SchemaDef)],
 ) -> Result<(), Error> {
     let mut issues = old.map(|old| compat_issues(old, new)).unwrap_or_default();
+    let project_issues = issues.clone();
     for (plan, ext) in plans {
         let found = match merge(name, Some(new), Some(ext)) {
             Err(Error::SchemaIncompatible(found)) => found,
             Err(_) => Vec::new(),
             // The plan's merged schema must change compatibly too, so the
             // project cannot tighten a field the plan defines itself.
+            // A failed `before` merge cannot happen while every project change
+            // goes through this check, which keeps each extension mergeable.
             Ok(after) => match old.map(|old| merge(name, Some(old), Some(ext))) {
-                Some(Ok(before)) => compat_issues(&before.to_def(), &after.to_def()),
+                Some(Ok(before)) => {
+                    let mut before = before.to_def();
+                    let mut after = after.to_def();
+                    // Only the project sets display text, so it cannot clash
+                    // with a plan; the project-layer check covers it.
+                    for def in [&mut before, &mut after] {
+                        strip_display_text(def);
+                    }
+                    compat_issues(&before, &after)
+                }
                 _ => Vec::new(),
             },
         };
-        issues.extend(found.into_iter().map(|i| Incompatibility {
-            plan: Some((*plan).to_owned()),
-            ..i
-        }));
+        issues.extend(
+            found
+                .into_iter()
+                .filter(|i| {
+                    !project_issues
+                        .iter()
+                        .any(|p| p.path == i.path && p.reason == i.reason)
+                })
+                .map(|i| Incompatibility {
+                    plan: Some((*plan).to_owned()),
+                    ..i
+                }),
+        );
     }
     if issues.is_empty() {
         Ok(())
     } else {
         Err(incompatible(issues))
+    }
+}
+
+fn strip_display_text(def: &mut SchemaDef) {
+    def.title = None;
+    def.description = None;
+    for field in def.properties.values_mut() {
+        field.title = None;
+        field.description = None;
     }
 }
 
