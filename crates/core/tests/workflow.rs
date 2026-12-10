@@ -214,17 +214,20 @@ fn bad_transition_has_its_error_code() {
 }
 
 #[test]
-fn owner_may_take_a_listed_transition_that_sessions_may_not() {
+fn a_transition_closed_to_sessions_needs_force_even_for_the_owner() {
     let wf = Workflow::new(minimal_def()).unwrap();
+    for actor in [Actor::Session, Actor::Owner] {
+        assert_eq!(
+            wf.check_transition("doing", "done", actor),
+            Err(TransitionError::BadTransition {
+                from: "doing".to_owned(),
+                to: "done".to_owned()
+            }),
+            "{actor:?}"
+        );
+    }
     assert_eq!(
-        wf.check_transition("doing", "done", Actor::Session),
-        Err(TransitionError::BadTransition {
-            from: "doing".to_owned(),
-            to: "done".to_owned()
-        })
-    );
-    assert_eq!(
-        wf.check_transition("doing", "done", Actor::Owner),
+        wf.check_transition("doing", "done", Actor::OwnerForce),
         Ok(Move::Change {
             from: StateClass::Active,
             to: StateClass::Done
@@ -290,14 +293,32 @@ fn rejects_a_workflow_without_a_done_state() {
     let mut def = minimal_def();
     def.states.retain(|s| s.key != "done");
     def.transitions.retain(|t| t.to != "done");
-    assert_eq!(Workflow::new(def), Err(WorkflowError::DoneStates(0)));
+    assert_eq!(Workflow::new(def), Err(WorkflowError::NoDoneState));
 }
 
 #[test]
-fn rejects_a_workflow_with_two_done_states() {
+fn accepts_several_done_states_and_lists_them_in_order() {
     let mut def = minimal_def();
+    def.states.insert(1, state("dropped", StateClass::Done));
     def.states.push(state("shipped", StateClass::Done));
-    assert_eq!(Workflow::new(def), Err(WorkflowError::DoneStates(2)));
+    let wf = Workflow::new(def).unwrap();
+    assert_eq!(
+        wf.done_states().collect::<Vec<_>>(),
+        ["dropped", "done", "shipped"]
+    );
+    assert_eq!(wf.done_state(), "dropped");
+}
+
+#[test]
+fn builtins_have_a_single_done_state() {
+    assert_eq!(
+        Workflow::merge().done_states().collect::<Vec<_>>(),
+        ["merged"]
+    );
+    assert_eq!(
+        Workflow::deferrable().done_states().collect::<Vec<_>>(),
+        ["done"]
+    );
 }
 
 #[test]

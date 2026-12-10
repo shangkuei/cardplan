@@ -55,7 +55,8 @@ pub struct TransitionDef {
     pub from: String,
     /// The state the card moves to.
     pub to: String,
-    /// Whether a session token may take this transition; the owner always may.
+    /// Whether a session, or the owner without force, may take this transition. The
+    /// owner with force may take any transition.
     pub session_ok: bool,
 }
 
@@ -86,8 +87,8 @@ pub enum WorkflowError {
     UnknownInitial(String),
     /// The initial state is not in the open class.
     InitialNotOpen(String),
-    /// The workflow needs exactly one done-class state; this many were found.
-    DoneStates(usize),
+    /// No state is in the done class.
+    NoDoneState,
     /// A transition names a state that does not exist.
     UnknownTransitionState(String),
     /// A transition goes from a state to itself.
@@ -109,7 +110,7 @@ impl fmt::Display for WorkflowError {
             Self::DuplicateState(k) => write!(f, "duplicate state {k:?}"),
             Self::UnknownInitial(k) => write!(f, "initial state {k:?} is not a state"),
             Self::InitialNotOpen(k) => write!(f, "initial state {k:?} is not in the open class"),
-            Self::DoneStates(n) => write!(f, "expected exactly one done state, found {n}"),
+            Self::NoDoneState => write!(f, "no state is in the done class"),
             Self::UnknownTransitionState(k) => write!(f, "transition names unknown state {k:?}"),
             Self::SelfTransition(k) => write!(f, "transition from {k:?} to itself"),
             Self::DuplicateTransition { from, to } => {
@@ -126,7 +127,7 @@ impl std::error::Error for WorkflowError {}
 pub enum Actor {
     /// A session token: only transitions marked `session_ok`.
     Session,
-    /// The owner without `--force`: any listed transition.
+    /// The owner without force: the same transitions as a session.
     Owner,
     /// The owner with `--force`: any move between states of the workflow.
     OwnerForce,
@@ -194,7 +195,6 @@ impl std::error::Error for TransitionError {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Workflow {
     def: WorkflowDef,
-    done: usize,
 }
 
 impl Workflow {
@@ -219,16 +219,9 @@ impl Workflow {
             }
             Some(_) => {}
         }
-        let done: Vec<usize> = def
-            .states
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.class == StateClass::Done)
-            .map(|(i, _)| i)
-            .collect();
-        let [done] = done[..] else {
-            return Err(WorkflowError::DoneStates(done.len()));
-        };
+        if !def.states.iter().any(|s| s.class == StateClass::Done) {
+            return Err(WorkflowError::NoDoneState);
+        }
         let mut pairs = HashSet::new();
         for t in &def.transitions {
             for k in [&t.from, &t.to] {
@@ -246,7 +239,7 @@ impl Workflow {
                 });
             }
         }
-        Ok(Self { def, done })
+        Ok(Self { def })
     }
 
     /// The built-in `merge` workflow, whose done state is `merged`.
@@ -322,9 +315,20 @@ impl Workflow {
         &self.def.initial
     }
 
-    /// Key of the workflow's done-class state.
+    /// Key of the first done-class state in display order.
     pub fn done_state(&self) -> &str {
-        &self.def.states[self.done].key
+        self.done_states()
+            .next()
+            .expect("a validated workflow has a done state")
+    }
+
+    /// Keys of every done-class state, in display order.
+    pub fn done_states(&self) -> impl Iterator<Item = &str> {
+        self.def
+            .states
+            .iter()
+            .filter(|s| s.class == StateClass::Done)
+            .map(|s| s.key.as_str())
     }
 
     /// The class of a state, or `None` if the key is not a state of this workflow.
@@ -355,11 +359,12 @@ impl Workflow {
         if from == to {
             return Ok(Move::InPlace);
         }
-        let allowed =
-            actor == Actor::OwnerForce
-                || self.def.transitions.iter().any(|t| {
-                    t.from == from && t.to == to && (t.session_ok || actor == Actor::Owner)
-                });
+        let allowed = actor == Actor::OwnerForce
+            || self
+                .def
+                .transitions
+                .iter()
+                .any(|t| t.from == from && t.to == to && t.session_ok);
         if allowed {
             Ok(Move::Change {
                 from: from_class,
