@@ -262,3 +262,13 @@ fn plan_enum_values_are_type_checked_before_intersecting() {
         )
     );
 }
+
+#[test]
+fn a_project_field_without_a_type_is_refused_not_dropped() {
+    let mut p = project(json!({"properties": {"a": {"type": "string"}}, "required": ["a"]}));
+    p.properties.get_mut("a").unwrap().ty = None;
+    assert_eq!(
+        single(merge("extra", Some(&p), None).unwrap_err()),
+        ("/properties/a".into(), IncompatibleReason::MissingType)
+    );
+}

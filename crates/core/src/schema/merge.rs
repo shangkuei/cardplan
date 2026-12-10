@@ -71,7 +71,10 @@ pub fn merge(
                 IncompatibleReason::DuplicateRole(role),
             ));
         }
-        let Some(ty) = def.ty else { continue };
+        let Some(ty) = def.ty else {
+            issues.push(issue_at(path, IncompatibleReason::MissingType));
+            continue;
+        };
         fields.insert(
             field_name.clone(),
             Field {
