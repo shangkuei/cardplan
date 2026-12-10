@@ -13,6 +13,7 @@ fn schema() -> DataSchema {
             "asks": {"type": "array", "items": {"type": "string"}, "maxItems": 2}
         }, "required": ["model"]}),
         Layer::Project,
+        &[],
     )
     .unwrap();
     merge("extra", Some(&def), None).unwrap()
@@ -141,6 +142,7 @@ fn an_absent_schema_fails_only_when_it_has_required_fields() {
             &SchemaDef::parse(
                 &json!({"properties": {"a": {"type": "string"}}}),
                 Layer::Project,
+                &[],
             )
             .unwrap(),
         ),

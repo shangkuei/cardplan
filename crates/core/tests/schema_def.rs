@@ -26,8 +26,7 @@ fn parses_every_supported_keyword() {
             },
             "required": ["model"]
         }),
-        Layer::Project,
-    )
+        Layer::Project, &[])
     .unwrap();
 
     let model = &def.properties["model"];
@@ -62,6 +61,7 @@ fn accepts_explicit_object_type_and_closed_additional_properties() {
         &json!({"type": "object", "additionalProperties": false,
                 "properties": {"a": {"type": "string"}}}),
         Layer::Project,
+        &[],
     );
     assert!(def.is_ok());
 }
@@ -71,6 +71,7 @@ fn rejects_open_additional_properties() {
     let err = SchemaDef::parse(
         &json!({"additionalProperties": true, "properties": {}}),
         Layer::Project,
+        &[],
     )
     .unwrap_err();
     assert_eq!(
@@ -90,6 +91,7 @@ fn rejects_nested_objects_and_refs() {
             "linked": {"$ref": "#/defs/x"}
         }}),
         Layer::Project,
+        &[],
     )
     .unwrap_err();
     let got = reasons(err);
@@ -111,6 +113,7 @@ fn rejects_arrays_of_arrays_and_extra_item_keywords() {
             "loose": {"type": "array", "items": {"type": "string", "minLength": 1}}
         }}),
         Layer::Project,
+        &[],
     )
     .unwrap_err();
     let got = reasons(err);
@@ -127,12 +130,12 @@ fn rejects_arrays_of_arrays_and_extra_item_keywords() {
 #[test]
 fn project_fields_need_a_type_but_plan_fields_may_inherit_it() {
     let schema = json!({"properties": {"lane": {"enum": ["a"]}}});
-    let err = SchemaDef::parse(&schema, Layer::Project).unwrap_err();
+    let err = SchemaDef::parse(&schema, Layer::Project, &[]).unwrap_err();
     assert_eq!(
         reasons(err),
         vec![("/properties/lane".into(), IncompatibleReason::MissingType)]
     );
-    let plan = SchemaDef::parse(&schema, Layer::Plan).unwrap();
+    let plan = SchemaDef::parse(&schema, Layer::Plan, &[]).unwrap();
     assert_eq!(plan.properties["lane"].ty, None);
 }
 
@@ -146,6 +149,7 @@ fn keywords_must_fit_the_field_type() {
             "e": {"type": "array", "items": {"type": "string"}, "enum": ["x"]}
         }}),
         Layer::Project,
+        &[],
     )
     .unwrap_err();
     let got = reasons(err);
@@ -170,6 +174,7 @@ fn enum_values_must_match_the_type() {
     let err = SchemaDef::parse(
         &json!({"properties": {"n": {"type": "integer", "enum": [1, "two"]}}}),
         Layer::Project,
+        &[],
     )
     .unwrap_err();
     assert_eq!(
@@ -186,6 +191,7 @@ fn roles_come_from_the_fixed_list() {
     let err = SchemaDef::parse(
         &json!({"properties": {"x": {"type": "string", "x-role": "owner"}}}),
         Layer::Project,
+        &[],
     )
     .unwrap_err();
     assert_eq!(
@@ -214,6 +220,7 @@ fn roles_have_fixed_types() {
             "effort": {"type": "integer", "x-role": "effort"}
         }}),
         Layer::Project,
+        &[],
     )
     .unwrap_err();
     let got = reasons(err);
@@ -242,6 +249,7 @@ fn a_role_appears_once_per_schema() {
             "b": {"type": "string", "x-role": "prompt"}
         }}),
         Layer::Project,
+        &[],
     )
     .unwrap_err();
     assert_eq!(
@@ -258,6 +266,7 @@ fn required_must_name_declared_fields_in_the_project_layer() {
     let err = SchemaDef::parse(
         &json!({"properties": {"a": {"type": "string"}}, "required": ["b"]}),
         Layer::Project,
+        &[],
     )
     .unwrap_err();
     assert_eq!(
@@ -265,17 +274,17 @@ fn required_must_name_declared_fields_in_the_project_layer() {
         vec![("/required/0".into(), IncompatibleReason::RequiredUnknown)]
     );
     // A plan layer may require a field that only the project layer declares.
-    assert!(SchemaDef::parse(&json!({"required": ["b"]}), Layer::Plan).is_ok());
+    assert!(SchemaDef::parse(&json!({"required": ["b"]}), Layer::Plan, &[]).is_ok());
 }
 
 #[test]
 fn field_names_are_lowercase_identifiers() {
     for ok in ["a", "title_en", "x2", "done_when"] {
-        assert!(check_field_name(ok).is_ok(), "{ok}");
+        assert!(check_field_name(ok, &[]).is_ok(), "{ok}");
     }
     for bad in ["", "_v", "A", "2x", "a-b", "a b", "名稱"] {
         assert_eq!(
-            check_field_name(bad).unwrap_err().reason,
+            check_field_name(bad, &[]).unwrap_err().reason,
             IncompatibleReason::BadName,
             "{bad}"
         );
@@ -283,6 +292,7 @@ fn field_names_are_lowercase_identifiers() {
     let err = SchemaDef::parse(
         &json!({"properties": {"_v": {"type": "integer"}}}),
         Layer::Project,
+        &[],
     )
     .unwrap_err();
     assert_eq!(
@@ -322,7 +332,7 @@ fn schema_names_exclude_title_builtins_and_plugins() {
 
 #[test]
 fn rejects_non_object_definitions() {
-    let err = SchemaDef::parse(&json!(["a"]), Layer::Project).unwrap_err();
+    let err = SchemaDef::parse(&json!(["a"]), Layer::Project, &[]).unwrap_err();
     assert_eq!(
         reasons(err),
         vec![("".into(), IncompatibleReason::Malformed)]
@@ -334,6 +344,7 @@ fn limits_must_be_non_negative_integers() {
     let err = SchemaDef::parse(
         &json!({"properties": {"s": {"type": "string", "maxLength": -1}}}),
         Layer::Project,
+        &[],
     )
     .unwrap_err();
     assert_eq!(
@@ -350,10 +361,37 @@ fn an_empty_enum_is_refused() {
     let err = SchemaDef::parse(
         &json!({"properties": {"a": {"type": "string", "enum": []}}}),
         Layer::Project,
+        &[],
     )
     .unwrap_err();
     assert_eq!(
         reasons(err),
         vec![("/properties/a/enum".into(), IncompatibleReason::EmptyEnum)]
+    );
+}
+
+#[test]
+fn field_names_exclude_title_builtins_and_plugins() {
+    let err = SchemaDef::parse(
+        &json!({"properties": {
+            "title": {"type": "string"},
+            "plan": {"type": "string"},
+            "budget": {"type": "string"},
+            "summary": {"type": "string"}
+        }}),
+        Layer::Project,
+        &["budget"],
+    )
+    .unwrap_err();
+    assert_eq!(
+        reasons(err),
+        vec![
+            (
+                "/properties/budget".into(),
+                IncompatibleReason::ReservedName
+            ),
+            ("/properties/plan".into(), IncompatibleReason::ReservedName),
+            ("/properties/title".into(), IncompatibleReason::ReservedName),
+        ]
     );
 }
