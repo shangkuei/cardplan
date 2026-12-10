@@ -435,33 +435,33 @@ fn a_session_cannot_skip_the_ready_check() {
     assert!(check_ready(mv, &wait(&["X1"]), Actor::Session).is_err());
 }
 
-// ---- same answers as the two legacy plan pages ----
+// ---- same answers as two reference implementations ----
 //
-// Ports of the readiness functions of two legacy plan pages: one with states
+// Two reference implementations of the readiness rule: one over states
 // todo/doing/review/done/deferred whose cards may be merged into another, and one with
 // states todo/doing/review/merged. Every combination of a card and two start dependencies
 // is compared with the core answer.
 
 #[derive(Debug, PartialEq)]
-enum LegacyKind {
+enum RefKind {
     Doing,
     Later,
     Wait(Vec<String>),
     Yes,
 }
 
-struct LegacyCard {
+struct RefCard {
     state: &'static str,
     merged: bool,
 }
 
-fn db_page_ready_of(card: &LegacyCard, deps: &[(&str, LegacyCard)]) -> LegacyKind {
-    let is_done = |c: &LegacyCard| c.state == "done" || c.merged;
+fn five_state_ready_of(card: &RefCard, deps: &[(&str, RefCard)]) -> RefKind {
+    let is_done = |c: &RefCard| c.state == "done" || c.merged;
     if card.state == "deferred" {
-        return LegacyKind::Later;
+        return RefKind::Later;
     }
     if card.state == "doing" || card.state == "review" {
-        return LegacyKind::Doing;
+        return RefKind::Doing;
     }
     let left: Vec<String> = deps
         .iter()
@@ -469,38 +469,38 @@ fn db_page_ready_of(card: &LegacyCard, deps: &[(&str, LegacyCard)]) -> LegacyKin
         .map(|(code, _)| (*code).to_owned())
         .collect();
     if left.is_empty() {
-        LegacyKind::Yes
+        RefKind::Yes
     } else {
-        LegacyKind::Wait(left)
+        RefKind::Wait(left)
     }
 }
 
-fn static_page_waiting(deps: &[(&str, &'static str)]) -> Vec<String> {
+fn four_state_waiting(deps: &[(&str, &'static str)]) -> Vec<String> {
     deps.iter()
         .filter(|(_, state)| *state != "merged")
         .map(|(code, _)| (*code).to_owned())
         .collect()
 }
 
-fn to_legacy(r: Readiness) -> LegacyKind {
+fn to_reference(r: Readiness) -> RefKind {
     match r {
-        Readiness::Doing => LegacyKind::Doing,
-        Readiness::Later => LegacyKind::Later,
-        Readiness::Wait(codes) => LegacyKind::Wait(codes),
-        Readiness::Ready => LegacyKind::Yes,
+        Readiness::Doing => RefKind::Doing,
+        Readiness::Later => RefKind::Later,
+        Readiness::Wait(codes) => RefKind::Wait(codes),
+        Readiness::Ready => RefKind::Yes,
         Readiness::Closed => panic!("closed cards are not compared"),
     }
 }
 
 #[test]
-fn matches_the_database_page_for_every_open_card_and_two_deps() {
+fn matches_the_five_state_reference_for_every_open_card_and_two_deps() {
     let wf = Workflow::deferrable();
     let states = ["todo", "doing", "review", "done", "deferred"];
     let mut compared = 0;
     for card_state in states {
         for card_merged in [false, true] {
             // Deliberate difference: core answers `closed` for done and merged cards, which
-            // the legacy function has no answer for, so those cards are not compared.
+            // the reference has no answer for, so those cards are not compared.
             if card_state == "done" || card_merged {
                 continue;
             }
@@ -508,22 +508,22 @@ fn matches_the_database_page_for_every_open_card_and_two_deps() {
                 for a_merged in [false, true] {
                     for b_state in states {
                         for b_merged in [false, true] {
-                            let legacy = db_page_ready_of(
-                                &LegacyCard {
+                            let reference = five_state_ready_of(
+                                &RefCard {
                                     state: card_state,
                                     merged: card_merged,
                                 },
                                 &[
                                     (
                                         "X2",
-                                        LegacyCard {
+                                        RefCard {
                                             state: a_state,
                                             merged: a_merged,
                                         },
                                     ),
                                     (
                                         "X1",
-                                        LegacyCard {
+                                        RefCard {
                                             state: b_state,
                                             merged: b_merged,
                                         },
@@ -551,8 +551,8 @@ fn matches_the_database_page_for_every_open_card_and_two_deps() {
                                 ],
                             );
                             assert_eq!(
-                                to_legacy(core),
-                                legacy,
+                                to_reference(core),
+                                reference,
                                 "card {card_state}, deps X2 {a_state}/{a_merged}, X1 {b_state}/{b_merged}"
                             );
                             compared += 1;
@@ -566,13 +566,13 @@ fn matches_the_database_page_for_every_open_card_and_two_deps() {
 }
 
 #[test]
-fn matches_the_static_page_for_every_unstarted_card_and_two_deps() {
+fn matches_the_four_state_reference_for_every_unstarted_card_and_two_deps() {
     let wf = Workflow::merge();
     let states = ["todo", "doing", "review", "merged"];
     let mut compared = 0;
     for a in states {
         for b in states {
-            let legacy = static_page_waiting(&[("X2", a), ("X1", b)]);
+            let reference = four_state_waiting(&[("X2", a), ("X1", b)]);
             let core = readiness(
                 card(Open),
                 &[
@@ -580,10 +580,10 @@ fn matches_the_static_page_for_every_unstarted_card_and_two_deps() {
                     target("X1", wf.class_of(b).unwrap()),
                 ],
             );
-            let expected = if legacy.is_empty() {
+            let expected = if reference.is_empty() {
                 Readiness::Ready
             } else {
-                Readiness::Wait(legacy)
+                Readiness::Wait(reference)
             };
             assert_eq!(core, expected, "deps X2 {a}, X1 {b}");
             compared += 1;
