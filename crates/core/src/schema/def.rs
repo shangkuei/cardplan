@@ -96,6 +96,10 @@ fn parse_schema(
         match key.as_str() {
             "properties" => {}
             "required" => {}
+            "title" | "description" if layer == Layer::Plan => issues.push(issue_at(
+                path,
+                IncompatibleReason::KeywordNotForLayer(key.clone()),
+            )),
             "title" | "description" if value.is_string() => {}
             "type" if value == "object" => {}
             "additionalProperties" if value == false => {}
@@ -183,6 +187,10 @@ fn parse_field(
                 Some(n) => field.max_items = Some(n),
                 None => issues.push(issue_at(at(key), IncompatibleReason::Malformed)),
             },
+            "title" | "description" if layer == Layer::Plan => issues.push(issue_at(
+                at(key),
+                IncompatibleReason::KeywordNotForLayer(key.clone()),
+            )),
             "title" | "description" => match value.as_str() {
                 Some(s) if key == "title" => field.title = Some(s.to_owned()),
                 Some(s) => field.description = Some(s.to_owned()),

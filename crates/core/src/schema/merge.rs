@@ -151,8 +151,9 @@ fn merge_field(
         enum_values,
         max_length: min_limit(p.max_length, q.max_length),
         max_items: min_limit(p.max_items, q.max_items),
-        title: q.title.clone().or_else(|| p.title.clone()),
-        description: q.description.clone().or_else(|| p.description.clone()),
+        // Only the project layer sets display text.
+        title: p.title.clone(),
+        description: p.description.clone(),
         indexed: p.indexed || q.indexed,
         role,
     })

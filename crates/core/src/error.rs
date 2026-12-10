@@ -102,6 +102,8 @@ pub enum IncompatibleReason {
     KeywordNotForType(String),
     /// An `enum` value that does not match the field's type.
     BadEnumValue,
+    /// A keyword only the project layer may set (`title`, `description`).
+    KeywordNotForLayer(String),
     UnknownRole(String),
     RoleTypeMismatch {
         role: Role,
