@@ -20,12 +20,24 @@ pub struct LinkTarget {
     pub class: StateClass,
     /// Whether the target has been merged into another card.
     pub merged: bool,
+    /// For a target whose type records a decision when done: whether it has a valid
+    /// decision (neither superseded nor reopened). `None` for any other target.
+    pub decision: Option<bool>,
 }
 
 impl LinkTarget {
     /// A target is closed when its state is in the done class or it has been merged.
     pub fn is_closed(&self) -> bool {
         self.class == StateClass::Done || self.merged
+    }
+
+    /// Whether a finish link to this target is satisfied: a decision target needs the
+    /// done class and a valid decision; any other target needs to be closed.
+    pub fn satisfies_gate(&self) -> bool {
+        match self.decision {
+            Some(valid) => self.class == StateClass::Done && valid,
+            None => self.is_closed(),
+        }
     }
 }
 
@@ -77,7 +89,11 @@ pub fn readiness(card: CardStatus, start: &[LinkTarget]) -> Readiness {
         StateClass::Active => Readiness::Doing,
         StateClass::Parked => Readiness::Later,
         StateClass::Open => {
-            let waiting = unclosed(start);
+            let waiting: Vec<String> = start
+                .iter()
+                .filter(|t| !t.is_closed())
+                .map(|t| t.code.clone())
+                .collect();
             if waiting.is_empty() {
                 Readiness::Ready
             } else {
@@ -87,15 +103,11 @@ pub fn readiness(card: CardStatus, start: &[LinkTarget]) -> Readiness {
     }
 }
 
-/// The finish-link targets that are not closed yet, in link order.
+/// The finish-link targets that do not satisfy their gate yet, in link order.
 pub fn open_gates(finish: &[LinkTarget]) -> Vec<String> {
-    unclosed(finish)
-}
-
-fn unclosed(targets: &[LinkTarget]) -> Vec<String> {
-    targets
+    finish
         .iter()
-        .filter(|t| !t.is_closed())
+        .filter(|t| !t.satisfies_gate())
         .map(|t| t.code.clone())
         .collect()
 }

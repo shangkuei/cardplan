@@ -25,6 +25,7 @@ fn target(code: &str, class: StateClass) -> LinkTarget {
         code: code.to_owned(),
         class,
         merged: false,
+        decision: None,
     }
 }
 
@@ -33,6 +34,16 @@ fn merged_target(code: &str, class: StateClass) -> LinkTarget {
         code: code.to_owned(),
         class,
         merged: true,
+        decision: None,
+    }
+}
+
+fn decision_target(code: &str, class: StateClass, valid: bool) -> LinkTarget {
+    LinkTarget {
+        code: code.to_owned(),
+        class,
+        merged: false,
+        decision: Some(valid),
     }
 }
 
@@ -251,6 +262,69 @@ fn forced_entry_into_done_still_checks_gates() {
     assert!(check_gates(mv, &[target("G1", Open)], false).is_err());
 }
 
+#[test]
+fn a_decision_gate_needs_a_done_card_with_a_valid_decision() {
+    let cases = [
+        (
+            "done with a valid decision",
+            decision_target("D1", Done, true),
+            true,
+        ),
+        (
+            "done without a valid decision (superseded or reopened)",
+            decision_target("D1", Done, false),
+            false,
+        ),
+        (
+            "open, decision flag ignored",
+            decision_target("D1", Open, true),
+            false,
+        ),
+        ("active", decision_target("D1", Active, true), false),
+        ("parked", decision_target("D1", Parked, true), false),
+    ];
+    for (name, gate, satisfied) in cases {
+        assert_eq!(gate.satisfies_gate(), satisfied, "{name}");
+        let expected: Vec<String> = if satisfied {
+            vec![]
+        } else {
+            vec!["D1".to_owned()]
+        };
+        assert_eq!(open_gates(&[gate]), expected, "{name}");
+    }
+}
+
+#[test]
+fn a_merged_decision_target_does_not_satisfy_the_gate_without_a_valid_decision() {
+    let mut gate = decision_target("D1", Open, false);
+    gate.merged = true;
+    assert!(!gate.satisfies_gate());
+}
+
+#[test]
+fn an_open_decision_gate_blocks_entering_done() {
+    let mv = Workflow::merge()
+        .check_transition("review", "merged", Actor::Session)
+        .unwrap();
+    let finish = [decision_target("D1", Done, false), target("G1", Done)];
+    assert_eq!(
+        check_gates(mv, &finish, false),
+        Err(GateOpen {
+            cards: vec!["D1".to_owned()]
+        })
+    );
+}
+
+#[test]
+fn start_links_to_decision_cards_use_closed_only() {
+    // A start dependency on a done decision card is closed whether or not its decision
+    // is still valid.
+    assert_eq!(
+        readiness(card(Open), &[decision_target("D1", Done, false)]),
+        Readiness::Ready
+    );
+}
+
 // ---- only a ready card can be claimed ----
 
 #[test]
@@ -453,11 +527,13 @@ fn matches_the_database_page_for_every_open_card_and_two_deps() {
                                         code: "X2".to_owned(),
                                         class: wf.class_of(a_state).unwrap(),
                                         merged: a_merged,
+                                        decision: None,
                                     },
                                     LinkTarget {
                                         code: "X1".to_owned(),
                                         class: wf.class_of(b_state).unwrap(),
                                         merged: b_merged,
+                                        decision: None,
                                     },
                                 ],
                             );
