@@ -1,5 +1,8 @@
 //! cardplan core library.
 
+pub mod error;
+pub mod schema;
+
 /// The crate version, so clients and the server can report what they were built with.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
