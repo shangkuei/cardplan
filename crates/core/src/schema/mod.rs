@@ -5,10 +5,7 @@ mod validate;
 use std::fmt;
 
 pub use def::{FieldDef, Layer, SchemaDef, check_field_name, check_schema_name};
-pub use merge::{
-    DataSchema, Field, check_compatible_change, check_initial_extension, check_plan_change,
-    check_project_change, check_type_roles, merge,
-};
+pub use merge::{DataSchema, Field, check_type_roles, merge};
 
 /// The `ifVersion` key of the card title, which belongs to no schema.
 pub const TITLE_KEY: &str = "title";

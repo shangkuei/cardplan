@@ -123,7 +123,8 @@ pub enum IncompatibleReason {
     FieldRemoved,
     RequiredAdded,
     EnumNarrowed,
-    /// Both layers set `enum` and they share no value.
+    /// An `enum` with no values: written empty, or both layers set one and
+    /// they share no value.
     EmptyEnum,
     /// `maxLength` or `maxItems` changed after creation.
     LimitChanged(String),
