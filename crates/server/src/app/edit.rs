@@ -529,7 +529,8 @@ impl WriteLogic for EditLogic<'_> {
 
 /// The edit a link request stands for: the card's stored link items, kept as they are,
 /// with the named link added or removed; the target code becomes an id here. Removing a
-/// link that is not there leaves the list as it is.
+/// link that is not there leaves the list as it is. Items stored more than once are kept
+/// once.
 fn links_body(link: LinkBody, add: bool, card: &Card, snapshot: &Snapshot) -> Result<Body, Reject> {
     let head = snapshot.base.card.as_ref();
     let to = snapshot
@@ -549,6 +550,15 @@ fn links_body(link: LinkBody, add: bool, card: &Card, snapshot: &Snapshot) -> Re
         item.get("to").and_then(Value::as_i64) == Some(to)
             && item.get("kind").and_then(Value::as_str) == Some(link.kind.as_str())
     };
+    // A link stored twice is one link: keep its first copy, so the duplicate check
+    // looks at the request's link only.
+    let mut seen = Vec::new();
+    items.retain(|item| {
+        let key = (item.get("to").cloned(), item.get("kind").cloned());
+        let first = !seen.contains(&key);
+        seen.push(key);
+        first
+    });
     if add {
         items.push(json!({ "to": to, "kind": link.kind }));
     } else {

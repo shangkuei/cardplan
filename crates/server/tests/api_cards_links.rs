@@ -348,3 +348,40 @@ async fn removals_are_refused_first_like_adds() {
         (StatusCode::UNPROCESSABLE_ENTITY, Some("plan_archived"))
     );
 }
+
+#[tokio::test]
+async fn a_link_stored_twice_counts_once() {
+    let s = setup().await;
+    sqlx::query(
+        r#"UPDATE card SET fields = json_set(fields, '$.links', json('{"_v": 1, "items":
+             [{"to": 6, "kind": "start"}, {"to": 6, "kind": "start"}, {"to": 2, "kind": "finish"}]}'))
+           WHERE id = 1"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (status, answer) = send(&s, "DELETE", LINKS, "t1", link("B1", "finish", 1)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        items(&s, "A1").await,
+        json!([{"to": "A2", "kind": "start"}])
+    );
+    assert_eq!(
+        s.payloads().await.pop().unwrap(),
+        json!({"op": "remove", "links": {"added": [], "removed": [{"to": 2, "kind": "finish"}]}})
+    );
+}
+
+#[tokio::test]
+async fn a_merged_card_takes_new_links() {
+    let s = setup().await;
+    sqlx::query(
+        r#"UPDATE card SET fields = json_set(fields, '$.lifecycle', json('{"_v": 1, "merged_into": 2}'))
+           WHERE id = 1"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (status, answer) = send(&s, "POST", LINKS, "m", link("A2", "start", 1)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+}
