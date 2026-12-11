@@ -133,7 +133,7 @@ pub fn write_builtin(card: &mut Card, schema: &ModuleSchema, request: &Value) ->
 }
 
 impl ModuleSchema {
-    pub(super) fn write(&self, card: &mut Card, value: &Value, server: bool) -> Result<(), Error> {
+    pub(crate) fn write(&self, card: &mut Card, value: &Value, server: bool) -> Result<(), Error> {
         let path = format!("/fields/{}", self.name);
         let Some(request) = value.as_object() else {
             return Err(invalid(vec![FieldError {
