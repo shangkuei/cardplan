@@ -118,6 +118,8 @@ async fn bad_requests_are_refused() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = post(&s, "/api/v1/cards/demo/NOPE/archive", &s.owner, "b5", v(1)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = post(&s, "/api/v1/cards/demo/NOPE/archive", SESSION, "b7", v(1)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

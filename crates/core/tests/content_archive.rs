@@ -140,7 +140,8 @@ fn an_active_card_needs_force_and_comes_back_at_the_start() {
     );
 
     world.card = d.card;
-    let d = world.run(false, 2, false).unwrap();
+    // Force has nothing to do on unarchive and is not reported.
+    let d = world.run(false, 2, true).unwrap();
     assert_eq!(d.card.fields["workflow"], json!({"_v": 5, "state": "todo"}));
     assert!(!d.forced);
 

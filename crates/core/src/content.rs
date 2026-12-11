@@ -646,7 +646,8 @@ pub struct ArchiveInput<'a> {
     /// The plan's lanes and phases.
     pub plan: &'a PlanSettings,
     /// The side the links module reads: the sources of incoming links with the incoming
-    /// edges when archiving, the card's link targets when unarchiving.
+    /// edges when archiving, the card's link targets when unarchiving. Empty for a card
+    /// that is done or merged, since it stays closed and no link rule applies.
     pub links: &'a LinkGraph,
     /// The write's time, stored as `lifecycle.archived_at`.
     pub now: &'a str,
