@@ -1,5 +1,6 @@
 //! The REST API: routes, bearer token authentication, write ids and the error shape.
 
+mod cards;
 mod error;
 mod projects;
 mod schemas;
@@ -55,6 +56,11 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
             "/api/v1/schemas/{project}/{plan}/{name}",
             put(schemas::put_plan::<S>),
         )
+        .route(
+            "/api/v1/plans/{project}/{plan}/cards",
+            get(cards::list::<S>),
+        )
+        .route("/api/v1/cards/{project}/{code}", get(cards::one::<S>))
         .fallback(|| async { ApiError::new(404, "not_found") })
         .method_not_allowed_fallback(|| async { ApiError::new(405, "method_not_allowed") })
         .with_state(app)

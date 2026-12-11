@@ -150,8 +150,24 @@ pub trait ReadStore: Send + Sync {
         project: &str,
         code: &str,
     ) -> impl Future<Output = Result<Option<CardHead>, StoreError>> + Send;
+    /// The cards of the plan `plan`, by id, in the state `state` and of the type `type_name`
+    /// when given, that have every `(path, value)` row of `index` in the derived index.
+    fn plan_cards(
+        &self,
+        plan: i64,
+        state: Option<&str>,
+        type_name: Option<&str>,
+        index: &[(String, String)],
+    ) -> impl Future<Output = Result<Vec<CardHead>, StoreError>> + Send;
+    /// The cards with these ids, by id; ids with no card are left out.
+    fn cards_by_ids(
+        &self,
+        ids: &[i64],
+    ) -> impl Future<Output = Result<Vec<CardHead>, StoreError>> + Send;
     /// Link edges reachable from `from`, within its project.
     fn reachable(&self, from: i64) -> impl Future<Output = Result<Vec<Edge>, StoreError>> + Send;
+    /// Link edges into `to` from cards of its project, by source id and kind.
+    fn incoming(&self, to: i64) -> impl Future<Output = Result<Vec<Edge>, StoreError>> + Send;
     /// Every token with its bindings, by id. Hashes are never read back.
     fn tokens(&self) -> impl Future<Output = Result<Vec<TokenRow>, StoreError>> + Send;
     /// The token whose secret hashes to `hash`.

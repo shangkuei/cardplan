@@ -1,0 +1,229 @@
+//! Card reads: `GET /api/v1/plans/{project}/{plan}/cards` and `GET /api/v1/cards/{project}/{code}`.
+
+mod common;
+
+use axum::http::StatusCode;
+use cardplan_server::store::AdminStore;
+use common::{SESSION, Server, server};
+use serde_json::{Value, json};
+
+/// The fixture plus `extra.model` and `extra.n` marked x-indexed, and in p1: A2 (waits on
+/// A1, lane `l1`, claimed), A3 (merged into A1), A4 (archived, `doing`) and O1 (type `op`,
+/// `extra` cleared to a tombstone).
+async fn cards() -> Server {
+    let s = server().await;
+    for sql in [
+        r#"UPDATE schema_def SET body = '{"properties": {"model": {"type": "string", "x-indexed": true},
+             "n": {"type": "number", "x-indexed": true}, "other": {"type": "string"}}}'
+           WHERE name = 'extra'"#,
+        r#"INSERT INTO card (id, code, title, fields) VALUES
+             (3, 'A2', 'A2', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1, "lane": "l1"},
+               "type": {"_v": 1, "name": "code"},
+               "workflow": {"_v": 2, "state": "todo", "claim_hash": "h", "claimed_at": "2026-12-10T08:00:00.000Z"},
+               "lifecycle": {"_v": 1}, "links": {"_v": 2, "items": [{"to": 1, "kind": "start"}]},
+               "extra": {"_v": 3, "model": "m2", "n": 1},
+               "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}'),
+             (4, 'A3', 'A3', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1},
+               "type": {"_v": 1, "name": "code"}, "workflow": {"_v": 1, "state": "todo"},
+               "lifecycle": {"_v": 2, "merged_into": 1}, "links": {"_v": 1, "items": []},
+               "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}'),
+             (5, 'A4', 'A4', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1},
+               "type": {"_v": 1, "name": "code"}, "workflow": {"_v": 1, "state": "doing"},
+               "lifecycle": {"_v": 2, "archived_at": "2026-12-10T09:00:00.000Z"},
+               "links": {"_v": 1, "items": [{"to": 3, "kind": "finish"}]},
+               "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}'),
+             (6, 'O1', 'O1', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1},
+               "type": {"_v": 1, "name": "op"}, "workflow": {"_v": 1, "state": "todo"},
+               "lifecycle": {"_v": 1}, "links": {"_v": 1, "items": []}, "extra": {"_v": 2},
+               "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}')"#,
+    ] {
+        sqlx::query(sql).execute(s.store.pool()).await.unwrap();
+    }
+    let indexed = |head: &cardplan_server::store::CardHead| {
+        if head.type_name == "code" {
+            vec!["extra.model".to_owned(), "extra.n".to_owned()]
+        } else {
+            vec![]
+        }
+    };
+    s.store.rebuild_index(&indexed).await.unwrap();
+    s
+}
+
+fn codes(list: &Value) -> Vec<&str> {
+    list["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["code"].as_str().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_plan_lists_its_cards_as_clients_see_them() {
+    let s = cards().await;
+    let (status, list) = s.get("/api/v1/plans/demo/p1/cards", &s.owner).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(codes(&list), ["A1", "A2", "A3", "A4", "O1"]);
+    let a2 = &list["cards"][1];
+    assert_eq!(
+        *a2,
+        json!({
+            "id": 3,
+            "code": "A2",
+            "title": "A2",
+            "fields": {
+                "plan": {"project_id": 1, "plan_id": 1, "lane": "l1"},
+                "type": {"name": "code"},
+                "workflow": {"state": "todo", "claimed": true, "claimed_at": "2026-12-10T08:00:00.000Z"},
+                "lifecycle": {},
+                "links": {"items": [{"to": "A1", "kind": "start"}]},
+                "extra": {"model": "m2", "n": 1},
+                "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}
+            },
+            "versions": {"title": 1, "plan": 1, "type": 1, "workflow": 2, "lifecycle": 1,
+                         "links": 2, "extra": 3},
+            "readiness": "wait",
+            "waits_on": ["A1"]
+        })
+    );
+    // Merge targets show as codes; a merged card is closed.
+    let a3 = &list["cards"][2];
+    assert_eq!(a3["fields"]["lifecycle"], json!({"merged_into": "A1"}));
+    assert_eq!(a3["readiness"], "closed");
+    assert_eq!(list["cards"][3]["readiness"], "doing");
+    assert_eq!(list["cards"][0]["readiness"], "ready");
+    assert_eq!(list["cards"][0]["fields"]["workflow"]["claimed"], false);
+    // A tombstone is not listed as a field, only as a version.
+    let o1 = &list["cards"][4];
+    assert!(o1["fields"].get("extra").is_none(), "{o1}");
+    assert_eq!(o1["versions"]["extra"], 2);
+}
+
+#[tokio::test]
+async fn filters_narrow_the_listing() {
+    let s = cards().await;
+    for (query, expected) in [
+        ("state=doing", vec!["A4"]),
+        ("type=op", vec!["O1"]),
+        ("readiness=ready", vec!["A1", "O1"]),
+        ("readiness=wait", vec!["A2"]),
+        ("f.extra.model=m2", vec!["A2"]),
+        ("f.links.start=A1", vec!["A2"]),
+        ("f.links.finish=A2", vec!["A4"]),
+        ("f.lifecycle.merged_into=A1", vec!["A3"]),
+        ("f.plan.lane=l1", vec!["A2"]),
+        // Numbers match by value, not spelling.
+        ("f.extra.n=1.0", vec!["A2"]),
+        ("f.extra.model=m2&state=todo&f.links.start=A1", vec!["A2"]),
+        ("f.extra.model=m2&state=doing", vec![]),
+        // A code that names no card matches nothing.
+        ("f.links.start=ZZ9", vec![]),
+    ] {
+        let (status, list) = s
+            .get(&format!("/api/v1/plans/demo/p1/cards?{query}"), &s.owner)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{query}: {list}");
+        assert_eq!(codes(&list), expected, "{query}");
+    }
+}
+
+#[tokio::test]
+async fn only_indexed_paths_filter() {
+    let s = cards().await;
+    for query in [
+        "f.extra.other=x",
+        "f.extra.missing=x",
+        "f.title=A1",
+        "f.workflow.state=todo",
+        "f.links=1",
+        "f.=x",
+    ] {
+        let (status, err) = s
+            .get(&format!("/api/v1/plans/demo/p1/cards?{query}"), &s.owner)
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {err}");
+        assert_eq!(err["code"], "field_not_indexed", "{query}");
+        let path = query.split('=').next().unwrap().trim_start_matches("f.");
+        assert_eq!(err["detail"]["path"], path, "{query}");
+    }
+    for (query, path) in [
+        ("f.extra.n=abc", "?f.extra.n"),
+        ("readiness=soon", "?readiness"),
+        ("color=red", "?color"),
+        ("state=todo&state=doing", "?state"),
+        ("f.extra.model=m1&f.extra.model=m2", "?f.extra.model"),
+    ] {
+        let (status, err) = s
+            .get(&format!("/api/v1/plans/demo/p1/cards?{query}"), &s.owner)
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{query}: {err}");
+        assert_eq!(err["code"], "field_invalid", "{query}");
+        assert_eq!(err["detail"]["path"], path, "{query}");
+    }
+}
+
+#[tokio::test]
+async fn card_reads_follow_the_read_scope() {
+    let s = cards().await;
+    let (status, list) = s.get("/api/v1/plans/demo/p1/cards", SESSION).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(codes(&list).len(), 5);
+    for uri in [
+        "/api/v1/plans/demo/p2/cards",
+        "/api/v1/plans/other/x/cards",
+        "/api/v1/plans/nope/p1/cards",
+        "/api/v1/cards/demo/B1",
+        "/api/v1/cards/other/A1",
+    ] {
+        let (status, err) = s.get(uri, SESSION).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {err}");
+        assert_eq!(err["code"], "out_of_scope", "{uri}");
+    }
+    for uri in [
+        "/api/v1/plans/demo/nope/cards",
+        "/api/v1/plans/nope/p1/cards",
+        "/api/v1/cards/demo/ZZ9",
+        "/api/v1/cards/nope/A1",
+    ] {
+        let (status, err) = s.get(uri, &s.owner).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {err}");
+        assert_eq!(err["code"], "not_found", "{uri}");
+    }
+    // A missing card in a reachable plan is not found for a session too.
+    let (status, _) = s.get("/api/v1/cards/demo/ZZ9", SESSION).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn one_card_shows_what_it_blocks_and_its_behaviours() {
+    let s = cards().await;
+    sqlx::query(
+        r#"UPDATE schema_def SET body = '{"types": {"code": {"schemas": ["extra"],
+             "behaviours": ["pr_on_review"]}, "op": {"schemas": []}}}' WHERE name = 'type'"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (status, card) = s.get("/api/v1/cards/demo/A1", SESSION).await;
+    assert_eq!(status, StatusCode::OK, "{card}");
+    assert_eq!(card["code"], "A1");
+    assert_eq!(card["readiness"], "ready");
+    // A2 waits on A1 through a start link; A3's merge is not a block.
+    assert_eq!(card["blocks"], json!([{"ref": "demo/A2", "kind": "start"}]));
+    assert_eq!(card["behaviours"], json!(["pr_on_review"]));
+    let (status, card) = s.get("/api/v1/cards/demo/A2", &s.owner).await;
+    assert_eq!(status, StatusCode::OK, "{card}");
+    assert_eq!(
+        card["blocks"],
+        json!([{"ref": "demo/A4", "kind": "finish"}])
+    );
+    assert!(card["fields"]["workflow"].get("claim_hash").is_none());
+    assert_eq!(card["waits_on"], json!(["A1"]));
+    let (status, card) = s.get("/api/v1/cards/demo/O1", &s.owner).await;
+    assert_eq!(status, StatusCode::OK, "{card}");
+    assert_eq!(card["behaviours"], json!([]));
+    // Query parameters are refused.
+    let (status, err) = s.get("/api/v1/cards/demo/A1?full=1", &s.owner).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+}

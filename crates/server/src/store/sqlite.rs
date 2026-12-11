@@ -285,6 +285,52 @@ impl ReadStore for SqliteStore {
         row.as_ref().map(head).transpose()
     }
 
+    async fn plan_cards(
+        &self,
+        plan: i64,
+        state: Option<&str>,
+        type_name: Option<&str>,
+        index: &[(String, String)],
+    ) -> Result<Vec<CardHead>, StoreError> {
+        let index = serde_json::to_string(index).map_err(internal)?;
+        let rows = q!("cards_of_plan")
+            .bind(plan)
+            .bind(state)
+            .bind(type_name)
+            .bind(index)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?;
+        rows.iter().map(head).collect()
+    }
+
+    async fn cards_by_ids(&self, ids: &[i64]) -> Result<Vec<CardHead>, StoreError> {
+        let ids = serde_json::to_string(ids).map_err(internal)?;
+        let rows = q!("cards_by_ids")
+            .bind(ids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?;
+        rows.iter().map(head).collect()
+    }
+
+    async fn incoming(&self, to: i64) -> Result<Vec<Edge>, StoreError> {
+        let rows = q!("incoming")
+            .bind(to)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?;
+        rows.iter()
+            .map(|row| {
+                Ok(Edge {
+                    from: row.try_get(0).map_err(db)?,
+                    to: row.try_get(1).map_err(db)?,
+                    kind: row.try_get(2).map_err(db)?,
+                })
+            })
+            .collect()
+    }
+
     async fn reachable(&self, from: i64) -> Result<Vec<Edge>, StoreError> {
         let mut conn = self.pool.acquire().await.map_err(db)?;
         reachable(&mut conn, from).await
