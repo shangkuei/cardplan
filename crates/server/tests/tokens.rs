@@ -124,7 +124,10 @@ async fn bootstrap_gives_an_owner_token_shown_once() {
         "a\u{2028}b",
         "a\u{e0041}b",
         "own\u{fe0f}er",
-        "名字",
+        "\u{3164}",
+        "a\u{3000}b",
+        "\u{a0}bob",
+        "a\u{301}",
         &"x".repeat(token::MAX_ACTOR_CHARS + 1),
     ] {
         assert!(token::bootstrap(&store, bad).await.is_err());
@@ -137,6 +140,14 @@ async fn bootstrap_gives_an_owner_token_shown_once() {
         .map(|r| r.get(0))
         .collect();
     assert_eq!(actors, ["owner", "owner"]);
+    for good in ["筆電", "env-demo", "雲端 session 1", "Ünïcode_ok"] {
+        let issued = token::bootstrap(&store, good).await.unwrap();
+        let caller = token::authenticate(&store, &issued.token)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(caller.actor, good);
+    }
 }
 
 #[tokio::test]

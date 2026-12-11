@@ -53,12 +53,21 @@ impl std::fmt::Debug for Issued {
     }
 }
 
-/// The actor name, trimmed, when it is usable.
+/// Whether `c` may appear in an actor name: printable ASCII, a space, or a letter or
+/// digit of any script. Marks, format, control and separator characters, and the
+/// Hangul fillers that look blank, are refused, so a name shows as what it is.
+fn actor_char(c: char) -> bool {
+    c == ' '
+        || c.is_ascii_graphic()
+        || (c.is_alphanumeric() && !matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}'))
+}
+
+/// The actor name, trimmed of spaces, when it is usable.
 pub fn actor_name(actor: &str) -> Option<&str> {
-    let actor = actor.trim();
+    let actor = actor.trim_matches(' ');
     let usable = !actor.is_empty()
         && actor.chars().count() <= MAX_ACTOR_CHARS
-        && actor.chars().all(|c| c == ' ' || c.is_ascii_graphic());
+        && actor.chars().all(actor_char);
     usable.then_some(actor)
 }
 
@@ -67,7 +76,7 @@ pub fn actor_name(actor: &str) -> Option<&str> {
 pub async fn bootstrap<S: AdminStore>(store: &S, actor: &str) -> Result<Issued, StoreError> {
     let actor = actor_name(actor).ok_or_else(|| {
         StoreError::Internal(format!(
-            "the actor must be 1 to {MAX_ACTOR_CHARS} printable ASCII characters"
+            "the actor must be 1 to {MAX_ACTOR_CHARS} letters, digits, spaces or ASCII symbols"
         ))
     })?;
     let token = new_secret()?;

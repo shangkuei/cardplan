@@ -48,7 +48,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
             let actor = actor.unwrap_or_else(|| "owner".into());
             let actor = token::actor_name(&actor).ok_or_else(|| {
                 format!(
-                    "--actor must be 1 to {} printable ASCII characters",
+                    "--actor must be 1 to {} letters, digits, spaces or ASCII symbols",
                     token::MAX_ACTOR_CHARS
                 )
             })?;
