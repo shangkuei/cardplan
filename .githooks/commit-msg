@@ -16,7 +16,7 @@ TYPES = "feat|fix|docs|chore|refactor|test|perf|build|ci|style|revert"
 if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[1] != "--pr-title"):
     sys.exit("usage: commit-msg [--pr-title] <file>")
 pr_title = sys.argv[1] == "--pr-title"
-text = open(sys.argv[-1], encoding="utf-8").read()
+text = open(sys.argv[-1], encoding="utf-8", errors="replace").read()
 
 comment = "#"
 if not pr_title:
@@ -38,6 +38,8 @@ if re.search(r"https?://\S*claude\.ai|claude\.ai/|^\s*Claude-Session:", "\n".joi
     sys.exit("Commit messages and PR titles carry no claude.ai links or Claude-Session trailers (AGENTS.md).")
 
 subject = next((l.rstrip() for l in lines if l.strip() and not l.startswith(comment)), "")
+if not pr_title and not subject:
+    sys.exit(0)  # an empty message: git aborts the commit itself
 if not pr_title and subject.startswith(("Merge ", 'Revert "', 'Reapply "', "fixup! ", "squash! ", "amend! ")):
     sys.exit(0)
 if not re.match(rf"^({TYPES})(\([\w./,-]+\))?!?: \S", subject):

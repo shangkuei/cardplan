@@ -4,6 +4,7 @@
 set -u
 # Ignore the developer's own git config (core.commentChar and the like).
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.commentChar GIT_CONFIG_VALUE_0='#' GIT_CONFIG_KEY_1=core.commentString GIT_CONFIG_VALUE_1='#'
 hook="$(dirname "$0")/commit-msg"
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT
@@ -36,6 +37,8 @@ done <<'CASES'
 1	commit	docs: see https://claude.ai/project/x
 1	commit	fix: x\n\n# session https://claude.ai
 0	title	feat(core): add the links module
+0	commit	# only a comment
+1	title	
 1	title	Revert "feat(core): add the links module"
 1	title	Merge the links module
 1	title	fixup! core tweaks

@@ -20,7 +20,7 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-features --locked
 cargo build -p cardplan-core --target wasm32-unknown-unknown --locked
 scripts/check-cli-deps.sh   # cardplan links nothing but cardplan-core and client crates
-.githooks/test-commit-msg.sh   # tests for the commit-msg hook, which CI also runs on the PR title
+.githooks/test-commit-msg.sh   # tests for the commit-msg hook (CI also runs the hook on the PR title)
 ```
 
 Toolchain: latest stable (`rust-toolchain.toml`); CI: GitHub Actions (`.github/workflows/ci.yml`, `.github/workflows/pr-title.yml`). Enable the git hooks once per clone with `git config core.hooksPath .githooks` (this replaces `.git/hooks`); branch commits are checked only once it is set.
@@ -40,7 +40,7 @@ These rules apply to every PR, whoever or whatever opens it.
 ### Raising
 
 - Branch from `main`. Name it `<type>/<short-topic>` (`feat/`, `fix/`, `chore/`, `docs/`, `test/`, `refactor/`); an agent session may use the branch name its harness assigns.
-- Commit subjects and the PR title use `type(scope)!: description`, with one of these types: `feat, fix, docs, chore, refactor, test, perf, build, ci, style, revert`. The scope is optional; `!` (or a `BREAKING CHANGE:` footer) marks a breaking change. The PR title becomes the squash commit's subject on `main`, so it follows the format too, and a breaking PR's title carries `!`: the squash body replaces the branch commits, so their footers don't reach `main`. The `commit-msg` hook checks commit messages and the `pr-title` check checks the PR title.
+- Commit subjects and the PR title use `type(scope)!: description`, with one of these types: `feat, fix, docs, chore, refactor, test, perf, build, ci, style, revert`. The scope is optional; `!` (or a `BREAKING CHANGE:` footer) marks a breaking change. The PR title becomes the squash commit's subject on `main`, so it follows the format too, and a breaking PR's title carries `!`: the squash body replaces the branch commits, so their footers don't reach `main`. Git's own `Merge`, `Revert "…"`, `Reapply "…"`, `fixup!`, `squash!` and `amend!` subjects are fine on branch commits, but not as a PR title: retitle a GitHub revert PR `revert: …`. The `commit-msg` hook checks commit messages and the `pr-title` check checks the PR title.
 - One concern per PR. Size counts changed code lines only; tests, docs, generated files and lockfiles don't count.
   - Up to 1,000 code lines by default. 500–1,000 is the usual size for a feature; smaller is fine.
   - 1,000–1,500 code lines: only with the owner's explicit approval for this PR, asked before it opens. Say in the body that it was approved.
@@ -117,7 +117,7 @@ Fix red checks forward: a new commit on the same branch, with the PR back in dra
 
 Merge method: squash. The branch is deleted after merge.
 
-The merge sets the squash commit's title and body; don't leave them to the host's defaults. The title is the PR title followed by ` (#<n>)`. The body is one paragraph that says what changed and why, usually the first paragraph of the PR's Summary, not the list of branch commits. Add the `Co-Authored-By:` lines from the branch commits, each once, since a custom body drops them; no claude.ai links or `Claude-Session:` trailers. On GitHub, read the title from the PR and pass the paragraph from a file, since Markdown backticks inside a double-quoted shell argument run as commands:
+The merge sets the squash commit's title and body; don't leave them to the host's defaults. The title is the PR title followed by ` (#<n>)`. The body is one paragraph that says what changed and why, usually the first paragraph of the PR's Summary, not the list of branch commits. After a blank line, add the `Co-Authored-By:` lines from the branch commits, each once, since a custom body drops them; no claude.ai links or `Claude-Session:` trailers. On GitHub, read the title from the PR and pass the paragraph from a file, since Markdown backticks inside a double-quoted shell argument run as commands:
 
 ```sh
 title=$(gh api repos/shangkuei/cardplan/pulls/<n> --jq .title)
