@@ -334,7 +334,8 @@ fn stamp(
     );
     let pair = |from: &Map<String, Value>, at: &str, by: &str| {
         let time = from.get(at).filter(|v| v.is_string())?;
-        Some((time.clone(), from.get(by).cloned().unwrap_or(Value::Null)))
+        let author = from.get(by).filter(|v| v.is_string()).cloned();
+        Some((time.clone(), author.unwrap_or_else(|| server.1.clone())))
     };
     let stored_map = stored.and_then(Value::as_object);
     // A card without a creation pair was created when last updated.
@@ -395,13 +396,14 @@ async fn write(
                 .ok_or_else(|| internal(format!("no new card {n}"))),
         }
     };
-    let in_project = |project: Option<i64>, id: i64| -> Result<(), Failure> {
+    let in_project = |project: Option<i64>, what: &str| -> Result<(), Failure> {
         if project.is_some() && project == auth.project_id {
             Ok(())
         } else {
-            Err(internal(format!("card {id} is outside the project")))
+            Err(internal(format!("{what} is outside the project")))
         }
     };
+    let new_project = |fields: &Value| fields.pointer("/plan/project_id").and_then(Value::as_i64);
     for change in &decision.changes {
         match change {
             Change::InsertCard {
@@ -412,10 +414,7 @@ async fn write(
             } => {
                 let fields = &stamp(fields, None, auth, identity)?;
                 // Checked before the insert too, so another project's keys are never hit.
-                in_project(
-                    fields.pointer("/plan/project_id").and_then(Value::as_i64),
-                    0,
-                )?;
+                in_project(new_project(fields), &format!("new card {code}"))?;
                 let row = q!("insert_card")
                     .bind(code)
                     .bind(title)
@@ -423,7 +422,7 @@ async fn write(
                     .fetch_one(&mut *tx)
                     .await?;
                 let id: i64 = row.try_get(0)?;
-                in_project(Some(row.try_get(1)?), id)?;
+                in_project(Some(row.try_get(1)?), &format!("card {id}"))?;
                 write_index(tx, id, fields, indexed).await?;
                 new_cards.push(id);
             }
@@ -438,14 +437,16 @@ async fn write(
                     .fetch_optional(&mut *tx)
                     .await?
                     .ok_or_else(|| internal(format!("card {id} not found")))?;
-                in_project(Some(row.try_get(0)?), *id)?;
+                in_project(Some(row.try_get(0)?), &format!("card {id}"))?;
                 let stored: Option<String> = row.try_get(1)?;
                 let stored = stored
                     .map(|s| serde_json::from_str::<Value>(&s))
                     .transpose()
                     .map_err(|e| internal(e.to_string()))?
+                    .filter(Value::is_object)
                     .unwrap_or_else(|| Value::Object(Map::new()));
                 let fields = &stamp(fields, Some(&stored), auth, identity)?;
+                in_project(new_project(fields), &format!("card {id}"))?;
                 let row = q!("update_card")
                     .bind(id)
                     .bind(title.as_ref().map(|t| &t.0))
@@ -454,7 +455,7 @@ async fn write(
                     .fetch_optional(&mut *tx)
                     .await?
                     .ok_or_else(|| internal(format!("card {id} not updated")))?;
-                in_project(Some(row.try_get(0)?), *id)?;
+                in_project(Some(row.try_get(0)?), &format!("card {id}"))?;
                 write_index(tx, *id, fields, indexed).await?;
             }
             Change::Event(e) => {
@@ -468,10 +469,10 @@ async fn write(
                         .fetch_optional(&mut *tx)
                         .await?;
                     let project = row.map(|r| r.try_get(0)).transpose()?;
-                    in_project(project, plan)?;
+                    in_project(project, &format!("plan {plan}"))?;
                 }
                 if let Some(id) = card {
-                    in_project(card_project(tx, id).await?, id)?;
+                    in_project(card_project(tx, id).await?, &format!("card {id}"))?;
                 }
                 let id: i64 = q!("insert_event")
                     .bind(&request.write_id)
@@ -508,7 +509,7 @@ async fn write(
                     .copied()
                     .ok_or_else(|| internal(format!("no event {event}")))?;
                 let card = resolve(*card, &new_cards)?;
-                in_project(card_project(tx, card).await?, card)?;
+                in_project(card_project(tx, card).await?, &format!("card {card}"))?;
                 q!("insert_inbox")
                     .bind(card)
                     .bind(event_id)

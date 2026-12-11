@@ -662,7 +662,7 @@ async fn imports_keep_their_audit_and_plans_in_the_read_plan_load_schemas() {
     assert_eq!(audit["created_at"], "2026-12-10T08:00:00.000Z");
     assert_eq!(
         (&audit["created_by"], &audit["updated_by"]),
-        (&Value::Null, &Value::Null)
+        (&json!("owner"), &json!("owner"))
     );
     let snap = logic.seen.lock().unwrap()[0].clone();
     let base: Vec<_> = snap.base.schemas.iter().map(|s| s.plan_id).collect();
@@ -755,6 +755,15 @@ async fn writes_outside_the_route_project_are_internal_errors() {
         })],
         // A code taken in the other project is not reported as a conflict.
         vec![insert("F", foreign.clone())],
+        vec![
+            insert("F", fields(1, "todo", json!([]))),
+            Change::UpdateCard {
+                id: 8,
+                title: None,
+                fields: foreign.clone(),
+                indexed: vec![],
+            },
+        ],
     ];
     for (n, changes) in cases.into_iter().enumerate() {
         let logic = Logic::new(move |_| ok(changes.clone()));
@@ -855,4 +864,71 @@ async fn an_update_without_a_stored_creation_pair_keeps_the_last_update_as_creat
     let a = store.card("demo", "A1").await.unwrap().unwrap();
     assert_eq!(a.fields["audit"]["created_at"], "2026-12-10T08:00:00.000Z");
     assert_eq!(a.fields["audit"]["updated_by"], "owner");
+}
+
+#[tokio::test]
+async fn a_decision_without_a_success_status_is_internal() {
+    let store = seeded().await;
+    let logic = Logic::new(|_| {
+        let mut d = ok(vec![insert("A1", fields(1, "todo", json!([])))])?;
+        d.status = 302;
+        Ok(d)
+    });
+    let out = store.execute(&request("w1", Some(1), None), &logic).await;
+    assert!(matches!(out, Err(StoreError::Internal(_))), "{out:?}");
+    assert_eq!(count(&store, "card").await, 0);
+}
+
+#[tokio::test]
+async fn imports_keep_carried_pairs_only_when_they_are_new_text() {
+    let store = seeded().await;
+    let mut f = fields(1, "todo", json!([]));
+    f["audit"] = json!({"created_at": "2026-01-01T00:00:00.000Z", "created_by": "src",
+                        "updated_at": "2026-02-01T00:00:00.000Z", "updated_by": "src"});
+    let changes = vec![insert("A1", f)];
+    let logic = Logic::new(move |_| ok(changes.clone()));
+    let mut req = request("w1", Some(1), None);
+    req.identity.via = "import".into();
+    store.execute(&req, &logic).await.unwrap();
+    let a = store.card("demo", "A1").await.unwrap().unwrap();
+    assert_eq!(a.fields["audit"]["created_by"], "src");
+
+    // A newer carried update pair is kept; a carried creation pair is ignored.
+    let mut f = a.fields.clone();
+    f["audit"] = json!({"created_at": "2020-01-01T00:00:00.000Z", "created_by": "x",
+                        "updated_at": "2026-03-01T00:00:00.000Z", "updated_by": "src2"});
+    let changes = vec![Change::UpdateCard {
+        id: a.id,
+        title: None,
+        fields: f,
+        indexed: vec![],
+    }];
+    let logic = Logic::new(move |_| ok(changes.clone()));
+    let mut req = request("w2", Some(1), Some("A1"));
+    req.identity.via = "import".into();
+    store.execute(&req, &logic).await.unwrap();
+    let a = store.card("demo", "A1").await.unwrap().unwrap();
+    assert_eq!(
+        a.fields["audit"],
+        json!({"created_at": "2026-01-01T00:00:00.000Z", "created_by": "src",
+               "updated_at": "2026-03-01T00:00:00.000Z", "updated_by": "src2"})
+    );
+
+    // A time that is not text is replaced by the server pair.
+    let mut f = a.fields.clone();
+    f["audit"]["updated_at"] = json!(1);
+    let changes = vec![Change::UpdateCard {
+        id: a.id,
+        title: None,
+        fields: f,
+        indexed: vec![],
+    }];
+    let logic = Logic::new(move |_| ok(changes.clone()));
+    let mut req = request("w3", Some(1), Some("A1"));
+    req.identity.via = "import".into();
+    req.identity.actor = "importer".into();
+    store.execute(&req, &logic).await.unwrap();
+    let a = store.card("demo", "A1").await.unwrap().unwrap();
+    assert_eq!(a.fields["audit"]["updated_by"], "importer");
+    assert_ne!(a.fields["audit"]["updated_at"], "2026-03-01T00:00:00.000Z");
 }
