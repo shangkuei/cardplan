@@ -266,6 +266,7 @@ async fn the_logic_sees_base_and_planned_reads() {
         cards: vec![a2.id],
         reachable_from: vec![],
         plans: vec![],
+        ..ReadPlan::default()
     };
     store
         .execute(&request("w2", Some(1), Some("A2")), &logic)
@@ -545,7 +546,8 @@ async fn authorization_runs_first() {
         (session_no_project, Rejection::OutOfScope),
         (session_other_project, Rejection::OutOfScope),
         (request("x", Some(2), Some("A2")), Rejection::OutOfScope),
-        (request("x", Some(2), Some("ZZ")), Rejection::NotFound),
+        // Bound to plan 1 only: a missing code could be in any plan.
+        (request("x", Some(2), Some("ZZ")), Rejection::OutOfScope),
         (request("x", None, Some("ZZ")), Rejection::NotFound),
     ];
     for (req, want) in cases {
@@ -571,6 +573,13 @@ async fn authorization_runs_first() {
             .await
             .unwrap();
     }
+    assert_eq!(
+        store
+            .execute(&request("x", Some(2), Some("ZZ")), &logic)
+            .await
+            .unwrap(),
+        Outcome::Rejected(Rejection::NotFound)
+    );
     let bases = logic.bases.lock().unwrap();
     assert_eq!(
         (bases[1].auth.plans.clone(), bases[2].auth.plans.clone()),
@@ -700,6 +709,7 @@ async fn planned_reads_leave_out_missing_and_foreign_cards() {
         cards: vec![a1, 7, 99],
         reachable_from: vec![7, 99],
         plans: vec![],
+        ..ReadPlan::default()
     };
     store
         .execute(&request("w2", Some(1), None), &logic)

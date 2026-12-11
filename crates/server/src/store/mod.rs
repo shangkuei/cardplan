@@ -92,6 +92,13 @@ pub trait ReadStore: Send + Sync {
     ) -> impl Future<Output = Result<Option<CardHead>, StoreError>> + Send;
     /// Link edges reachable from `from`, within its project.
     fn reachable(&self, from: i64) -> impl Future<Output = Result<Vec<Edge>, StoreError>> + Send;
+    /// Every token with its bindings, by id. Hashes are never read back.
+    fn tokens(&self) -> impl Future<Output = Result<Vec<TokenRow>, StoreError>> + Send;
+    /// The token whose secret hashes to `hash`.
+    fn token_by_hash(
+        &self,
+        hash: &[u8],
+    ) -> impl Future<Output = Result<Option<TokenRow>, StoreError>> + Send;
     /// The card's rows in the derived index, sorted.
     fn index_of(
         &self,

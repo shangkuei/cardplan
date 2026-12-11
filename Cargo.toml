@@ -13,7 +13,9 @@ repository = "https://github.com/shangkuei/cardplan"
 [workspace.dependencies]
 cardplan-core = { path = "crates/core" }
 clap = { version = "4", features = ["derive"] }
+getrandom = "0.4"
 serde_json = "1"
+sha2 = { version = "0.11", default-features = false }
 sqlx = { version = "0.9.1", default-features = false, features = ["sqlite-bundled", "runtime-tokio", "migrate", "macros"] }
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread"] }
 
