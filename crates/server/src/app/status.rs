@@ -351,7 +351,7 @@ impl Refs<'_> {
     }
 }
 
-pub(super) fn reason_of(reason: &FieldReason) -> Value {
+fn reason_of(reason: &FieldReason) -> Value {
     match reason {
         FieldReason::NotAnObject => json!({"reason": "not_an_object"}),
         FieldReason::NotAnArray => json!({"reason": "not_an_array"}),

@@ -263,6 +263,11 @@ async fn bad_bodies_are_refused_at_their_path() {
             "field_invalid",
             "/fields/extra",
         ),
+        (
+            json!({"code": "N5", "title": "T", "fields": {"type": {"name": "code"}, "extra": {"model": 1}}}),
+            "field_invalid",
+            "/fields/extra/model",
+        ),
         // Codes of no card of the project, here or in another project.
         (link("NOPE"), "field_invalid", "/fields/links/items/0/to"),
         (link("N5"), "field_invalid", "/fields/links/items/0/to"),

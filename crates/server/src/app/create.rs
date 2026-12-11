@@ -199,6 +199,7 @@ impl CreateLogic<'_> {
         let decided = match content::create(self.registry, &input, &create) {
             Ok(decided) => decided,
             Err(e) => {
+                // Refusals on create name only link targets: the new card has no id yet.
                 let refs = Refs {
                     project: request.route.project.as_deref().unwrap_or_default(),
                     cards: &targets,
