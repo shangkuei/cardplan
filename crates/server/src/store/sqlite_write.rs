@@ -102,6 +102,17 @@ async fn run(
     };
     // The plan the write is about: the route card's, or the one the route names.
     let home_plan = card.as_ref().map(|c| c.plan_id).or(route_plan);
+    // An archived plan takes no card writes; replays above still answer.
+    if let Some(id) = home_plan {
+        let archived: bool = q!("plan_archived")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?
+            .try_get(0)?;
+        if archived {
+            return Ok(Outcome::Rejected(Rejection::PlanArchived));
+        }
+    }
     let base_schemas = match auth.project_id {
         Some(project) => schemas(&mut tx, project, home_plan).await?,
         None => Vec::new(),

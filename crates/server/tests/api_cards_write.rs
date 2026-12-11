@@ -323,3 +323,16 @@ async fn link_rules_and_taken_codes_are_refused() {
     assert_eq!(answer["code"], "card_archived");
     assert_eq!(answer["detail"]["cards"][0]["ref"], "demo/Z1", "{answer}");
 }
+
+#[tokio::test]
+async fn an_archived_plan_takes_no_new_cards() {
+    let s = setup().await;
+    sqlx::query("UPDATE plan SET status = 'archived' WHERE id = 1")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let body = json!({"code": "N8", "title": "T", "fields": {"type": {"name": "op"}}});
+    let (status, answer) = post(&s, &s.owner, "a1", body).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(answer["code"], "plan_archived");
+}

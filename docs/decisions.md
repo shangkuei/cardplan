@@ -29,6 +29,8 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 - Card reads do not fail because of one card's bad stored data; the server logs what it left out. In a listing, a card whose state has no class in its plan's workflow, any card with a start link to it, and any card with a start link to no card of the project, shows `readiness: null` and an empty `waits_on`, and no `readiness` filter matches it. A single read leaves out of `blocks` the sources whose state has no class or whose plan's type settings do not parse; when the card's own state has no class or its own plan's type settings do not parse, `blocks` is `null` (unknown) and, for the type settings, `behaviours` is empty. An `f.` filter on a data schema that does not merge for the plan answers `field_not_indexed`. A card whose fields are not a JSON object is left out of a listing, and reading it alone fails.
 - Card codes match `^[A-Z][A-Z0-9]{0,15}$`: an uppercase ASCII letter, then up to 15 uppercase ASCII letters or digits.
 - Card titles follow the same rule as project names and plan titles, and are stored trimmed.
+- A plan whose status is `archived` takes no card writes: adding a card to it, and any write to one of its cards (status and note writes included), answers 422 `plan_archived`. Scope checks come first, and a write id that already has a receipt still replays it.
+- Adding a card that links to a card whose state has no class in its plan's workflow, or whose plan's type settings do not parse, answers 500 `internal`, as status writes do.
 
 ## Data schemas
 

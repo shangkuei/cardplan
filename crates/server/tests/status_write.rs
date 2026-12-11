@@ -586,3 +586,26 @@ async fn a_route_without_a_card_is_missing_or_out_of_scope() {
         assert_eq!((s, c.as_str()), (status, code));
     }
 }
+
+#[tokio::test]
+async fn an_archived_plan_takes_no_status_writes_but_replays_still_answer() {
+    let (app, reg) = seeded().await;
+    let body = json!({"to": "doing", "ifVersion": {"workflow": 1}});
+    let first = applied(send(&app, &reg, "w1", OWNER, "A1", body.clone()).await);
+    sqlx::query("UPDATE plan SET status = 'archived' WHERE id = 1")
+        .execute(app.store().pool())
+        .await
+        .unwrap();
+    for (key, code) in [("w2", "A2"), ("w3", "A1")] {
+        let body = json!({"note": "n", "ifVersion": {"workflow": 1}});
+        let (status, code, _) = refused(send(&app, &reg, key, OWNER, code, body).await);
+        assert_eq!((status, code.as_str()), (422, "plan_archived"));
+    }
+    // A session out of scope still learns only that.
+    let (status, _, _) = refused(send(&app, &reg, "w4", SESSION, "D1", json!({})).await);
+    assert_eq!(status, 403);
+    match send(&app, &reg, "w1", OWNER, "A1", body).await {
+        Outcome::Replayed(receipt) => assert_eq!(receipt.response, first),
+        other => panic!("not replayed: {other:?}"),
+    }
+}
