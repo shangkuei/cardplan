@@ -9,12 +9,16 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 
 /// `GET /api/v1/projects`: the projects the caller may read.
-pub async fn list<S: Store>(State(app): State<Shared<S>>, headers: HeaderMap) -> Response {
+pub async fn list<S: Store>(
+    State(app): State<Shared<S>>,
+    raw: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    headers: HeaderMap,
+) -> Response {
     let run = async {
         let caller = caller(app.store(), &headers).await?;
+        query(raw, &[])?;
         let rows = project::projects(app.store(), &caller).await?;
         let list: Vec<Value> = rows.iter().map(project::project_json).collect();
         Ok::<_, ApiError>(json_response(200, &json!({ "projects": list })))
@@ -28,10 +32,12 @@ pub async fn add<S: Store>(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
+    params: Result<Query<Vec<(String, String)>>, QueryRejection>,
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
     let run = async {
         let caller = caller(app.store(), &headers).await?;
+        query(params, &[])?;
         let raw = body(raw)?;
         let request = write_request(&caller, Route::default(), &method, &uri, &headers, &raw)?;
         Ok::<_, ApiError>(written(project::add_project(&app, &request).await))
@@ -43,7 +49,7 @@ pub async fn add<S: Store>(
 /// caller cannot reach is `not_found` for owners and `out_of_scope` for sessions.
 pub async fn plans<S: Store>(
     State(app): State<Shared<S>>,
-    raw: Result<Query<BTreeMap<String, String>>, QueryRejection>,
+    raw: Result<Query<Vec<(String, String)>>, QueryRejection>,
     headers: HeaderMap,
 ) -> Response {
     let run = async {
@@ -65,10 +71,12 @@ pub async fn add_plan<S: Store>(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
+    params: Result<Query<Vec<(String, String)>>, QueryRejection>,
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
     let run = async {
         let caller = caller(app.store(), &headers).await?;
+        query(params, &[])?;
         let raw = body(raw)?;
         let route = Route {
             project: project::plan_route(&raw),

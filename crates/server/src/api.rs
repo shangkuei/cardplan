@@ -73,20 +73,27 @@ pub fn body(body: Result<Bytes, BytesRejection>) -> Result<Bytes, ApiError> {
     })
 }
 
-/// The query parameters, refusing any not in `allowed` and any that do not decode.
+/// The query parameters, refusing any not in `allowed`, any given twice and any that do
+/// not decode.
 pub fn query(
-    query: Result<Query<BTreeMap<String, String>>, QueryRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
     allowed: &[&str],
 ) -> Result<BTreeMap<String, String>, ApiError> {
-    let Query(query) = query.map_err(|_| {
-        ApiError::new(422, "field_invalid")
-            .with_detail(json!({"path": "?", "reason": "the query string does not decode"}))
-    })?;
-    if let Some(key) = query.keys().find(|k| !allowed.contains(&k.as_str())) {
-        return Err(ApiError::new(422, "field_invalid")
-            .with_detail(json!({"path": format!("?{key}"), "reason": "unknown parameter"})));
+    let refused = |path: &str, reason: &str| {
+        ApiError::new(422, "field_invalid").with_detail(json!({"path": path, "reason": reason}))
+    };
+    let Query(pairs) = query.map_err(|_| refused("?", "the query string does not decode"))?;
+    let mut out = BTreeMap::new();
+    for (key, value) in pairs {
+        let path = format!("?{key}");
+        if !allowed.contains(&key.as_str()) {
+            return Err(refused(&path, "unknown parameter"));
+        }
+        if out.insert(key, value).is_some() {
+            return Err(refused(&path, "repeated parameter"));
+        }
     }
-    Ok(query)
+    Ok(out)
 }
 
 /// A write as the store receives it, from the request parts. A missing or malformed

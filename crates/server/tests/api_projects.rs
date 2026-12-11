@@ -371,7 +371,11 @@ async fn a_plan_listing_of_an_unreachable_project_is_refused() {
             .await;
         assert_eq!((got.as_u16(), err["code"].as_str()), (status, Some(code)));
     }
-    for uri in ["/api/v1/plans?state=todo"] {
+    for uri in [
+        "/api/v1/plans?state=todo",
+        "/api/v1/plans?project=demo&project=other",
+        "/api/v1/projects?project=demo",
+    ] {
         let (status, err) = s.get(uri, &s.owner).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
         assert_eq!(err["code"], "field_invalid");

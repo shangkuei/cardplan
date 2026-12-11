@@ -28,8 +28,8 @@ pub fn valid_slug(slug: &str) -> bool {
         && bytes[bytes.len() - 1] != b'-'
 }
 
-/// Whether `repo` reads `owner/name`: two non-empty parts without spaces or control
-/// characters.
+/// Whether `repo` reads `owner/name`: two parts of ASCII letters, digits, `.`, `_` and
+/// `-`, neither of them `.` or `..`.
 fn valid_repo(repo: &str) -> bool {
     let Some((owner, name)) = repo.split_once('/') else {
         return false;
@@ -37,18 +37,28 @@ fn valid_repo(repo: &str) -> bool {
     let part = |p: &str| {
         !p.is_empty()
             && p.len() <= 100
-            && p.chars()
-                .all(|c| c.is_ascii_graphic() && c != '/' && c != '\\')
+            && p != "."
+            && p != ".."
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
     };
     part(owner) && part(name)
 }
 
-/// Text of 1 to [`MAX_TITLE_CHARS`] characters after trimming, without control characters.
+/// Characters that change how text around them shows: directional formatting, zero-width
+/// characters, line and paragraph separators, and the byte order mark.
+fn invisible(c: char) -> bool {
+    matches!(c,
+        '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+}
+
+/// Text of 1 to [`MAX_TITLE_CHARS`] characters after trimming, without control
+/// characters or [`invisible`] ones.
 fn valid_title(text: &str) -> bool {
     let trimmed = text.trim();
     !trimmed.is_empty()
         && trimmed.chars().count() <= MAX_TITLE_CHARS
-        && !text.chars().any(char::is_control)
+        && !trimmed.chars().any(|c| c.is_control() || invisible(c))
 }
 
 /// The projects `caller` may read.
@@ -137,7 +147,8 @@ pub async fn add_plan<S: WriteStore>(
 /// one as text.
 pub fn plan_route(body: &[u8]) -> Option<String> {
     let value: Value = serde_json::from_slice(body).ok()?;
-    value.get("project")?.as_str().map(str::to_owned)
+    let project = value.get("project")?.as_str()?;
+    valid_slug(project).then(|| project.to_owned())
 }
 
 enum Op {
@@ -252,6 +263,9 @@ impl ProjectLogic {
     fn plan(&self, snapshot: &Snapshot, request: &WriteRequest) -> Result<Decision, Reject> {
         let b = body(request, &["project", "slug", "title", "workflow"])?;
         let project = required(&b, "project")?;
+        if !valid_slug(project) {
+            return Err(invalid("/project", "no such project"));
+        }
         let auth = &snapshot.base.auth;
         let (Some(project_id), Some(routed)) = (auth.project_id, request.route.project.as_deref())
         else {
@@ -345,7 +359,11 @@ mod tests {
     #[test]
     fn repos_read_owner_slash_name() {
         assert!(valid_repo("someone/demo"));
-        for bad in ["demo", "/demo", "someone/", "a/b/c", "a /b", "a/b\n"] {
+        assert!(valid_repo("some-one/demo_2.rs"));
+        for bad in [
+            "demo", "/demo", "someone/", "a/b/c", "a /b", "a/b\n", "../..", "./x", "a/b?x=1",
+            "a/%2e",
+        ] {
             assert!(!valid_repo(bad), "{bad:?}");
         }
     }
@@ -353,7 +371,16 @@ mod tests {
     #[test]
     fn titles_are_trimmed_text_without_controls() {
         assert!(valid_title(" Demo "));
-        for bad in ["", "   ", "a\tb", &"字".repeat(201)] {
+        assert!(valid_title("Demo\n"));
+        assert!(valid_title("計畫，第一版"));
+        for bad in [
+            "",
+            "   ",
+            "a\tb",
+            "a\u{202e}b",
+            "a\u{200b}b",
+            &"字".repeat(201),
+        ] {
             assert!(!valid_title(bad), "{bad:?}");
         }
         assert!(valid_title(&"字".repeat(200)));

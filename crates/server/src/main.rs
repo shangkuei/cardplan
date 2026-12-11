@@ -3,6 +3,7 @@ use cardplan_server::app::secret::Secret;
 use cardplan_server::app::token;
 use cardplan_server::app::write::App;
 use cardplan_server::store::{AdminStore, SqliteStore, StoreError};
+use std::future::IntoFuture;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -11,6 +12,9 @@ use std::time::Duration;
 const USAGE: &str = "usage: cardplan-server serve --db PATH --listen ADDR
        cardplan-server migrate --db PATH
        cardplan-server token bootstrap --db PATH [--actor NAME]";
+
+/// How long open connections may take to finish once a stop signal arrives.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long a command waits for the database lock.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -118,21 +122,38 @@ async fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             let app = Arc::new(App::new(store, secret));
             let listener = tokio::net::TcpListener::bind(&listen).await?;
             let stop = shutdown()?;
-            let (failed_tx, failed_rx) = tokio::sync::oneshot::channel();
+            let (stopping_tx, stopping_rx) = tokio::sync::oneshot::channel();
             eprintln!(
                 "cardplan-server ready on {} with {}",
                 listener.local_addr()?,
                 db.display()
             );
-            axum::serve(listener, api::router(app))
+            let serve = axum::serve(listener, api::router(app))
                 .with_graceful_shutdown(async move {
-                    if let Err(e) = stop.await {
-                        let _ = failed_tx.send(e);
-                    }
+                    let _ = stopping_tx.send(stop.await);
                 })
-                .await?;
+                .into_future();
+            tokio::pin!(serve);
+            // Biased: a signal that arrived is seen even when serving ended in the same poll.
+            let stopping = tokio::select! {
+                biased;
+                stopping = stopping_rx => stopping.ok(),
+                served = &mut serve => {
+                    served?;
+                    None
+                }
+            };
+            if stopping.is_some() {
+                // Open connections get a while to finish; the rest are dropped.
+                if tokio::time::timeout(DRAIN_TIMEOUT, &mut serve)
+                    .await
+                    .is_err()
+                {
+                    eprintln!("cardplan-server: dropped connections still open at shutdown");
+                }
+            }
             // A failed signal handler stops the server too, but is not a clean stop.
-            if let Ok(e) = failed_rx.await {
+            if let Some(Err(e)) = stopping {
                 return Err(e.into());
             }
         }
