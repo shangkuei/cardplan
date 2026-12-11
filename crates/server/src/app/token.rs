@@ -35,7 +35,7 @@ fn new_secret() -> Result<String, StoreError> {
 }
 
 /// A token and its secret, shown once.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Issued {
     /// Token id.
     pub id: i64,
@@ -43,8 +43,29 @@ pub struct Issued {
     pub token: String,
 }
 
-/// Creates an owner token directly in the store, for the first one.
+impl std::fmt::Debug for Issued {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Issued")
+            .field("id", &self.id)
+            .field("token", &"<redacted>")
+            .finish()
+    }
+}
+
+/// The actor name, trimmed, when it is usable.
+fn actor_name(actor: &str) -> Option<&str> {
+    let actor = actor.trim();
+    (!actor.is_empty() && actor.chars().count() <= MAX_ACTOR_CHARS).then_some(actor)
+}
+
+/// Creates an owner token directly in the store: the first one, or a new one when every
+/// owner token is lost or revoked.
 pub async fn bootstrap<S: AdminStore>(store: &S, actor: &str) -> Result<Issued, StoreError> {
+    let actor = actor_name(actor).ok_or_else(|| {
+        StoreError::Internal(format!(
+            "the actor must be 1 to {MAX_ACTOR_CHARS} characters"
+        ))
+    })?;
     let token = new_secret()?;
     let id = store.bootstrap_token(actor, &hash(&token)).await?;
     Ok(Issued { id, token })
@@ -275,8 +296,7 @@ fn issue_body(request: &WriteRequest) -> Result<IssueBody, Reject> {
     let actor = body
         .get("actor")
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|a| !a.is_empty() && a.chars().count() <= MAX_ACTOR_CHARS)
+        .and_then(actor_name)
         .ok_or_else(|| invalid("/actor", "expected a name"))?;
     let scope = match body.get("scope").and_then(Value::as_str) {
         Some("owner") => "owner",
@@ -376,11 +396,16 @@ impl WriteLogic for TokenLogic {
                     .iter()
                     .find(|t| t.id == *id)
                     .ok_or_else(|| reject(404, "not_found"))?;
-                if token.revoked_at.is_some() {
-                    return Err(invalid("/id", "the token is revoked"));
+                // Times share one fixed format, so they compare as text.
+                let expired = token
+                    .expires_at
+                    .as_deref()
+                    .is_some_and(|at| at <= auth.now.as_str());
+                if token.revoked_at.is_some() || expired {
+                    return Err(reject(404, "not_found"));
                 }
                 if token.scope != "session" {
-                    return Err(invalid("/id", "an owner token has no bindings"));
+                    return Err(invalid("/plans", "an owner token has no bindings"));
                 }
                 let asked = targets(&body(request)?, true)?;
                 let ids = resolve(snapshot, &asked)?;

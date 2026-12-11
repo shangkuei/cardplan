@@ -58,6 +58,12 @@ async fn run(command: Command) -> Result<(), StoreError> {
             }
         }
         Command::Bootstrap { db, actor } => {
+            if !db.is_file() {
+                return Err(StoreError::Internal(format!(
+                    "{} does not exist; run migrate first",
+                    db.display()
+                )));
+            }
             let store = SqliteStore::open(&db, BUSY_TIMEOUT).await?;
             let issued = token::bootstrap(&store, &actor).await?;
             eprintln!("owner token {} created; it is shown only once", issued.id);

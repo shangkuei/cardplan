@@ -110,9 +110,21 @@ async fn bootstrap_gives_an_owner_token_shown_once() {
     assert_eq!(stored, token::hash(&secret));
     assert_eq!(stored.len(), 32);
     // A second bootstrap gives another, different owner token.
-    let again = token::bootstrap(&store, "owner").await.unwrap();
+    let again = token::bootstrap(&store, " owner ").await.unwrap();
     assert_ne!(again.token, secret);
     assert_ne!(again.id, owner.token_id);
+    assert!(!format!("{again:?}").contains(&again.token));
+    for bad in ["", "  ", &"x".repeat(token::MAX_ACTOR_CHARS + 1)] {
+        assert!(token::bootstrap(&store, bad).await.is_err());
+    }
+    let actors: Vec<String> = sqlx::query("SELECT actor FROM token ORDER BY id")
+        .fetch_all(store.pool())
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(actors, ["owner", "owner"]);
 }
 
 #[tokio::test]
@@ -372,6 +384,20 @@ async fn issue_validates_its_body() {
 }
 
 #[tokio::test]
+async fn the_longest_lifetime_is_accepted() {
+    let (store, owner, _) = seeded().await;
+    let body = json!({"actor": "a", "scope": "session", "plans": ["demo/*"],
+                      "ttl_seconds": token::MAX_TTL_SECONDS});
+    let out = token::issue(&store, &req(&owner, "w1", body))
+        .await
+        .unwrap();
+    assert!(
+        matches!(out, Outcome::Applied { status: 201, .. }),
+        "{out:?}"
+    );
+}
+
+#[tokio::test]
 async fn owner_tokens_can_be_issued_without_bindings() {
     let (store, owner, _) = seeded().await;
     let out = token::issue(
@@ -456,21 +482,29 @@ async fn bind_adds_scopes_to_a_live_session_token() {
     token::revoke(&store, &req(&owner, "w4", json!({})), gone)
         .await
         .unwrap();
+    let old = issue_session(&store, &owner, "w5", &["demo/p1"]).await;
+    let expired = old["id"].as_i64().unwrap();
+    sqlx::query("UPDATE token SET expires_at = '2000-01-01T00:00:00.000Z' WHERE id = ?1")
+        .bind(expired)
+        .execute(store.pool())
+        .await
+        .unwrap();
     let cases = [
         (999, json!({"plans": ["demo/p2"]}), 404, "not_found", None),
+        (gone, json!({"plans": ["demo/p2"]}), 404, "not_found", None),
         (
-            gone,
+            expired,
             json!({"plans": ["demo/p2"]}),
-            422,
-            "field_invalid",
-            Some("/id"),
+            404,
+            "not_found",
+            None,
         ),
         (
             owner.token_id,
             json!({"plans": ["demo/p2"]}),
             422,
             "field_invalid",
-            Some("/id"),
+            Some("/plans"),
         ),
         (
             id,

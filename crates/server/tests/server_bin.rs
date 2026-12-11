@@ -36,6 +36,15 @@ async fn migrate_then_bootstrap_prints_a_working_owner_token_once() {
 }
 
 #[test]
+fn bootstrap_needs_an_existing_database() {
+    let db = std::env::temp_dir().join(format!("cardplan-bin-missing-{}.db", std::process::id()));
+    let out = server(&["token", "bootstrap", "--db", db.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert!(!db.exists());
+}
+
+#[test]
 fn bad_arguments_exit_with_usage() {
     let out = server(&["token", "bootstrap"]);
     assert_eq!(out.status.code(), Some(2));
