@@ -82,7 +82,7 @@ fn parse(body: &[u8]) -> Result<Body, Reject> {
         }
     };
     let fields = match obj.remove("fields") {
-        None => Map::new(),
+        None | Some(Value::Null) => Map::new(),
         Some(Value::Object(f)) => f,
         Some(_) => return Err(field_invalid("/fields")),
     };

@@ -116,6 +116,11 @@ async fn a_bare_card_gets_empty_links_and_no_data() {
     let body = json!({"code": "N2", "title": "Bare", "fields": {"type": {"name": "op"}}});
     let (status, answer) = post(&s, &s.owner, "c2", body).await;
     assert_eq!(status, StatusCode::CREATED, "{answer}");
+    // `fields: null` is no fields: the type is then missing.
+    let body = json!({"code": "N9", "title": "T", "fields": null});
+    let (status, answer) = post(&s, &s.owner, "c9", body).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(answer["detail"]["path"], "/fields/type/name", "{answer}");
     let (_, card) = s.get("/api/v1/cards/demo/N2", &s.owner).await;
     assert_eq!(card["fields"]["links"], json!({"items": []}));
     assert!(card["fields"].get("extra").is_none(), "{card}");

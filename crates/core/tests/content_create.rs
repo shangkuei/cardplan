@@ -290,3 +290,26 @@ fn initial_links_follow_the_link_rules() {
     world.links.ends[0].class = StateClass::Open;
     assert_eq!(world.refused(link(7, "start")).0, "card_archived");
 }
+
+#[test]
+fn required_data_fields_must_be_sent() {
+    let mut world = World::new();
+    let def = SchemaDef::parse(
+        &json!({"properties": {"model": {"type": "string"}}, "required": ["model"]}),
+        Layer::Project,
+        &[],
+    )
+    .unwrap();
+    world.schemas = vec![merge("extra", Some(&def), None).unwrap()];
+    for extra in [None, Some(json!({})), Some(json!({"model": null}))] {
+        let mut fields = json!({"type": {"name": "code"}});
+        if let Some(extra) = extra.clone() {
+            fields["extra"] = extra;
+        }
+        assert_eq!(world.refused(fields).0, "field_invalid", "{extra:?}");
+    }
+    let d = world
+        .run(json!({"type": {"name": "code"}, "extra": {"model": "m"}}))
+        .unwrap();
+    assert_eq!(d.card.fields["extra"]["model"], "m");
+}
