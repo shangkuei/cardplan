@@ -237,11 +237,28 @@ fn data_schemas_must_be_applied_by_the_type_and_valid() {
         world.refused(json!({"type": {"name": "code"}, "extra": {"n": "two"}})),
         ("field_invalid", Some("/fields/extra/n".into()))
     );
-    // An empty or null data schema value is no value.
-    let d = world
-        .run(json!({"type": {"name": "code"}, "extra": null}))
-        .unwrap();
-    assert!(d.card.fields.get("extra").is_none());
+    // A request may not set a version or name fields the schema lacks, even as null.
+    assert_eq!(
+        world.refused(json!({"type": {"name": "code"}, "extra": {"_v": 9, "model": "m"}})),
+        ("field_invalid", Some("/fields/extra/_v".into()))
+    );
+    assert_eq!(
+        world.refused(json!({"type": {"name": "code"}, "extra": {"bogus": null, "model": "m"}})),
+        ("field_invalid", Some("/fields/extra/bogus".into()))
+    );
+    // An empty, null or all-null data schema value is no value.
+    for extra in [json!(null), json!({}), json!({"model": null})] {
+        let d = world
+            .run(json!({"type": {"name": "code"}, "extra": extra}))
+            .unwrap();
+        assert!(d.card.fields.get("extra").is_none(), "{extra}");
+        assert!(!d.versions.contains_key("extra"), "{extra}");
+    }
+    // Unknown keys are named by an escaped JSON Pointer.
+    assert_eq!(
+        world.refused(json!({"type": {"name": "code"}, "a/b": {}})),
+        ("field_invalid", Some("/fields/a~1b".into()))
+    );
 }
 
 #[test]

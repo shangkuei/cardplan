@@ -10,7 +10,7 @@ use crate::module::{
     CardChange, CardHead, HookError, IndexRow, LinkGraph, Operation, PlanSettings, Registry,
     Reject, Snapshot, Source, TypeConfig, builtin_schema,
 };
-use crate::schema::DataSchema;
+use crate::schema::{DataSchema, token};
 use crate::workflow::Workflow;
 
 /// Built-in schemas a new card's request may not carry: the server writes them.
@@ -177,10 +177,22 @@ pub fn create(
         if builtin_schema(name).is_some() {
             continue;
         }
+        let path = format!("/fields/{}", token(name));
         if !applied.contains(&name.as_str()) {
-            return Err(invalid(format!("/fields/{name}"), FieldReason::Unknown));
+            return Err(invalid(path, FieldReason::Unknown));
         }
-        let empty = value.as_object().is_some_and(|o| o.is_empty());
+        let schema = input
+            .schemas
+            .iter()
+            .find(|s| s.name == *name)
+            .ok_or_else(|| ContentError::Bug(format!("schema {name} is applied but not given")))?;
+        schema
+            .validate_request(value, &path)
+            .map_err(ContentError::Invalid)?;
+        // `null`, `{}` and only `null`s are no value: the card is created without it.
+        let empty = value
+            .as_object()
+            .is_some_and(|o| o.values().all(Value::is_null));
         if value.is_null() || empty {
             continue;
         }

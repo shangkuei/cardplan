@@ -13,6 +13,7 @@ async fn setup() -> Server {
     let s = server().await;
     for sql in [
         "INSERT INTO lane (plan_id, key, title, ord) VALUES (1, 'l1', 'L1', 1)",
+        "INSERT INTO phase (plan_id, key, title, ord) VALUES (1, 'f1', 'F1', 1)",
         r#"UPDATE schema_def SET body = '{"properties": {"model": {"type": "string", "x-indexed": true}}}'
            WHERE name = 'extra'"#,
         r#"INSERT INTO card (id, code, title, fields) VALUES
@@ -47,7 +48,7 @@ async fn the_owner_adds_a_card_in_the_initial_state() {
         "title": " New card ",
         "fields": {
             "type": {"name": "code"},
-            "plan": {"lane": "l1"},
+            "plan": {"lane": "l1", "phase": "f1"},
             "links": {"items": [{"to": "A1", "kind": "start"}, {"to": "B1", "kind": "finish"}]},
             "extra": {"model": "m9"}
         }
@@ -69,7 +70,7 @@ async fn the_owner_adds_a_card_in_the_initial_state() {
     assert_eq!(fields["lifecycle"], json!({}));
     assert_eq!(
         fields["plan"],
-        json!({"project_id": 1, "plan_id": 1, "lane": "l1"})
+        json!({"project_id": 1, "plan_id": 1, "lane": "l1", "phase": "f1"})
     );
     assert_eq!(
         fields["links"],
@@ -135,7 +136,7 @@ async fn writes_need_a_write_id_and_the_owner() {
     // A session learns nothing from the body, not even whether a link target exists.
     let mut linked = body.clone();
     linked["fields"]["links"] = json!({"items": [{"to": "NOPE", "kind": "start"}]});
-    for body in [body, linked] {
+    for body in [body, linked, json!([]), json!({"code": 1})] {
         let (status, answer) = post(&s, SESSION, "s1", body).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
         assert_eq!(answer["code"], "out_of_scope");

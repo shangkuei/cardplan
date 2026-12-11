@@ -40,6 +40,7 @@ struct Body {
 /// An uppercase letter, then up to 15 uppercase letters or digits.
 fn valid_code(code: &str) -> bool {
     let mut chars = code.chars();
+    // Bytes count as characters: every accepted character is ASCII.
     chars.next().is_some_and(|c| c.is_ascii_uppercase())
         && code.len() <= MAX_CODE_CHARS
         && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
@@ -275,9 +276,12 @@ fn refusal(error: ContentError, refs: &Refs) -> Result<Reject, String> {
 }
 
 impl WriteLogic for CreateLogic<'_> {
-    fn plan_reads(&self, _base: &Base, request: &WriteRequest) -> ReadPlan {
-        // A body that does not parse reads nothing: decide parses it again first and
-        // refuses it before it needs any of the reads.
+    fn plan_reads(&self, base: &Base, request: &WriteRequest) -> ReadPlan {
+        // A session is refused whatever it sends, and a body that does not parse is refused
+        // before it needs any reads: decide parses it again first. Neither reads anything.
+        if base.auth.scope == Scope::Session {
+            return ReadPlan::default();
+        }
         let Ok(body) = parse(&request.body) else {
             return ReadPlan::default();
         };
