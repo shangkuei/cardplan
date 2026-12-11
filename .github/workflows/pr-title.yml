@@ -1,0 +1,23 @@
+name: PR title
+
+on:
+  pull_request:
+    # Listing types replaces the defaults; `edited` re-checks a renamed PR,
+    # since the title becomes the squash commit's subject on main.
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  pr-title:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: .githooks/test-commit-msg.sh
+      - name: Check the PR title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          printf '%s\n' "$TITLE" > "$RUNNER_TEMP/title"
+          python3 .githooks/commit-msg "$RUNNER_TEMP/title"

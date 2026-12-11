@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+"""commit-msg: the subject follows the commit format and the message has no claude.ai links.
+
+CI runs the same script on the PR title (.github/workflows/pr-title.yml),
+since the title becomes the squash commit's subject on main.
+"""
+import re
+import sys
+
+TYPES = "feat|fix|docs|chore|refactor|test|perf|build|ci|style|revert"
+
+text = open(sys.argv[1], encoding="utf-8").read()
+lines = [line for line in text.splitlines() if not line.startswith("#")]
+subject = next((line.strip() for line in lines if line.strip()), "")
+
+if re.search(r"claude\.ai/|^Claude-Session:", "\n".join(lines), re.IGNORECASE | re.MULTILINE):
+    sys.exit("Commit messages and PR titles carry no claude.ai links or Claude-Session trailers (AGENTS.md).")
+if subject.startswith(("Merge ", 'Revert "', "fixup! ", "squash! ")):
+    sys.exit(0)
+if not re.match(rf"^({TYPES})(\([\w./-]+\))?!?: \S", subject):
+    sys.exit(
+        "The subject must follow `type(scope)!: description`, as in `fix(core): refuse an empty title` "
+        f"(types: {TYPES.replace('|', ', ')}; scope and ! optional). Got: `{subject}`"
+    )
