@@ -381,14 +381,14 @@ impl PutLogic {
             Some(plan) => {
                 let new = match parse_layer(&body.definition, Layer::Plan) {
                     Ok(def) => def,
-                    Err(e) => return refuse(e),
+                    Err(e) => return refuse(with_plan(e, Some(plan))),
                 };
                 let project = match find(None) {
                     Some(row) => parse_layer(&row.body, Layer::Project)
                         .map_err(|e| format!("stored schema {}: {e}", self.name))?,
                     // Merging reports the missing project layer.
                     None => match merge(&self.name, None, Some(&new)) {
-                        Err(e) => return refuse(e),
+                        Err(e) => return refuse(with_plan(e, Some(plan))),
                         Ok(_) => return Err("a plan layer merged without a project".into()),
                     },
                 };
@@ -449,7 +449,7 @@ impl PutLogic {
                 if !def.schemas.contains(&self.name) {
                     continue;
                 }
-                let merged = data_schemas(&after, *scope, &def.schemas)?;
+                let merged = data_schemas(&after, *scope, &defined(&after, &def.schemas))?;
                 let refs: Vec<&DataSchema> = merged.iter().collect();
                 if let Err(e) = check_type_roles(&refs) {
                     return Ok(Err(refused(with_plan(e, *scope), plans)));
@@ -473,7 +473,7 @@ impl PutLogic {
             Ok(Some(indexed_paths(&data_schemas(
                 rows,
                 Some(plan),
-                &def.schemas,
+                &defined(rows, &def.schemas),
             )?)))
         };
         let mut moved: HashMap<(i64, &str), Option<Vec<String>>> = HashMap::new();
@@ -517,6 +517,16 @@ impl PutLogic {
             changes,
         )))
     }
+}
+
+/// The names among `names` that have a project layer in `rows`. Type settings may list a
+/// schema before it is defined; writing that schema must not fail on its own absence.
+fn defined(rows: &[&SchemaRow], names: &[String]) -> Vec<String> {
+    names
+        .iter()
+        .filter(|n| rows.iter().any(|r| r.name == **n && r.plan_id.is_none()))
+        .cloned()
+        .collect()
 }
 
 /// Names `scope` as the plan of every issue that names none.

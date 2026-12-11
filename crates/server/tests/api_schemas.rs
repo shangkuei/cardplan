@@ -331,6 +331,17 @@ async fn incompatible_changes_are_refused() {
 async fn a_plan_extension_must_fit_the_cards_it_applies_to() {
     let s = server().await;
     let narrow = json!({"definition": {"properties": {}, "required": ["model"]}, "ifVersion": 0});
+    // B2 in p2 is of a type without the schema, so it does not count.
+    sqlx::query(
+        r#"INSERT INTO card (id, code, title, fields) VALUES
+             (3, 'B2', 'B2', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 2},
+               "type": {"_v": 1, "name": "op"}, "workflow": {"_v": 1, "state": "todo"},
+               "lifecycle": {"_v": 1}, "links": {"_v": 1, "items": []},
+               "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}')"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
     // B1 in p2 has no model.
     let (status, err) = s
         .put(
@@ -362,19 +373,99 @@ async fn a_plan_extension_must_fit_the_cards_it_applies_to() {
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(err["detail"]["issues"][0]["reason"], "no_project_schema");
-
+    assert_eq!(err["detail"]["issues"][0]["plan"], "p1");
+    // Only the project layer carries a title.
     let (status, err) = s
         .put(
-            "/api/v1/schemas/demo/nope/extra",
+            "/api/v1/schemas/demo/p2/extra",
             &s.owner,
-            "w4",
-            json!({"definition": extra(json!({})), "ifVersion": 0}),
+            "w5",
+            json!({"definition": {"title": "x", "properties": {}}, "ifVersion": 0}),
         )
         .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
     assert_eq!(
-        (status, err["code"].as_str()),
-        (StatusCode::NOT_FOUND, Some("not_found"))
+        err["detail"]["issues"][0]["reason"],
+        "keyword_not_for_layer"
     );
+    assert_eq!(err["detail"]["issues"][0]["plan"], "p2");
+
+    // A plan of another project is not found here.
+    for uri in [
+        "/api/v1/schemas/demo/nope/extra",
+        "/api/v1/schemas/demo/x/extra",
+    ] {
+        let (status, err) = s
+            .put(
+                uri,
+                &s.owner,
+                "w4",
+                json!({"definition": extra(json!({})), "ifVersion": 0}),
+            )
+            .await;
+        assert_eq!(
+            (status, err["code"].as_str()),
+            (StatusCode::NOT_FOUND, Some("not_found")),
+            "{uri}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_schema_listed_before_it_is_defined_can_be_written() {
+    let s = server().await;
+    sqlx::query(
+        r#"UPDATE schema_def SET body = '{"types": {"code": {"schemas": ["extra", "later"]}}}'
+           WHERE name = 'type'"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let indexed = extra(json!({"model": {"type": "string", "x-indexed": true}}));
+    let (status, err) = s
+        .put(
+            "/api/v1/schemas/demo/extra",
+            &s.owner,
+            "w1",
+            json!({"definition": indexed, "ifVersion": 1}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{err}");
+    assert_eq!(s.index(1).await, [("extra.model".into(), "m1".into())]);
+    let (status, err) = s
+        .put(
+            "/api/v1/schemas/demo/later",
+            &s.owner,
+            "w2",
+            json!({"definition": extra(json!({"n": {"type": "string"}})), "ifVersion": 0}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{err}");
+}
+
+#[tokio::test]
+async fn a_plan_layer_role_may_not_repeat_one_of_the_type() {
+    let s = server().await;
+    for sql in [
+        r#"INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at)
+           VALUES (1, NULL, 'more', '{"properties": {"m": {"type": "string", "x-role": "model"}}}', 1, 't')"#,
+        r#"UPDATE schema_def SET body = '{"types": {"code": {"schemas": ["extra", "more"]}}}'
+           WHERE name = 'type'"#,
+    ] {
+        sqlx::query(sql).execute(s.store.pool()).await.unwrap();
+    }
+    let (status, err) = s
+        .put(
+            "/api/v1/schemas/demo/p1/extra",
+            &s.owner,
+            "w1",
+            json!({"definition": {"properties": {"model": {"x-role": "model"}}}, "ifVersion": 0}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    let issue = &err["detail"]["issues"][0];
+    assert_eq!(issue["reason"], "duplicate_role", "{err}");
+    assert_eq!(issue["plan"], "p1", "{err}");
 }
 
 #[tokio::test]
