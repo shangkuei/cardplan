@@ -473,4 +473,9 @@ fn rejections_map_to_their_status_and_code() {
         assert_eq!((rejection.status(), rejection.code()), (status, code));
     }
     assert_eq!(WriteIdMissing::CODE, "write_id_missing");
+    assert_eq!(
+        Rejection::Conflict(Constraint::CardCodeTaken).detail(),
+        json!({"constraint": "card_code_taken"})
+    );
+    assert_eq!(Rejection::ClaimLost.detail(), Value::Null);
 }

@@ -94,7 +94,8 @@ fn shutdown() -> std::io::Result<impl std::future::Future<Output = std::io::Resu
     })
 }
 
-/// A future that resolves on Ctrl-C.
+/// A future that resolves on Ctrl-C. Off Unix the handler is installed when the future
+/// is first polled, so a Ctrl-C sent right after "ready" may still end the process.
 #[cfg(not(unix))]
 fn shutdown() -> std::io::Result<impl std::future::Future<Output = std::io::Result<()>>> {
     Ok(tokio::signal::ctrl_c())

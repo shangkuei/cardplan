@@ -416,6 +416,16 @@ impl Rejection {
         }
     }
 
+    /// The detail sent to clients: a conflict's constraint, a logic refusal's detail,
+    /// otherwise null.
+    pub fn detail(&self) -> Value {
+        match self {
+            Self::Conflict(c) => serde_json::json!({ "constraint": c.code() }),
+            Self::Logic(r) => r.detail.clone(),
+            _ => Value::Null,
+        }
+    }
+
     /// The error code sent to clients; a conflict names its constraint in the detail.
     pub fn code(&self) -> &str {
         match self {
