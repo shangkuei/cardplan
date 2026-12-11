@@ -43,22 +43,24 @@ struct Body {
     claim_id: Option<String>,
 }
 
-fn field_invalid(path: &str) -> Reject {
+/// `field_invalid` at `path`, in the shape of the core's field errors: `{path, errors}`.
+fn refused_at(path: &str, mut error: Value) -> Reject {
+    error["path"] = Value::from(path);
     Reject {
         status: 422,
         code: "field_invalid".into(),
-        detail: json!({ "path": path }),
+        detail: json!({ "path": path, "errors": [error] }),
     }
+}
+
+/// `field_invalid` at `path` for a value of the wrong shape.
+fn field_invalid(path: &str) -> Reject {
+    refused_at(path, json!({ "reason": "invalid" }))
 }
 
 /// `field_invalid` at `path` with the core's reason for it.
 fn field_refused(path: &str, reason: &FieldReason) -> Reject {
-    let mut error = reason_of(reason);
-    error["path"] = Value::from(path);
-    Reject {
-        detail: json!({ "path": path, "errors": [error] }),
-        ..field_invalid(path)
-    }
+    refused_at(path, reason_of(reason))
 }
 
 /// `key` as one JSON pointer segment.
@@ -119,13 +121,20 @@ fn parse(body: &[u8]) -> Result<Body, Reject> {
             "ignoreGates",
         ];
         if !known.contains(&key.as_str()) {
-            return Err(field_invalid(&format!("/{}", segment(key))));
+            return Err(field_refused(
+                &format!("/{}", segment(key)),
+                &FieldReason::Unknown,
+            ));
         }
     }
     let pr = match obj.get("pr") {
         None => None,
         Some(Value::Null) => Some(None),
-        Some(v) => Some(Some(v.as_i64().ok_or_else(|| field_invalid("/pr"))?)),
+        Some(v) => Some(Some(
+            v.as_i64()
+                .filter(|n| *n >= 1)
+                .ok_or_else(|| field_invalid("/pr"))?,
+        )),
     };
     let mut if_version = BTreeMap::new();
     match obj.get("ifVersion") {
@@ -391,7 +400,7 @@ fn refusal(
         StatusError::BadTransition { from, to } => json!({"from": from, "to": to}),
         StatusError::Invalid(e) => error_detail(e, current),
         StatusError::Rejected(r) if r.code == "field_invalid" => {
-            json!({ "path": r.detail.as_deref().unwrap_or_default() })
+            field_invalid(r.detail.as_deref().unwrap_or_default()).detail
         }
         StatusError::Rejected(r) => {
             let mut d = json!({ "cards": refs.cards(&r.cards)? });
@@ -535,6 +544,9 @@ impl StatusLogic<'_> {
             .collect();
         let response = json!({ "versions": versions });
         let Some(event) = decided.event else {
+            if decided.claim_hash.is_some() {
+                return Err("the core issued a claim without an event".into());
+            }
             return Ok(Decision {
                 changes: vec![],
                 status: 200,

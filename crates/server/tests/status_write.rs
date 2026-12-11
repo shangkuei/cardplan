@@ -533,3 +533,55 @@ async fn todo_and_ask_items_must_hold_text_no_longer_than_a_note() {
         .await,
     );
 }
+
+#[tokio::test]
+async fn every_field_refusal_names_its_path_and_reason() {
+    let (app, reg) = seeded().await;
+    for (id, body, path, reason) in [
+        (
+            "w1",
+            json!({"to": "doing", "extra": 1, "ifVersion": {"workflow": 1}}),
+            "/extra",
+            "unknown",
+        ),
+        (
+            "w2",
+            json!({"to": 3, "ifVersion": {"workflow": 1}}),
+            "/to",
+            "invalid",
+        ),
+        (
+            "w3",
+            json!({"to": "review", "pr": 0, "ifVersion": {"workflow": 1}}),
+            "/pr",
+            "invalid",
+        ),
+        (
+            "w4",
+            json!({"to": "review", "pr": -2, "ifVersion": {"workflow": 1}}),
+            "/pr",
+            "invalid",
+        ),
+    ] {
+        let (status, code, detail) = refused(send(&app, &reg, id, OWNER, "A1", body).await);
+        assert_eq!((status, code.as_str()), (422, "field_invalid"));
+        assert_eq!(detail["path"], path);
+        assert_eq!(detail["errors"], json!([{"path": path, "reason": reason}]));
+    }
+}
+
+#[tokio::test]
+async fn a_route_without_a_card_is_missing_or_out_of_scope() {
+    let (app, reg) = seeded().await;
+    let body = json!({"to": "doing", "ifVersion": {"workflow": 1}});
+    for (id, token, status, code) in [
+        ("w1", OWNER, 404, "not_found"),
+        ("w2", SESSION, 403, "out_of_scope"),
+    ] {
+        let mut req = request(id, token, "A1", body.clone());
+        req.route.card = None;
+        let out = status::write(&app, &reg, &req).await.unwrap();
+        let (s, c, _) = refused(out);
+        assert_eq!((s, c.as_str()), (status, code));
+    }
+}
