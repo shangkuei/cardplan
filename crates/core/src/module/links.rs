@@ -1,0 +1,443 @@
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use serde_json::Value;
+
+use super::schema::LINKS;
+use super::{CardHead, CardModule, IndexRow, ModuleSchema, Operation, ReadSpec, Reject, Snapshot};
+use crate::card::Card;
+use crate::readiness::LinkTarget;
+use crate::workflow::{StateClass, Workflow};
+
+/// The kind of a link: `start` waits before the card can start, `finish`
+/// waits before it can be done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LinkKind {
+    Start,
+    Finish,
+}
+
+impl LinkKind {
+    /// The stored and API name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LinkKind::Start => "start",
+            LinkKind::Finish => "finish",
+        }
+    }
+
+    /// The kind named `name`.
+    pub fn parse(name: &str) -> Option<LinkKind> {
+        match name {
+            "start" => Some(LinkKind::Start),
+            "finish" => Some(LinkKind::Finish),
+            _ => None,
+        }
+    }
+}
+
+/// One stored link of a card: the target's id and the kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Link {
+    pub to: i64,
+    pub kind: LinkKind,
+}
+
+/// A link between two cards, by id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Edge {
+    pub from: i64,
+    pub to: i64,
+    pub kind: LinkKind,
+}
+
+/// A card at the other end of a link, as the checks see it. Type values are
+/// the effective ones in that card's own plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkEnd {
+    pub id: i64,
+    pub state: String,
+    /// The class of `state` in the card's own workflow.
+    pub class: StateClass,
+    pub archived: bool,
+    pub merged: bool,
+    pub type_name: Option<String>,
+    /// The `finish_targets` of the card's type; `None` allows any type.
+    pub finish_targets: Option<Vec<String>>,
+    /// As in [`LinkTarget::valid_decision`].
+    pub valid_decision: Option<bool>,
+}
+
+impl LinkEnd {
+    fn target(&self) -> LinkTarget {
+        LinkTarget {
+            code: String::new(),
+            class: self.class,
+            merged: self.merged,
+            valid_decision: self.valid_decision,
+        }
+    }
+
+    fn closed(&self) -> bool {
+        self.target().is_closed()
+    }
+
+    /// Not archived, not merged and not done.
+    fn visible_unfinished(&self) -> bool {
+        !self.archived && !self.merged && self.class != StateClass::Done
+    }
+
+    fn linked(&self, kind: LinkKind) -> LinkedCard {
+        LinkedCard {
+            card: self.id,
+            state: self.state.clone(),
+            kind,
+        }
+    }
+}
+
+/// The part of the link graph a write reads, all within the card's project.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LinkGraph {
+    /// The cards the card links to, before and after the write, and the
+    /// sources of `incoming`. A card missing here does not exist in the
+    /// project.
+    pub ends: Vec<LinkEnd>,
+    /// The stored edges reachable from the targets of the card's links.
+    pub reachable: Vec<Edge>,
+    /// The stored edges that point at the card.
+    pub incoming: Vec<Edge>,
+}
+
+impl LinkGraph {
+    fn end(&self, id: i64) -> Option<&LinkEnd> {
+        self.ends.iter().find(|e| e.id == id)
+    }
+}
+
+/// A card named in a refusal or a read view, with its state and the kind of
+/// the link that ties it in. The API shows the card as its code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkedCard {
+    pub card: i64,
+    pub state: String,
+    pub kind: LinkKind,
+}
+
+/// A card that waits on another one, and how.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Blocked {
+    pub card: i64,
+    pub kind: LinkKind,
+}
+
+/// The card's links in stored order. Items that do not parse are skipped;
+/// the schema refuses them on write.
+pub fn links_of(card: &Card) -> Vec<Link> {
+    items_of(card.live("links"))
+}
+
+fn items_of(value: Option<&Value>) -> Vec<Link> {
+    let Some(items) = value.and_then(|v| v.get("items")).and_then(Value::as_array) else {
+        return vec![];
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            Some(Link {
+                to: item.get("to")?.as_i64()?,
+                kind: LinkKind::parse(item.get("kind")?.as_str()?)?,
+            })
+        })
+        .collect()
+}
+
+/// The finish links that are not satisfied yet, in link order. Targets not in
+/// `ends` are left out.
+pub fn gates_open(links: &[Link], ends: &[LinkEnd]) -> Vec<LinkedCard> {
+    links
+        .iter()
+        .filter(|l| l.kind == LinkKind::Finish)
+        .filter_map(|l| ends.iter().find(|e| e.id == l.to))
+        .filter(|e| !e.target().satisfies_gate())
+        .map(|e| e.linked(LinkKind::Finish))
+        .collect()
+}
+
+/// The unfinished cards that wait on `this`, in the order of `incoming`: a
+/// start link waits until `this` is closed, a finish link until it satisfies
+/// the gate. Sources not in `sources` are left out.
+pub fn blocks(this: &LinkEnd, incoming: &[Edge], sources: &[LinkEnd]) -> Vec<Blocked> {
+    incoming
+        .iter()
+        .filter(|e| e.to == this.id)
+        .filter(|e| match e.kind {
+            LinkKind::Start => !this.closed(),
+            LinkKind::Finish => !this.target().satisfies_gate(),
+        })
+        .filter(|e| {
+            sources
+                .iter()
+                .any(|s| s.id == e.from && s.visible_unfinished())
+        })
+        .map(|e| Blocked {
+            card: e.from,
+            kind: e.kind,
+        })
+        .collect()
+}
+
+/// The links module.
+pub(super) struct Links;
+
+impl CardModule for Links {
+    fn name(&self) -> &'static str {
+        "links"
+    }
+    fn schema(&self) -> Option<&ModuleSchema> {
+        Some(&LINKS)
+    }
+    fn index_paths(&self) -> &'static [&'static str] {
+        &["links.start", "links.finish"]
+    }
+    fn reads(&self, op: Operation, _card: &CardHead) -> Vec<ReadSpec> {
+        use ReadSpec::{LinkReachable, LinkSources, LinkTargets};
+        match op {
+            Operation::Create | Operation::Links => vec![LinkTargets, LinkReachable],
+            Operation::Content => vec![LinkTargets, LinkReachable, LinkSources],
+            Operation::ChangeType | Operation::Unmerge => vec![LinkTargets, LinkSources],
+            Operation::Status | Operation::Unarchive => vec![LinkTargets],
+            Operation::Archive => vec![LinkSources],
+            Operation::Merge => vec![],
+        }
+    }
+    fn validate(&self, snap: &Snapshot<'_>, card: &Card) -> Result<(), Reject> {
+        match snap.links {
+            Some(graph) => check(snap, graph, card),
+            // The registry refuses a missing graph for every operation that
+            // asks for one; the others cannot break a link rule.
+            None => Ok(()),
+        }
+    }
+    fn index_rows(&self, value: &Value) -> Vec<IndexRow> {
+        items_of(Some(value))
+            .into_iter()
+            .map(|l| IndexRow {
+                path: format!("links.{}", l.kind.as_str()),
+                value: Value::from(l.to),
+            })
+            .collect()
+    }
+}
+
+fn reject(code: &'static str) -> Reject {
+    Reject::new("links", code)
+}
+
+/// The link rules on the card about to be committed.
+fn check(snap: &Snapshot<'_>, graph: &LinkGraph, card: &Card) -> Result<(), Reject> {
+    let old = links_of(snap.card);
+    let new = links_of(card);
+    let added: Vec<(usize, Link)> = new
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(_, l)| !old.contains(l))
+        .collect();
+
+    // Targets exist in the project and are not the card itself.
+    for (i, link) in &added {
+        if link.to == card.id || graph.end(link.to).is_none() {
+            return Err(reject("field_invalid").with_detail(format!("/fields/links/items/{i}/to")));
+        }
+    }
+    let mut seen = BTreeSet::new();
+    if !new.iter().all(|l| seen.insert((l.to, l.kind))) {
+        return Err(reject("conflict").with_detail("link_exists"));
+    }
+
+    // A new link never points at an archived card.
+    let ends = |links: &[Link]| -> Vec<(LinkKind, &LinkEnd)> {
+        links
+            .iter()
+            .filter_map(|l| graph.end(l.to).map(|e| (l.kind, e)))
+            .collect()
+    };
+    let added_links: Vec<Link> = added.iter().map(|(_, l)| *l).collect();
+    let to_archived: Vec<LinkedCard> = ends(&added_links)
+        .into_iter()
+        .filter(|(_, e)| e.archived)
+        .map(|(kind, e)| e.linked(kind))
+        .collect();
+    if !to_archived.is_empty() {
+        return Err(reject("card_archived").with_cards(to_archived));
+    }
+
+    if !added.is_empty() {
+        let targets: Vec<i64> = added_links.iter().map(|l| l.to).collect();
+        if let Some(path) = find_cycle(card.id, &new, &targets, &graph.reachable) {
+            return Err(reject("link_cycle").with_path(path));
+        }
+    }
+
+    check_finish_targets(snap, graph, card, &new, &added_links)?;
+
+    // A card that becomes visible and unfinished cannot wait on an archived
+    // card that is not closed.
+    let (before, after) = (
+        Status::of(snap.workflow, snap.card),
+        Status::of(snap.workflow, card),
+    );
+    if after.visible_unfinished() && !before.visible_unfinished() {
+        let stuck: Vec<LinkedCard> = ends(&new)
+            .into_iter()
+            .filter(|(_, e)| e.archived && !e.closed())
+            .map(|(kind, e)| e.linked(kind))
+            .collect();
+        if !stuck.is_empty() {
+            return Err(reject("card_archived").with_cards(stuck));
+        }
+    }
+
+    // A card that becomes archived and unfinished cannot leave visible,
+    // unfinished cards waiting on it.
+    if after.dormant() && !before.dormant() {
+        let waiting: Vec<LinkedCard> = graph
+            .incoming
+            .iter()
+            .filter(|e| e.to == card.id)
+            .filter_map(|e| graph.end(e.from).map(|s| (e.kind, s)))
+            .filter(|(_, s)| s.visible_unfinished())
+            .map(|(kind, s)| s.linked(kind))
+            .collect();
+        if !waiting.is_empty() {
+            return Err(reject("still_depended").with_cards(waiting));
+        }
+    }
+    Ok(())
+}
+
+/// New finish links, and on a type change every finish link out and in,
+/// must fit the source type's `finish_targets`.
+fn check_finish_targets(
+    snap: &Snapshot<'_>,
+    graph: &LinkGraph,
+    card: &Card,
+    new: &[Link],
+    added: &[Link],
+) -> Result<(), Reject> {
+    let ty = CardHead::of(card).type_name;
+    let changed = ty != CardHead::of(snap.card).type_name;
+    let fits = |allowed: Option<&Vec<String>>, target: Option<&String>| match allowed {
+        None => true,
+        Some(list) => target.is_some_and(|t| list.contains(t)),
+    };
+    let allowed = ty
+        .as_deref()
+        .and_then(|t| snap.types.get(t))
+        .and_then(|d| d.finish_targets.as_ref());
+
+    let out: Vec<Link> = if changed {
+        new.to_vec()
+    } else {
+        added.to_vec()
+    };
+    let mut bad: Vec<LinkedCard> = out
+        .iter()
+        .filter(|l| l.kind == LinkKind::Finish)
+        .filter_map(|l| graph.end(l.to))
+        .filter(|e| !fits(allowed, e.type_name.as_ref()))
+        .map(|e| e.linked(LinkKind::Finish))
+        .collect();
+    if changed {
+        bad.extend(
+            graph
+                .incoming
+                .iter()
+                .filter(|e| e.to == card.id && e.kind == LinkKind::Finish)
+                .filter_map(|e| graph.end(e.from))
+                .filter(|s| !fits(s.finish_targets.as_ref(), ty.as_ref()))
+                .map(|s| s.linked(LinkKind::Finish)),
+        );
+    }
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        Err(reject("link_target_invalid").with_cards(bad))
+    }
+}
+
+/// The shortest way from `me` through one of `targets` back to `me`, over
+/// `reachable` with the card's own stored edges replaced by `links`. The
+/// path starts and ends with `me`.
+fn find_cycle(me: i64, links: &[Link], targets: &[i64], reachable: &[Edge]) -> Option<Vec<i64>> {
+    let mut next: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
+    for e in reachable.iter().filter(|e| e.from != me) {
+        next.entry(e.from).or_default().insert(e.to);
+    }
+    next.entry(me)
+        .or_default()
+        .extend(links.iter().map(|l| l.to));
+
+    let mut parent: BTreeMap<i64, i64> = BTreeMap::new();
+    let mut queue: VecDeque<i64> = VecDeque::new();
+    for &t in targets.iter().collect::<BTreeSet<_>>() {
+        parent.insert(t, me);
+        queue.push_back(t);
+    }
+    while let Some(at) = queue.pop_front() {
+        for &to in next.get(&at).into_iter().flatten() {
+            if to == me {
+                let mut path = vec![me, at];
+                let mut cur = at;
+                while let Some(&p) = parent.get(&cur) {
+                    path.push(p);
+                    cur = p;
+                    if p == me {
+                        break;
+                    }
+                }
+                path.reverse();
+                return Some(path);
+            }
+            if let std::collections::btree_map::Entry::Vacant(slot) = parent.entry(to) {
+                slot.insert(at);
+                queue.push_back(to);
+            }
+        }
+    }
+    None
+}
+
+/// The marks of a card that the archive rules look at.
+struct Status {
+    done: bool,
+    known: bool,
+    archived: bool,
+    merged: bool,
+}
+
+impl Status {
+    fn of(workflow: &Workflow, card: &Card) -> Status {
+        let class = CardHead::of(card).state.and_then(|s| workflow.class_of(&s));
+        let set = |field: &str| {
+            card.live("lifecycle")
+                .and_then(|v| v.get(field))
+                .is_some_and(|v| !v.is_null())
+        };
+        Status {
+            done: class == Some(StateClass::Done),
+            known: class.is_some(),
+            archived: set("archived_at"),
+            merged: set("merged_into"),
+        }
+    }
+
+    fn visible_unfinished(&self) -> bool {
+        self.known && !self.archived && !self.merged && !self.done
+    }
+
+    /// Archived and not closed.
+    fn dormant(&self) -> bool {
+        self.known && self.archived && !self.merged && !self.done
+    }
+}

@@ -3,9 +3,9 @@ use std::sync::{Arc, Mutex};
 use cardplan_core::card::Card;
 use cardplan_core::error::Error;
 use cardplan_core::module::{
-    CardChange, CardHead, CardModule, Decided, Effect, HookError, IndexRow, ModuleField,
-    ModuleSchema, Operation, PlanSettings, ReadSpec, Registry, Reject, Snapshot, Source,
-    TypeConfig,
+    CardChange, CardHead, CardModule, Decided, Effect, HookError, IndexRow, LinkGraph, ModuleField,
+    ModuleSchema, ModuleType, Operation, PlanSettings, ReadSpec, Registry, Reject, Snapshot,
+    Source, TypeConfig,
 };
 use cardplan_core::schema::{FieldType, Layer, ScalarType, SchemaDef, merge};
 use cardplan_core::workflow::Workflow;
@@ -51,6 +51,7 @@ struct Case {
     source: Source,
     force: bool,
     pr_in_request: bool,
+    links: LinkGraph,
 }
 
 impl Case {
@@ -63,6 +64,7 @@ impl Case {
             source: Source::Normal,
             force: false,
             pr_in_request: false,
+            links: LinkGraph::default(),
         }
     }
 
@@ -79,6 +81,7 @@ impl Case {
             workflow: &self.workflow,
             types: &self.types,
             plan: self.plan.as_ref(),
+            links: Some(&self.links),
         };
         let change = CardChange {
             op: self.op,
@@ -392,14 +395,17 @@ fn indexed_data_fields_get_one_row_per_value() {
 fn modules_ask_for_bounded_reads() {
     let registry = Registry::new(vec![], &[]).unwrap();
     let head = CardHead::of(&card("decide", "review", None, None));
-    assert!(registry.reads(Operation::Status, &head).is_empty());
     assert_eq!(
-        registry.reads(Operation::Content, &head),
-        [ReadSpec::PlanSettings]
+        registry.reads(Operation::Status, &head),
+        [ReadSpec::LinkTargets]
     );
     assert_eq!(
-        registry.reads(Operation::Create, &head),
-        [ReadSpec::PlanSettings]
+        registry.reads(Operation::Content, &head)[0],
+        ReadSpec::PlanSettings
+    );
+    assert_eq!(
+        registry.reads(Operation::Create, &head)[0],
+        ReadSpec::PlanSettings
     );
 }
 
@@ -410,7 +416,7 @@ static EXTRA: ModuleSchema = ModuleSchema {
     versioned: true,
     fields: &[ModuleField {
         name: "count",
-        ty: FieldType::Scalar(ScalarType::Integer),
+        ty: ModuleType::Plain(FieldType::Scalar(ScalarType::Integer)),
         nullable: true,
         server_managed: false,
         max_length: None,

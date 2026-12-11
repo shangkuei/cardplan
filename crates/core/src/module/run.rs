@@ -63,6 +63,12 @@ impl Registry {
         data: &[&DataSchema],
         gates: impl FnOnce() -> Result<(), Reject>,
     ) -> Result<Decided, HookError> {
+        let reads = self.reads(change.op, &change.new);
+        if snap.links.is_none() && reads.iter().any(|r| r.is_link_graph()) {
+            return Err(HookError::Bug(
+                "the snapshot lacks the link graph the modules asked for".into(),
+            ));
+        }
         let on: Vec<String> = change
             .new
             .type_name
@@ -258,6 +264,7 @@ mod tests {
             workflow: &workflow,
             types: &types,
             plan: None,
+            links: None,
         };
         let change = CardChange {
             op: Operation::Content,
@@ -346,6 +353,7 @@ mod tests {
             workflow: &workflow,
             types: &types,
             plan: None,
+            links: None,
         };
         let change = CardChange {
             op: Operation::Status,
