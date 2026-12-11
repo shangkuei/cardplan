@@ -1,5 +1,6 @@
 use serde_json::Value;
 
+use super::links::Links;
 use super::schema::{AUDIT, LIFECYCLE, PLAN, TYPE, WORKFLOW};
 use super::{
     CardChange, CardHead, CardModule, DECISION_ON_DONE, Effect, IndexRow, ModuleSchema, Operation,
@@ -8,14 +9,14 @@ use super::{
 use crate::card::Card;
 use crate::workflow::StateClass;
 
-/// The built-in modules in hook order; `links` will take its slot after
-/// `lifecycle`.
+/// The built-in modules in hook order.
 pub(super) fn modules() -> Vec<Box<dyn CardModule>> {
     vec![
         Box::new(Plan),
         Box::new(Type),
         Box::new(WorkflowModule),
         Box::new(Lifecycle),
+        Box::new(Links),
         Box::new(Audit),
         Box::new(Decision),
     ]

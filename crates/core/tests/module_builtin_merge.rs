@@ -22,16 +22,12 @@ fn field_errors(err: Error) -> Vec<(String, FieldReason)> {
 
 #[test]
 fn every_builtin_schema_is_defined() {
-    for name in ["plan", "type", "workflow", "lifecycle", "audit"] {
+    for name in ["plan", "type", "workflow", "lifecycle", "links", "audit"] {
         assert_eq!(builtin_schema(name).unwrap().name, name);
     }
     assert!(
         builtin_schema("decision").is_none(),
         "decision has no schema"
-    );
-    assert!(
-        builtin_schema("links").is_none(),
-        "links is not built in yet"
     );
     assert!(!builtin_schema("audit").unwrap().versioned);
 }

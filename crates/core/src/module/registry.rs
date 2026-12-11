@@ -4,8 +4,7 @@ use super::{CardHead, CardModule, Operation, ReadSpec, TypeConfig, builtin, vali
 use crate::card::VERSION_KEY;
 use crate::schema::RESERVED_NAMES;
 
-/// The built-in modules in hook order. `links` keeps its slot here even
-/// before the module exists.
+/// The built-in modules in hook order.
 pub const BUILTIN_ORDER: [&str; 7] = [
     "plan",
     "type",

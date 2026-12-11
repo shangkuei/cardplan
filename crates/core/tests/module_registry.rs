@@ -33,12 +33,7 @@ fn plugin(name: &'static str) -> Box<dyn CardModule> {
 fn builtins_come_first_in_fixed_order_then_plugins_by_name() {
     let registry = Registry::new(vec![plugin("zeta"), plugin("alpha")], &[]).unwrap();
     let names: Vec<_> = registry.modules().map(|m| m.name()).collect();
-    let mut expected: Vec<&str> = BUILTIN_ORDER
-        .iter()
-        .copied()
-        // The links module is not built in yet; its slot stays in the order.
-        .filter(|n| *n != "links")
-        .collect();
+    let mut expected: Vec<&str> = BUILTIN_ORDER.to_vec();
     expected.extend(["alpha", "zeta"]);
     assert_eq!(names, expected);
     assert_eq!(

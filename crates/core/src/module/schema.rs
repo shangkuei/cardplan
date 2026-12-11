@@ -1,5 +1,6 @@
 use serde_json::Value;
 
+use super::LinkKind;
 use crate::card::{Card, VERSION_KEY, stored_version};
 use crate::error::{Error, FieldError, FieldReason, VersionMismatch};
 use crate::schema::{FieldType, ScalarType, token};
@@ -17,12 +18,21 @@ pub struct ModuleSchema {
 #[derive(Debug, PartialEq, Eq)]
 pub struct ModuleField {
     pub name: &'static str,
-    pub ty: FieldType,
+    pub ty: ModuleType,
     pub nullable: bool,
     /// Written by the server only; a request that carries it is refused.
     pub server_managed: bool,
     /// The most characters a string may have.
     pub max_length: Option<u64>,
+}
+
+/// What a module field holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModuleType {
+    /// A scalar or an array of scalars, as in data schemas.
+    Plain(FieldType),
+    /// An array of `{to, kind}` link objects.
+    LinkItems,
 }
 
 const fn field(
@@ -33,7 +43,7 @@ const fn field(
 ) -> ModuleField {
     ModuleField {
         name,
-        ty: FieldType::Scalar(ty),
+        ty: ModuleType::Plain(FieldType::Scalar(ty)),
         nullable,
         server_managed,
         max_length: None,
@@ -84,6 +94,18 @@ pub(super) static LIFECYCLE: ModuleSchema = ModuleSchema {
     ],
 };
 
+pub(super) static LINKS: ModuleSchema = ModuleSchema {
+    name: "links",
+    versioned: true,
+    fields: &[ModuleField {
+        name: "items",
+        ty: ModuleType::LinkItems,
+        nullable: false,
+        server_managed: false,
+        max_length: None,
+    }],
+};
+
 pub(super) static AUDIT: ModuleSchema = ModuleSchema {
     name: "audit",
     versioned: false,
@@ -97,7 +119,7 @@ pub(super) static AUDIT: ModuleSchema = ModuleSchema {
 
 /// The schema of a built-in module, by name.
 pub fn builtin_schema(name: &str) -> Option<&'static ModuleSchema> {
-    [&PLAN, &TYPE, &WORKFLOW, &LIFECYCLE, &AUDIT]
+    [&PLAN, &TYPE, &WORKFLOW, &LIFECYCLE, &LINKS, &AUDIT]
         .into_iter()
         .find(|s| s.name == name)
 }
@@ -139,14 +161,18 @@ impl ModuleSchema {
         let mut errors = Vec::new();
         for (key, v) in request {
             let at = format!("{path}/{}", token(key));
-            let reason = match self.fields.iter().find(|f| f.name == key) {
-                _ if key == VERSION_KEY => Some(FieldReason::VersionNotWritable),
-                None => Some(FieldReason::Unknown),
-                Some(f) if f.server_managed && !server => Some(FieldReason::ServerManaged),
-                Some(f) => f.check(v),
+            let found = match self.fields.iter().find(|f| f.name == key) {
+                _ if key == VERSION_KEY => vec![(at, FieldReason::VersionNotWritable)],
+                None => vec![(at, FieldReason::Unknown)],
+                Some(f) if f.server_managed && !server => vec![(at, FieldReason::ServerManaged)],
+                Some(f) => f.check(v, &at),
             };
-            if let Some(reason) = reason {
-                errors.push(FieldError { path: at, reason });
+            if !found.is_empty() {
+                errors.extend(
+                    found
+                        .into_iter()
+                        .map(|(path, reason)| FieldError { path, reason }),
+                );
                 continue;
             }
             if v.is_null() {
@@ -156,7 +182,7 @@ impl ModuleSchema {
             }
         }
         if !errors.is_empty() {
-            errors.sort_by(|a, b| a.path.cmp(&b.path));
+            errors.sort_by(|a, b| path_order(&a.path, &b.path));
             return Err(invalid(errors));
         }
         let missing: Vec<FieldError> = self
@@ -185,13 +211,24 @@ impl ModuleSchema {
 }
 
 impl ModuleField {
-    /// Why `value` does not fit this field, if it does not.
-    fn check(&self, value: &Value) -> Option<FieldReason> {
-        let wrong = || FieldReason::WrongType { expected: self.ty };
+    /// Why `value`, found at `at`, does not fit this field, each reason with
+    /// its path; empty when it fits.
+    fn check(&self, value: &Value, at: &str) -> Vec<(String, FieldReason)> {
+        let ty = match self.ty {
+            ModuleType::Plain(ty) => ty,
+            ModuleType::LinkItems => return check_link_items(value, at),
+        };
+        self.check_plain(ty, value)
+            .map(|reason| vec![(at.to_owned(), reason)])
+            .unwrap_or_default()
+    }
+
+    fn check_plain(&self, ty: FieldType, value: &Value) -> Option<FieldReason> {
+        let wrong = || FieldReason::WrongType { expected: ty };
         if value.is_null() {
             return (!self.nullable).then(wrong);
         }
-        let fits = match self.ty {
+        let fits = match ty {
             FieldType::Scalar(s) => scalar_fits(s, value),
             FieldType::Array(s) => value
                 .as_array()
@@ -207,6 +244,50 @@ impl ModuleField {
             _ => None,
         }
     }
+}
+
+/// Checks `links.items`: an array of `{to, kind}` objects, `to` an integer
+/// and `kind` one of the link kinds.
+fn check_link_items(value: &Value, at: &str) -> Vec<(String, FieldReason)> {
+    let Some(items) = value.as_array() else {
+        return vec![(at.to_owned(), FieldReason::NotAnArray)];
+    };
+    let mut out = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let here = format!("{at}/{i}");
+        let Some(item) = item.as_object() else {
+            out.push((here, FieldReason::NotAnObject));
+            continue;
+        };
+        for key in item.keys().filter(|k| *k != "to" && *k != "kind") {
+            out.push((format!("{here}/{}", token(key)), FieldReason::Unknown));
+        }
+        let wrong = |s| FieldReason::WrongType {
+            expected: FieldType::Scalar(s),
+        };
+        match item.get("to") {
+            None | Some(Value::Null) => out.push((format!("{here}/to"), FieldReason::Required)),
+            Some(v) if !v.is_i64() => out.push((format!("{here}/to"), wrong(Integer))),
+            Some(_) => {}
+        }
+        match item.get("kind") {
+            None | Some(Value::Null) => {
+                out.push((format!("{here}/kind"), FieldReason::Required));
+            }
+            Some(Value::String(s)) if LinkKind::parse(s).is_none() => {
+                out.push((format!("{here}/kind"), FieldReason::NotInEnum));
+            }
+            Some(Value::String(_)) => {}
+            Some(_) => out.push((format!("{here}/kind"), wrong(Str))),
+        }
+    }
+    out
+}
+
+/// Orders JSON pointers segment by segment, array indices as numbers.
+fn path_order(a: &str, b: &str) -> std::cmp::Ordering {
+    let key = |s: &str| -> (Option<u64>, String) { (s.parse().ok(), s.to_owned()) };
+    a.split('/').map(key).cmp(b.split('/').map(key))
 }
 
 fn scalar_fits(ty: ScalarType, value: &Value) -> bool {
