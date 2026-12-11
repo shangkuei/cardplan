@@ -96,7 +96,7 @@ fn parse(body: &[u8]) -> Result<Body, Reject> {
 /// The link targets of the body by item, as codes. A `to` that is not a string is
 /// `field_invalid` at its path: targets are codes, never ids. Items without `to` are left
 /// for the core to refuse.
-fn target_codes(fields: &Map<String, Value>) -> Result<Vec<(usize, String)>, Reject> {
+pub(super) fn target_codes(fields: &Map<String, Value>) -> Result<Vec<(usize, String)>, Reject> {
     let items = fields
         .get("links")
         .and_then(|l| l.get("items"))
@@ -209,7 +209,7 @@ impl CreateLogic<'_> {
                     cards: &targets,
                     plans: base.auth.plans.as_deref(),
                 };
-                return Ok(Err(refusal(e, &refs)?));
+                return Ok(Err(refusal(e, &refs, &BTreeMap::new())?));
             }
         };
         // Module index paths come from the core's rows; the store reads their values from
@@ -256,15 +256,23 @@ impl CreateLogic<'_> {
     }
 }
 
-/// A core refusal as a rejection, card ids named as references.
-fn refusal(error: ContentError, refs: &Refs) -> Result<Reject, String> {
+/// A core refusal of a content write as a rejection, card ids named as references;
+/// `current` holds the card's versions for a version conflict.
+pub(super) fn refusal(
+    error: ContentError,
+    refs: &Refs,
+    current: &BTreeMap<String, u64>,
+) -> Result<Reject, String> {
     let detail = match &error {
-        ContentError::Invalid(e) => error_detail(e, &BTreeMap::new()),
+        ContentError::Invalid(e) => error_detail(e, current),
         ContentError::Rejected(r) if r.code == "field_invalid" => {
             field_invalid(r.detail.as_deref().unwrap_or_default()).detail
         }
         ContentError::Rejected(r) => {
             let mut d = json!({ "cards": refs.cards(&r.cards)? });
+            if !r.path.is_empty() {
+                d["path"] = refs.path(&r.path)?;
+            }
             if let Some(text) = &r.detail {
                 d["message"] = Value::from(text.as_str());
             }

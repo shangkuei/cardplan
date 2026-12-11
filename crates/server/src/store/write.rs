@@ -141,6 +141,11 @@ pub struct ReadPlan {
     /// Card heads to load by code; codes that name no card of the route's project are
     /// left out.
     pub codes: Vec<String>,
+    /// Whether to load the reachable link subgraph of the cards of [`ReadPlan::codes`]
+    /// too, as for [`ReadPlan::reachable_from`], and the heads of the cards on it.
+    pub codes_reachable: bool,
+    /// Whether to check if the route card ever recorded a decision.
+    pub decision_history: bool,
     /// Cards whose reachable link subgraph to load; ids outside the route's project are
     /// left out.
     pub reachable_from: Vec<i64>,
@@ -243,6 +248,8 @@ pub struct Snapshot {
     pub schemas: Vec<SchemaRow>,
     /// Edges reachable from the plan's start cards.
     pub edges: Vec<Edge>,
+    /// When asked for, whether the route card ever recorded a decision.
+    pub decision_history: bool,
     /// Edges into the cards of [`ReadPlan::incoming`].
     pub incoming: Vec<Edge>,
     /// The workflow of the route card's plan (or the route's plan), when asked for.

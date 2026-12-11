@@ -1,17 +1,17 @@
 //! Content writes: creating a card, and what such a write changes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
 use crate::card::{Card, VERSION_KEY};
 use crate::error::{Error, FieldError, FieldReason};
 use crate::module::{
-    CardChange, CardHead, HookError, IndexRow, LinkGraph, Operation, PlanSettings, Registry,
-    Reject, Snapshot, Source, TypeConfig, builtin_schema,
+    CardChange, CardHead, DECISION_ON_DONE, HookError, IndexRow, LinkGraph, LinkKind, Operation,
+    PlanSettings, Registry, Reject, Snapshot, Source, TypeConfig, builtin_schema,
 };
 use crate::schema::{DataSchema, token};
-use crate::workflow::Workflow;
+use crate::workflow::{StateClass, Workflow};
 
 /// Built-in schemas a new card's request may not carry: the server writes them.
 const SERVER_WRITTEN: [&str; 3] = ["workflow", "lifecycle", "audit"];
@@ -233,4 +233,265 @@ pub fn create(
         card: decided.card,
         index_rows: decided.index_rows,
     })
+}
+
+/// A content edit as the client sent it, card references already turned into ids.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EditRequest {
+    /// The new title, when the request sends one.
+    pub title: Option<String>,
+    /// The request's values by schema: `plan` and `type` merge field by field, `links`
+    /// replaces its items, a data schema is replaced whole and `null` clears it.
+    pub fields: Map<String, Value>,
+    pub if_version: BTreeMap<String, u64>,
+}
+
+/// Everything [`edit`] looks at besides the card.
+#[derive(Debug, Clone, Copy)]
+pub struct EditInput<'a> {
+    /// Whether the caller is the owner; only the owner writes content.
+    pub owner: bool,
+    /// The workflow of the card's plan.
+    pub workflow: &'a Workflow,
+    /// The effective type settings of the card's plan.
+    pub types: &'a TypeConfig,
+    /// The plan's lanes and phases.
+    pub plan: &'a PlanSettings,
+    /// The cards the card links to before and after the write and the sources of its
+    /// incoming links, the edges reachable from the new targets, and the incoming edges.
+    pub links: &'a LinkGraph,
+    /// The plan's merged data schemas, at least those the old and the new type apply.
+    pub schemas: &'a [DataSchema],
+    /// Whether the card ever recorded a decision.
+    pub decision_history: bool,
+}
+
+/// Refused keys of an edit: the server writes these, or a later operation does.
+const NOT_EDITABLE: [&str; 3] = ["workflow", "lifecycle", "audit"];
+
+/// Decides a content edit of `card`: the owner only; the keys the request names must be
+/// in `ifVersion` and match, then the title, built-in and data schemas are written, a
+/// type change is checked, and the modules check the result.
+pub fn edit(
+    registry: &Registry,
+    input: &EditInput<'_>,
+    card: &Card,
+    request: &EditRequest,
+) -> Result<ContentDecision, ContentError> {
+    if !input.owner {
+        return Err(ContentError::OutOfScope);
+    }
+    let invalid = |path: String, reason| {
+        ContentError::Invalid(Error::FieldInvalid(vec![FieldError { path, reason }]))
+    };
+    let old_type = CardHead::of(card).type_name;
+    let new_type = match request.fields.get("type").and_then(|t| t.get("name")) {
+        Some(Value::String(name)) => Some(name.clone()),
+        _ => old_type.clone(),
+    };
+    // An unknown new type is what is wrong, whatever else the write sends or misses.
+    if new_type != old_type
+        && !new_type
+            .as_deref()
+            .is_some_and(|t| input.types.get(t).is_some())
+    {
+        return Err(ContentError::Rejected(
+            Reject::new("type", "field_invalid").with_detail("/fields/type/name"),
+        ));
+    }
+    if let Some(name) = NOT_EDITABLE
+        .iter()
+        .find(|name| request.fields.contains_key(**name))
+    {
+        return Err(invalid(
+            format!("/fields/{name}"),
+            FieldReason::ServerManaged,
+        ));
+    }
+    let applies = |ty: &Option<String>| -> Vec<&str> {
+        ty.as_deref()
+            .and_then(|t| input.types.get(t))
+            .map(|d| d.schemas.iter().map(String::as_str).collect())
+            .unwrap_or_default()
+    };
+    let (old_applied, new_applied) = (applies(&old_type), applies(&new_type));
+    for (name, value) in &request.fields {
+        if builtin_schema(name).is_some() {
+            continue;
+        }
+        let path = format!("/fields/{}", token(name));
+        // Clearing data the card holds is how a type change drops it.
+        let clears =
+            no_value(value) && (old_applied.contains(&name.as_str()) || card.live(name).is_some());
+        if !new_applied.contains(&name.as_str()) && !clears {
+            return Err(invalid(path, FieldReason::Unknown));
+        }
+    }
+
+    let mut named: BTreeSet<String> = request.fields.keys().cloned().collect();
+    if request.title.is_some() {
+        named.insert(crate::card::TITLE_KEY.to_owned());
+    }
+    card.check_if_version(&new_applied, &named, &request.if_version)
+        .map_err(ContentError::Invalid)?;
+
+    let mut draft = card.clone();
+    if let Some(title) = &request.title
+        && *title != card.title
+    {
+        draft.set_title(title).map_err(ContentError::Invalid)?;
+    }
+    for name in ["plan", "type", "links"] {
+        if let Some(value) = request.fields.get(name) {
+            builtin_schema(name)
+                .ok_or_else(|| ContentError::Bug(format!("{name} is not a built-in schema")))?
+                .write(&mut draft, value, false)
+                .map_err(ContentError::Invalid)?;
+        }
+    }
+    for (name, value) in &request.fields {
+        if builtin_schema(name).is_some() {
+            continue;
+        }
+        let path = format!("/fields/{}", token(name));
+        if let Some(schema) = input.schemas.iter().find(|s| s.name == *name) {
+            schema
+                .validate_request(value, &path)
+                .map_err(ContentError::Invalid)?;
+        } else if !no_value(value) {
+            return Err(ContentError::Bug(format!(
+                "schema {name} is applied but not given"
+            )));
+        }
+        // Only a schema the write changes gets a new version.
+        let wanted: Map<String, Value> = value
+            .as_object()
+            .map(|o| {
+                o.iter()
+                    .filter(|(_, v)| !v.is_null())
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let current: Map<String, Value> = card
+            .live(name)
+            .and_then(Value::as_object)
+            .map(|o| {
+                o.iter()
+                    .filter(|(k, _)| *k != VERSION_KEY)
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if wanted == current {
+            continue;
+        }
+        draft
+            .write_data_schema(name, value)
+            .map_err(ContentError::Invalid)?;
+    }
+
+    let type_changed = CardHead::of(&draft).type_name != old_type;
+    if type_changed {
+        check_type_change(input, card, &draft)?;
+        // What the new type no longer applies must be cleared in the same request.
+        // Any data the card still holds counts, also what no type applies any more.
+        if let Some(name) = draft.fields.keys().find(|n| {
+            builtin_schema(n).is_none()
+                && !new_applied.contains(&n.as_str())
+                && draft.live(n).is_some()
+        }) {
+            return Err(invalid(
+                format!("/fields/{}", token(name)),
+                FieldReason::Unknown,
+            ));
+        }
+    }
+
+    let data: Vec<&DataSchema> = input
+        .schemas
+        .iter()
+        .filter(|s| new_applied.contains(&s.name.as_str()))
+        .collect();
+    let snap = Snapshot {
+        card,
+        workflow: input.workflow,
+        types: input.types,
+        plan: Some(input.plan),
+        links: Some(input.links),
+    };
+    let change = CardChange {
+        op: if type_changed {
+            Operation::ChangeType
+        } else {
+            Operation::Content
+        },
+        source: Source::Normal,
+        force: false,
+        pr_in_request: false,
+        old: CardHead::of(card),
+        new: CardHead::of(&draft),
+    };
+    let decided = registry.run(&snap, &change, draft, &data, || Ok(()))?;
+    if !decided.effects.is_empty() {
+        return Err(ContentError::Bug(
+            "a module asked for effects on a content edit".into(),
+        ));
+    }
+    let before = card.versions();
+    let versions = decided
+        .card
+        .versions()
+        .into_iter()
+        .filter(|(k, v)| before.get(k) != Some(v))
+        .collect();
+    Ok(ContentDecision {
+        versions,
+        card: decided.card,
+        index_rows: decided.index_rows,
+    })
+}
+
+/// A card's type changes only while it is in the open class with no decision history; a
+/// card that records decisions keeps that behaviour while finish links point at it, and a
+/// merged card never becomes one.
+fn check_type_change(input: &EditInput<'_>, card: &Card, draft: &Card) -> Result<(), ContentError> {
+    let locked = || ContentError::Rejected(Reject::new("type", "type_locked"));
+    let open = CardHead::of(card)
+        .state
+        .and_then(|s| input.workflow.class_of(&s))
+        == Some(StateClass::Open);
+    if !open || input.decision_history {
+        return Err(locked());
+    }
+    let records = |c: &Card| {
+        CardHead::of(c)
+            .type_name
+            .and_then(|t| input.types.get(&t))
+            .is_some_and(|d| d.behaviours.iter().any(|b| b == DECISION_ON_DONE))
+    };
+    let pointed_at = input
+        .links
+        .incoming
+        .iter()
+        .any(|e| e.to == card.id && e.kind == LinkKind::Finish);
+    if records(card) && !records(draft) && pointed_at {
+        return Err(locked());
+    }
+    let merged = card
+        .live("lifecycle")
+        .and_then(|l| l.get("merged_into"))
+        .is_some_and(|v| !v.is_null());
+    if merged && records(draft) {
+        return Err(locked());
+    }
+    Ok(())
+}
+
+/// `null`, `{}` or an object of only `null`s: a data schema value that clears.
+fn no_value(value: &Value) -> bool {
+    value.is_null()
+        || value
+            .as_object()
+            .is_some_and(|o| o.values().all(Value::is_null))
 }

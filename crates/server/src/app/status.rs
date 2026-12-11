@@ -327,6 +327,24 @@ pub(super) struct Refs<'a> {
 }
 
 impl Refs<'_> {
+    /// Card ids as bare `project/CODE` strings, in order; a card in a plan the caller
+    /// cannot read is `{hidden: true}`.
+    pub(super) fn path(&self, ids: &[i64]) -> Result<Value, String> {
+        ids.iter()
+            .map(|id| {
+                let head = self
+                    .cards
+                    .iter()
+                    .find(|h| h.id == *id)
+                    .ok_or_else(|| format!("refusal names card {id} that is not loaded"))?;
+                Ok(match self.plans {
+                    Some(plans) if !plans.contains(&head.plan_id) => json!({"hidden": true}),
+                    _ => Value::from(format!("{}/{}", self.project, head.code)),
+                })
+            })
+            .collect()
+    }
+
     pub(super) fn cards(&self, cards: &[LinkedCard]) -> Result<Value, String> {
         cards
             .iter()

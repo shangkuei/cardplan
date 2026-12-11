@@ -1,5 +1,6 @@
 pub mod card;
 pub mod create;
+pub mod edit;
 pub mod project;
 pub mod schema;
 pub mod secret;

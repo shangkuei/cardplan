@@ -31,6 +31,8 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 - Card titles follow the same rule as project names and plan titles, and are stored trimmed.
 - A plan whose status is `archived` takes no card writes: adding a card to it, and any write to one of its cards (status and note writes included), answers 422 `plan_archived`. Scope checks come first, and a write id that already has a receipt still replays it.
 - Adding a card that links to a card whose state has no class in its plan's workflow, or whose plan's type settings do not parse, answers 500 `internal`, as status writes do.
+- Editing a card's content (`PATCH /api/v1/cards/{project}/{code}`) is not refused because the card is archived or merged: its title, plan placement, type, links and data can still change.
+- Editing a card's content answers 500 `internal` when one of its link targets, or a card with a link to it, has a state with no class in its plan's workflow or type settings that do not parse, as status writes and adding a card do. Cards further along the link graph never cause it.
 
 ## Data schemas
 

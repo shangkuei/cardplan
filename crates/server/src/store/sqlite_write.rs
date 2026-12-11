@@ -152,9 +152,35 @@ async fn run(
                 .await?
                 .map(|r| r.try_get(0))
                 .transpose()?;
-            if let Some(id) = id
-                && !cards.iter().any(|c: &CardHead| c.id == id)
+            let Some(id) = id else { continue };
+            if plan.codes_reachable {
+                plan.reachable_from.push(id);
+            }
+            if !cards.iter().any(|c: &CardHead| c.id == id)
                 && let Some(card) = card_head(&mut tx, id).await?
+            {
+                cards.push(card);
+            }
+        }
+    }
+    plan.reachable_from.sort_unstable();
+    plan.reachable_from.dedup();
+    let mut edges = Vec::new();
+    for from in &plan.reachable_from {
+        if let Some(card) = card_head(&mut tx, *from).await?
+            && Some(card.project_id) == project
+        {
+            edges.extend(reachable(&mut tx, *from).await?);
+        }
+    }
+    edges.sort();
+    edges.dedup();
+    // The cards on those edges, so a refusal can name every card of a cycle.
+    if plan.codes_reachable {
+        for id in edges.iter().flat_map(|e| [e.from, e.to]) {
+            if !cards.iter().any(|c: &CardHead| c.id == id)
+                && let Some(card) = card_head(&mut tx, id).await?
+                && Some(card.project_id) == project
             {
                 cards.push(card);
             }
@@ -259,16 +285,14 @@ async fn run(
             plan_schemas.extend(rows.into_iter().filter(|s| s.plan_id.is_some()));
         }
     }
-    let mut edges = Vec::new();
-    for from in &plan.reachable_from {
-        if let Some(card) = card_head(&mut tx, *from).await?
-            && Some(card.project_id) == project
-        {
-            edges.extend(reachable(&mut tx, *from).await?);
-        }
-    }
-    edges.sort();
-    edges.dedup();
+    let decision_history = match (&base.card, plan.decision_history) {
+        (Some(card), true) => q!("decision_history")
+            .bind(card.id)
+            .fetch_one(&mut *tx)
+            .await?
+            .try_get(0)?,
+        _ => false,
+    };
     let mut tokens = Vec::with_capacity(plan.tokens.len());
     for id in &plan.tokens {
         tokens.extend(token_rows(&mut tx, Tokens::Id(*id), &base.auth.now).await?);
@@ -312,6 +336,7 @@ async fn run(
         cards,
         schemas: plan_schemas,
         edges,
+        decision_history,
         incoming,
         workflow,
         lanes,
