@@ -27,6 +27,12 @@ if not pr_title:
             break
 
 lines = text.splitlines()
+# Git drops comment lines only from an editor message, which carries its
+# template; `git commit -m` and `-F` keep them, so a leading `#` line is the subject.
+from_editor = any(
+    l.startswith(comment) and ("Please enter the commit message" in l or l.endswith(" >8 ------------------------"))
+    for l in lines
+)
 # `git commit -v` appends the diff below a scissors line; git drops it later.
 for i, line in enumerate(lines):
     if line.startswith(comment) and line.endswith(" >8 ------------------------"):
@@ -37,10 +43,11 @@ for i, line in enumerate(lines):
 if re.search(r"https?://\S*claude\.ai|claude\.ai/|^\s*Claude-Session:", "\n".join(lines), re.IGNORECASE | re.MULTILINE):
     sys.exit("Commit messages and PR titles carry no claude.ai links or Claude-Session trailers (AGENTS.md).")
 
-subject = next((l.rstrip() for l in lines if l.strip() and not l.startswith(comment)), "")
+subject = next((l.rstrip() for l in lines if l.strip() and not (from_editor and l.startswith(comment))), "")
 if not pr_title and not subject:
     sys.exit(0)  # an empty message: git aborts the commit itself
-if not pr_title and subject.startswith(("Merge ", 'Revert "', 'Reapply "', "fixup! ", "squash! ", "amend! ")):
+GIT_SUBJECTS = r"(Merge (branch|branches|remote-tracking branch|tag|commit|pull request) |Revert \"|Reapply \"|(fixup|squash|amend)! )"
+if not pr_title and re.match(GIT_SUBJECTS, subject):
     sys.exit(0)
 if not re.match(rf"^({TYPES})(\([\w./,-]+\))?!?: \S", subject):
     sys.exit(

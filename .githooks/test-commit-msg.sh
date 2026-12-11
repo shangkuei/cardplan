@@ -7,13 +7,14 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.commentChar GIT_CONFIG_VALUE_0='#' GIT_CONFIG_KEY_1=core.commentString GIT_CONFIG_VALUE_1='#'
 hook="$(dirname "$0")/commit-msg"
 tmp="$(mktemp)"
-trap 'rm -f "$tmp"' EXIT
+trap 'rm -f "$tmp" "$tmp.err"' EXIT
 fail=0
 while IFS=$'\t' read -r want mode msg; do
   printf '%b' "$msg" > "$tmp"
-  if [ "$mode" = title ]; then python3 "$hook" --pr-title "$tmp" >/dev/null 2>&1
-  else python3 "$hook" "$tmp" >/dev/null 2>&1; fi
+  if [ "$mode" = title ]; then "$hook" --pr-title "$tmp" >/dev/null 2>"$tmp.err"
+  else "$hook" "$tmp" >/dev/null 2>"$tmp.err"; fi
   got=$?
+  if grep -q Traceback "$tmp.err"; then echo "CRASH: $msg"; fail=1; fi
   [ "$got" -ne 0 ] && got=1
   if [ "$got" != "$want" ]; then echo "FAIL (want $want, got $got, $mode): $msg"; fail=1; fi
 done <<'CASES'
@@ -21,7 +22,12 @@ done <<'CASES'
 0	commit	fix: refuse an empty title
 0	commit	feat(server)!: drop the v1 routes
 0	commit	docs(agents): set the commit format\n\nBody.\n\nCo-Authored-By: Claude <noreply@anthropic.com>
-0	commit	# comment\nci: run the title check
+1	commit	# comment\nci: run the title check
+0	commit	ci: run the title check\n# Please enter the commit message for your changes.
+0	commit	\n# Please enter the commit message for your changes.
+1	commit	#12 fix totals
+1	commit	Merge the links module
+0	commit	Merge branch 'main' into feat/x
 0	commit	Revert "feat(core): add the links module"
 0	commit	Reapply "feat(core): add the links module"
 0	commit	amend! feat(core): add the links module
@@ -37,7 +43,6 @@ done <<'CASES'
 1	commit	docs: see https://claude.ai/project/x
 1	commit	fix: x\n\n# session https://claude.ai
 0	title	feat(core): add the links module
-0	commit	# only a comment
 1	title	
 1	title	Revert "feat(core): add the links module"
 1	title	Merge the links module
