@@ -3,7 +3,7 @@
 use super::project::valid_title;
 use super::status::{
     Refs, bug, data_schemas, end_of, error_detail, field_invalid, field_refused, indexed_paths,
-    refused_at, segment, types_of, workflow_of,
+    plan_archived, refused_at, segment, types_of, workflow_of,
 };
 use super::write::App;
 use crate::store::{
@@ -141,6 +141,9 @@ impl CreateLogic<'_> {
                 detail: Value::Null,
             }));
         }
+        if base.plan_archived {
+            return Ok(Err(plan_archived()));
+        }
         let mut body = match parse(&request.body) {
             Ok(body) => body,
             Err(reject) => return Ok(Err(reject)),
@@ -182,6 +185,7 @@ impl CreateLogic<'_> {
             phases: snapshot.phases.clone(),
         };
         let input = CreateInput {
+            // Sessions were refused above; the core checks again.
             owner: base.auth.scope != Scope::Session,
             project_id,
             plan_id,

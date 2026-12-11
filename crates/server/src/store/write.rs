@@ -124,6 +124,9 @@ pub struct Base {
     pub card: Option<CardHead>,
     /// The route's plan id, for writes into a plan.
     pub plan: Option<i64>,
+    /// Whether the route card's plan (or the route's plan) is archived. Read after the
+    /// receipt, so replays still answer; the logic refuses after its own scope checks.
+    pub plan_archived: bool,
     /// Schema rows of the project and of the route card's plan (or the route's plan).
     pub schemas: Vec<SchemaRow>,
 }
@@ -535,9 +538,6 @@ pub enum Rejection {
     NotFound,
     /// 422: the write id was used by another identity or request.
     WriteIdReused,
-    /// 422: the card's plan, or the plan the route names, is archived: it takes no card
-    /// writes.
-    PlanArchived,
     /// 409: the receipt holds a claim the current secret no longer derives, so the
     /// claim id cannot be returned. Answered by the app layer, never by a store.
     ClaimLost,
@@ -554,7 +554,7 @@ impl Rejection {
             Self::TokenInvalid => 401,
             Self::OutOfScope => 403,
             Self::NotFound => 404,
-            Self::WriteIdReused | Self::PlanArchived => 422,
+            Self::WriteIdReused => 422,
             Self::ClaimLost | Self::Conflict(_) => 409,
             Self::Logic(r) => r.status,
         }
@@ -577,7 +577,6 @@ impl Rejection {
             Self::OutOfScope => "out_of_scope",
             Self::NotFound => "not_found",
             Self::WriteIdReused => "write_id_reused",
-            Self::PlanArchived => "plan_archived",
             Self::ClaimLost => "claim_lost",
             Self::Conflict(_) => "conflict",
             Self::Logic(r) => &r.code,

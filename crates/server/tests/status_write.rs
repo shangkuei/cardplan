@@ -601,9 +601,16 @@ async fn an_archived_plan_takes_no_status_writes_but_replays_still_answer() {
         let (status, code, _) = refused(send(&app, &reg, key, OWNER, code, body).await);
         assert_eq!((status, code.as_str()), (422, "plan_archived"));
     }
-    // A session out of scope still learns only that.
+    // Scope refusals come first: a session outside its plans, or asking for force.
     let (status, _, _) = refused(send(&app, &reg, "w4", SESSION, "D1", json!({})).await);
     assert_eq!(status, 403);
+    let forced = json!({"to": "doing", "force": true, "ifVersion": {"workflow": 1}});
+    let (status, _, _) = refused(send(&app, &reg, "w5", SESSION, "A2", forced).await);
+    assert_eq!(status, 403);
+    // A session in scope learns the plan is archived.
+    let note = json!({"note": "n", "ifVersion": {"workflow": 1}});
+    let (status, code, _) = refused(send(&app, &reg, "w6", SESSION, "A2", note).await);
+    assert_eq!((status, code.as_str()), (422, "plan_archived"));
     match send(&app, &reg, "w1", OWNER, "A1", body).await {
         Outcome::Replayed(receipt) => assert_eq!(receipt.response, first),
         other => panic!("not replayed: {other:?}"),

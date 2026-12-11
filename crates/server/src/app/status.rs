@@ -517,7 +517,18 @@ impl StatusLogic<'_> {
             claims: &claims,
             now: &base.auth.now,
         };
-        let decided = match status::decide(self.registry, &input, &body.request) {
+        let decided = status::decide(self.registry, &input, &body.request);
+        // An archived plan takes no card writes; only the scope refusals come first.
+        if base.plan_archived {
+            let scope = matches!(
+                decided,
+                Err(StatusError::OutOfScope | StatusError::TokenInvalid)
+            );
+            if !scope {
+                return Ok(Err(plan_archived()));
+            }
+        }
+        let decided = match decided {
             Ok(decided) => decided,
             Err(e) => {
                 let project = request.route.project.as_deref().unwrap_or_default();
@@ -640,6 +651,15 @@ impl StatusLogic<'_> {
             response,
             claim_hash,
         })
+    }
+}
+
+/// 422 `plan_archived`: the plan takes no card writes.
+pub(super) fn plan_archived() -> Reject {
+    Reject {
+        status: 422,
+        code: "plan_archived".into(),
+        detail: Value::Null,
     }
 }
 

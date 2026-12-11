@@ -327,6 +327,10 @@ async fn link_rules_and_taken_codes_are_refused() {
 #[tokio::test]
 async fn an_archived_plan_takes_no_new_cards() {
     let s = setup().await;
+    s.whole_project_session().await;
+    let before = json!({"code": "N7", "title": "T", "fields": {"type": {"name": "op"}}});
+    let (status, first) = post(&s, &s.owner, "a0", before.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
     sqlx::query("UPDATE plan SET status = 'archived' WHERE id = 1")
         .execute(s.store.pool())
         .await
@@ -335,4 +339,15 @@ async fn an_archived_plan_takes_no_new_cards() {
     let (status, answer) = post(&s, &s.owner, "a1", body).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
     assert_eq!(answer["code"], "plan_archived");
+    // Sessions are refused for their scope first.
+    let body = json!({"code": "N8", "title": "T", "fields": {"type": {"name": "op"}}});
+    let (status, _) = s
+        .send("POST", CARDS, Some(WHOLE), Some("a2"), Some(body))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // A write made before the plan was archived still replays.
+    assert_eq!(
+        post(&s, &s.owner, "a0", before).await,
+        (StatusCode::CREATED, first)
+    );
 }
