@@ -29,6 +29,8 @@ pub enum RegistryError {
     DuplicateBehaviour(String),
     /// A plugin named like a data schema.
     SchemaNameClash(String),
+    /// A plugin whose schema has a name other than its own.
+    SchemaNotOwn(String),
     /// An index path not under the module's own `<name>.` namespace.
     IndexPathOutsideNamespace { module: String, path: String },
     /// A type turns on a behaviour no module provides.
@@ -79,6 +81,9 @@ impl Registry {
             }
             if data_schemas.contains(&name) {
                 errors.push(RegistryError::SchemaNameClash(name.into()));
+            }
+            if plugin.schema().is_some_and(|s| s.name != name) {
+                errors.push(RegistryError::SchemaNotOwn(name.into()));
             }
             for b in plugin.behaviours() {
                 if behaviours.insert(*b, name).is_some() {

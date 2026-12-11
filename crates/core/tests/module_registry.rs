@@ -97,6 +97,25 @@ fn refuses_a_plugin_named_like_a_data_schema() {
     assert_eq!(err, [RegistryError::SchemaNameClash("invoice".into())]);
 }
 
+struct Borrower;
+
+impl CardModule for Borrower {
+    fn name(&self) -> &'static str {
+        "borrower"
+    }
+    fn schema(&self) -> Option<&cardplan_core::module::ModuleSchema> {
+        cardplan_core::module::builtin_schema("audit")
+    }
+}
+
+#[test]
+fn refuses_a_plugin_that_owns_another_schema() {
+    let err = Registry::new(vec![Box::new(Borrower)], &[])
+        .err()
+        .expect("refused");
+    assert_eq!(err, [RegistryError::SchemaNotOwn("borrower".into())]);
+}
+
 #[test]
 fn refuses_duplicate_behaviours() {
     let err = Registry::new(

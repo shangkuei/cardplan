@@ -63,8 +63,12 @@ impl CardModule for Plan {
         let (Some(settings), Some(value)) = (snap.plan, card.live("plan")) else {
             return Ok(());
         };
+        let old = snap.card.live("plan");
         for (field, allowed) in [("lane", &settings.lanes), ("phase", &settings.phases)] {
+            // A value the write leaves alone stays valid after the plan drops it.
+            let unchanged = old.and_then(|o| o.get(field)) == value.get(field);
             if let Some(v) = value.get(field).and_then(Value::as_str)
+                && !unchanged
                 && !allowed.iter().any(|a| a == v)
             {
                 return Err(invalid("plan", format!("/fields/plan/{field}")));
@@ -87,8 +91,10 @@ impl CardModule for Type {
         Some(&TYPE)
     }
     fn validate(&self, snap: &Snapshot<'_>, card: &Card) -> Result<(), Reject> {
-        match CardHead::of(card).type_name {
-            Some(name) if snap.types.get(&name).is_some() => Ok(()),
+        let name = CardHead::of(card).type_name;
+        let unchanged = name.is_some() && name == CardHead::of(snap.card).type_name;
+        match name {
+            Some(name) if unchanged || snap.types.get(&name).is_some() => Ok(()),
             _ => Err(invalid("type", "/fields/type/name".into())),
         }
     }
@@ -162,9 +168,10 @@ impl CardModule for Decision {
         &[DECISION_ON_DONE]
     }
     fn reads(&self, op: Operation, _card: &CardHead) -> Vec<ReadSpec> {
+        // Any write that can move a card in or out of the done class.
         match op {
-            Operation::Status => vec![ReadSpec::PlanDecisions],
-            _ => vec![],
+            Operation::Content | Operation::Links => vec![],
+            _ => vec![ReadSpec::PlanDecisions],
         }
     }
     fn on_change(

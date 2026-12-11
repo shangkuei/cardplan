@@ -281,6 +281,24 @@ fn unknown_type_and_lane_are_refused() {
 }
 
 #[test]
+fn values_the_write_leaves_alone_are_not_rechecked() {
+    // The plan dropped the lane and the settings dropped the type since.
+    let mut old = card("gone", "todo", None, None);
+    old.fields["plan"]["lane"] = json!("web");
+    let mut new = old.clone();
+    new.title = "Renamed".into();
+    let case = Case {
+        op: Operation::Content,
+        plan: Some(PlanSettings {
+            lanes: vec!["core".into()],
+            phases: vec![],
+        }),
+        ..Case::status()
+    };
+    case.run(&old, new).unwrap();
+}
+
+#[test]
 fn data_schemas_validate_the_final_draft() {
     let def = SchemaDef::parse(
         &json!({"properties": {"model": {"type": "string"}}, "required": ["model"]}),
@@ -321,7 +339,7 @@ fn indexed_data_fields_get_one_row_per_value() {
     let mut new = card("plain", "todo", None, None);
     new.write_data_schema(
         "extra",
-        &json!({"model": "m", "tags": ["a", "b"], "plain": "p"}),
+        &json!({"model": "m", "tags": ["a", "b", "a"], "plain": "p"}),
     )
     .unwrap();
     let registry = Registry::new(vec![], &[]).unwrap();
@@ -339,7 +357,8 @@ fn indexed_data_fields_get_one_row_per_value() {
             ("extra.model".to_owned(), json!("m")),
             ("extra.tags".to_owned(), json!("a")),
             ("extra.tags".to_owned(), json!("b")),
-        ]
+        ],
+        "repeated values give one row"
     );
 }
 
@@ -354,6 +373,10 @@ fn modules_ask_for_bounded_reads() {
     assert_eq!(
         registry.reads(Operation::Content, &head),
         [ReadSpec::PlanSettings]
+    );
+    assert_eq!(
+        registry.reads(Operation::Archive, &head),
+        [ReadSpec::PlanDecisions]
     );
 }
 

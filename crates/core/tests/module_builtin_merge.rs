@@ -95,6 +95,26 @@ fn a_missing_schema_starts_at_version_one() {
 }
 
 #[test]
+fn a_new_schema_needs_its_required_fields() {
+    let mut card = Card::new(1, "C1", "Card");
+    let schema = builtin_schema("workflow").unwrap();
+    let err = write_builtin(&mut card, schema, &json!({"note": "x"})).unwrap_err();
+    assert_eq!(
+        field_errors(err),
+        [("/fields/workflow/state".to_owned(), FieldReason::Required)]
+    );
+    assert!(card.fields.get("workflow").is_none());
+}
+
+#[test]
+fn an_empty_write_to_a_missing_schema_writes_nothing() {
+    let mut card = Card::new(1, "C1", "Card");
+    let schema = builtin_schema("lifecycle").unwrap();
+    write_builtin(&mut card, schema, &json!({"merged_into": null})).unwrap();
+    assert!(card.fields.get("lifecycle").is_none());
+}
+
+#[test]
 fn refuses_server_managed_unknown_and_version_fields() {
     let mut card = card_with("plan", json!({"_v": 1, "project_id": 1, "plan_id": 2}));
     let schema = builtin_schema("plan").unwrap();

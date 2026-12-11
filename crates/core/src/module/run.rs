@@ -157,6 +157,7 @@ fn apply(
             Effect::SetOwnFields(value) => {
                 let schema = module
                     .schema()
+                    .filter(|s| s.name == name)
                     .ok_or_else(|| HookError::Bug(format!("{name} has no fields to set")))?;
                 schema
                     .write(draft, value, true)
@@ -199,10 +200,15 @@ fn data_rows(schema: &DataSchema, value: Option<&Value>) -> Vec<IndexRow> {
             Some(Value::Null) | None => vec![],
             Some(v) => vec![v.clone()],
         };
-        out.extend(values.into_iter().map(|value| IndexRow {
-            path: path.clone(),
-            value,
-        }));
+        for value in values {
+            let row = IndexRow {
+                path: path.clone(),
+                value,
+            };
+            if !out.contains(&row) {
+                out.push(row);
+            }
+        }
     }
     out
 }
@@ -212,7 +218,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::module::schema::{PLAN, WORKFLOW};
+    use crate::module::schema::{LIFECYCLE, PLAN, TYPE, WORKFLOW};
     use crate::module::{ModuleSchema, Source, TypeConfig};
     use crate::workflow::Workflow;
 
@@ -276,10 +282,16 @@ mod tests {
                 Err(HookError::Bug(_))
             ));
         }
-        assert!(matches!(
-            run(Setter("plan", &PLAN, json!({"plan_id": 2}))),
-            Err(HookError::Bug(_))
-        ));
+        for (name, schema, value) in [
+            ("plan", &PLAN, json!({"plan_id": 2})),
+            ("type", &TYPE, json!({"name": "other"})),
+            ("lifecycle", &LIFECYCLE, json!({"merged_into": 3})),
+        ] {
+            assert!(matches!(
+                run(Setter(name, schema, value)),
+                Err(HookError::Bug(_))
+            ));
+        }
     }
 
     #[test]
@@ -287,5 +299,76 @@ mod tests {
         let decided = run(Setter("plan", &PLAN, json!({"order": 2.5}))).unwrap();
         assert_eq!(decided.card.fields["plan"]["order"], json!(2.5));
         assert_eq!(decided.card.fields["plan"]["_v"], json!(2));
+    }
+
+    /// A module in the decision module's place that returns `effects`.
+    struct Decider(Vec<Effect>);
+
+    impl CardModule for Decider {
+        fn name(&self) -> &'static str {
+            "decision"
+        }
+        fn behaviours(&self) -> &'static [&'static str] {
+            &[DECISION_ON_DONE]
+        }
+        fn on_change(
+            &self,
+            _: &Snapshot<'_>,
+            _: &CardChange,
+            _: &[&str],
+        ) -> Result<Vec<Effect>, Reject> {
+            Ok(self.0.clone())
+        }
+    }
+
+    fn decide(effects: Vec<Effect>, from: &str, to: &str) -> Result<Decided, HookError> {
+        let registry = Registry::from_modules(vec![Box::new(Decider(effects))]);
+        let head = |state: &str| CardHead {
+            type_name: Some("decide".into()),
+            state: Some(state.into()),
+            note: Some("n".into()),
+            pr: None,
+        };
+        let card = Card::new(1, "C1", "t");
+        let workflow = Workflow::deferrable();
+        let types = TypeConfig::parse(
+            &json!({"types": {"decide": {"behaviours": ["decision_on_done"]}}}),
+            &[],
+        )
+        .unwrap();
+        let snap = Snapshot {
+            card: &card,
+            workflow: &workflow,
+            types: &types,
+            plan: None,
+        };
+        let change = CardChange {
+            op: Operation::Status,
+            source: Source::Normal,
+            force: false,
+            pr_in_request: false,
+            old: head(from),
+            new: head(to),
+        };
+        registry.run(&snap, &change, card.clone(), &[], || Ok(()))
+    }
+
+    #[test]
+    fn decision_effects_must_fit_the_transition_and_come_once() {
+        let record = Effect::RecordDecision {
+            title: "t".into(),
+            body: "b".into(),
+        };
+        assert!(decide(vec![record.clone()], "review", "done").is_ok());
+        assert!(decide(vec![Effect::ReopenDecisions], "done", "review").is_ok());
+        for (effects, from, to) in [
+            (vec![record.clone()], "done", "done"),
+            (vec![record.clone()], "done", "review"),
+            (vec![Effect::ReopenDecisions], "review", "done"),
+            (vec![record.clone(), record.clone()], "review", "done"),
+            (vec![record, Effect::ReopenDecisions], "review", "done"),
+        ] {
+            assert!(matches!(decide(effects, from, to), Err(HookError::Bug(_))));
+        }
     }
 }

@@ -71,7 +71,8 @@ pub trait CardModule: Send + Sync + 'static {
         Ok(())
     }
 
-    /// The `card_index` rows for this module's value.
+    /// The `card_index` rows for this module's value, only called when the
+    /// card has a value for the module's schema.
     fn index_rows(&self, _value: &Value) -> Vec<IndexRow> {
         vec![]
     }
@@ -101,19 +102,14 @@ pub enum InboxKind {
     Ask,
 }
 
-/// Extra data a write may read, from a fixed menu.
+/// Extra data a write may read, from a fixed menu. More kinds join as
+/// modules need them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadSpec {
-    /// Cards in the same plan whose index value at `path` equals this card's.
-    SiblingsByPath { path: &'static str },
     /// The plan's lanes, phases and milestones.
     PlanSettings,
     /// The plan's current decisions.
     PlanDecisions,
-    /// The card's reserved codes.
-    CardReservations,
-    /// The card's open inbox items.
-    CardInbox,
 }
 
 /// The kind of write.
@@ -143,7 +139,7 @@ pub struct CardHead {
     pub type_name: Option<String>,
     pub state: Option<String>,
     pub note: Option<String>,
-    pub pr: Option<u64>,
+    pub pr: Option<i64>,
 }
 
 impl CardHead {
@@ -158,7 +154,7 @@ impl CardHead {
             type_name: text("type", "name"),
             state: text("workflow", "state"),
             note: text("workflow", "note"),
-            pr: get("workflow", "pr").and_then(Value::as_u64),
+            pr: get("workflow", "pr").and_then(Value::as_i64),
         }
     }
 }

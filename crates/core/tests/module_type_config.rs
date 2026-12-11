@@ -40,7 +40,7 @@ fn parses_every_setting() {
     assert_eq!(decide.preamble, None);
     assert_eq!(decide.finish_targets, None, "unset means unrestricted");
     assert_eq!(
-        config.type_names().collect::<Vec<_>>(),
+        config.iter().map(|(name, _)| name).collect::<Vec<_>>(),
         ["code", "decide", "op"]
     );
 }
@@ -151,19 +151,24 @@ fn finish_targets_must_name_a_known_type() {
 }
 
 #[test]
-fn plan_layer_only_adds_types() {
-    let project = TypeConfig::parse(&json!({"types": {"code": {}, "decide": {}}}), &[]).unwrap();
-    let plan = TypeConfig::parse(&json!({"types": {"spike": {}}}), &["code", "decide"]).unwrap();
-    let merged = project.with_plan(&plan).unwrap();
-    assert_eq!(
-        merged.type_names().collect::<Vec<_>>(),
-        ["code", "decide", "spike"]
-    );
+fn null_finish_targets_means_unrestricted() {
+    let config =
+        TypeConfig::parse(&json!({"types": {"code": {"finish_targets": null}}}), &[]).unwrap();
+    assert_eq!(config.get("code").unwrap().finish_targets, None);
+}
 
-    let clash = TypeConfig::parse(&json!({"types": {"code": {}}}), &[]).unwrap();
-    let err = project.with_plan(&clash).unwrap_err();
+#[test]
+fn finish_targets_may_name_a_type_with_its_own_error() {
+    let err = TypeConfig::parse(
+        &json!({"types": {"a": {"preamble": "bad"}, "b": {"finish_targets": ["a"]}}}),
+        &[],
+    )
+    .unwrap_err();
     assert_eq!(
         reasons(err),
-        [("/types/code".to_owned(), IncompatibleReason::TypeExists)]
+        [(
+            "/types/a/preamble".to_owned(),
+            IncompatibleReason::Malformed
+        )]
     );
 }

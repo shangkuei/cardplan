@@ -144,7 +144,19 @@ impl ModuleSchema {
             errors.sort_by(|a, b| a.path.cmp(&b.path));
             return Err(invalid(errors));
         }
-        if current == Some(&next) {
+        let missing: Vec<FieldError> = self
+            .fields
+            .iter()
+            .filter(|f| !f.nullable && !f.server_managed && !next.contains_key(f.name))
+            .map(|f| FieldError {
+                path: format!("{path}/{}", token(f.name)),
+                reason: FieldReason::Required,
+            })
+            .collect();
+        if !missing.is_empty() {
+            return Err(invalid(missing));
+        }
+        if current == Some(&next) || (current.is_none() && next.is_empty()) {
             return Ok(());
         }
         if self.versioned {

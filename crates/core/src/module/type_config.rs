@@ -39,6 +39,7 @@ impl TypeConfig {
     pub fn parse(json: &Value, outer_types: &[&str]) -> Result<TypeConfig, Error> {
         let mut issues = Vec::new();
         let mut types = BTreeMap::new();
+        let mut defined: Vec<&str> = outer_types.to_vec();
         match json.as_object() {
             None => issues.push(issue("", IncompatibleReason::Malformed)),
             Some(root) => {
@@ -51,6 +52,7 @@ impl TypeConfig {
                 match root.get("types").and_then(Value::as_object) {
                     None => issues.push(issue("/types", IncompatibleReason::Malformed)),
                     Some(map) => {
+                        defined.extend(map.keys().map(String::as_str));
                         for (name, def) in map {
                             let at = format!("/types/{}", token(name));
                             if !valid_name(name) {
@@ -65,7 +67,7 @@ impl TypeConfig {
         }
         for (name, def) in &types {
             for (i, target) in def.finish_targets.iter().flatten().enumerate() {
-                if !types.contains_key(target) && !outer_types.contains(&target.as_str()) {
+                if !defined.contains(&target.as_str()) {
                     issues.push(issue(
                         &format!("/types/{}/finish_targets/{i}", token(name)),
                         IncompatibleReason::UnknownType(target.clone()),
@@ -90,33 +92,6 @@ impl TypeConfig {
     pub fn iter(&self) -> impl Iterator<Item = (&str, &TypeDef)> {
         self.types.iter().map(|(k, v)| (k.as_str(), v))
     }
-
-    /// Every type name, in order.
-    pub fn type_names(&self) -> impl Iterator<Item = &str> {
-        self.types.keys().map(String::as_str)
-    }
-
-    /// The effective settings of a plan: these types plus the plan layer's
-    /// new ones. A plan layer cannot redefine a type.
-    pub fn with_plan(&self, plan: &TypeConfig) -> Result<TypeConfig, Error> {
-        let clashes: Vec<Incompatibility> = plan
-            .types
-            .keys()
-            .filter(|name| self.types.contains_key(*name))
-            .map(|name| {
-                issue(
-                    &format!("/types/{}", token(name)),
-                    IncompatibleReason::TypeExists,
-                )
-            })
-            .collect();
-        if !clashes.is_empty() {
-            return Err(Error::SchemaIncompatible(clashes));
-        }
-        let mut types = self.types.clone();
-        types.extend(plan.types.clone());
-        Ok(TypeConfig { types })
-    }
 }
 
 fn parse_type(json: &Value, at: &str, issues: &mut Vec<Incompatibility>) -> Option<TypeDef> {
@@ -131,6 +106,7 @@ fn parse_type(json: &Value, at: &str, issues: &mut Vec<Incompatibility>) -> Opti
         match key.as_str() {
             "schemas" => def.schemas = names(value, &here, issues),
             "behaviours" => def.behaviours = names(value, &here, issues),
+            "finish_targets" if value.is_null() => def.finish_targets = None,
             "finish_targets" => def.finish_targets = Some(names(value, &here, issues)),
             "preamble" => {
                 def.preamble = match value {
