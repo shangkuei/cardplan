@@ -537,17 +537,25 @@ fn check_merge(
     draft: &mut Card,
     force: bool,
 ) -> Result<Option<(Merge, bool)>, ContentError> {
-    if merge_of(card) == merge_of(draft) {
+    // The same target in another number form (`7.0` stored, `7` sent) is no change.
+    let same = match (merge_of(card), merge_of(draft)) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a == b || (a.as_f64().is_some() && a.as_f64() == b.as_f64()),
+        _ => false,
+    };
+    if same {
         return Ok(None);
     }
     let new = merge_of(draft).map(|v| v.as_i64());
     let path = "/fields/lifecycle/merged_into";
     let invalid =
         || ContentError::Rejected(Reject::new("lifecycle", "field_invalid").with_detail(path));
+    // A card merged before holds no claim: moving it to another target needs no force.
     let active = CardHead::of(card)
         .state
         .and_then(|s| input.workflow.class_of(&s))
-        == Some(StateClass::Active);
+        == Some(StateClass::Active)
+        && !(merge_of(card).is_some() && new.is_some());
     let merge = match new {
         Some(None) => return Err(invalid()),
         Some(Some(to)) => {
@@ -589,7 +597,8 @@ fn check_merge(
         builtin_schema(WORKFLOW_KEY)
             .ok_or_else(|| ContentError::Bug("workflow is not a built-in schema".into()))?
             .write(draft, &value, true)
-            .map_err(ContentError::Invalid)?;
+            // No request names the workflow: stored data it cannot advance is the server's.
+            .map_err(|e| ContentError::Bug(format!("workflow cannot be written: {e:?}")))?;
         if draft.versions().get(WORKFLOW_KEY).copied() == before {
             // A workflow stored without a version is at version 0.
             let v = before

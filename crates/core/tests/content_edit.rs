@@ -706,3 +706,23 @@ fn a_card_never_merges_into_itself_and_forced_merges_say_so() {
     assert_eq!(d.card.fields["workflow"]["state"], "todo");
     assert!(!d.forced);
 }
+
+#[test]
+fn a_merged_active_card_moves_without_force_and_the_same_target_is_no_change() {
+    let mut world = World::new();
+    world.card.fields["workflow"] = json!({"_v": 5, "state": "doing"});
+    world.card.fields["lifecycle"] = json!({"_v": 2, "merged_into": 7.0});
+    let d = world
+        .run(None, merge_to(json!(9)), json!({"lifecycle": 2}))
+        .unwrap();
+    assert_eq!(d.versions, BTreeMap::from([("lifecycle".to_owned(), 3)]));
+    assert!(!d.forced);
+    // Sending the stored target again in another number form is no merge: the merge
+    // rules stay out of it (the built-in write still stores the new form).
+    world.links.ends[0].archived = true;
+    let d = world
+        .run(None, merge_to(json!(7)), json!({"lifecycle": 2}))
+        .unwrap();
+    assert!(!d.versions.contains_key("workflow"), "{:?}", d.versions);
+    assert_eq!(d.card.fields["workflow"]["_v"], json!(5));
+}
