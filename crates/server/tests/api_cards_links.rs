@@ -71,11 +71,11 @@ async fn the_owner_adds_and_removes_links() {
     let payloads = s.payloads().await;
     assert_eq!(
         payloads[0],
-        json!({"links": {"added": [{"to": 6, "kind": "start"}], "removed": []}})
+        json!({"op": "add", "links": {"added": [{"to": 6, "kind": "start"}], "removed": []}})
     );
     assert_eq!(
         payloads[3],
-        json!({"links": {"added": [], "removed": [{"to": 6, "kind": "start"}]}})
+        json!({"op": "remove", "links": {"added": [], "removed": [{"to": 6, "kind": "start"}]}})
     );
 
     // Removing a link that is not there changes nothing.
@@ -245,4 +245,54 @@ async fn bad_requests_are_refused() {
         (StatusCode::UNPROCESSABLE_ENTITY, Some("plan_archived"))
     );
     assert!(s.payloads().await.is_empty());
+}
+
+#[tokio::test]
+async fn removals_are_checked_too() {
+    let s = setup().await;
+    for (body, status, code, path) in [
+        (link("NOPE", "start", 1), 422, "field_invalid", Some("/to")),
+        (link("A1", "start", 1), 422, "field_invalid", Some("/to")),
+        (link("A2", "both", 1), 422, "field_invalid", Some("/kind")),
+        (
+            json!({"to": "A2", "kind": "start"}),
+            400,
+            "if_version_missing",
+            None,
+        ),
+        (link("A2", "start", 9), 409, "version_conflict", None),
+    ] {
+        let (got, answer) = send(&s, "DELETE", LINKS, "b", body.clone()).await;
+        assert_eq!(got.as_u16(), status, "{body}: {answer}");
+        assert_eq!(answer["code"], code, "{body}: {answer}");
+        if let Some(path) = path {
+            assert_eq!(answer["detail"]["path"], path, "{body}: {answer}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn stored_items_are_kept_as_they_are() {
+    let s = setup().await;
+    // A link to no card of the project stays through other links' writes.
+    sqlx::query(
+        r#"UPDATE card SET fields = json_set(fields, '$.links',
+             json('{"_v": 1, "items": [{"to": 999, "kind": "start"}]}')) WHERE id = 1"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (status, answer) = send(&s, "POST", LINKS, "k1", link("A2", "start", 1)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (status, answer) = send(&s, "DELETE", LINKS, "k2", link("A2", "start", 2)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let stored: String =
+        sqlx::query_scalar("SELECT json_extract(fields, '$.links.items') FROM card WHERE id = 1")
+            .fetch_one(s.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&stored).unwrap(),
+        json!([{"to": 999, "kind": "start"}])
+    );
 }

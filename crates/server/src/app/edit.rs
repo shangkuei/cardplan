@@ -219,11 +219,10 @@ impl EditLogic<'_> {
         if base.plan_archived {
             return Ok(Err(plan_archived()));
         }
-        let card = card_of(head)?;
         let parsed = match self.mode {
             Mode::Edit => parse(&request.body),
             Mode::Link { add } => match parse_link(&request.body) {
-                Ok(link) => links_body(link, add, &card, snapshot)?,
+                Ok(link) => links_body(link, add, &card_of(head)?, snapshot),
                 Err(reject) => Err(reject),
             },
         };
@@ -231,10 +230,14 @@ impl EditLogic<'_> {
             Ok(body) => body,
             Err(reject) => return Ok(Err(reject)),
         };
-        // Link targets: codes of the project become ids, once, here.
-        let codes = match target_codes(&body.fields) {
-            Ok(codes) => codes,
-            Err(reject) => return Ok(Err(reject)),
+        // Link targets: codes of the project become ids, once, here. A link request
+        // names its target by id already.
+        let codes = match self.mode {
+            Mode::Edit => match target_codes(&body.fields) {
+                Ok(codes) => codes,
+                Err(reject) => return Ok(Err(reject)),
+            },
+            Mode::Link { .. } => vec![],
         };
         for (i, code) in codes {
             let Some(card) = snapshot.cards.iter().find(|c| c.code == code) else {
@@ -255,6 +258,7 @@ impl EditLogic<'_> {
             body.fields["lifecycle"]["merged_into"] = Value::from(target.id);
             merge_target = Some(target.id);
         }
+        let card = card_of(head)?;
         let rows: Vec<&SchemaRow> = base.schemas.iter().chain(&snapshot.schemas).collect();
         let workflow = workflow_of(snapshot)?;
         let types = types_of(&rows, Some(head.plan_id))?;
@@ -378,7 +382,7 @@ impl EditLogic<'_> {
             .transpose()?;
         let mut payload = match self.mode {
             Mode::Edit => json!({ "op": "edit" }),
-            Mode::Link { .. } => json!({}),
+            Mode::Link { add } => json!({ "op": if add { "add" } else { "remove" } }),
         };
         let (old, new) = (links_of(&card), links_of(&decided.card));
         let item = |l: &cardplan_core::module::Link| json!({"to": l.to, "kind": l.kind.as_str()});
@@ -509,43 +513,41 @@ impl WriteLogic for EditLogic<'_> {
     }
 }
 
-/// The edit a link request stands for: the card's links, as codes, with the named link
-/// added or removed. Removing a link that is not there leaves the list as it is.
-fn links_body(
-    link: LinkBody,
-    add: bool,
-    card: &Card,
-    snapshot: &Snapshot,
-) -> Result<Result<Body, Reject>, String> {
-    let code_of = |id: i64| {
-        snapshot
-            .cards
-            .iter()
-            .find(|c| c.id == id)
-            .map(|c| c.code.clone())
-            .ok_or_else(|| format!("link target {id} is not a card of the project"))
+/// The edit a link request stands for: the card's stored link items, kept as they are,
+/// with the named link added or removed; the target code becomes an id here. Removing a
+/// link that is not there leaves the list as it is.
+fn links_body(link: LinkBody, add: bool, card: &Card, snapshot: &Snapshot) -> Result<Body, Reject> {
+    let head = snapshot.base.card.as_ref();
+    let to = snapshot
+        .cards
+        .iter()
+        .find(|c| c.code == link.to)
+        .filter(|c| add || head.is_none_or(|h| h.id != c.id))
+        .ok_or_else(|| field_invalid("/to"))?
+        .id;
+    let mut items: Vec<Value> = card
+        .live("links")
+        .and_then(|l| l.get("items"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let named = |item: &Value| {
+        item.get("to").and_then(Value::as_i64) == Some(to)
+            && item.get("kind").and_then(Value::as_str) == Some(link.kind.as_str())
     };
-    let mut items = Vec::new();
-    for l in links_of(card) {
-        let code = code_of(l.to)?;
-        if !add && code == link.to && l.kind.as_str() == link.kind {
-            continue;
-        }
-        items.push(json!({ "to": code, "kind": l.kind.as_str() }));
-    }
     if add {
-        items.push(json!({ "to": link.to, "kind": link.kind }));
-    } else if !snapshot.cards.iter().any(|c| c.code == link.to) {
-        return Ok(Err(field_invalid("/to")));
+        items.push(json!({ "to": to, "kind": link.kind }));
+    } else {
+        items.retain(|item| !named(item));
     }
     let mut fields = Map::new();
     fields.insert("links".into(), json!({ "items": items }));
-    Ok(Ok(Body {
+    Ok(Body {
         title: None,
         fields,
         if_version: link.if_version,
         force: false,
-    }))
+    })
 }
 
 /// Points a field refusal inside `links.items` at the request's `to`.
