@@ -72,6 +72,10 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
             "/api/v1/cards/{project}/{code}/unarchive",
             post(cards::unarchive::<S>),
         )
+        .route(
+            "/api/v1/cards/{project}/{code}/links",
+            post(cards::add_link::<S>).delete(cards::remove_link::<S>),
+        )
         .fallback(|| async { ApiError::new(404, "not_found") })
         .method_not_allowed_fallback(|| async { ApiError::new(405, "method_not_allowed") })
         .with_state(app)
