@@ -14,6 +14,8 @@ repository = "https://github.com/shangkuei/cardplan"
 cardplan-core = { path = "crates/core" }
 clap = { version = "4", features = ["derive"] }
 serde_json = "1"
+sqlx = { version = "0.9.1", default-features = false, features = ["sqlite-bundled", "runtime-tokio", "migrate", "macros"] }
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

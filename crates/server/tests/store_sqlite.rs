@@ -1,0 +1,353 @@
+use cardplan_core::workflow::Workflow;
+use cardplan_server::store::{
+    AdminStore, CardHead, Edge, ReadStore, SqliteStore, StoreError, index_rows,
+};
+use serde_json::{Value, json};
+use sqlx::Row;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+fn temp_db() -> PathBuf {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "cardplan-store-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("db.sqlite")
+}
+
+async fn store_at(path: &Path) -> SqliteStore {
+    let store = SqliteStore::open(path, Duration::from_millis(200))
+        .await
+        .unwrap();
+    assert!(!store.migrate().await.unwrap());
+    store
+}
+
+async fn exec(store: &SqliteStore, sql: &str) {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
+        .execute(store.pool())
+        .await
+        .unwrap();
+}
+
+/// Projects `demo` (plans 1, 2) and `other` (plan 3).
+async fn seeded() -> SqliteStore {
+    let store = store_at(&temp_db()).await;
+    exec(
+        &store,
+        "INSERT INTO project (id, slug, name, created_at) VALUES (1, 'demo', 'Demo', 't'),
+           (2, 'other', 'Other', 't');
+         INSERT INTO plan (id, project_id, slug, title, workflow_id, created_at, updated_at)
+           VALUES (1, 1, 'p1', 'P1', 2, 't', 't'), (2, 1, 'p2', 'P2', 1, 't', 't'),
+                  (3, 2, 'p3', 'P3', 2, 't', 't');",
+    )
+    .await;
+    store
+}
+
+fn fields(project: i64, plan: i64, state: &str, links: Value) -> Value {
+    json!({
+        "plan": {"_v": 1, "project_id": project, "plan_id": plan, "lane": "1", "phase": null},
+        "type": {"_v": 1, "name": "code"},
+        "workflow": {"_v": 1, "state": state},
+        "lifecycle": {"_v": 1, "archived_at": null, "merged_into": null},
+        "links": {"_v": 1, "items": links},
+        "audit": {"updated_at": "2026-12-10T08:00:00.000Z"},
+        "pccs": {"_v": 1, "effort": 2, "tags": ["a", "b", "a"]}
+    })
+}
+
+async fn put_card(store: &SqliteStore, id: i64, code: &str, fields: Value) {
+    sqlx::query("INSERT INTO card (id, code, title, fields) VALUES (?1, ?2, ?3, ?4)")
+        .bind(id)
+        .bind(code)
+        .bind(format!("Card {code}"))
+        .bind(fields.to_string())
+        .execute(store.pool())
+        .await
+        .unwrap();
+}
+
+fn indexed(_: &CardHead) -> Vec<String> {
+    vec!["pccs.effort".into(), "pccs.tags".into()]
+}
+
+#[tokio::test]
+async fn migrations_run_from_empty_with_all_tables_and_no_pragma() {
+    let store = store_at(&temp_db()).await;
+    let tables: i64 = sqlx::query(
+        "SELECT count(*) FROM sqlite_schema WHERE type = 'table'
+           AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_sqlx_%'",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap()
+    .get(0);
+    assert_eq!(tables, 22);
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../migrations/sqlite");
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let sql = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        assert!(!sql.to_uppercase().contains("PRAGMA"));
+    }
+    // Running again is a no-op.
+    assert!(!store.migrate().await.unwrap());
+}
+
+#[tokio::test]
+async fn seeded_workflows_match_the_core_builtins() {
+    let store = store_at(&temp_db()).await;
+    for wf in Workflow::builtins() {
+        let states: Vec<(String, String, String, bool)> = sqlx::query(
+            "SELECT s.key, s.label, s.class, s.is_initial FROM workflow_state s
+               JOIN workflow w ON w.id = s.workflow_id WHERE w.name = ?1 ORDER BY s.ord",
+        )
+        .bind(wf.name())
+        .fetch_all(store.pool())
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .collect();
+        let want: Vec<_> = wf
+            .states()
+            .iter()
+            .map(|s| {
+                let initial = s.key == wf.initial();
+                (
+                    s.key.clone(),
+                    s.label.clone(),
+                    s.class.as_str().to_owned(),
+                    initial,
+                )
+            })
+            .collect();
+        assert_eq!(states, want, "{}", wf.name());
+        let mut moves: Vec<(String, String, bool)> = sqlx::query(
+            "SELECT t.from_key, t.to_key, t.session_ok FROM workflow_transition t
+               JOIN workflow w ON w.id = t.workflow_id WHERE w.name = ?1",
+        )
+        .bind(wf.name())
+        .fetch_all(store.pool())
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect();
+        let mut want: Vec<_> = wf
+            .transitions()
+            .iter()
+            .map(|t| (t.from.clone(), t.to.clone(), t.session_ok))
+            .collect();
+        moves.sort();
+        want.sort();
+        assert_eq!(moves, want, "{}", wf.name());
+    }
+}
+
+#[tokio::test]
+async fn reopened_connections_keep_foreign_keys_and_wal() {
+    let path = temp_db();
+    store_at(&path).await.pool().close().await;
+    let store = SqliteStore::open(&path, Duration::from_millis(200))
+        .await
+        .unwrap();
+    let mode: String = sqlx::query("PRAGMA journal_mode")
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(mode, "wal");
+    let fk: i64 = sqlx::query("PRAGMA foreign_keys")
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(fk, 1);
+    let orphan = sqlx::query(
+        "INSERT INTO plan (project_id, slug, title, workflow_id, created_at, updated_at)
+           VALUES (99, 's', 't', 1, 't', 't')",
+    )
+    .execute(store.pool())
+    .await;
+    assert!(orphan.is_err());
+}
+
+#[tokio::test]
+async fn generated_columns_follow_fields() {
+    let store = seeded().await;
+    put_card(&store, 1, "A1", fields(1, 1, "todo", json!([]))).await;
+    let a = store.card("demo", "A1").await.unwrap().unwrap();
+    assert_eq!(
+        (
+            a.project_id,
+            a.plan_id,
+            a.type_name.as_str(),
+            a.state.as_str()
+        ),
+        (1, 1, "code", "todo")
+    );
+    assert_eq!((a.class.as_deref(), a.archived), (Some("open"), false));
+
+    let mut f = fields(1, 1, "review", json!([]));
+    f["lifecycle"]["archived_at"] = json!("2026-12-11T00:00:00.000Z");
+    sqlx::query("UPDATE card SET fields = ?1 WHERE id = 1")
+        .bind(f.to_string())
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let a = store.card("demo", "A1").await.unwrap().unwrap();
+    assert_eq!(
+        (a.state.as_str(), a.class.as_deref(), a.archived),
+        ("review", Some("active"), true)
+    );
+
+    // The plan must belong to the card's project.
+    let bad = sqlx::query("INSERT INTO card (code, title, fields) VALUES ('X', 'X', ?1)")
+        .bind(fields(2, 1, "todo", json!([])).to_string())
+        .execute(store.pool())
+        .await;
+    assert!(bad.is_err());
+    // Missing derived values are refused.
+    let mut f = fields(1, 1, "todo", json!([]));
+    f["audit"] = json!({});
+    let bad = sqlx::query("INSERT INTO card (code, title, fields) VALUES ('Y', 'Y', ?1)")
+        .bind(f.to_string())
+        .execute(store.pool())
+        .await;
+    assert!(bad.is_err());
+}
+
+#[tokio::test]
+async fn rebuild_writes_the_index_recomputed_from_fields() {
+    let store = seeded().await;
+    put_card(&store, 1, "A1", fields(1, 1, "todo", json!([]))).await;
+    put_card(
+        &store,
+        2,
+        "A2",
+        fields(1, 1, "todo", json!([{"to": 1, "kind": "start"}])),
+    )
+    .await;
+    exec(
+        &store,
+        "INSERT INTO card_index VALUES (1, 'stale.path', 'x');
+         INSERT INTO app_meta VALUES ('index_rebuild_pending', '1');",
+    )
+    .await;
+    assert!(store.migrate().await.unwrap());
+    store.rebuild_index(&indexed).await.unwrap();
+    assert!(!store.migrate().await.unwrap());
+    for code in ["A1", "A2"] {
+        let c = store.card("demo", code).await.unwrap().unwrap();
+        let rows = store.index_of(c.id).await.unwrap();
+        assert_eq!(rows, index_rows(&c.fields, &indexed(&c)));
+    }
+    let rows: Vec<_> = store
+        .index_of(2)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| format!("{}={}", r.path, r.value))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "links.start=1",
+            "pccs.effort=2",
+            "pccs.tags=a",
+            "pccs.tags=b",
+            "plan.lane=1"
+        ]
+    );
+    // Rebuilding again gives the same rows.
+    let before = store.index_of(2).await.unwrap();
+    store.rebuild_index(&indexed).await.unwrap();
+    assert_eq!(store.index_of(2).await.unwrap(), before);
+}
+
+#[tokio::test]
+async fn cards_in_unknown_states_stay_readable_and_indexed() {
+    let store = seeded().await;
+    put_card(&store, 1, "A1", fields(1, 1, "bogus", json!([]))).await;
+    let a = store.card("demo", "A1").await.unwrap().unwrap();
+    assert_eq!((a.state.as_str(), a.class.as_deref()), ("bogus", None));
+    store.rebuild_index(&indexed).await.unwrap();
+    assert_eq!(
+        store.index_of(1).await.unwrap(),
+        index_rows(&a.fields, &indexed(&a))
+    );
+}
+
+#[tokio::test]
+async fn reachable_follows_links_within_the_project_and_stops_on_cycles() {
+    let store = seeded().await;
+    let link = |to: i64, kind: &str| json!([{"to": to, "kind": kind}]);
+    put_card(&store, 1, "A", fields(1, 1, "todo", link(2, "start"))).await;
+    put_card(&store, 2, "B", fields(1, 2, "todo", link(3, "finish"))).await;
+    put_card(&store, 3, "C", fields(1, 1, "todo", link(1, "start"))).await;
+    put_card(&store, 4, "D", fields(1, 1, "todo", link(1, "start"))).await;
+    // A link into another project is not followed.
+    put_card(&store, 5, "E", fields(2, 3, "todo", json!([]))).await;
+    let mut f = fields(1, 1, "todo", link(5, "start"));
+    f["links"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"to": 1, "kind": "finish"}));
+    put_card(&store, 6, "F", f).await;
+    store.rebuild_index(&indexed).await.unwrap();
+    let edge = |from, to, kind: &str| Edge {
+        from,
+        to,
+        kind: kind.into(),
+    };
+    let cycle = vec![
+        edge(1, 2, "start"),
+        edge(2, 3, "finish"),
+        edge(3, 1, "start"),
+    ];
+    assert_eq!(store.reachable(2).await.unwrap(), cycle);
+    let mut want = cycle.clone();
+    want.push(edge(6, 1, "finish"));
+    assert_eq!(store.reachable(6).await.unwrap(), want);
+    assert_eq!(store.reachable(5).await.unwrap(), vec![]);
+}
+
+#[tokio::test]
+async fn bootstrap_creates_an_owner_token() {
+    let store = store_at(&temp_db()).await;
+    let id = store.bootstrap_token("owner", &[1; 32]).await.unwrap();
+    let row = sqlx::query("SELECT actor, hash, scope FROM token WHERE id = ?1")
+        .bind(id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    let (actor, hash, scope): (String, Vec<u8>, String) = (row.get(0), row.get(1), row.get(2));
+    assert_eq!(
+        (actor.as_str(), hash, scope.as_str()),
+        ("owner", vec![1; 32], "owner")
+    );
+    assert!(store.bootstrap_token("again", &[1; 32]).await.is_err());
+}
+
+#[tokio::test]
+async fn a_held_write_lock_answers_busy() {
+    let path = temp_db();
+    let store = store_at(&path).await;
+    let other = SqliteStore::open(&path, Duration::from_millis(50))
+        .await
+        .unwrap();
+    let mut held = other.pool().begin_with("BEGIN IMMEDIATE").await.unwrap();
+    sqlx::query("INSERT INTO app_meta VALUES ('k', 'v')")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let out = store.rebuild_index(&indexed).await;
+    assert!(matches!(out, Err(StoreError::Busy)), "{out:?}");
+    held.rollback().await.unwrap();
+    store.rebuild_index(&indexed).await.unwrap();
+}
