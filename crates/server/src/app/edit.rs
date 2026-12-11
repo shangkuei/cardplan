@@ -11,6 +11,7 @@ use crate::store::{
     Base, CardRef, Change, Decision, EventRow, Outcome, ReadPlan, Reject, SchemaRow, Scope,
     Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
 };
+use cardplan_core::card::Card;
 use cardplan_core::content::{self, EditInput, EditRequest, MergeTarget};
 use cardplan_core::error::FieldReason;
 use cardplan_core::module::{LinkGraph, PlanSettings, Registry, links_of};
@@ -82,7 +83,7 @@ fn parse(body: &[u8]) -> Result<Body, Reject> {
         Some(_) => return Err(field_invalid("/ifVersion")),
     }
     let force = match obj.remove("force") {
-        None | Some(Value::Null) => false,
+        None => false,
         Some(Value::Bool(b)) => b,
         Some(_) => return Err(field_invalid("/force")),
     };
@@ -299,11 +300,11 @@ impl EditLogic<'_> {
             payload["links"] = json!({ "added": added, "removed": removed });
         }
         let (from, to) = (content::merge_of(&card), content::merge_of(&decided.card));
-        if from != to {
+        if !content::same_merge(from, to) {
             payload["merged_into"] = json!({ "from": from, "to": to });
         }
         // An unmerge can move the card back to the start.
-        let state = |c: &cardplan_core::card::Card| {
+        let state = |c: &Card| {
             c.live("workflow")
                 .and_then(|w| w.get("state"))
                 .and_then(Value::as_str)

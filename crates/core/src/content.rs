@@ -528,6 +528,19 @@ pub fn merge_of(card: &Card) -> Option<&Value> {
         .filter(|v| !v.is_null())
 }
 
+/// Whether two stored merges name the same target: the same target in another number
+/// form (`7.0` stored, `7` sent) is no change, and whole numbers compare exactly.
+pub fn same_merge(a: Option<&Value>, b: Option<&Value>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => match (a.as_i64(), b.as_i64()) {
+            (Some(x), Some(y)) => x == y,
+            _ => a == b || (a.as_f64().is_some() && a.as_f64() == b.as_f64()),
+        },
+        _ => false,
+    }
+}
+
 /// The merge rules, and what a merge or unmerge does to the workflow: merging an active
 /// card takes the owner's force and clears its claim; unmerging one returns it to the
 /// workflow's initial state. Either way an active card's workflow gets a new version.
@@ -537,13 +550,7 @@ fn check_merge(
     draft: &mut Card,
     force: bool,
 ) -> Result<Option<(Merge, bool)>, ContentError> {
-    // The same target in another number form (`7.0` stored, `7` sent) is no change.
-    let same = match (merge_of(card), merge_of(draft)) {
-        (None, None) => true,
-        (Some(a), Some(b)) => a == b || (a.as_f64().is_some() && a.as_f64() == b.as_f64()),
-        _ => false,
-    };
-    if same {
+    if same_merge(merge_of(card), merge_of(draft)) {
         return Ok(None);
     }
     let new = merge_of(draft).map(|v| v.as_i64());

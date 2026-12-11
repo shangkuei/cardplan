@@ -570,7 +570,7 @@ async fn merging_an_active_card_needs_force() {
     );
 
     let mut body = merge(json!("A2"), 3);
-    body["force"] = json!("yes");
+    body["force"] = json!(null);
     let (status, answer) = patch(&s, A1, &s.owner, "f4", body).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
     assert_eq!(answer["detail"]["path"], "/force");
