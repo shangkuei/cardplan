@@ -8,10 +8,11 @@ use crate::card::Card;
 use crate::error::{Error, FieldError, FieldReason};
 use crate::module::{
     CardChange, CardHead, Effect, HookError, InboxKind, IndexRow, LinkEnd, LinkGraph, LinkKind,
-    LinkedCard, Operation, ReadSpec, Registry, Reject, Snapshot, Source, TypeConfig,
+    LinkedCard, Operation, PlanSettings, ReadSpec, Registry, Reject, Snapshot, Source, TypeConfig,
     builtin_schema, gates_open, links_of,
 };
 use crate::readiness::{CardStatus, LinkTarget, check_ready, readiness};
+use crate::schema::DataSchema;
 use crate::workflow::{Actor, Move, StateClass, Workflow};
 
 /// The `ifVersion` key of a status write.
@@ -87,8 +88,13 @@ pub struct StatusInput<'a> {
     pub workflow: &'a Workflow,
     /// The effective type settings of the card's plan.
     pub types: &'a TypeConfig,
-    /// The reads [`plan_reads`] asked for.
+    /// The link reads [`plan_reads`] asked for.
     pub links: &'a LinkGraph,
+    /// Present when [`plan_reads`] asked for [`ReadSpec::PlanSettings`].
+    pub plan: Option<&'a PlanSettings>,
+    /// The merged data schemas the card's type applies, for validation and
+    /// the card's full set of index rows.
+    pub data: &'a [&'a DataSchema],
     pub claims: &'a ClaimKeys,
     /// The server time of the write, UTC with milliseconds.
     pub now: &'a str,
@@ -311,7 +317,7 @@ pub fn decide(
         card,
         workflow,
         types: input.types,
-        plan: None,
+        plan: input.plan,
         links: Some(input.links),
     };
     let gates = || {
@@ -340,7 +346,7 @@ pub fn decide(
         Ok(())
     };
     let decided = registry
-        .run(&snap, &change, draft, &[], gates)
+        .run(&snap, &change, draft, input.data, gates)
         .map_err(|e| match e {
             HookError::Reject(r) => match r.code {
                 "not_ready" => StatusError::NotReady { cards: r.cards },
@@ -475,8 +481,27 @@ fn write_workflow(
     builtin_schema(WORKFLOW_KEY)
         .expect("workflow is a built-in schema")
         .write(draft, &Value::Object(value), true)
-        .map_err(StatusError::Invalid)?;
+        .map_err(|e| StatusError::Invalid(request_paths(e)))?;
     Ok(issue)
+}
+
+/// Names refused workflow fields by their request keys (`/note`, `/pr`).
+fn request_paths(error: Error) -> Error {
+    match error {
+        Error::FieldInvalid(errors) => Error::FieldInvalid(
+            errors
+                .into_iter()
+                .map(|mut e| {
+                    if let Some(key) = e.path.strip_prefix("/fields/workflow/") {
+                        let key = if key == "state" { "to" } else { key };
+                        e.path = format!("/{key}");
+                    }
+                    e
+                })
+                .collect(),
+        ),
+        other => other,
+    }
 }
 
 /// The head after the request is applied, before any check.

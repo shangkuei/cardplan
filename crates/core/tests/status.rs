@@ -3,8 +3,10 @@ use std::collections::BTreeMap;
 use cardplan_core::card::Card;
 use cardplan_core::error::{Error, FieldReason};
 use cardplan_core::module::{
-    Effect, InboxKind, LinkEnd, LinkGraph, LinkKind, LinkedCard, ReadSpec, Registry, TypeConfig,
+    Effect, InboxKind, IndexRow, LinkEnd, LinkGraph, LinkKind, LinkedCard, ReadSpec, Registry,
+    TypeConfig,
 };
+use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
 use cardplan_core::status::{
     Auth, Caller, ClaimKeys, StatusDecision, StatusError, StatusInput, StatusRequest, decide,
     plan_reads,
@@ -84,6 +86,7 @@ struct World {
     links: LinkGraph,
     auth: Auth,
     keys: ClaimKeys,
+    data: Vec<DataSchema>,
 }
 
 impl World {
@@ -103,6 +106,7 @@ impl World {
                 issue_id: "claim-new".into(),
                 issue_hash: "fresh".into(),
             },
+            data: vec![],
         }
     }
 
@@ -122,12 +126,15 @@ impl World {
 
     fn run(&self, request: &StatusRequest) -> Result<StatusDecision, StatusError> {
         let registry = Registry::new(vec![], &[]).unwrap();
+        let data: Vec<&DataSchema> = self.data.iter().collect();
         let input = StatusInput {
             auth: &self.auth,
             card: self.card.as_ref(),
             workflow: &self.workflow,
             types: &self.types,
             links: &self.links,
+            plan: None,
+            data: &data,
             claims: &self.keys,
             now: NOW,
         };
@@ -491,7 +498,13 @@ fn a_note_is_limited_to_200_characters() {
     let long = "字".repeat(200);
     world.run(&note_only(Some(&long))).unwrap();
     let too_long = "字".repeat(201);
-    assert_eq!(world.code(&note_only(Some(&too_long))), "field_invalid");
+    match world.run(&note_only(Some(&too_long))) {
+        Err(StatusError::Invalid(Error::FieldInvalid(errors))) => {
+            assert_eq!(errors[0].path, "/note");
+            assert_eq!(errors[0].reason, FieldReason::TooLong { max: 200 });
+        }
+        other => panic!("expected field_invalid, got {other:?}"),
+    }
 }
 
 // --- pr_required ---
@@ -765,7 +778,7 @@ fn the_gates_come_before_the_decision_content() {
     assert_eq!(world.code(&to("done")), "gate_open");
 }
 
-// --- invariant 1 on leaving the done class ---
+// --- leaving the done class next to archived cards ---
 
 #[test]
 fn leaving_done_with_a_link_to_an_archived_unfinished_card_is_refused() {
@@ -874,4 +887,24 @@ fn plan_reads_reads_nothing_for_a_missing_card() {
     let reads = plan_reads(&registry, None, &to("doing"));
     assert!(reads.cards.is_empty());
     assert!(reads.specs.is_empty());
+}
+
+#[test]
+fn index_rows_cover_the_data_schemas_of_the_card() {
+    let def = SchemaDef::parse(
+        &json!({"properties": {"tags": {"type": "array", "items": {"type": "string"}, "x-indexed": true}}}),
+        Layer::Project,
+        &[],
+    )
+    .unwrap();
+    let mut c = claimed("plain", "doing");
+    c.fields
+        .insert("extra".into(), json!({"_v": 1, "tags": ["db"]}));
+    let mut world = World::new(c);
+    world.data = vec![merge("extra", Some(&def), None).unwrap()];
+    let d = world.run(&to("review")).unwrap();
+    assert!(d.index_rows.contains(&IndexRow {
+        path: "extra.tags".into(),
+        value: json!("db"),
+    }));
 }
