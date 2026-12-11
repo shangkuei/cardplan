@@ -101,7 +101,11 @@ async fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             existing(&db)?;
             let store = SqliteStore::open(&db, BUSY_TIMEOUT).await?;
             let _app = App::new(store, secret);
-            eprintln!("cardplan-server ready on {}", db.display());
+            // The HTTP listener is added with the API.
+            eprintln!(
+                "cardplan-server ready on {} (no listener yet)",
+                db.display()
+            );
             shutdown().await?;
         }
         Command::Migrate { db } => {

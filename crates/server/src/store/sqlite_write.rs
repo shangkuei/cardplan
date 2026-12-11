@@ -183,7 +183,12 @@ async fn run(
         Err(reject) if (400..=499).contains(&reject.status) => {
             return Ok(Outcome::Rejected(Rejection::Logic(reject)));
         }
-        Err(_) => return Err(internal("rejection status is not an error")),
+        Err(reject) => {
+            return Err(internal(format!(
+                "rejection status {} is not an error: {} {}",
+                reject.status, reject.code, reject.detail
+            )));
+        }
     };
     if !(200..=299).contains(&decision.status) {
         return Err(internal("decision status is not 2xx"));

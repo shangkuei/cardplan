@@ -58,7 +58,7 @@ async fn seeded() -> (SqliteStore, PathBuf) {
 }
 
 fn secret(value: &str) -> Secret {
-    Secret::new(value).unwrap()
+    Secret::new(value.repeat(16)).unwrap()
 }
 
 /// A status-like write to card A1 by token `token`, body `{"to": state}`.
@@ -400,4 +400,68 @@ async fn a_claim_the_secret_did_not_derive_is_internal_and_rolled_back() {
     assert!(matches!(out, Err(StoreError::Internal(_))), "{out:?}");
     assert_eq!(state(&store).await, "todo");
     assert_eq!(count(&store, "write_receipt").await, 0);
+}
+
+#[tokio::test]
+async fn a_response_that_holds_or_cannot_carry_a_claim_is_internal_and_rolled_back() {
+    let (store, _) = seeded().await;
+    let app = App::new(store.clone(), secret("s1"));
+    let derived = {
+        let secret = app.secret().clone();
+        move |write_id: &str| claim_hash(&secret.claim_id(write_id))
+    };
+    type Case = dyn Fn(&Snapshot, &WriteRequest) -> Decision + Send + Sync;
+    let cases: Vec<Box<Case>> = vec![
+        Box::new(|s, r| {
+            let mut d = Move::with(|_| vec![]).decide(s, r).unwrap();
+            d.claim_hash = None;
+            d.response["claimId"] = json!("leak");
+            d
+        }),
+        Box::new(move |s, r| {
+            let mut d = Move::with(derived.clone()).decide(s, r).unwrap();
+            d.response = json!([]);
+            d
+        }),
+    ];
+    for (n, case) in cases.into_iter().enumerate() {
+        struct Wrap<F>(F);
+        impl<F: Fn(&Snapshot, &WriteRequest) -> Decision + Send + Sync> WriteLogic for Wrap<F> {
+            fn plan_reads(&self, _: &Base, _: &WriteRequest) -> ReadPlan {
+                ReadPlan::default()
+            }
+            fn decide(&self, s: &Snapshot, r: &WriteRequest) -> Result<Decision, Reject> {
+                Ok((self.0)(s, r))
+            }
+        }
+        let out = app
+            .write(&write(&format!("w{n}"), 1, "doing"), &Wrap(case))
+            .await;
+        assert!(
+            matches!(out, Err(StoreError::Internal(_))),
+            "case {n}: {out:?}"
+        );
+        assert_eq!(state(&store).await, "todo");
+        assert_eq!(count(&store, "write_receipt").await, 0);
+    }
+}
+
+#[test]
+fn rejections_map_to_their_status_and_code() {
+    use cardplan_server::store::Constraint;
+    for (rejection, status, code) in [
+        (Rejection::TokenInvalid, 401, "token_invalid"),
+        (Rejection::OutOfScope, 403, "out_of_scope"),
+        (Rejection::NotFound, 404, "not_found"),
+        (Rejection::WriteIdReused, 422, "write_id_reused"),
+        (Rejection::ClaimLost, 409, "claim_lost"),
+        (
+            Rejection::Conflict(Constraint::CardCodeTaken),
+            409,
+            "conflict",
+        ),
+    ] {
+        assert_eq!((rejection.status(), rejection.code()), (status, code));
+    }
+    assert_eq!(WriteIdMissing::CODE, "write_id_missing");
 }

@@ -401,6 +401,33 @@ pub enum Rejection {
     Logic(Reject),
 }
 
+impl Rejection {
+    /// The HTTP status.
+    pub fn status(&self) -> u16 {
+        match self {
+            Self::TokenInvalid => 401,
+            Self::OutOfScope => 403,
+            Self::NotFound => 404,
+            Self::WriteIdReused => 422,
+            Self::ClaimLost | Self::Conflict(_) => 409,
+            Self::Logic(r) => r.status,
+        }
+    }
+
+    /// The error code sent to clients; a conflict names its constraint in the detail.
+    pub fn code(&self) -> &str {
+        match self {
+            Self::TokenInvalid => "token_invalid",
+            Self::OutOfScope => "out_of_scope",
+            Self::NotFound => "not_found",
+            Self::WriteIdReused => "write_id_reused",
+            Self::ClaimLost => "claim_lost",
+            Self::Conflict(_) => "conflict",
+            Self::Logic(r) => &r.code,
+        }
+    }
+}
+
 /// The result of one write attempt.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {

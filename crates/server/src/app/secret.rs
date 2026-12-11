@@ -7,6 +7,9 @@ use std::fmt::Write as _;
 /// The environment variable that holds the secret.
 pub const SECRET_ENV: &str = "CARDPLAN_SECRET";
 
+/// The shortest secret accepted, in bytes.
+pub const MIN_SECRET_BYTES: usize = 32;
+
 /// The server secret. Claim ids are derived from it, so a replay can recompute the claim
 /// id a write issued.
 #[derive(Clone)]
@@ -23,8 +26,8 @@ impl std::fmt::Debug for Secret {
 pub enum SecretError {
     /// The variable is not set.
     Missing,
-    /// The variable is empty.
-    Empty,
+    /// The variable is shorter than [`MIN_SECRET_BYTES`].
+    TooShort,
     /// The variable is not valid Unicode.
     NotUnicode,
 }
@@ -33,7 +36,7 @@ impl std::fmt::Display for SecretError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Missing => write!(f, "{SECRET_ENV} is not set"),
-            Self::Empty => write!(f, "{SECRET_ENV} is empty"),
+            Self::TooShort => write!(f, "{SECRET_ENV} must be at least {MIN_SECRET_BYTES} bytes"),
             Self::NotUnicode => write!(f, "{SECRET_ENV} is not valid Unicode"),
         }
     }
@@ -56,16 +59,16 @@ pub fn claim_hash(claim_id: &str) -> Vec<u8> {
 }
 
 impl Secret {
-    /// A secret from its value; `None` when it is empty.
+    /// A secret from its value; `None` when it is shorter than [`MIN_SECRET_BYTES`].
     pub fn new(value: impl Into<Vec<u8>>) -> Option<Self> {
         let value = value.into();
-        (!value.is_empty()).then_some(Self(value))
+        (value.len() >= MIN_SECRET_BYTES).then_some(Self(value))
     }
 
     /// The secret in [`SECRET_ENV`].
     pub fn from_env() -> Result<Self, SecretError> {
         match std::env::var(SECRET_ENV) {
-            Ok(value) => Self::new(value).ok_or(SecretError::Empty),
+            Ok(value) => Self::new(value).ok_or(SecretError::TooShort),
             Err(std::env::VarError::NotPresent) => Err(SecretError::Missing),
             Err(std::env::VarError::NotUnicode(_)) => Err(SecretError::NotUnicode),
         }
@@ -92,7 +95,7 @@ mod tests {
     #[test]
     fn hmac_matches_the_published_test_vector() {
         // RFC 4231, test case 2.
-        let secret = Secret::new("Jefe").unwrap();
+        let secret = Secret(b"Jefe".to_vec());
         assert_eq!(
             secret.mac("what do ya want ", "for nothing?"),
             "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
@@ -101,8 +104,8 @@ mod tests {
 
     #[test]
     fn claim_ids_depend_on_the_secret_and_the_write_id() {
-        let a = Secret::new("one").unwrap();
-        let b = Secret::new("two").unwrap();
+        let a = Secret::new("one".repeat(11)).unwrap();
+        let b = Secret::new("two".repeat(11)).unwrap();
         assert_eq!(a.claim_id("w1"), a.claim_id("w1"));
         assert_eq!(a.claim_id("w1"), a.mac("claim:", "w1"));
         assert_ne!(a.claim_id("w1"), a.claim_id("w2"));
@@ -119,9 +122,11 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_secret_is_refused_and_debug_hides_the_value() {
+    fn a_short_secret_is_refused_and_debug_hides_the_value() {
         assert!(Secret::new("").is_none());
-        let shown = format!("{:?}", Secret::new("hunter2").unwrap());
+        assert!(Secret::new("x".repeat(MIN_SECRET_BYTES - 1)).is_none());
+        let value = "hunter2".repeat(5);
+        let shown = format!("{:?}", Secret::new(value.as_str()).unwrap());
         assert!(!shown.contains("hunter2"), "{shown}");
     }
 }

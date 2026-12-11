@@ -13,7 +13,7 @@ use std::time::Duration;
 
 /// The write path over `store`.
 fn app(store: &SqliteStore) -> App<SqliteStore> {
-    App::new(store.clone(), Secret::new("test").unwrap())
+    App::new(store.clone(), Secret::new("test".repeat(8)).unwrap())
 }
 
 fn temp_db() -> PathBuf {

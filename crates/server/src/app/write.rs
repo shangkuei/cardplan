@@ -67,7 +67,10 @@ pub fn prepare(incoming: Incoming<'_>) -> Result<WriteRequest, WriteIdMissing> {
     })
 }
 
-/// A committed write that appended events, published after the commit.
+/// A committed write that appended events, published after the commit. It is a wake-up,
+/// not the feed: writes may be published out of commit order, and a write whose caller
+/// is cancelled while it commits is not published. Subscribers read the events after the
+/// last id they have seen, and catch up the same way on a missed or lagged message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Committed {
     /// The write's id.

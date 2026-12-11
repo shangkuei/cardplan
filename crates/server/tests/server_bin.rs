@@ -56,7 +56,7 @@ fn bad_arguments_exit_with_usage() {
 #[test]
 fn serve_refuses_to_start_without_a_secret() {
     let db = std::env::temp_dir().join(format!("cardplan-bin-serve-{}.db", std::process::id()));
-    for secret in [None, Some("")] {
+    for secret in [None, Some(""), Some("too short")] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_cardplan-server"));
         command.args(["serve", "--db", db.to_str().unwrap()]);
         match secret {
@@ -84,20 +84,30 @@ fn serve_starts_with_a_secret() {
     let db = db.to_str().unwrap();
     assert!(server(&["migrate", "--db", db]).status.success());
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_cardplan-server"))
-        .args(["serve", "--db", db])
-        .env("CARDPLAN_SECRET", "test-secret")
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
+    /// Kills the server even when an assertion fails first.
+    struct Running(std::process::Child);
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let secret = "test-secret-".repeat(3);
+    let mut child = Running(
+        Command::new(env!("CARGO_BIN_EXE_cardplan-server"))
+            .args(["serve", "--db", db])
+            .env("CARDPLAN_SECRET", &secret)
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
     let mut line = String::new();
-    BufReader::new(child.stderr.take().unwrap())
+    BufReader::new(child.0.stderr.take().unwrap())
         .read_line(&mut line)
         .unwrap();
-    assert!(child.try_wait().unwrap().is_none(), "exited: {line}");
+    assert!(child.0.try_wait().unwrap().is_none(), "exited: {line}");
     assert!(line.contains("ready"), "{line}");
-    assert!(!line.contains("test-secret"), "{line}");
-    child.kill().unwrap();
-    child.wait().unwrap();
+    assert!(!line.contains(&secret), "{line}");
+    drop(child);
     std::fs::remove_dir_all(&dir).unwrap();
 }
