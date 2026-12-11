@@ -1,3 +1,150 @@
-fn main() {
-    println!("cardplan-server {}", cardplan_core::VERSION);
+use cardplan_server::app::token;
+use cardplan_server::store::{AdminStore, SqliteStore, StoreError};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+const USAGE: &str = "usage: cardplan-server migrate --db PATH
+       cardplan-server token bootstrap --db PATH [--actor NAME]";
+
+/// How long a command waits for the database lock.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, PartialEq, Eq)]
+enum Command {
+    Version,
+    Migrate { db: PathBuf },
+    Bootstrap { db: PathBuf, actor: String },
+}
+
+fn parse(args: &[String]) -> Result<Command, String> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (command, flags) = match words.as_slice() {
+        [] | ["--version"] => return Ok(Command::Version),
+        ["migrate", rest @ ..] => ("migrate", rest),
+        ["token", "bootstrap", rest @ ..] => ("bootstrap", rest),
+        _ => return Err("unknown command".into()),
+    };
+    let (mut db, mut actor) = (None, None);
+    let mut it = flags.iter();
+    while let Some(flag) = it.next() {
+        let slot = match (*flag, command) {
+            ("--db", _) => &mut db,
+            ("--actor", "bootstrap") => &mut actor,
+            _ => return Err(format!("unknown option {flag}")),
+        };
+        let value = it
+            .next()
+            .filter(|v| !v.starts_with("--"))
+            .ok_or_else(|| format!("{flag} needs a value"))?;
+        if slot.replace(value.to_string()).is_some() {
+            return Err(format!("{flag} given twice"));
+        }
+    }
+    let db = PathBuf::from(db.ok_or("--db is required")?);
+    Ok(match command {
+        "migrate" => Command::Migrate { db },
+        _ => {
+            let actor = actor.unwrap_or_else(|| "owner".into());
+            let actor = token::actor_name(&actor).ok_or_else(|| {
+                format!(
+                    "--actor must be 1 to {} letters, digits, spaces or ASCII symbols",
+                    token::MAX_ACTOR_CHARS
+                )
+            })?;
+            Command::Bootstrap {
+                db,
+                actor: actor.to_owned(),
+            }
+        }
+    })
+}
+
+async fn run(command: Command) -> Result<(), StoreError> {
+    match command {
+        Command::Version => println!("cardplan-server {}", cardplan_core::VERSION),
+        Command::Migrate { db } => {
+            let store = SqliteStore::open(&db, BUSY_TIMEOUT).await?;
+            if store.migrate().await? {
+                eprintln!("migrated; the derived index still needs a rebuild");
+            }
+        }
+        Command::Bootstrap { db, actor } => {
+            if !db.is_file() {
+                return Err(StoreError::Internal(format!(
+                    "{} does not exist; run migrate first",
+                    db.display()
+                )));
+            }
+            let store = SqliteStore::open(&db, BUSY_TIMEOUT).await?;
+            let issued = token::bootstrap(&store, &actor).await?;
+            eprintln!("owner token {} created; it is shown only once", issued.id);
+            println!("{}", issued.token);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let command = match parse(&args) {
+        Ok(command) => command,
+        Err(message) => {
+            eprintln!("{message}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match run(command).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("cardplan-server: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_words(words: &[&str]) -> Result<Command, String> {
+        parse(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn parses_commands_and_rejects_the_rest() {
+        assert_eq!(parse_words(&[]), Ok(Command::Version));
+        assert_eq!(
+            parse_words(&["migrate", "--db", "a.db"]),
+            Ok(Command::Migrate { db: "a.db".into() })
+        );
+        assert_eq!(
+            parse_words(&["token", "bootstrap", "--db", "a.db"]),
+            Ok(Command::Bootstrap {
+                db: "a.db".into(),
+                actor: "owner".into()
+            })
+        );
+        assert_eq!(
+            parse_words(&["token", "bootstrap", "--actor", "me", "--db", "a.db"]),
+            Ok(Command::Bootstrap {
+                db: "a.db".into(),
+                actor: "me".into()
+            })
+        );
+        for bad in [
+            &["serve"][..],
+            &["migrate"],
+            &["migrate", "--db"],
+            &["migrate", "--db", "--actor"],
+            &["migrate", "--db", "a", "--db", "b"],
+            &["migrate", "--db", "a", "--actor", "me"],
+            &["token", "bootstrap", "--token", "x"],
+            &["token", "bootstrap", "--db", "a", "--actor", " "],
+            &["token"],
+        ] {
+            assert!(parse_words(bad).is_err(), "{bad:?}");
+        }
+    }
 }

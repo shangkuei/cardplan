@@ -1,6 +1,8 @@
 //! SQLite store.
 
-use super::{AdminStore, CardHead, Edge, IndexRow, ReadStore, StoreError, index_rows};
+use super::{
+    AdminStore, CardHead, Edge, IndexRow, ReadStore, StoreError, Target, TokenRow, index_rows,
+};
 use serde_json::Value;
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteRow,
@@ -128,7 +130,71 @@ pub(super) async fn reachable(
         .collect()
 }
 
+/// Which tokens to read.
+pub(super) enum Tokens<'a> {
+    All,
+    Id(i64),
+    Hash(&'a [u8]),
+}
+
+/// Tokens with their bindings, valid and expired as of `now` (a stored time, or `now`
+/// for the database clock).
+pub(super) async fn token_rows(
+    conn: &mut SqliteConnection,
+    which: Tokens<'_>,
+    now: &str,
+) -> Result<Vec<TokenRow>, StoreError> {
+    let query = match which {
+        Tokens::All => q!("tokens_all").bind(now),
+        Tokens::Id(id) => q!("tokens_id").bind(now).bind(id),
+        Tokens::Hash(hash) => q!("tokens_hash").bind(now).bind(hash),
+    };
+    let rows = query.fetch_all(&mut *conn).await.map_err(db)?;
+    let mut tokens = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let id: i64 = row.try_get(0).map_err(db)?;
+        let targets = q!("token_targets")
+            .bind(id)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(|r| {
+                Ok(Target {
+                    project: r.try_get(0)?,
+                    plan: r.try_get(1)?,
+                })
+            })
+            .collect::<Result<_, sqlx::Error>>()
+            .map_err(db)?;
+        tokens.push(TokenRow {
+            id,
+            actor: row.try_get(1).map_err(db)?,
+            scope: row.try_get(2).map_err(db)?,
+            expires_at: row.try_get(3).map_err(db)?,
+            revoked_at: row.try_get(4).map_err(db)?,
+            created_at: row.try_get(5).map_err(db)?,
+            targets,
+            valid: row.try_get(6).map_err(db)?,
+            expired: row.try_get(7).map_err(db)?,
+        });
+    }
+    Ok(tokens)
+}
+
 impl ReadStore for SqliteStore {
+    async fn tokens(&self) -> Result<Vec<TokenRow>, StoreError> {
+        let mut conn = self.pool.begin().await.map_err(db)?;
+        token_rows(&mut conn, Tokens::All, "now").await
+    }
+
+    async fn token_by_hash(&self, hash: &[u8]) -> Result<Option<TokenRow>, StoreError> {
+        let mut conn = self.pool.begin().await.map_err(db)?;
+        Ok(token_rows(&mut conn, Tokens::Hash(hash), "now")
+            .await?
+            .pop())
+    }
+
     async fn card(&self, project: &str, code: &str) -> Result<Option<CardHead>, StoreError> {
         let row = q!("card_by_code")
             .bind(project)

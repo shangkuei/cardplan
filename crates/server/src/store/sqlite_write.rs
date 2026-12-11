@@ -1,10 +1,10 @@
 //! SQLite write path.
 
-use super::sqlite::{db, head, reachable, write_index};
+use super::sqlite::{Tokens, db, head, reachable, token_rows, write_index};
 use super::{
     Auth, Base, CardHead, CardRef, Change, Constraint, Decision, Identity, Outcome, Receipt,
-    Rejection, SchemaRow, Scope, Snapshot, SqliteStore, StoreError, WriteLogic, WriteRequest,
-    WriteStore,
+    Rejection, Resolved, SchemaRow, Scope, Snapshot, SqliteStore, StoreError, WriteLogic,
+    WriteRequest, WriteStore,
 };
 use serde_json::{Map, Value};
 use sqlx::sqlite::SqliteRow;
@@ -109,7 +109,12 @@ async fn run(
         schemas: base_schemas,
     };
     let mut plan = logic.plan_reads(&base, request);
-    for ids in [&mut plan.cards, &mut plan.reachable_from, &mut plan.plans] {
+    for ids in [
+        &mut plan.cards,
+        &mut plan.reachable_from,
+        &mut plan.plans,
+        &mut plan.tokens,
+    ] {
         ids.sort_unstable();
         ids.dedup();
     }
@@ -139,11 +144,39 @@ async fn run(
     }
     edges.sort();
     edges.dedup();
+    let mut tokens = Vec::with_capacity(plan.tokens.len());
+    for id in &plan.tokens {
+        tokens.extend(token_rows(&mut tx, Tokens::Id(*id), &base.auth.now).await?);
+    }
+    let mut targets = Vec::with_capacity(plan.targets.len());
+    for target in plan.targets {
+        let row = q!("target")
+            .bind(&target.project)
+            .bind(&target.plan)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let (project_id, plan_id) = match row {
+            Some(r) => (Some(r.try_get(0)?), r.try_get(1)?),
+            None => (None, None),
+        };
+        targets.push(Resolved {
+            target,
+            project_id,
+            plan_id,
+        });
+    }
+    let next_token_id = match plan.next_token_id {
+        true => Some(q!("next_token_id").fetch_one(&mut *tx).await?.try_get(0)?),
+        false => None,
+    };
     let snapshot = Snapshot {
         base,
         cards,
         schemas: plan_schemas,
         edges,
+        tokens,
+        targets,
+        next_token_id,
     };
     let decision = match logic.decide(&snapshot, request) {
         Ok(decision) => decision,
@@ -253,7 +286,12 @@ async fn authorize(
         .fetch_optional(&mut *tx)
         .await?
     else {
-        return Ok(Err(Rejection::NotFound));
+        // A session bound to some plans cannot tell a missing card from one outside them.
+        return Ok(Err(if auth.plans.is_some() {
+            Rejection::OutOfScope
+        } else {
+            Rejection::NotFound
+        }));
     };
     if !row.try_get::<bool, _>(1)? {
         return Ok(Err(Rejection::OutOfScope));
@@ -404,6 +442,13 @@ async fn write(
         }
     };
     let new_project = |fields: &Value| fields.pointer("/plan/project_id").and_then(Value::as_i64);
+    let token_admin = || -> Result<(), Failure> {
+        if auth.scope == Scope::Session {
+            Err(internal("a session token cannot manage tokens"))
+        } else {
+            Ok(())
+        }
+    };
     for change in &decision.changes {
         match change {
             Change::InsertCard {
@@ -496,6 +541,48 @@ async fn write(
                     .await?
                     .try_get(0)?;
                 events.push(id);
+            }
+            Change::InsertToken {
+                id,
+                actor,
+                hash,
+                scope,
+                expires_at,
+            } => {
+                token_admin()?;
+                q!("issue_token")
+                    .bind(id)
+                    .bind(actor)
+                    .bind(hash)
+                    .bind(scope)
+                    .bind(expires_at)
+                    .bind(&auth.now)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            Change::BindToken {
+                token,
+                project_id,
+                plan_id,
+            } => {
+                token_admin()?;
+                q!("bind_token")
+                    .bind(token)
+                    .bind(project_id)
+                    .bind(plan_id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            Change::RevokeToken { id } => {
+                token_admin()?;
+                let done = q!("revoke_token")
+                    .bind(id)
+                    .bind(&auth.now)
+                    .execute(&mut *tx)
+                    .await?;
+                if done.rows_affected() != 1 {
+                    return Err(internal(format!("token {id} not revocable")));
+                }
             }
             Change::Inbox {
                 event,

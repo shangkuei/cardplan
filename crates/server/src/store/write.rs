@@ -89,8 +89,9 @@ pub struct Base {
     pub schemas: Vec<SchemaRow>,
 }
 
-/// Extra reads the logic asks for. The store limits them to the route's project; a
-/// session's plan scope ([`Auth::plans`]) is the logic's to apply.
+/// Extra reads the logic asks for. The store limits cards, reachable edges and plans to
+/// the route's project; tokens and targets are read in any project. A session's plan
+/// scope ([`Auth::plans`]) is the logic's to apply.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReadPlan {
     /// Card heads to load; ids that do not exist in the route's project are left out.
@@ -100,6 +101,68 @@ pub struct ReadPlan {
     pub reachable_from: Vec<i64>,
     /// Plans of the route's project whose schema rows to load as well.
     pub plans: Vec<i64>,
+    /// Tokens to load, in any project; unknown ids are left out.
+    pub tokens: Vec<i64>,
+    /// Project and plan slugs to resolve to ids, in any project.
+    pub targets: Vec<Target>,
+    /// Whether to read the id the next inserted token gets.
+    pub next_token_id: bool,
+}
+
+/// A token binding as clients name it: `project/*` or `project/plan`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Target {
+    /// Project slug.
+    pub project: String,
+    /// Plan slug; `None` for the whole project.
+    pub plan: Option<String>,
+}
+
+impl std::fmt::Display for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}/{}",
+            self.project,
+            self.plan.as_deref().unwrap_or("*")
+        )
+    }
+}
+
+/// A [`Target`] with the ids it resolved to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resolved {
+    /// What was asked for.
+    pub target: Target,
+    /// The project, when it exists.
+    pub project_id: Option<i64>,
+    /// The plan, when one was named and it exists in that project.
+    pub plan_id: Option<i64>,
+}
+
+/// A stored token, without its hash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TokenRow {
+    /// Token id.
+    pub id: i64,
+    /// Display name recorded on events.
+    pub actor: String,
+    /// `owner` or `session`.
+    pub scope: String,
+    /// Expiry, UTC with milliseconds.
+    pub expires_at: Option<String>,
+    /// Revocation time.
+    pub revoked_at: Option<String>,
+    /// Creation time.
+    pub created_at: String,
+    /// Bindings, sorted.
+    pub targets: Vec<Target>,
+    /// Usable: not revoked, not expired, and bound to something when a session token.
+    /// Inside a write, as of [`Auth::now`].
+    pub valid: bool,
+    /// Past its expiry (a malformed expiry counts as past). Inside a write, as of
+    /// [`Auth::now`].
+    pub expired: bool,
 }
 
 /// Everything the logic decides on.
@@ -113,6 +176,12 @@ pub struct Snapshot {
     pub schemas: Vec<SchemaRow>,
     /// Edges reachable from the plan's start cards.
     pub edges: Vec<Edge>,
+    /// Tokens from the read plan.
+    pub tokens: Vec<TokenRow>,
+    /// Targets from the read plan, in its order.
+    pub targets: Vec<Resolved>,
+    /// The id the next inserted token gets, when asked for.
+    pub next_token_id: Option<i64>,
 }
 
 /// A card named by a change: stored, or inserted earlier in the same write.
@@ -155,6 +224,33 @@ pub enum Change {
     },
     /// Append an event.
     Event(EventRow),
+    /// Insert a token. Only owners and web writes may manage tokens.
+    InsertToken {
+        /// Id, from [`Snapshot::next_token_id`].
+        id: i64,
+        /// Display name.
+        actor: String,
+        /// SHA-256 of the secret.
+        hash: Vec<u8>,
+        /// `owner` or `session`.
+        scope: String,
+        /// Expiry, UTC with milliseconds.
+        expires_at: Option<String>,
+    },
+    /// Bind a token to a project, or to one of its plans.
+    BindToken {
+        /// Token id.
+        token: i64,
+        /// Project.
+        project_id: i64,
+        /// Plan; `None` for the whole project.
+        plan_id: Option<i64>,
+    },
+    /// Revoke a token that is not revoked yet, at the write's server time.
+    RevokeToken {
+        /// Token id.
+        id: i64,
+    },
     /// Add an inbox item to the n-th event of this write.
     Inbox {
         /// Index of the event among this write's events.
