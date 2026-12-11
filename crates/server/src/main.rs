@@ -78,23 +78,26 @@ fn existing(db: &Path) -> Result<(), StoreError> {
     }
 }
 
-/// A future that resolves on Ctrl-C or, on Unix, SIGTERM. The handlers are installed
+/// A future that resolves on SIGINT (Ctrl-C) or SIGTERM. The handlers are installed
 /// before it returns, so a signal sent right after is caught.
+#[cfg(unix)]
 fn shutdown() -> std::io::Result<impl std::future::Future<Output = std::io::Result<()>>> {
-    #[cfg(unix)]
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let ctrl_c = tokio::signal::ctrl_c();
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut int = signal(SignalKind::interrupt())?;
+    let mut term = signal(SignalKind::terminate())?;
     Ok(async move {
-        #[cfg(unix)]
-        {
-            tokio::select! {
-                r = ctrl_c => r,
-                _ = term.recv() => Ok(()),
-            }
+        tokio::select! {
+            _ = int.recv() => {}
+            _ = term.recv() => {}
         }
-        #[cfg(not(unix))]
-        ctrl_c.await
+        Ok(())
     })
+}
+
+/// A future that resolves on Ctrl-C.
+#[cfg(not(unix))]
+fn shutdown() -> std::io::Result<impl std::future::Future<Output = std::io::Result<()>>> {
+    Ok(tokio::signal::ctrl_c())
 }
 
 async fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
