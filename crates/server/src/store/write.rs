@@ -124,7 +124,7 @@ pub struct Base {
     pub card: Option<CardHead>,
     /// The route's plan id, for writes into a plan.
     pub plan: Option<i64>,
-    /// Schema rows of the project and of the card's plan (or the route's plan).
+    /// Schema rows of the project and of the route card's plan (or the route's plan).
     pub schemas: Vec<SchemaRow>,
 }
 
@@ -531,7 +531,7 @@ pub enum Rejection {
     TokenInvalid,
     /// 403: outside the token's scope.
     OutOfScope,
-    /// 404: the project or card does not exist.
+    /// 404: the project, plan or card does not exist.
     NotFound,
     /// 422: the write id was used by another identity or request.
     WriteIdReused,

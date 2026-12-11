@@ -219,6 +219,11 @@ fn the_type_is_required_and_must_exist() {
         world.refused(json!({"type": {"name": "nope"}})),
         ("field_invalid", Some("/fields/type/name".into()))
     );
+    // The type is what is wrong, not the data it would apply.
+    assert_eq!(
+        world.refused(json!({"type": {"name": "nope"}, "extra": {"model": "m1"}})),
+        ("field_invalid", Some("/fields/type/name".into()))
+    );
 }
 
 #[test]

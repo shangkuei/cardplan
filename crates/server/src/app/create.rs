@@ -92,18 +92,23 @@ fn parse(body: &[u8]) -> Result<Body, Reject> {
     })
 }
 
-/// The link targets of the body by item, as codes; items without a string `to` are
-/// left for the core to refuse.
-fn target_codes(fields: &Map<String, Value>) -> Vec<(usize, String)> {
-    fields
+/// The link targets of the body by item, as codes. A `to` that is not a string is
+/// `field_invalid` at its path: targets are codes, never ids. Items without `to` are left
+/// for the core to refuse.
+fn target_codes(fields: &Map<String, Value>) -> Result<Vec<(usize, String)>, Reject> {
+    let items = fields
         .get("links")
         .and_then(|l| l.get("items"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .enumerate()
-        .filter_map(|(i, item)| Some((i, item.get("to")?.as_str()?.to_owned())))
-        .collect()
+        .and_then(Value::as_array);
+    let mut codes = Vec::new();
+    for (i, item) in items.into_iter().flatten().enumerate() {
+        match item.get("to") {
+            None => {}
+            Some(Value::String(code)) => codes.push((i, code.clone())),
+            Some(_) => return Err(field_invalid(&format!("/fields/links/items/{i}/to"))),
+        }
+    }
+    Ok(codes)
 }
 
 /// The type the body names, if it names one as text.
@@ -141,7 +146,11 @@ impl CreateLogic<'_> {
         };
         // Link targets: codes of the project become ids, once, here.
         let mut targets = Vec::new();
-        for (i, code) in target_codes(&body.fields) {
+        let codes = match target_codes(&body.fields) {
+            Ok(codes) => codes,
+            Err(reject) => return Ok(Err(reject)),
+        };
+        for (i, code) in codes {
             let Some(card) = snapshot.cards.iter().find(|c| c.code == code) else {
                 return Ok(Err(field_invalid(&format!("/fields/links/items/{i}/to"))));
             };
@@ -274,6 +283,7 @@ impl WriteLogic for CreateLogic<'_> {
         };
         ReadPlan {
             codes: target_codes(&body.fields)
+                .unwrap_or_default()
                 .into_iter()
                 .map(|(_, c)| c)
                 .collect(),

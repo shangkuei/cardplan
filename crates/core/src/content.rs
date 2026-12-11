@@ -165,13 +165,15 @@ pub fn create(
         .fields
         .insert("lifecycle".into(), serde_json::json!({ VERSION_KEY: 1 }));
 
-    let applied: Vec<&str> = CardHead::of(&draft)
+    let def = CardHead::of(&draft)
         .type_name
         .as_deref()
-        .and_then(|t| input.types.get(t))
+        .and_then(|t| input.types.get(t));
+    let applied: Vec<&str> = def
         .map(|d| d.schemas.iter().map(String::as_str).collect())
         .unwrap_or_default();
-    for (name, value) in &request.fields {
+    // With no known type the type module refuses the card: data is not looked at first.
+    for (name, value) in request.fields.iter().filter(|_| def.is_some()) {
         if builtin_schema(name).is_some() {
             continue;
         }

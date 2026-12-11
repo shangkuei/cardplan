@@ -132,6 +132,8 @@ async fn run(
             cards.push(card);
         }
     }
+    plan.codes.sort_unstable();
+    plan.codes.dedup();
     if let Some(project) = project {
         for code in &plan.codes {
             let id: Option<i64> = q!("card_id_by_code")

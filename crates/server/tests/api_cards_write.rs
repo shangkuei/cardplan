@@ -3,7 +3,7 @@
 mod common;
 
 use axum::http::StatusCode;
-use common::{SESSION, Server, server};
+use common::{SESSION, Server, WHOLE, server};
 use serde_json::{Value, json};
 
 const CARDS: &str = "/api/v1/plans/demo/p1/cards";
@@ -144,6 +144,28 @@ async fn writes_need_a_write_id_and_the_owner() {
 }
 
 #[tokio::test]
+async fn a_whole_project_session_is_out_of_scope_too() {
+    let s = setup().await;
+    s.whole_project_session().await;
+    let body = json!({"code": "N7", "title": "T", "fields": {"type": {"name": "op"}}});
+    let (status, answer) = s
+        .send("POST", CARDS, Some(WHOLE), Some("w"), Some(body.clone()))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    // It reads every plan, so a missing plan is simply missing.
+    let (status, _) = s
+        .send(
+            "POST",
+            "/api/v1/plans/demo/nope/cards",
+            Some(WHOLE),
+            Some("w"),
+            Some(body),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn the_route_must_name_a_plan_of_the_project() {
     let s = setup().await;
     let body = json!({"code": "N4", "title": "T", "fields": {"type": {"name": "op"}}});
@@ -243,11 +265,19 @@ async fn bad_bodies_are_refused_at_their_path() {
         // Codes of no card of the project, here or in another project.
         (link("NOPE"), "field_invalid", "/fields/links/items/0/to"),
         (link("N5"), "field_invalid", "/fields/links/items/0/to"),
-        // Targets are codes; an id is no code.
+        // Targets are codes; an id is no code, even beside a code naming the same card.
         (
             field("links", json!({"items": [{"to": 1, "kind": "start"}]})),
             "field_invalid",
             "/fields/links/items/0/to",
+        ),
+        (
+            field(
+                "links",
+                json!({"items": [{"to": "A1", "kind": "start"}, {"to": 1, "kind": "finish"}]}),
+            ),
+            "field_invalid",
+            "/fields/links/items/1/to",
         ),
     ] {
         let (status, answer) = post(&s, &s.owner, "bad", body.clone()).await;
