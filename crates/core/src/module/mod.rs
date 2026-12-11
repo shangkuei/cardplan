@@ -136,6 +136,7 @@ pub enum Source {
 /// The values of a card the checks look at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardHead {
+    pub title: String,
     pub type_name: Option<String>,
     pub state: Option<String>,
     pub note: Option<String>,
@@ -151,6 +152,7 @@ impl CardHead {
                 .map(str::to_owned)
         };
         CardHead {
+            title: card.title.clone(),
             type_name: text("type", "name"),
             state: text("workflow", "state"),
             note: text("workflow", "note"),
@@ -182,7 +184,7 @@ pub struct PlanSettings {
 /// What a write reads before the modules run.
 #[derive(Debug, Clone, Copy)]
 pub struct Snapshot<'a> {
-    /// The card as stored.
+    /// The card as stored; on create, a card with no fields.
     pub card: &'a Card,
     /// The workflow of the card's plan.
     pub workflow: &'a Workflow,

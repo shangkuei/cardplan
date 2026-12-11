@@ -135,6 +135,8 @@ pub enum IncompatibleReason {
     ChangeNotAllowed(String),
     /// A type setting names a type that does not exist.
     UnknownType(String),
+    /// A plan layer redefines one of the project's types.
+    TypeExists,
     /// Existing cards do not satisfy the definition; lists their codes.
     CardsDoNotConform(Vec<String>),
 }

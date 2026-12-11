@@ -324,6 +324,7 @@ mod tests {
     fn decide(effects: Vec<Effect>, from: &str, to: &str) -> Result<Decided, HookError> {
         let registry = Registry::from_modules(vec![Box::new(Decider(effects))]);
         let head = |state: &str| CardHead {
+            title: "t".into(),
             type_name: Some("decide".into()),
             state: Some(state.into()),
             note: Some("n".into()),

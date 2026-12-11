@@ -167,13 +167,6 @@ impl CardModule for Decision {
     fn behaviours(&self) -> &'static [&'static str] {
         &[DECISION_ON_DONE]
     }
-    fn reads(&self, op: Operation, _card: &CardHead) -> Vec<ReadSpec> {
-        // Any write that can move a card in or out of the done class.
-        match op {
-            Operation::Content | Operation::Links => vec![],
-            _ => vec![ReadSpec::PlanDecisions],
-        }
-    }
     fn on_change(
         &self,
         snap: &Snapshot<'_>,
@@ -196,7 +189,7 @@ impl CardModule for Decision {
                     return Err(Reject::new("decision", "decision_empty"));
                 }
                 Ok(vec![Effect::RecordDecision {
-                    title: snap.card.title.clone(),
+                    title: change.new.title.clone(),
                     body: note.to_owned(),
                 }])
             }

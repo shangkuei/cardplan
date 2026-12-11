@@ -87,6 +87,33 @@ fn an_unchanged_write_keeps_the_version() {
 }
 
 #[test]
+fn a_whole_float_version_keeps_counting() {
+    let mut card = card_with("type", json!({"_v": 3.0, "name": "code"}));
+    let schema = builtin_schema("type").unwrap();
+    write_builtin(&mut card, schema, &json!({"name": "op"})).unwrap();
+    assert_eq!(card.fields["type"], json!({"_v": 4, "name": "op"}));
+}
+
+#[test]
+fn an_unreadable_version_never_advances() {
+    let schema = builtin_schema("type").unwrap();
+    for stored in [json!({"_v": "7", "name": "code"}), json!("junk")] {
+        let mut card = card_with("type", stored.clone());
+        let err = write_builtin(&mut card, schema, &json!({"name": "op"})).unwrap_err();
+        assert!(matches!(err, Error::VersionConflict(_)));
+        assert_eq!(card.fields["type"], stored);
+    }
+}
+
+#[test]
+fn pr_numbers_must_fit_a_signed_integer() {
+    let mut card = card_with("workflow", json!({"_v": 1, "state": "todo"}));
+    let schema = builtin_schema("workflow").unwrap();
+    let err = write_builtin(&mut card, schema, &json!({"pr": u64::MAX})).unwrap_err();
+    assert!(matches!(err, Error::FieldInvalid(_)));
+}
+
+#[test]
 fn a_missing_schema_starts_at_version_one() {
     let mut card = Card::new(1, "C1", "Card");
     let schema = builtin_schema("type").unwrap();

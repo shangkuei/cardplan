@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use crate::card::{Card, VERSION_KEY};
+use crate::card::{Card, VERSION_KEY, stored_version};
 use crate::error::{Error, FieldError, FieldReason, VersionMismatch};
 use crate::schema::{FieldType, ScalarType, token};
 
@@ -119,7 +119,22 @@ impl ModuleSchema {
                 reason: FieldReason::NotAnObject,
             }]));
         };
-        let current = card.fields.get(self.name).and_then(Value::as_object);
+        let stored = card.fields.get(self.name);
+        // A stored value or version the server could not have written can
+        // never advance; it matches no `ifVersion`.
+        let stuck = |expected| {
+            Error::VersionConflict(vec![VersionMismatch {
+                key: self.name.to_owned(),
+                expected,
+                actual: u64::MAX,
+            }])
+        };
+        let current = stored.and_then(Value::as_object);
+        let version = match stored.map(|v| (v.is_object(), stored_version(v))) {
+            None => 0,
+            Some((true, Ok(v))) => v.unwrap_or(0),
+            _ => return Err(stuck(0)),
+        };
         let mut next = current.cloned().unwrap_or_default();
         let mut errors = Vec::new();
         for (key, v) in request {
@@ -160,18 +175,7 @@ impl ModuleSchema {
             return Ok(());
         }
         if self.versioned {
-            let v = current
-                .and_then(|c| c.get(VERSION_KEY))
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            // A version that cannot advance matches no `ifVersion`.
-            let v = v.checked_add(1).ok_or_else(|| {
-                Error::VersionConflict(vec![VersionMismatch {
-                    key: self.name.to_owned(),
-                    expected: v,
-                    actual: u64::MAX,
-                }])
-            })?;
+            let v = version.checked_add(1).ok_or_else(|| stuck(version))?;
             next.insert(VERSION_KEY.to_owned(), Value::from(v));
         }
         card.fields
@@ -208,7 +212,7 @@ impl ModuleField {
 fn scalar_fits(ty: ScalarType, value: &Value) -> bool {
     match ty {
         ScalarType::String => value.is_string(),
-        ScalarType::Integer => value.is_i64() || value.is_u64(),
+        ScalarType::Integer => value.is_i64(),
         ScalarType::Number => value.is_number(),
         ScalarType::Boolean => value.is_boolean(),
     }

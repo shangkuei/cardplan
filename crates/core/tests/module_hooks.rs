@@ -281,6 +281,32 @@ fn unknown_type_and_lane_are_refused() {
 }
 
 #[test]
+fn creating_checks_every_value_and_records_a_finished_decision() {
+    // On create the stored card has no fields.
+    let old = Card::new(7, "C7", "");
+    let case = Case {
+        op: Operation::Create,
+        plan: Some(PlanSettings {
+            lanes: vec!["core".into()],
+            phases: vec!["m0".into()],
+        }),
+        ..Case::status()
+    };
+    let mut new = card("decide", "done", Some("SQLite"), None);
+    new.fields["plan"]["phase"] = json!("m1");
+    assert_eq!(rejected(case.run(&old, new)), "field_invalid");
+    let mut new = card("decide", "done", Some("SQLite"), None);
+    new.fields["plan"]["phase"] = json!("m0");
+    assert_eq!(
+        effects(case.run(&old, new)),
+        [Effect::RecordDecision {
+            title: "Pick a store".into(),
+            body: "SQLite".into()
+        }]
+    );
+}
+
+#[test]
 fn values_the_write_leaves_alone_are_not_rechecked() {
     // The plan dropped the lane and the settings dropped the type since.
     let mut old = card("gone", "todo", None, None);
@@ -366,17 +392,14 @@ fn indexed_data_fields_get_one_row_per_value() {
 fn modules_ask_for_bounded_reads() {
     let registry = Registry::new(vec![], &[]).unwrap();
     let head = CardHead::of(&card("decide", "review", None, None));
-    assert_eq!(
-        registry.reads(Operation::Status, &head),
-        [ReadSpec::PlanDecisions]
-    );
+    assert!(registry.reads(Operation::Status, &head).is_empty());
     assert_eq!(
         registry.reads(Operation::Content, &head),
         [ReadSpec::PlanSettings]
     );
     assert_eq!(
-        registry.reads(Operation::Archive, &head),
-        [ReadSpec::PlanDecisions]
+        registry.reads(Operation::Create, &head),
+        [ReadSpec::PlanSettings]
     );
 }
 

@@ -211,7 +211,7 @@ impl Card {
 
 /// The stored version of a schema value: `Ok(None)` when it has none,
 /// `Err(())` when `_v` is present but not a version the server could write.
-fn stored_version(value: &Value) -> Result<Option<u64>, ()> {
+pub(crate) fn stored_version(value: &Value) -> Result<Option<u64>, ()> {
     let Some(v) = value.get(VERSION_KEY) else {
         return Ok(None);
     };

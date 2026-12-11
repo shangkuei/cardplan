@@ -142,7 +142,12 @@ fn finish_targets_must_name_a_known_type() {
             IncompatibleReason::UnknownType("nope".into())
         )]
     );
-    // A plan layer may point at the project layer's types.
+    // A plan layer may point at the project layer's types, not redefine them.
+    let err = TypeConfig::parse(&json!({"types": {"decide": {}}}), &["decide"]).unwrap_err();
+    assert_eq!(
+        reasons(err),
+        [("/types/decide".to_owned(), IncompatibleReason::TypeExists)]
+    );
     TypeConfig::parse(
         &json!({"types": {"extra": {"finish_targets": ["decide"]}}}),
         &["decide"],

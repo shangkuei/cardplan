@@ -34,8 +34,9 @@ pub enum Preamble {
 }
 
 impl TypeConfig {
-    /// Parses and checks type settings. `outer_types` are the types a plan
-    /// layer's `finish_targets` may name besides its own (the project's).
+    /// Parses and checks type settings. For a plan layer, `outer_types` are
+    /// the project's types: the plan may point finish links at them but not
+    /// redefine them.
     pub fn parse(json: &Value, outer_types: &[&str]) -> Result<TypeConfig, Error> {
         let mut issues = Vec::new();
         let mut types = BTreeMap::new();
@@ -57,6 +58,8 @@ impl TypeConfig {
                             let at = format!("/types/{}", token(name));
                             if !valid_name(name) {
                                 issues.push(issue(&at, IncompatibleReason::BadName));
+                            } else if outer_types.contains(&name.as_str()) {
+                                issues.push(issue(&at, IncompatibleReason::TypeExists));
                             } else if let Some(def) = parse_type(def, &at, &mut issues) {
                                 types.insert(name.clone(), def);
                             }
