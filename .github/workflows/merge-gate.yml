@@ -3,16 +3,14 @@ name: Merge gate
 # Sets two commit statuses on each pull request head:
 #   codex-review  success only when Codex found no major issues on that head
 #   merge-hold    failure while the pull request carries the no-auto-merge label
-# The script always comes from the default branch, so a pull request cannot
-# change the rules that judge it.
+# Both triggers run this file and the script from the default branch, so a
+# pull request cannot change the rules that judge it, and no pull request code
+# is checked out. Codex reviews are picked up when Codex posts or edits its
+# summary or receipt comment.
 
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
-  pull_request_review:
-    types: [submitted, edited, dismissed]
-  pull_request_review_comment:
-    types: [created, edited, deleted]
   issue_comment:
     types: [created, edited, deleted]
 
@@ -40,10 +38,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
-        run: |
-          script=.github/scripts/merge-gate/gate.sh
-          if [[ ! -x $script ]]; then
-            echo "::notice::$script is not on the default branch yet; skipping."
-            exit 0
-          fi
-          "$script"
+        run: .github/scripts/merge-gate/gate.sh

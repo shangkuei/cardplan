@@ -83,7 +83,7 @@ These rules apply to every PR, whoever or whatever opens it.
 - A PR reviewing agent (other than Codex) gets the base and head SHAs, the `--stat` file list and the requirements, not the author's session. It stays read-only, reports findings as blocking or non-blocking with `file:line`, and posts comment reviews only (verdict in the body), never approvals or request-changes reviews. A clean review whose file list doesn't match the PR's diff is a failed review; run it again.
 - An approval covers its head commit. New commits need a fresh review of those commits.
 - Answering review: ask about every unclear comment before changing anything; check each comment against the code; push back with evidence when it is wrong. Close each thread with fix, commit, push, a reply naming the commit SHA, then resolve.
-- Owned paths (see `.github/CODEOWNERS`) always need the owner: CI config, scripts, toolchain and dependency manifests, migrations and seed data, deployment, and these policy files.
+- Owned paths (see `.github/CODEOWNERS`) always need the owner: CI config, scripts, toolchain and dependency manifests, migrations and seed data, deployment, Markdown and docs, and these policy files.
 
 ### Merging
 
@@ -102,7 +102,7 @@ A PR merges only when all of these are true on its head commit:
 
 Who merges: the owner; an agent with the owner's explicit instruction naming this PR; or GitHub native auto-merge, enabled as below. An instruction from an earlier conversation or for another PR does not carry over. An agent merges with the reviewed head SHA (`gh api -X PUT repos/shangkuei/cardplan/pulls/<n>/merge -f sha=<reviewed-sha> -f merge_method=squash`) so a later push makes the merge fail.
 
-Native auto-merge: an agent may enable GitHub auto-merge on a PR only when the PR meets the owner's auto-merge policy, which the owner gives each session and which is not kept in this repository. Enable it only on a ready PR whose items above hold except checks still running, pinned to the reviewed head (`gh pr merge <n> --auto --squash --match-head-commit <reviewed-sha>`). Disable it as soon as the PR goes back to draft or the policy stops holding. The required `codex-review` and `merge-hold` statuses hold an auto-merge until Codex is clean on the head and no `no-auto-merge` label is set; anyone can stop an auto-merge by adding that label.
+Native auto-merge: an agent may enable GitHub auto-merge on a PR only when the PR meets the owner's auto-merge policy, which the owner gives each session and which is not kept in this repository, and only on a ready PR once every item above holds except required checks still running. Never enable it on a PR with a declined or deferred Codex finding. Pin it to the reviewed head (`gh pr merge <n> --auto --squash --match-head-commit <reviewed-sha>`), and disable it before pushing a new commit, moving the PR back to draft, or whenever the policy stops holding. The required `codex-review` and `merge-hold` statuses keep a pending auto-merge from merging a head that Codex has not found clean, or a PR labelled `no-auto-merge`; a label added after the last required check passed may come too late.
 
 Fix red checks forward: a new commit on the same branch, with the PR back in draft until the fix is pushed and the raise checklist holds again. Don't amend pushed commits or force-push a branch under review, except to rebase onto `main`, and note the rebase in a PR comment. Never skip, disable or quarantine a test to get green.
 
@@ -111,4 +111,5 @@ Merge method: squash. The branch is deleted after merge.
 ### Known gaps
 
 - Agent sessions push and open PRs with the owner's GitHub account, so the host cannot tell an agent's approval from the owner's, and the owner cannot approve those PRs on GitHub (an author can't approve their own PR). Until agents get their own bot or App identity, "the owner approved" means the owner's explicit go-ahead in the PR or the project thread, and the owner merges through the admin bypass. This rule is prose only.
+- Agent sessions can post commit statuses with the owner's token, so the `codex-review` and `merge-hold` statuses guard against mistakes, not against an agent. Agents never post either status themselves.
 - For the same reason, a PR that touches a path in `.github/CODEOWNERS` cannot get the code owner's review, so it never auto-merges; the owner merges it through the admin bypass.

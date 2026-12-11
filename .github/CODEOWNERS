@@ -1,5 +1,5 @@
-# Paths that always need the owner. A PR that touches one cannot merge
-# without the owner, so it is never auto-merged.
+# Paths that always need the owner: a PR that touches one cannot merge
+# without the owner.
 /.github/               @adavis10006
 /scripts/               @adavis10006
 /Cargo.toml             @adavis10006

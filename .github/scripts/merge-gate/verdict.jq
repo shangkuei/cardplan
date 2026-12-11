@@ -16,9 +16,11 @@ def hold_label: "no-auto-merge";
     | any(. as $sha | $head | startswith($sha));
   def clean: (.body // "") | test("Didn['’]t find any major issues");
 
-  ([.comments[], .reviews[]] | map(select(.user.login == codex and on_head))) as $receipts
+  # Clean receipts may come as comments or reviews. Findings come as reviews and
+  # inline comments; any other Codex comment (an error, a usage limit) is no review.
+  ([.comments[], .reviews[]] | map(select(.user.login == codex and on_head and clean))) as $receipts
 | ([.review_comments[] | select(.user.login == codex and .original_commit_id == $head)]) as $inline
-| ([$receipts[] | select(clean | not)]) as $findings
+| ([.reviews[] | select(.user.login == codex and (.commit_id == $head or on_head) and (clean | not))]) as $findings
 
 | {
     codex:
