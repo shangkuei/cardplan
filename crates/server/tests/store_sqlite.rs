@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+/// Covers opening a connection on a loaded runner as well as the lock waits the busy tests
+/// run out on purpose.
+const TIMEOUT: Duration = Duration::from_secs(1);
+
 fn temp_db() -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
@@ -21,9 +25,7 @@ fn temp_db() -> PathBuf {
 }
 
 async fn store_at(path: &Path) -> SqliteStore {
-    let store = SqliteStore::open(path, Duration::from_millis(200))
-        .await
-        .unwrap();
+    let store = SqliteStore::open(path, TIMEOUT).await.unwrap();
     assert!(!store.migrate().await.unwrap());
     store
 }
@@ -153,9 +155,7 @@ async fn seeded_workflows_match_the_core_builtins() {
 async fn reopened_connections_keep_foreign_keys_and_wal() {
     let path = temp_db();
     store_at(&path).await.pool().close().await;
-    let store = SqliteStore::open(&path, Duration::from_millis(200))
-        .await
-        .unwrap();
+    let store = SqliteStore::open(&path, TIMEOUT).await.unwrap();
     let mode: String = sqlx::query("PRAGMA journal_mode")
         .fetch_one(store.pool())
         .await
@@ -173,7 +173,7 @@ async fn reopened_connections_keep_foreign_keys_and_wal() {
         .await
         .unwrap()
         .get(0);
-    assert_eq!(wait, 200);
+    assert_eq!(wait, TIMEOUT.as_millis() as i64);
     let orphan = sqlx::query(
         "INSERT INTO plan (project_id, slug, title, workflow_id, created_at, updated_at)
            VALUES (99, 's', 't', 1, 't', 't')",
@@ -344,9 +344,7 @@ async fn bootstrap_creates_an_owner_token() {
 async fn a_held_write_lock_answers_busy() {
     let path = temp_db();
     let store = store_at(&path).await;
-    let other = SqliteStore::open(&path, Duration::from_millis(50))
-        .await
-        .unwrap();
+    let other = SqliteStore::open(&path, TIMEOUT).await.unwrap();
     let mut held = other.pool().begin_with("BEGIN IMMEDIATE").await.unwrap();
     sqlx::query("INSERT INTO app_meta VALUES ('k', 'v')")
         .execute(&mut *held)
@@ -369,9 +367,7 @@ async fn a_migration_waiting_on_the_lock_answers_busy() {
          DELETE FROM _sqlx_migrations WHERE version = 2;",
     )
     .await;
-    let other = SqliteStore::open(&path, Duration::from_millis(50))
-        .await
-        .unwrap();
+    let other = SqliteStore::open(&path, TIMEOUT).await.unwrap();
     let mut held = other.pool().begin_with("BEGIN IMMEDIATE").await.unwrap();
     sqlx::query("INSERT INTO app_meta VALUES ('k', 'v')")
         .execute(&mut *held)

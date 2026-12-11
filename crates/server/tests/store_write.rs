@@ -12,6 +12,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// Covers opening a connection on a loaded runner as well as the lock waits the busy tests
+/// run out on purpose.
+const TIMEOUT: Duration = Duration::from_secs(1);
+
 fn temp_db() -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
@@ -25,9 +29,7 @@ fn temp_db() -> PathBuf {
 }
 
 async fn store_at(path: &Path) -> SqliteStore {
-    let store = SqliteStore::open(path, Duration::from_millis(200))
-        .await
-        .unwrap();
+    let store = SqliteStore::open(path, TIMEOUT).await.unwrap();
     assert!(!store.migrate().await.unwrap());
     store
 }
@@ -596,9 +598,7 @@ async fn revoked_token_cannot_replay() {
 async fn a_held_write_lock_answers_busy() {
     let path = temp_db();
     let store = store_at(&path).await;
-    let other = SqliteStore::open(&path, Duration::from_millis(50))
-        .await
-        .unwrap();
+    let other = SqliteStore::open(&path, TIMEOUT).await.unwrap();
     let mut held = other.pool().begin_with("BEGIN IMMEDIATE").await.unwrap();
     sqlx::query("INSERT INTO app_meta VALUES ('k', 'v')")
         .execute(&mut *held)
