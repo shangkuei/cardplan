@@ -1,0 +1,183 @@
+//! Writing type settings (`schema put type`) at the project or plan layer.
+
+use super::schema::{TYPE, defined, refused, reindex, with_plan};
+use super::status::{data_schemas, types_of};
+use crate::store::{Change, Reject, SchemaRow, Snapshot};
+use cardplan_core::error::{Error, Incompatibility, IncompatibleReason};
+use cardplan_core::module::{FinishLink, Registry, TypeConfig, TypeUse};
+use cardplan_core::schema::{DataSchema, Layer, SchemaDef, check_type_roles};
+use serde_json::Value;
+
+/// The changes that write `definition` as the type settings of `plan` (the project
+/// layer for `None`), or the refusal. `version` is the new version.
+pub(super) fn decide(
+    registry: &Registry,
+    snapshot: &Snapshot,
+    plan: Option<i64>,
+    definition: &Value,
+    version: i64,
+) -> Result<Result<Vec<Change>, Reject>, String> {
+    let plans = &snapshot.plans;
+    let refuse = |e: Error| Ok(Err(refused(e, plans)));
+    let rows: Vec<&SchemaRow> = snapshot.schemas.iter().collect();
+    let named = plan.map(|p| p.to_string());
+    let stored = |e: Error| format!("stored type settings: {e}");
+    let project = types_of(&rows, None)?;
+    let data: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.plan_id.is_none() && r.name != TYPE)
+        .map(|r| r.name.as_str())
+        .collect();
+
+    // The layer itself: its shape, its schemas and its behaviours.
+    let outer = match plan {
+        Some(_) => project.type_names(),
+        None => vec![],
+    };
+    let new = match TypeConfig::parse(definition, &outer) {
+        Ok(new) => new,
+        Err(e) => return refuse(with_plan(e, plan)),
+    };
+    if let Err(e) = new.check_schemas(named.as_deref(), &data, &[]) {
+        return refuse(e);
+    }
+    if let Err(errors) = registry.check_type_config(&new) {
+        let issues = errors
+            .into_iter()
+            .filter_map(|e| match e {
+                cardplan_core::module::RegistryError::UnknownBehaviour {
+                    type_name,
+                    behaviour,
+                } => Some(Incompatibility {
+                    plan: named.clone(),
+                    path: format!("/types/{type_name}/behaviours"),
+                    reason: IncompatibleReason::UnknownBehaviour(behaviour),
+                }),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if !issues.is_empty() {
+            return refuse(Error::SchemaIncompatible(issues));
+        }
+    }
+
+    // The schema rows as they will be.
+    let mut after: Vec<SchemaRow> = snapshot
+        .schemas
+        .iter()
+        .filter(|r| !(r.name == TYPE && r.plan_id == plan))
+        .cloned()
+        .collect();
+    after.push(SchemaRow {
+        name: TYPE.into(),
+        plan_id: plan,
+        body: definition.clone(),
+        version,
+    });
+    let after: Vec<&SchemaRow> = after.iter().collect();
+
+    // Both layers still fit together in every plan this layer reaches.
+    let reached: Vec<i64> = match plan {
+        Some(plan) => vec![plan],
+        None => plans.iter().map(|(id, _)| *id).collect(),
+    };
+    let new_project = match plan {
+        Some(_) => project.clone(),
+        None => new.clone(),
+    };
+    for &p in &reached {
+        let Some(row) = after
+            .iter()
+            .find(|r| r.name == TYPE && r.plan_id == Some(p))
+        else {
+            continue;
+        };
+        let layer = match TypeConfig::parse(&row.body, &new_project.type_names()) {
+            Ok(layer) => layer,
+            Err(e) => return refuse(with_plan(e, Some(p))),
+        };
+        if let Err(e) = new_project.with_plan(&p.to_string(), &layer) {
+            return refuse(e);
+        }
+    }
+
+    // Types that have cards keep their rules.
+    let old = match plan {
+        None => project.clone(),
+        Some(p) => match rows.iter().find(|r| r.name == TYPE && r.plan_id == Some(p)) {
+            Some(row) => TypeConfig::parse(&row.body, &outer).map_err(stored)?,
+            None => TypeConfig::default(),
+        },
+    };
+    let cards: Vec<_> = snapshot
+        .cards
+        .iter()
+        .filter(|c| plan.is_none_or(|p| c.plan_id == p))
+        .collect();
+    let mut used = TypeUse::default();
+    for head in &cards {
+        if !used.in_use.contains(&head.type_name) {
+            used.in_use.push(head.type_name.clone());
+        }
+        let items = head
+            .fields
+            .pointer("/links/items")
+            .and_then(Value::as_array);
+        for item in items.into_iter().flatten() {
+            if item.get("kind").and_then(Value::as_str) != Some("finish") {
+                continue;
+            }
+            let to = item.get("to").and_then(Value::as_i64);
+            if let Some(target) = snapshot.cards.iter().find(|c| Some(c.id) == to) {
+                used.finish_links.push(FinishLink {
+                    from: head.code.clone(),
+                    from_type: head.type_name.clone(),
+                    to_type: target.type_name.clone(),
+                });
+            }
+        }
+    }
+    let has_required = |name: &str| {
+        rows.iter()
+            .filter(|r| r.name == name)
+            .filter_map(|r| {
+                let layer = if r.plan_id.is_some() {
+                    Layer::Plan
+                } else {
+                    Layer::Project
+                };
+                SchemaDef::parse(&r.body, layer, &[]).ok()
+            })
+            .any(|def| !def.required.is_empty())
+    };
+    if let Err(e) = old.check_change(&new, named.as_deref(), &used, &has_required) {
+        return refuse(e);
+    }
+
+    // Each role at most once per type, in every scope the layer reaches.
+    let scopes: Vec<Option<i64>> = match plan {
+        Some(p) => vec![Some(p)],
+        None => std::iter::once(None)
+            .chain(reached.iter().map(|p| Some(*p)))
+            .collect(),
+    };
+    for scope in scopes {
+        let types = types_of(&after, scope)?;
+        for (_, def) in types.iter() {
+            let merged = data_schemas(&after, scope, &defined(&after, &def.schemas))?;
+            let refs: Vec<&DataSchema> = merged.iter().collect();
+            if let Err(e) = check_type_roles(&refs) {
+                return refuse(with_plan(e, scope));
+            }
+        }
+    }
+
+    let mut changes = vec![Change::PutSchema {
+        plan_id: plan,
+        name: TYPE.into(),
+        body: definition.clone(),
+        version,
+    }];
+    changes.extend(reindex(&snapshot.cards, plan, &rows, &after)?);
+    Ok(Ok(changes))
+}

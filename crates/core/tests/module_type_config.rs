@@ -1,5 +1,5 @@
 use cardplan_core::error::{Error, IncompatibleReason};
-use cardplan_core::module::{Preamble, TypeConfig};
+use cardplan_core::module::{FinishLink, Preamble, TypeConfig, TypeUse};
 use serde_json::json;
 
 fn reasons(err: Error) -> Vec<(String, IncompatibleReason)> {
@@ -381,4 +381,128 @@ fn schema_issues_of_the_project_layer_name_no_plan() {
     };
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].plan, None);
+}
+
+fn config(json: serde_json::Value) -> TypeConfig {
+    TypeConfig::parse(&json, &[]).unwrap()
+}
+
+fn no_required(_: &str) -> bool {
+    false
+}
+
+#[test]
+fn types_without_cards_change_freely() {
+    let old = config(json!({"types": {
+        "code": {"schemas": ["a"], "behaviours": ["pr_on_review"], "finish_targets": ["decide"]},
+        "decide": {}
+    }}));
+    let new = config(json!({"types": {"other": {"schemas": ["b"]}}}));
+    let used = TypeUse::default();
+    assert_eq!(old.check_change(&new, None, &used, &no_required), Ok(()));
+}
+
+#[test]
+fn types_with_cards_keep_their_rules() {
+    let old = config(json!({"types": {
+        "code": {"schemas": ["a", "b"], "behaviours": ["pr_on_review"], "preamble": "preamble"},
+        "op": {},
+        "gone": {}
+    }}));
+    let new = config(json!({"types": {
+        "code": {"schemas": ["a", "c", "d"], "behaviours": [], "preamble": "op_preamble"},
+        "op": {"schemas": ["c"]}
+    }}));
+    let used = TypeUse {
+        in_use: vec!["code".into(), "op".into(), "gone".into()],
+        finish_links: vec![],
+    };
+    let err = old
+        .check_change(&new, Some("7"), &used, &|s| s == "d")
+        .unwrap_err();
+    assert_eq!(
+        reasons(err.clone()),
+        [
+            (
+                "/types/code/behaviours".to_owned(),
+                IncompatibleReason::BehavioursChanged
+            ),
+            (
+                "/types/code/schemas".to_owned(),
+                IncompatibleReason::SchemaRemoved("b".into())
+            ),
+            (
+                "/types/code/schemas/2".to_owned(),
+                IncompatibleReason::RequiredAdded
+            ),
+            ("/types/gone".to_owned(), IncompatibleReason::TypeInUse),
+        ]
+    );
+    let Error::SchemaIncompatible(list) = err else {
+        unreachable!()
+    };
+    assert!(list.iter().all(|i| i.plan.as_deref() == Some("7")));
+}
+
+#[test]
+fn behaviours_compare_as_sets() {
+    let old = config(json!({"types": {"code": {"behaviours": ["a", "b"]}}}));
+    let new = config(json!({"types": {"code": {"behaviours": ["b", "a"]}}}));
+    let used = TypeUse {
+        in_use: vec!["code".into()],
+        finish_links: vec![],
+    };
+    assert_eq!(old.check_change(&new, None, &used, &no_required), Ok(()));
+}
+
+#[test]
+fn finish_targets_tighten_only_when_links_conform() {
+    let old = config(
+        json!({"types": {"code": {}, "op": {"finish_targets": ["decide", "code"]},
+                                      "decide": {}}}),
+    );
+    let used = TypeUse {
+        in_use: vec!["code".into(), "op".into(), "decide".into()],
+        finish_links: vec![
+            FinishLink {
+                from: "C1".into(),
+                from_type: "code".into(),
+                to_type: "decide".into(),
+            },
+            FinishLink {
+                from: "C2".into(),
+                from_type: "code".into(),
+                to_type: "op".into(),
+            },
+            FinishLink {
+                from: "O1".into(),
+                from_type: "op".into(),
+                to_type: "decide".into(),
+            },
+        ],
+    };
+    // Loosening, or tightening to what the links already use, passes.
+    let fits = config(
+        json!({"types": {"code": {"finish_targets": ["decide", "op"]},
+                                       "op": {}, "decide": {}}}),
+    );
+    assert_eq!(old.check_change(&fits, None, &used, &no_required), Ok(()));
+    let tight = config(json!({"types": {"code": {"finish_targets": ["decide"]},
+                                        "op": {"finish_targets": []}, "decide": {}}}));
+    assert_eq!(
+        reasons(
+            old.check_change(&tight, None, &used, &no_required)
+                .unwrap_err()
+        ),
+        [
+            (
+                "/types/code/finish_targets".to_owned(),
+                IncompatibleReason::LinksDoNotConform(vec!["C2".into()])
+            ),
+            (
+                "/types/op/finish_targets".to_owned(),
+                IncompatibleReason::LinksDoNotConform(vec!["O1".into()])
+            ),
+        ]
+    );
 }

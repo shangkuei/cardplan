@@ -16,7 +16,7 @@ pub use links::{
 pub use registry::{BUILTIN_ORDER, Registry, RegistryError};
 pub use run::{Decided, HookError};
 pub use schema::{ModuleField, ModuleSchema, ModuleType, builtin_schema, write_builtin};
-pub use type_config::{Preamble, TypeConfig, TypeDef};
+pub use type_config::{FinishLink, Preamble, TypeConfig, TypeDef, TypeUse};
 
 /// The behaviour that requires a PR before a card enters `review`.
 pub const PR_ON_REVIEW: &str = "pr_on_review";

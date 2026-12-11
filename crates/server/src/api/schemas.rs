@@ -2,12 +2,13 @@
 
 use super::{ApiError, Shared, Store, body, caller, json_response, query, write_request, written};
 use crate::app::schema;
-use crate::store::Route;
+use crate::store::{Route, StoreError};
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::{IntoResponse, Response};
+use cardplan_core::module::Registry;
 use serde_json::json;
 
 type Params = Result<Query<Vec<(String, String)>>, QueryRejection>;
@@ -79,7 +80,12 @@ async fn writing<S: Store>(
             card: None,
         };
         let request = write_request(&caller, route, &method, &uri, &headers, &raw)?;
-        Ok::<_, ApiError>(written(schema::put(&app, &request, plan, name).await))
+        // No plugins are registered yet: the built-in modules provide every behaviour.
+        let registry = Registry::new(vec![], &[])
+            .map_err(|e| ApiError::from(StoreError::Internal(format!("registry: {e:?}"))))?;
+        Ok::<_, ApiError>(written(
+            schema::put(&app, &registry, &request, plan, name).await,
+        ))
     };
     run.await.unwrap_or_else(IntoResponse::into_response)
 }

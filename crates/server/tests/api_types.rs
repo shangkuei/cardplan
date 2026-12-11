@@ -1,0 +1,273 @@
+mod common;
+
+use axum::http::StatusCode;
+use common::{Server, extra, names, server};
+use serde_json::{Value, json};
+
+impl Server {
+    async fn put_types(
+        &self,
+        at: &str,
+        key: &str,
+        types: Value,
+        version: i64,
+    ) -> (StatusCode, Value) {
+        self.put(
+            &format!("/api/v1/schemas/demo/{at}"),
+            &self.owner,
+            key,
+            json!({"definition": {"types": types}, "ifVersion": version}),
+        )
+        .await
+    }
+
+    async fn sql(&self, sql: &'static str) {
+        sqlx::query(sql).execute(self.store.pool()).await.unwrap();
+    }
+}
+
+fn first_issue(err: &Value) -> (&str, &str, &Value) {
+    let issue = &err["detail"]["issues"][0];
+    (
+        issue["reason"].as_str().unwrap_or_default(),
+        issue["path"].as_str().unwrap_or_default(),
+        &issue["plan"],
+    )
+}
+
+/// The type settings the fixture starts with, as a project layer.
+fn seeded() -> Value {
+    json!({"code": {"schemas": ["extra"]}, "op": {"schemas": []}})
+}
+
+#[tokio::test]
+async fn an_owner_adds_types_at_both_layers() {
+    let s = server().await;
+    let mut types = seeded();
+    types["task"] = json!({"schemas": ["extra"], "behaviours": ["pr_on_review"],
+                           "preamble": "op_preamble", "finish_targets": ["op"]});
+    let (status, answer) = s.put_types("type", "w1", types, 1).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer, json!({"name": "type", "plan": null, "version": 2}));
+
+    let (status, answer) = s
+        .put_types(
+            "p1/type",
+            "w2",
+            json!({"local": {"finish_targets": ["task"]}}),
+            0,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    assert_eq!(answer, json!({"name": "type", "plan": "p1", "version": 1}));
+
+    let (_, list) = s.get("/api/v1/schemas/demo/p1", &s.owner).await;
+    let config = list["schemas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == "config")
+        .unwrap();
+    let mut listed: Vec<&str> = config["definition"]["types"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    listed.sort();
+    assert_eq!(listed, ["code", "local", "op", "task"]);
+    let (_, p2) = s.get("/api/v1/schemas/demo/p2?raw=1", &s.owner).await;
+    assert!(names(&p2).is_empty());
+    assert_eq!(s.events().await.len(), 2);
+}
+
+#[tokio::test]
+async fn layers_never_share_a_type_name() {
+    let s = server().await;
+    let (status, err) = s.put_types("p1/type", "w1", json!({"code": {}}), 0).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    assert_eq!(
+        first_issue(&err),
+        ("type_exists", "/types/code", &json!("p1"))
+    );
+
+    let (status, _) = s
+        .put_types(
+            "p1/type",
+            "w2",
+            json!({"local": {"finish_targets": ["op"]}}),
+            0,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    // A project type named like a plan's, or dropping one a plan's finish targets name.
+    let mut types = seeded();
+    types["local"] = json!({});
+    let (status, err) = s.put_types("type", "w3", types, 1).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    assert_eq!(
+        first_issue(&err),
+        ("type_exists", "/types/local", &json!("p1"))
+    );
+    let (status, err) = s
+        .put_types("type", "w4", json!({"code": {"schemas": ["extra"]}}), 1)
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    assert_eq!(
+        first_issue(&err),
+        (
+            "unknown_type",
+            "/types/local/finish_targets/0",
+            &json!("p1")
+        )
+    );
+}
+
+#[tokio::test]
+async fn settings_name_only_known_schemas_and_behaviours() {
+    let s = server().await;
+    for (types, reason, path) in [
+        (
+            json!({"code": {"schemas": ["extra", "nope"]}}),
+            "unknown_schema",
+            "/types/code/schemas/1",
+        ),
+        (
+            json!({"code": {"schemas": ["extra"], "behaviours": ["fly"]}, "op": {}}),
+            "unknown_behaviour",
+            "/types/code/behaviours",
+        ),
+        (
+            json!({"code": {"schemas": "extra"}}),
+            "malformed",
+            "/types/code/schemas",
+        ),
+        (json!({"Code": {}}), "bad_name", "/types/Code"),
+        (
+            json!({"x": {"finish_targets": ["y"]}}),
+            "unknown_type",
+            "/types/x/finish_targets/0",
+        ),
+    ] {
+        let (status, err) = s.put_types("type", "w", types.clone(), 1).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{types}");
+        let (got, at, _) = first_issue(&err);
+        assert_eq!((got, at), (reason, path), "{err}");
+    }
+    let (status, err) = s
+        .put_types("p1/type", "w", json!({"t": {"schemas": ["nope"]}}), 0)
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        first_issue(&err),
+        ("unknown_schema", "/types/t/schemas/0", &json!("p1"))
+    );
+    assert!(s.events().await.is_empty());
+}
+
+#[tokio::test]
+async fn types_with_cards_keep_their_rules() {
+    let s = server().await;
+    s.sql(
+        r#"INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at) VALUES
+             (1, NULL, 'strict', '{"properties": {"s": {"type": "string"}}, "required": ["s"]}', 1, 't'),
+             (1, NULL, 'loose', '{"properties": {"l": {"type": "string"}}}', 1, 't')"#,
+    )
+    .await;
+    for (code, reason, path) in [
+        (json!(null), "type_in_use", "/types/code"),
+        (
+            json!({"schemas": ["extra"], "behaviours": ["pr_on_review"]}),
+            "behaviours_changed",
+            "/types/code/behaviours",
+        ),
+        (
+            json!({"schemas": []}),
+            "schema_removed",
+            "/types/code/schemas",
+        ),
+        (
+            json!({"schemas": ["extra", "strict"]}),
+            "required_added",
+            "/types/code/schemas/1",
+        ),
+    ] {
+        let mut types = seeded();
+        if code.is_null() {
+            types.as_object_mut().unwrap().remove("code");
+        } else {
+            types["code"] = code;
+        }
+        let (status, err) = s.put_types("type", "w", types, 1).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+        let (got, at, _) = first_issue(&err);
+        assert_eq!((got, at), (reason, path), "{err}");
+    }
+    // Optional schemas and a new preamble are fine, and `op` has no cards.
+    let types = json!({"code": {"schemas": ["loose", "extra"], "preamble": "preamble"}});
+    let (status, err) = s.put_types("type", "w2", types, 1).await;
+    assert_eq!(status, StatusCode::OK, "{err}");
+}
+
+#[tokio::test]
+async fn finish_targets_tighten_only_over_conforming_links() {
+    let s = server().await;
+    s.sql(
+        r#"UPDATE card SET fields = json_set(fields, '$.links.items',
+             json('[{"kind": "finish", "to": 2}]')) WHERE id = 1"#,
+    )
+    .await;
+    let mut types = seeded();
+    types["code"]["finish_targets"] = json!(["op"]);
+    let (status, err) = s.put_types("type", "w1", types, 1).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    assert_eq!(err["detail"]["issues"][0]["reason"], "links_do_not_conform");
+    assert_eq!(err["detail"]["issues"][0]["detail"], json!(["A1"]));
+    let mut types = seeded();
+    types["code"]["finish_targets"] = json!(["code"]);
+    let (status, err) = s.put_types("type", "w2", types, 1).await;
+    assert_eq!(status, StatusCode::OK, "{err}");
+}
+
+#[tokio::test]
+async fn new_schemas_on_a_type_are_indexed_and_role_checked() {
+    let s = server().await;
+    s.sql(
+        r#"INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at) VALUES
+             (1, NULL, 'tagged', '{"properties": {"t": {"type": "string", "x-indexed": true}}}', 1, 't'),
+             (1, NULL, 'roled', '{"properties": {"m": {"type": "string", "x-role": "model"}}}', 1, 't')"#,
+    )
+    .await;
+    s.sql(
+        r#"UPDATE card SET fields = json_set(fields, '$.tagged', json('{"_v": 1, "t": "v"}'))
+           WHERE id = 1"#,
+    )
+    .await;
+    let mut types = seeded();
+    types["code"]["schemas"] = json!(["extra", "tagged"]);
+    let (status, err) = s.put_types("type", "w1", types, 1).await;
+    assert_eq!(status, StatusCode::OK, "{err}");
+    assert_eq!(s.index(1).await, [("tagged.t".into(), "v".into())]);
+
+    let (status, _) = s
+        .put(
+            "/api/v1/schemas/demo/extra",
+            &s.owner,
+            "w2",
+            json!({"definition": extra(json!({"model": {"type": "string", "x-role": "model"}})),
+                   "ifVersion": 1}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, err) = s
+        .put_types(
+            "p1/type",
+            "w3",
+            json!({"pt": {"schemas": ["extra", "roled"]}}),
+            0,
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    assert_eq!(err["detail"]["issues"][0]["reason"], "duplicate_role");
+    assert_eq!(err["detail"]["issues"][0]["plan"], "p1");
+}

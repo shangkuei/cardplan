@@ -2,13 +2,16 @@
 
 use super::status::{card_of, data_schemas, indexed_paths, types_of};
 use super::token::{Caller, ReadScope};
+use super::types;
 use super::write::App;
 use crate::store::{
-    Base, Change, Decision, EventRow, Outcome, ReadPlan, ReadStore, Reject, Rejection, SchemaRow,
-    Scope, Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
+    Base, CardHead, Change, Decision, EventRow, Outcome, ReadPlan, ReadStore, Reject, Rejection,
+    SchemaRow, Scope, Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
 };
 use cardplan_core::error::{Error, Incompatibility, IncompatibleReason};
-use cardplan_core::module::{BUILTIN_ORDER, ModuleSchema, ModuleType, TypeConfig, builtin_schema};
+use cardplan_core::module::{
+    BUILTIN_ORDER, ModuleSchema, ModuleType, Registry, TypeConfig, builtin_schema,
+};
 use cardplan_core::schema::{
     DataSchema, FieldType, Layer, SchemaDef, check_initial_extension, check_plan_change,
     check_project_change, check_schema_name, check_type_roles, merge,
@@ -204,14 +207,21 @@ pub fn config_json(types: &TypeConfig) -> Value {
 /// version}`, 201 when the layer is new.
 pub async fn put<S: WriteStore>(
     app: &App<S>,
+    registry: &Registry,
     request: &WriteRequest,
     plan: Option<String>,
     name: String,
 ) -> Result<Outcome, StoreError> {
-    app.write(request, &PutLogic { plan, name }).await
+    let logic = PutLogic {
+        registry,
+        plan,
+        name,
+    };
+    app.write(request, &logic).await
 }
 
-struct PutLogic {
+struct PutLogic<'a> {
+    registry: &'a Registry,
     plan: Option<String>,
     name: String,
 }
@@ -266,6 +276,11 @@ fn reason_json(reason: &IncompatibleReason) -> Value {
         R::TypeExists => ("type_exists", None),
         R::UnknownSchema(s) => ("unknown_schema", Some(s.as_str().into())),
         R::CardsDoNotConform(codes) => ("cards_do_not_conform", Some(codes.clone().into())),
+        R::TypeInUse => ("type_in_use", None),
+        R::BehavioursChanged => ("behaviours_changed", None),
+        R::SchemaRemoved(s) => ("schema_removed", Some(s.as_str().into())),
+        R::LinksDoNotConform(codes) => ("links_do_not_conform", Some(codes.clone().into())),
+        R::UnknownBehaviour(b) => ("unknown_behaviour", Some(b.as_str().into())),
     };
     match arg {
         Some(arg) => json!({"reason": word, "detail": arg}),
@@ -274,7 +289,7 @@ fn reason_json(reason: &IncompatibleReason) -> Value {
 }
 
 /// A core refusal of a schema change as a rejection; plan ids in issues become slugs.
-fn refused(error: Error, plans: &[(i64, String)]) -> Reject {
+pub(super) fn refused(error: Error, plans: &[(i64, String)]) -> Reject {
     match error {
         Error::SchemaIncompatible(issues) => {
             let issues: Vec<Value> = issues
@@ -300,7 +315,29 @@ fn refused(error: Error, plans: &[(i64, String)]) -> Reject {
     }
 }
 
-impl PutLogic {
+impl PutLogic<'_> {
+    /// The answer to a write of a new version over `current`, with its event.
+    fn applied(
+        &self,
+        snapshot: &Snapshot,
+        plan_id: Option<i64>,
+        current: i64,
+        mut changes: Vec<Change>,
+    ) -> Decision {
+        let version = current + 1;
+        changes.push(Change::Event(EventRow {
+            kind: "schema".into(),
+            project_id: snapshot.base.auth.project_id,
+            plan_id,
+            payload: Some(json!({
+                "name": self.name, "version": version, "plan": self.plan,
+            })),
+            ..EventRow::default()
+        }));
+        let status = if current == 0 { 201 } else { 200 };
+        answer(status, &self.name, self.plan.as_deref(), version, changes)
+    }
+
     fn decide_inner(
         &self,
         snapshot: &Snapshot,
@@ -320,7 +357,9 @@ impl PutLogic {
             Err(r) => return Ok(Err(r)),
         };
         // The server registers no plugins yet, so no plugin names are reserved here.
-        if let Err(e) = check_schema_name(&self.name, &[]) {
+        if self.name != TYPE
+            && let Err(e) = check_schema_name(&self.name, &[])
+        {
             return refuse(e);
         }
         let rows = &snapshot.schemas;
@@ -356,6 +395,13 @@ impl PutLogic {
                 current,
                 vec![],
             )));
+        }
+        if self.name == TYPE {
+            let version = current + 1;
+            return Ok(
+                types::decide(self.registry, snapshot, plan_id, &body.definition, version)?
+                    .map(|changes| self.applied(snapshot, plan_id, current, changes)),
+            );
         }
         // No plugin names to reserve yet (see the name check above).
         let parse_layer = |v: &Value, layer| SchemaDef::parse(v, layer, &[]);
@@ -510,65 +556,56 @@ impl PutLogic {
             body: body.definition.clone(),
             version,
         }];
-        // The indexed paths depend only on the plan and the type, so each pair is worked
-        // out once; `None` marks a pair the schema does not apply to or whose paths stay.
-        let indexed = |rows: &[&SchemaRow], plan: i64, ty: &str| {
-            let types = types_of(rows, Some(plan))?;
-            let Some(def) = types.get(ty).filter(|d| d.schemas.contains(&self.name)) else {
-                return Ok::<_, String>(None);
-            };
-            Ok(Some(indexed_paths(&data_schemas(
-                rows,
-                Some(plan),
-                &defined(rows, &def.schemas),
-            )?)))
-        };
-        let mut moved: HashMap<(i64, &str), Option<Vec<String>>> = HashMap::new();
-        for head in &snapshot.cards {
-            if plan_id.is_some_and(|p| p != head.plan_id) {
-                continue;
-            }
-            let key = (head.plan_id, head.type_name.as_str());
-            if let Entry::Vacant(slot) = moved.entry(key) {
-                let paths = match (
-                    indexed(&before, key.0, key.1)?,
-                    indexed(&after, key.0, key.1)?,
-                ) {
-                    (Some(old), Some(new)) if old != new => Some(new),
-                    _ => None,
-                };
-                slot.insert(paths);
-            }
-            if let Some(Some(paths)) = moved.get(&key) {
-                changes.push(Change::Reindex {
-                    id: head.id,
-                    indexed: paths.clone(),
-                });
-            }
-        }
-        changes.push(Change::Event(EventRow {
-            kind: "schema".into(),
-            project_id: snapshot.base.auth.project_id,
-            plan_id,
-            payload: Some(json!({
-                "name": self.name, "version": version, "plan": self.plan,
-            })),
-            ..EventRow::default()
-        }));
-        let status = if current == 0 { 201 } else { 200 };
-        Ok(Ok(answer(
-            status,
-            &self.name,
-            self.plan.as_deref(),
-            version,
-            changes,
-        )))
+        changes.extend(reindex(&snapshot.cards, plan_id, &before, &after)?);
+        Ok(Ok(self.applied(snapshot, plan_id, current, changes)))
     }
+}
+
+/// A reindex of every card, of `plan` or of all plans, whose indexed paths differ
+/// between the `before` and `after` schema rows. The paths depend only on the plan and
+/// the type, so each pair is worked out once.
+pub(super) fn reindex(
+    cards: &[CardHead],
+    plan: Option<i64>,
+    before: &[&SchemaRow],
+    after: &[&SchemaRow],
+) -> Result<Vec<Change>, String> {
+    let indexed = |rows: &[&SchemaRow], plan: i64, ty: &str| {
+        let types = types_of(rows, Some(plan))?;
+        let Some(def) = types.get(ty) else {
+            return Ok::<_, String>(vec![]);
+        };
+        Ok(indexed_paths(&data_schemas(
+            rows,
+            Some(plan),
+            &defined(rows, &def.schemas),
+        )?))
+    };
+    let mut moved: HashMap<(i64, &str), Option<Vec<String>>> = HashMap::new();
+    let mut changes = Vec::new();
+    for head in cards {
+        if plan.is_some_and(|p| p != head.plan_id) {
+            continue;
+        }
+        let key = (head.plan_id, head.type_name.as_str());
+        if let Entry::Vacant(slot) = moved.entry(key) {
+            let old = indexed(before, key.0, key.1)?;
+            let new = indexed(after, key.0, key.1)?;
+            slot.insert((old != new).then_some(new));
+        }
+        if let Some(Some(paths)) = moved.get(&key) {
+            changes.push(Change::Reindex {
+                id: head.id,
+                indexed: paths.clone(),
+            });
+        }
+    }
+    Ok(changes)
 }
 
 /// The names among `names` that have a project layer in `rows`. Type settings may list a
 /// schema before it is defined; writing that schema must not fail on its own absence.
-fn defined(rows: &[&SchemaRow], names: &[String]) -> Vec<String> {
+pub(super) fn defined(rows: &[&SchemaRow], names: &[String]) -> Vec<String> {
     names
         .iter()
         .filter(|n| rows.iter().any(|r| r.name == **n && r.plan_id.is_none()))
@@ -577,7 +614,7 @@ fn defined(rows: &[&SchemaRow], names: &[String]) -> Vec<String> {
 }
 
 /// Names `scope` as the plan of every issue that names none.
-fn with_plan(error: Error, scope: Option<i64>) -> Error {
+pub(super) fn with_plan(error: Error, scope: Option<i64>) -> Error {
     match (error, scope) {
         (Error::SchemaIncompatible(mut issues), Some(plan)) => {
             for issue in &mut issues {
@@ -638,7 +675,7 @@ fn parse(body: &[u8]) -> Result<PutBody, Reject> {
     })
 }
 
-impl WriteLogic for PutLogic {
+impl WriteLogic for PutLogic<'_> {
     fn plan_reads(&self, _: &Base, _: &WriteRequest) -> ReadPlan {
         ReadPlan {
             project_plans: true,
