@@ -15,6 +15,7 @@
 /clippy.toml            @adavis10006
 /deny.toml              @adavis10006
 /.gitignore             @adavis10006
+**/build.rs             @adavis10006
 **/migrations/          @adavis10006
 **/fixtures/            @adavis10006
 /deploy/                @adavis10006

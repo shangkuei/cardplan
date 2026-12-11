@@ -81,7 +81,7 @@ These rules apply to every PR, whoever or whatever opens it.
 - A PR reviewing agent (other than Codex) gets the base and head SHAs, the `--stat` file list and the requirements, not the author's session. It stays read-only, reports findings as blocking or non-blocking with `file:line`, and posts comment reviews only (verdict in the body), never approvals or request-changes reviews. A clean review whose file list doesn't match the PR's diff is a failed review; run it again.
 - An approval covers its head commit. New commits need a fresh review of those commits.
 - Answering review: ask about every unclear comment before changing anything; check each comment against the code; push back with evidence when it is wrong. Close each thread with fix, commit, push, a reply naming the commit SHA, then resolve.
-- Owned paths always need the owner: the paths `.github/CODEOWNERS` lists below its catch-all `*` (CI config, scripts, toolchain, dependency manifests and lint config, migrations and fixtures, deployment, Markdown and docs, and these policy files). The catch-all only routes review to the owner; it does not make every path owned.
+- Owned paths always need the owner: the paths `.github/CODEOWNERS` lists below its catch-all `*` (CI config, scripts, toolchain, dependency manifests and lint config, build scripts, migrations and fixtures, deployment, Markdown and docs, and these policy files). The catch-all only routes review to the owner; it does not make every path owned.
 
 ### Merging
 
@@ -104,9 +104,9 @@ A PR qualifies for an agent merge when it comes from a branch of this repository
 
 - Code only: it touches no owned path (see *Reviewing*) and no seed data, data files or config anywhere else. Source, test code (not test data files) and SQL queries (`queries/`) count as code.
 - The owner pointed this session to the design, the code does what it describes, and the PR body says under *Acceptance criteria* how that was checked, without quoting, naming or linking the design. If the code departs from the design, the agent does not merge it and asks the owner.
-- Nothing went to the owner: no Needs human item, no 3-round or 3-Codex-heads escalation, no size approval, no declined or deferred Codex finding, and no waived Codex review on any head. Telling the owner about a Codex usage limit that a later clean reply cleared does not count.
+- Nothing went to the owner: no Needs human item, no 3-round or 3-Codex-heads escalation, no size approval, no declined or deferred Codex finding, and no waived Codex review on any head. Telling the owner about a Codex no-review outcome that a later clean reply on the same head cleared does not count.
 
-Otherwise the PR waits for the owner's explicit go-ahead. Right before merging, the agent re-reads every item above on the head it merges (required checks, threads, reviews, Codex's clean reply, the `main` tip, draft state), since the admin bypass enforces none of them, and records in the PR that it merged and on which SHA. An agent merges with the reviewed head SHA (`gh api -X PUT repos/shangkuei/cardplan/pulls/<n>/merge -f sha=<reviewed-sha> -f merge_method=squash`) so a later push makes the merge fail. No native auto-merge.
+Otherwise the PR waits for the owner's explicit go-ahead. Right before merging, the agent re-reads every item above on the head it merges, since the admin bypass enforces none of them; waits until every Codex review of that head (automatic and requested) has replied; and checks that the owner has asked for no hold in the PR or the project thread. After merging, it comments the merged SHA on the PR. An agent merges with the reviewed head SHA (`gh api -X PUT repos/shangkuei/cardplan/pulls/<n>/merge -f sha=<reviewed-sha> -f merge_method=squash`) so a later push makes the merge fail. No native auto-merge.
 
 Fix red checks forward: a new commit on the same branch, with the PR back in draft until the fix is pushed and the raise checklist holds again. Don't amend pushed commits or force-push a branch under review, except to rebase onto `main`, and note the rebase in a PR comment. Never skip, disable or quarantine a test to get green.
 
