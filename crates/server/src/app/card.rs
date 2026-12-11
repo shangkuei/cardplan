@@ -3,7 +3,7 @@
 use super::schema::TYPE;
 use super::status::{card_of, data_schemas, edge_of, end_of, types_of};
 use super::token::{Caller, ReadScope};
-use crate::store::index::normalize;
+use crate::store::index::{card_ref, normalize};
 use crate::store::{
     CardHead, ProjectSchemas, ReadStore, Reject, Rejection, SchemaRow, Scope, StoreError,
 };
@@ -109,15 +109,6 @@ fn readable(caller: &Caller, project: &str, set: &ProjectSchemas) -> Option<Vec<
                 .collect(),
         ),
     }
-}
-
-/// A card id stored in fields: an integer, or a number with no fraction.
-fn ref_id(v: &Value) -> Option<i64> {
-    v.as_i64().or_else(|| {
-        v.as_f64()
-            .filter(|f| f.fract() == 0.0 && f.abs() < 9.007_199_254_740_992e15)
-            .map(|f| f as i64)
-    })
 }
 
 /// The cards of `project`'s plan `plan` that pass `filters`, by id, as clients see them.
@@ -351,15 +342,11 @@ async fn index_value<S: ReadStore>(
         FieldType::Scalar(t) | FieldType::Array(t) => t,
     };
     let at = format!("?f.{path}");
-    if raw.trim() != raw {
-        return Ok(Err(invalid(
-            &at,
-            &format!("expected a value of type {}", def.ty),
-        )));
-    }
     let value = match scalar {
         ScalarType::String => Some(raw.to_owned()),
         ScalarType::Boolean => matches!(raw, "true" | "false").then(|| raw.to_owned()),
+        // JSON parsing allows spaces around a number; a filter value does not.
+        ScalarType::Integer | ScalarType::Number if raw.trim() != raw => None,
         ScalarType::Integer | ScalarType::Number => {
             let number = serde_json::from_str::<Value>(raw)
                 .ok()
@@ -395,14 +382,14 @@ async fn targets<S: ReadStore>(
             .pointer("/links/items")
             .and_then(Value::as_array);
         for item in items.into_iter().flatten() {
-            if let Some(id) = item.get("to").and_then(ref_id) {
+            if let Some(id) = item.get("to").and_then(card_ref) {
                 wanted.insert(id);
             }
         }
         if let Some(id) = head
             .fields
             .pointer("/lifecycle/merged_into")
-            .and_then(ref_id)
+            .and_then(card_ref)
         {
             wanted.insert(id);
         }
@@ -449,7 +436,7 @@ fn card_json(
     others: &HashMap<i64, CardHead>,
     readable: Option<&[i64]>,
 ) -> Result<(Option<Readiness>, Value), String> {
-    let target = |v: &Value| ref_id(v).and_then(|id| others.get(&id));
+    let target = |v: &Value| card_ref(v).and_then(|id| others.get(&id));
     let hidden = |t: &CardHead| readable.is_some_and(|p| !p.contains(&t.plan_id));
     let code = |v: &Value| match target(v) {
         Some(t) if hidden(t) => json!({"hidden": true}),
@@ -502,7 +489,7 @@ fn card_json(
         }
     }
     // A start link to no card of the project leaves readiness unknown.
-    let mut unresolved = None;
+    let mut unresolved = Vec::new();
     let starts: Vec<&CardHead> = head
         .fields
         .pointer("/links/items")
@@ -511,12 +498,10 @@ fn card_json(
         .flatten()
         .filter(|item| item.get("kind").and_then(Value::as_str) == Some("start"))
         .filter_map(|item| {
-            let to = item.get("to")?;
+            let to = item.get("to").unwrap_or(&Value::Null);
             let found = target(to);
             if found.is_none() {
-                unresolved = Some(format!(
-                    "start link to {to}, which is no card of the project"
-                ));
+                unresolved.push(to.to_string());
             }
             found
         })
@@ -532,10 +517,14 @@ fn card_json(
             })
         })
         .collect::<Result<Vec<LinkTarget>, String>>();
-    // A card whose own state or a start target's state has no class has no readiness.
-    let start = match unresolved {
-        Some(m) => Err(m),
-        None => start,
+    // A card whose own state or a start target's state has no class, or with a start link
+    // to no card of the project, has no readiness.
+    let start = match unresolved.is_empty() {
+        true => start,
+        false => Err(format!(
+            "start links to {}, which are no cards of the project",
+            unresolved.join(", ")
+        )),
     };
     let ready = start.and_then(|start| {
         Ok(readiness(

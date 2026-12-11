@@ -23,7 +23,7 @@ async fn cards() -> Server {
                "type": {"_v": 1, "name": "code"},
                "workflow": {"_v": 2, "state": "todo", "claim_hash": "h", "claimed_at": "2026-12-10T08:00:00.000Z"},
                "lifecycle": {"_v": 1}, "links": {"_v": 2, "items": [{"to": 1, "kind": "start"}]},
-               "extra": {"_v": 3, "model": "m2", "n": 1, "k": 2, "flag": true, "tags": ["a", "b"]},
+               "extra": {"_v": 3, "model": "m2", "n": 1, "k": 2, "flag": true, "tags": ["a", "b "]},
                "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}'),
              (4, 'A3', 'A3', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1},
                "type": {"_v": 1, "name": "code"}, "workflow": {"_v": 1, "state": "todo"},
@@ -86,7 +86,7 @@ async fn a_plan_lists_its_cards_as_clients_see_them() {
                 "workflow": {"state": "todo", "claimed": true, "claimed_at": "2026-12-10T08:00:00.000Z"},
                 "lifecycle": {},
                 "links": {"items": [{"to": "A1", "kind": "start"}]},
-                "extra": {"model": "m2", "n": 1, "k": 2, "flag": true, "tags": ["a", "b"]},
+                "extra": {"model": "m2", "n": 1, "k": 2, "flag": true, "tags": ["a", "b "]},
                 "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}
             },
             "versions": {"title": 1, "plan": 1, "type": 1, "workflow": 2, "lifecycle": 1,
@@ -127,8 +127,11 @@ async fn filters_narrow_the_listing() {
         ("f.extra.k=2", vec!["A2"]),
         ("f.extra.flag=true", vec!["A2"]),
         ("f.extra.flag=false", vec![]),
-        ("f.extra.tags=b", vec!["A2"]),
+        ("f.extra.tags=a", vec!["A2"]),
         ("f.extra.tags=c", vec![]),
+        // String values are matched as written, spaces included.
+        ("f.extra.tags=b%20", vec!["A2"]),
+        ("f.extra.tags=b", vec![]),
         ("f.extra.model=m2&state=todo&f.links.start=A1", vec!["A2"]),
         ("f.extra.model=m2&state=doing", vec![]),
         // A code that names no card matches nothing.
@@ -351,6 +354,19 @@ async fn references_to_no_card_show_as_null() {
     let (_, list) = s.get("/api/v1/plans/demo/p1/cards", &s.owner).await;
     assert_eq!(list["cards"][2]["code"], "A3");
     assert_eq!(list["cards"][2]["readiness"], Value::Null);
+    assert_eq!(list["cards"][2]["waits_on"], json!([]));
+    // So does a start link with no target at all, on an open card.
+    sqlx::query(
+        r#"UPDATE card SET fields = json_set(fields, '$.links.items',
+             json('[{"kind": "start"}]')) WHERE code = 'O1'"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (_, list) = s
+        .get("/api/v1/plans/demo/p1/cards?readiness=ready", &s.owner)
+        .await;
+    assert_eq!(codes(&list), vec!["A1"]);
 }
 
 #[tokio::test]
