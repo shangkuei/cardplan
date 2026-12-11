@@ -1,5 +1,4 @@
 use cardplan_server::store::constraint_of;
-use cardplan_server::store::sqlite::MIN_ACQUIRE_TIMEOUT;
 use cardplan_server::store::{
     AdminStore, Base, CardRef, Change, Constraint, Decision, Edge, EventRow, Outcome, ReadPlan,
     ReadStore, Receipt, Reject, Rejection, Scope, Snapshot, SqliteStore, StoreError, WriteLogic,
@@ -614,8 +613,8 @@ async fn a_held_write_lock_answers_busy() {
     let started = Instant::now();
     let out = waiting.execute(&req, &logic).await;
     assert!(matches!(out, Err(StoreError::Busy)), "{out:?}");
-    // The lock wait, not the pool wait, ran out.
-    assert!(started.elapsed() < MIN_ACQUIRE_TIMEOUT / 2);
+    // The lock wait ran out, not the pool wait, which is at least five seconds.
+    assert!(started.elapsed() < LOCK_WAIT * 20);
     // The lock is taken before any read, so the logic never ran.
     assert_eq!(logic.calls(), 0);
     held.rollback().await.unwrap();

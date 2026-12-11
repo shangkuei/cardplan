@@ -1,5 +1,4 @@
 use cardplan_core::workflow::Workflow;
-use cardplan_server::store::sqlite::MIN_ACQUIRE_TIMEOUT;
 use cardplan_server::store::{
     AdminStore, CardHead, Edge, ReadStore, SqliteStore, StoreError, index_rows,
 };
@@ -158,7 +157,8 @@ async fn seeded_workflows_match_the_core_builtins() {
 #[tokio::test]
 async fn a_short_lock_wait_does_not_bound_opening_a_connection() {
     let path = temp_db();
-    store_at(&path).await;
+    // Keep the setup store open, so closing its last connection can't checkpoint meanwhile.
+    let _setup = store_at(&path).await;
     let other = SqliteStore::open(&path, Duration::ZERO).await.unwrap();
     assert_eq!(other.card("demo", "A1").await.unwrap(), None);
 }
@@ -365,8 +365,8 @@ async fn a_held_write_lock_answers_busy() {
     let started = Instant::now();
     let out = waiting.rebuild_index(&indexed).await;
     assert!(matches!(out, Err(StoreError::Busy)), "{out:?}");
-    // The lock wait, not the pool wait, ran out.
-    assert!(started.elapsed() < MIN_ACQUIRE_TIMEOUT / 2);
+    // The lock wait ran out, not the pool wait, which is at least five seconds.
+    assert!(started.elapsed() < LOCK_WAIT * 20);
     held.rollback().await.unwrap();
     waiting.rebuild_index(&indexed).await.unwrap();
 }
@@ -391,7 +391,8 @@ async fn a_migration_waiting_on_the_lock_answers_busy() {
     let started = Instant::now();
     let out = waiting.migrate().await;
     assert!(matches!(out, Err(StoreError::Busy)), "{out:?}");
-    assert!(started.elapsed() < MIN_ACQUIRE_TIMEOUT / 2);
+    // The lock wait ran out, not the pool wait, which is at least five seconds.
+    assert!(started.elapsed() < LOCK_WAIT * 20);
     held.rollback().await.unwrap();
     assert!(!waiting.migrate().await.unwrap());
 }
