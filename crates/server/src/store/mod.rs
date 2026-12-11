@@ -64,7 +64,8 @@ pub struct Edge {
 /// Failures that are not answers to the request.
 #[derive(Debug)]
 pub enum StoreError {
-    /// 503: the write lock, or a pooled connection, did not come free in time.
+    /// 503: the write lock did not come free within the busy timeout, or no pooled connection
+    /// was ready within the pool's acquire timeout.
     Busy,
     /// 500: anything else.
     Internal(String),

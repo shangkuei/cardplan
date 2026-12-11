@@ -10,9 +10,9 @@ use sqlx::{Row, SqliteConnection};
 use std::path::Path;
 use std::time::Duration;
 
-/// The least time to wait for a pool connection, which may include opening one. Kept apart
-/// from the lock wait, so a short busy timeout never turns a slow open into busy.
-const MIN_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
+/// The least time to wait for a pool connection, whether for a free one or for opening a new
+/// one. Kept apart from the lock wait, so a short busy timeout does not cut a slow open short.
+pub const MIN_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A store backed by one SQLite file.
 #[derive(Clone, Debug)]
@@ -22,8 +22,9 @@ pub struct SqliteStore {
 
 impl SqliteStore {
     /// Opens (creating if missing) the database at `path` with WAL, foreign keys and the
-    /// given busy timeout on every connection. Waiting for a pool connection takes the busy
-    /// timeout too, but never less than five seconds.
+    /// given busy timeout on every connection. Waiting for a pool connection (a free one, or
+    /// opening a new one) takes the busy timeout too, but never less than
+    /// [`MIN_ACQUIRE_TIMEOUT`].
     pub async fn open(path: &Path, busy_timeout: Duration) -> Result<Self, StoreError> {
         let options = SqliteConnectOptions::new()
             .filename(path)
@@ -46,7 +47,8 @@ impl SqliteStore {
     }
 }
 
-/// Maps a driver error: lock waits that ran out are busy, the rest internal.
+/// Maps a driver error: lock waits and pool connection waits that ran out are busy, the rest
+/// internal.
 pub(super) fn db(e: sqlx::Error) -> StoreError {
     if matches!(e, sqlx::Error::PoolTimedOut) {
         return StoreError::Busy;

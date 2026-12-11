@@ -1,4 +1,5 @@
 use cardplan_core::workflow::Workflow;
+use cardplan_server::store::sqlite::MIN_ACQUIRE_TIMEOUT;
 use cardplan_server::store::{
     AdminStore, CardHead, Edge, ReadStore, SqliteStore, StoreError, index_rows,
 };
@@ -359,8 +360,11 @@ async fn a_held_write_lock_answers_busy() {
         .execute(&mut *held)
         .await
         .unwrap();
+    let started = std::time::Instant::now();
     let out = store.rebuild_index(&indexed).await;
     assert!(matches!(out, Err(StoreError::Busy)), "{out:?}");
+    // The lock wait, not the pool wait, ran out.
+    assert!(started.elapsed() < MIN_ACQUIRE_TIMEOUT / 2);
     held.rollback().await.unwrap();
     store.rebuild_index(&indexed).await.unwrap();
 }
