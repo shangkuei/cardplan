@@ -1,1 +1,138 @@
+//! The REST API: routes, bearer token authentication, write ids and the error shape.
 
+mod error;
+mod projects;
+
+pub use error::{ApiError, message};
+
+use crate::app::token::{self, Caller};
+use crate::app::write::{App, Incoming, prepare};
+use crate::store::{Outcome, ReadStore, Route, StoreError, WriteRequest, WriteStore};
+use axum::Router;
+use axum::body::Bytes;
+use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use std::sync::Arc;
+
+/// The channel recorded on writes sent with a bearer token.
+pub const VIA: &str = "api";
+
+/// The header that carries a write's id.
+pub const IDEMPOTENCY_KEY: &str = "idempotency-key";
+
+/// A store the API can serve from.
+pub trait Store: ReadStore + WriteStore + 'static {}
+
+impl<S: ReadStore + WriteStore + 'static> Store for S {}
+
+/// Shared state of the handlers.
+pub type Shared<S> = Arc<App<S>>;
+
+/// The API routes over `app`.
+pub fn router<S: Store>(app: Shared<S>) -> Router {
+    Router::new()
+        .route(
+            "/api/v1/projects",
+            get(projects::list::<S>).post(projects::add::<S>),
+        )
+        .route(
+            "/api/v1/plans",
+            get(projects::plans::<S>).post(projects::add_plan::<S>),
+        )
+        .fallback(|| async { ApiError::new(404, "not_found") })
+        .with_state(app)
+}
+
+/// The caller of a request: the holder of the bearer token it carries.
+pub async fn caller<S: ReadStore>(store: &S, headers: &HeaderMap) -> Result<Caller, ApiError> {
+    let secret = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::new(401, "token_invalid"))?;
+    token::authenticate(store, secret)
+        .await?
+        .ok_or_else(|| ApiError::new(401, "token_invalid"))
+}
+
+/// A write as the store receives it, from the request parts. A missing or malformed
+/// Idempotency-Key is `write_id_missing`.
+pub fn write_request(
+    caller: &Caller,
+    route: Route,
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Result<WriteRequest, ApiError> {
+    let write_id = match headers.get(IDEMPOTENCY_KEY) {
+        None => None,
+        Some(v) => Some(
+            v.to_str()
+                .ok()
+                .filter(|id| valid_write_id(id))
+                .ok_or_else(|| ApiError::new(400, "write_id_missing"))?,
+        ),
+    };
+    let path_and_query = uri.path_and_query().map_or(uri.path(), |p| p.as_str());
+    prepare(Incoming {
+        write_id,
+        identity: caller.identity(VIA),
+        route,
+        method: method.as_str(),
+        path_and_query,
+        body: body.to_vec(),
+    })
+    .map_err(|_| ApiError::new(400, "write_id_missing"))
+}
+
+/// The most characters a write id may hold.
+pub const MAX_WRITE_ID_CHARS: usize = 128;
+
+/// 1 to [`MAX_WRITE_ID_CHARS`] ASCII letters, digits, `-`, `_`, `.` or `:`.
+pub fn valid_write_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_WRITE_ID_CHARS
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+}
+
+/// The HTTP answer to a write.
+pub fn written(outcome: Result<Outcome, StoreError>) -> Response {
+    match outcome {
+        Ok(Outcome::Applied {
+            status, response, ..
+        }) => json_response(status, &response),
+        Ok(Outcome::Replayed(receipt)) => json_response(receipt.status, &receipt.response),
+        Ok(Outcome::Rejected(rejection)) => ApiError::from(rejection).into_response(),
+        // The store retries; a write still asking to is busy.
+        Ok(Outcome::Retry) => ApiError::from(StoreError::Busy).into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+/// `value` as a JSON response with `status`.
+pub fn json_response(status: u16, value: &serde_json::Value) -> Response {
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (status, axum::Json(value)).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_ids_are_short_ascii_tokens() {
+        for good in ["0190b6d8-8c3e-7cc2-9a3e-1b2c3d4e5f60", "a", "x_1.2:3"] {
+            assert!(valid_write_id(good), "{good}");
+        }
+        let long = "a".repeat(MAX_WRITE_ID_CHARS + 1);
+        for bad in ["", " ", "a b", "é", "a/b", long.as_str()] {
+            assert!(!valid_write_id(bad), "{bad:?}");
+        }
+    }
+}

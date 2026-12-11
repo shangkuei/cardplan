@@ -151,6 +151,10 @@ pub struct ReadPlan {
     pub targets: Vec<Target>,
     /// Whether to read the id the next inserted token gets.
     pub next_token_id: bool,
+    /// Whether to read the id the next inserted project gets.
+    pub next_project_id: bool,
+    /// Whether to read the id the next inserted plan gets.
+    pub next_plan_id: bool,
 }
 
 /// A token binding as clients name it: `project/*` or `project/plan`.
@@ -233,6 +237,10 @@ pub struct Snapshot {
     pub targets: Vec<Resolved>,
     /// The id the next inserted token gets, when asked for.
     pub next_token_id: Option<i64>,
+    /// The id the next inserted project gets, when asked for.
+    pub next_project_id: Option<i64>,
+    /// The id the next inserted plan gets, when asked for.
+    pub next_plan_id: Option<i64>,
 }
 
 /// A card named by a change: stored, or inserted earlier in the same write.
@@ -275,6 +283,29 @@ pub enum Change {
     },
     /// Append an event.
     Event(EventRow),
+    /// Insert a project. Only owners and web writes may add projects; events of this
+    /// write may name it.
+    InsertProject {
+        /// Id, from [`Snapshot::next_project_id`].
+        id: i64,
+        /// Slug, unique.
+        slug: String,
+        /// Display name.
+        name: String,
+        /// Repository, `owner/name`.
+        repo: Option<String>,
+    },
+    /// Insert a plan into the route's project. Only owners and web writes may add plans.
+    InsertPlan {
+        /// Id, from [`Snapshot::next_plan_id`].
+        id: i64,
+        /// Slug, unique in the project.
+        slug: String,
+        /// Title.
+        title: String,
+        /// Name of a stored workflow.
+        workflow: String,
+    },
     /// Insert a token. Only owners and web writes may manage tokens.
     InsertToken {
         /// Id, from [`Snapshot::next_token_id`].
