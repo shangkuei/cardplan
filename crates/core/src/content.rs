@@ -645,8 +645,8 @@ pub struct ArchiveInput<'a> {
     pub types: &'a TypeConfig,
     /// The plan's lanes and phases.
     pub plan: &'a PlanSettings,
-    /// The card's link targets and the sources of its incoming links, with the incoming
-    /// edges.
+    /// The side the links module reads: the sources of incoming links with the incoming
+    /// edges when archiving, the card's link targets when unarchiving.
     pub links: &'a LinkGraph,
     /// The write's time, stored as `lifecycle.archived_at`.
     pub now: &'a str,

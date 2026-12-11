@@ -13,7 +13,8 @@ use crate::store::{
 use cardplan_core::card::Card;
 use cardplan_core::content::{self, ArchiveInput, ArchiveRequest};
 use cardplan_core::error::FieldReason;
-use cardplan_core::module::{LinkGraph, PlanSettings, Registry, links_of};
+use cardplan_core::module::{CardHead, LinkGraph, PlanSettings, Registry, links_of};
+use cardplan_core::workflow::StateClass;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -120,11 +121,17 @@ impl ArchiveLogic<'_> {
             .unwrap_or_default();
         let schemas = data_schemas(&rows, Some(head.plan_id), &applied)?;
         // The cards a link check looks at: archiving checks the sources of incoming
-        // links, unarchiving the card's own targets.
-        let ends_of: Vec<i64> = if self.archived {
-            snapshot.incoming.iter().map(|e| e.from).collect()
-        } else {
-            links_of(&card).iter().map(|l| l.to).collect()
+        // links, unarchiving the card's own targets. A closed card (done or merged) stays
+        // closed, so no link rule looks at either side and neither is loaded.
+        let closed = content::merge_of(&card).is_some()
+            || CardHead::of(&card)
+                .state
+                .and_then(|s| workflow.class_of(&s))
+                == Some(StateClass::Done);
+        let ends_of: Vec<i64> = match (closed, self.archived) {
+            (true, _) => vec![],
+            (false, true) => snapshot.incoming.iter().map(|e| e.from).collect(),
+            (false, false) => links_of(&card).iter().map(|l| l.to).collect(),
         };
         let links = LinkGraph {
             ends: snapshot
@@ -137,6 +144,7 @@ impl ArchiveLogic<'_> {
             incoming: snapshot
                 .incoming
                 .iter()
+                .filter(|_| !closed)
                 .map(edge_of)
                 .collect::<Result<_, _>>()?,
         };

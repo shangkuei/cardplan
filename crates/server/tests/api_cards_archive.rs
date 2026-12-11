@@ -231,8 +231,16 @@ async fn a_merged_active_card_needs_no_force_and_keeps_its_state() {
     sqlx::query(
         r#"UPDATE card SET fields = json_set(fields,
              '$.workflow', json('{"_v": 3, "state": "doing"}'),
-             '$.lifecycle', json('{"_v": 1, "merged_into": 6}'))
+             '$.lifecycle', json('{"_v": 1, "merged_into": 6}'),
+             '$.links', json('{"_v": 1, "items": [{"to": 6, "kind": "start"}]}'))
            WHERE id = 1"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    // A link target with bad data: no rule looks at it for a closed card.
+    sqlx::query(
+        r#"UPDATE card SET fields = json_set(fields, '$.workflow.state', 'nope') WHERE id = 6"#,
     )
     .execute(s.store.pool())
     .await
