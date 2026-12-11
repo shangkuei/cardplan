@@ -2,7 +2,7 @@
 
 ## Summary
 
-<!-- What changed and why, in the project's terms. -->
+<!-- What changed and why, in the project's terms. The first paragraph stands alone: it becomes the squash commit body. -->
 
 ## Linked issues
 
@@ -37,4 +37,4 @@
 - [ ] Opened by an agent: the authoring session is not the reviewer
 - [ ] AGENTS.md or CLAUDE.md changed: instruction-file review ran on or after the last change to either file
 - [ ] Before merge: Codex review clean on the head SHA (or the owner's waiver recorded), and the owner accepted any declined or deferred Codex finding
-- [ ] No plan item codes, other project names, design text (docs/decisions.md excepted) or non-seed data
+- [ ] Title follows `type(scope)!: description` (AGENTS.md); no plan item codes, other project names, claude.ai links, design text (docs/decisions.md excepted) or non-seed data

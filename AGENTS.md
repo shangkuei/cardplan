@@ -20,15 +20,16 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-features --locked
 cargo build -p cardplan-core --target wasm32-unknown-unknown --locked
 scripts/check-cli-deps.sh   # cardplan links nothing but cardplan-core and client crates
+.githooks/test-commit-msg.sh   # tests for the commit-msg hook (CI also runs the hook on the PR title)
 ```
 
-Toolchain: latest stable (`rust-toolchain.toml`); CI: GitHub Actions (`.github/workflows/ci.yml`).
+Toolchain: latest stable (`rust-toolchain.toml`); CI: GitHub Actions (`.github/workflows/ci.yml`, `.github/workflows/pr-title.yml`). Enable the git hooks once per clone with `git config core.hooksPath .githooks` (this replaces `.git/hooks`); branch commits are checked only once it is set.
 
 ## Working conventions
 
 - Tests first for every rule you implement (red, then green).
 - Code, comments, commit messages and PR text in English; UI labels in Traditional Chinese (繁體中文).
-- Commits, PR titles and PR bodies never mention plan item codes or the names of other projects.
+- Commits, PR titles and PR bodies never mention plan item codes or the names of other projects, and carry no claude.ai links or `Claude-Session:` trailers.
 - Data committed to this repository is seed data only.
 - No design text (architecture, high-level or low-level design), design links or design document names in the repository. `docs/decisions.md` is the exception: it records low-level behaviour the owner settled, as statements of how the code behaves, without quoting, naming or linking the design.
 
@@ -39,6 +40,7 @@ These rules apply to every PR, whoever or whatever opens it.
 ### Raising
 
 - Branch from `main`. Name it `<type>/<short-topic>` (`feat/`, `fix/`, `chore/`, `docs/`, `test/`, `refactor/`); an agent session may use the branch name its harness assigns.
+- Commit subjects and the PR title use `type(scope)!: description`, with one of these types: `feat, fix, docs, chore, refactor, test, perf, build, ci, style, revert`. The scope is optional; `!` (or a `BREAKING CHANGE:` footer) marks a breaking change. The PR title becomes the squash commit's subject on `main`, so it follows the format too, and a breaking PR's title carries `!`: the squash body replaces the branch commits, so their footers don't reach `main`. Git's own `Merge`, `Revert "…"`, `Reapply "…"`, `fixup!`, `squash!` and `amend!` subjects are fine on branch commits, but not as a PR title: retitle a GitHub revert PR `revert: …`. The `commit-msg` hook checks commit messages and the `pr-title` check checks the PR title.
 - One concern per PR. Size counts changed code lines only; tests, docs, generated files and lockfiles don't count.
   - Up to 1,000 code lines by default. 500–1,000 is the usual size for a feature; smaller is fine.
   - 1,000–1,500 code lines: only with the owner's explicit approval for this PR, asked before it opens. Say in the body that it was approved.
@@ -52,7 +54,8 @@ These rules apply to every PR, whoever or whatever opens it.
   - [ ] The body fills every section of `.github/pull_request_template.md`. A PR missing a section is not ready.
   - [ ] Anything not verified is named in the body, with the reason.
   - [ ] No unrelated changes (formatting, renames, drive-by fixes) in the diff.
-  - [ ] No plan item codes, other project names, design text or links (see the `docs/decisions.md` exception), or non-seed data.
+  - [ ] The PR title follows the commit format.
+  - [ ] No plan item codes, other project names, claude.ai links, design text or links (see the `docs/decisions.md` exception), or non-seed data.
   - [ ] If `AGENTS.md` or `CLAUDE.md` changed: the instruction-file review (see *Reviewing*) ran on or after the last change to either file.
 - Never push to a branch you did not open unless its author asked.
 
@@ -83,7 +86,7 @@ These rules apply to every PR, whoever or whatever opens it.
 - A PR reviewing agent (other than Codex) gets the base and head SHAs, the `--stat` file list, the requirements and `docs/decisions.md` (as on `origin/main`), not the author's session. It stays read-only, reports findings as blocking or non-blocking with `file:line`, and posts comment reviews only (verdict in the body), never approvals or request-changes reviews. A clean review whose file list doesn't match the PR's diff is a failed review; run it again.
 - An approval covers its head commit. New commits need a fresh review of those commits.
 - Answering review: ask about every unclear comment before changing anything; check each comment against the code; push back with evidence when it is wrong. Close each thread with fix, commit, push, a reply naming the commit SHA, then resolve.
-- Owned paths always need the owner: the paths `.github/CODEOWNERS` lists below its catch-all `*` (CI config, scripts, toolchain, dependency manifests and lint config, build scripts, migrations and fixtures, deployment, Markdown and docs, and these policy files). The catch-all only routes review to the owner; it does not make every path owned.
+- Owned paths always need the owner: the paths `.github/CODEOWNERS` lists below its catch-all `*` (CI config, scripts and git hooks, toolchain, dependency manifests and lint config, build scripts, migrations and fixtures, deployment, Markdown and docs, and these policy files). The catch-all only routes review to the owner; it does not make every path owned.
 
 ### Merging
 
@@ -98,7 +101,7 @@ A PR merges only when all of these are true on its head commit:
 - [ ] The owner approved this head commit (or the PR qualifies for an agent merge, below), and no review requests changes.
 - [ ] Every review thread is resolved.
 - [ ] The branch contains the `main` tip.
-- [ ] Not a draft, and the title has no WIP or DO NOT MERGE marker.
+- [ ] Not a draft, and the title follows the commit format (the `pr-title` check is green) and has no WIP or DO NOT MERGE marker.
 
 Who merges: the owner; the agent session that opened the PR (or one the owner handed it to), without a per-PR instruction, when the PR qualifies for an agent merge; or an agent with the owner's explicit instruction naming this PR. An instruction from an earlier conversation or for another PR does not carry over.
 
@@ -108,11 +111,19 @@ A PR qualifies for an agent merge when it comes from a branch of this repository
 - The owner pointed this session to the design, the code does what it describes (or what an entry of `docs/decisions.md` on `origin/main` settles, where they differ), and the PR body says under *Acceptance criteria* how that was checked, without quoting, naming or linking the design. If the code departs from the design on a point no entry of `docs/decisions.md` on `origin/main` settles, the agent does not merge it and asks the owner.
 - Nothing went to the owner: no Needs human item, no 3-round or 3-Codex-heads escalation, no size approval, no declined or deferred Codex finding, and no waived Codex review on any head. Telling the owner about a Codex no-review outcome that a later clean reply on the same head cleared does not count.
 
-Otherwise the PR waits for the owner's explicit go-ahead. Right before merging, the agent re-reads every item above on the head it merges, since the admin bypass enforces none of them; waits until every Codex review of that head (automatic and requested) has replied; and checks that the owner has asked for no hold in the PR or the project thread. After merging, it comments the merged SHA on the PR. An agent merges with the reviewed head SHA (`gh api -X PUT repos/shangkuei/cardplan/pulls/<n>/merge -f sha=<reviewed-sha> -f merge_method=squash`) so a later push makes the merge fail. No native auto-merge.
+Otherwise the PR waits for the owner's explicit go-ahead. Right before merging, the agent re-reads every item above on the head it merges, since the admin bypass enforces none of them; waits until every Codex review of that head (automatic and requested) has replied; and checks that the owner has asked for no hold in the PR or the project thread. After merging, it comments the merged SHA on the PR. An agent merges with the reviewed head SHA, so a later push makes the merge fail, and with the squash title and body (command below). No native auto-merge.
 
 Fix red checks forward: a new commit on the same branch, with the PR back in draft until the fix is pushed and the raise checklist holds again. Don't amend pushed commits or force-push a branch under review, except to rebase onto `main`, and note the rebase in a PR comment. Never skip, disable or quarantine a test to get green.
 
 Merge method: squash. The branch is deleted after merge.
+
+The merge sets the squash commit's title and body; don't leave them to the host's defaults. The title is the PR title followed by ` (#<n>)`. The body is one paragraph that says what changed and why, usually the first paragraph of the PR's Summary, not the list of branch commits. After a blank line, add the `Co-Authored-By:` lines from the branch commits, each once, since a custom body drops them; no claude.ai links or `Claude-Session:` trailers. On GitHub, read the title from the PR and pass the paragraph from a file, since Markdown backticks inside a double-quoted shell argument run as commands:
+
+```sh
+title=$(gh api repos/shangkuei/cardplan/pulls/<n> --jq .title)
+gh api -X PUT repos/shangkuei/cardplan/pulls/<n>/merge -f sha=<reviewed-sha> -f merge_method=squash \
+  -f commit_title="$title (#<n>)" -F commit_message=@<file>
+```
 
 ### Known gaps
 
