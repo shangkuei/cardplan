@@ -392,6 +392,9 @@ pub enum Rejection {
     NotFound,
     /// 422: the write id was used by another identity or request.
     WriteIdReused,
+    /// 409: the receipt holds a claim the current secret no longer derives, so the
+    /// claim id cannot be returned. Answered by the app layer, never by a store.
+    ClaimLost,
     /// 409: a unique key.
     Conflict(Constraint),
     /// Refused by the logic.
@@ -407,6 +410,10 @@ pub enum Outcome {
         status: u16,
         /// Response stored in the receipt.
         response: Value,
+        /// Hash of the claim this write issued, as stored in the receipt.
+        claim_hash: Option<Vec<u8>>,
+        /// Ids of the events the write appended, in order; empty when it changed nothing.
+        events: Vec<i64>,
     },
     /// A matching receipt existed; nothing was written.
     Replayed(Receipt),

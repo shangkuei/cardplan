@@ -188,11 +188,13 @@ async fn run(
     if !(200..=299).contains(&decision.status) {
         return Err(internal("decision status is not 2xx"));
     }
-    write(&mut tx, request, &snapshot.base.auth, &decision).await?;
+    let events = write(&mut tx, request, &snapshot.base.auth, &decision).await?;
     tx.commit().await?;
     Ok(Outcome::Applied {
         status: decision.status,
         response: decision.response,
+        claim_hash: decision.claim_hash,
+        events,
     })
 }
 
@@ -415,13 +417,24 @@ fn json(v: &Option<Value>) -> Option<String> {
     v.as_ref().map(Value::to_string)
 }
 
-/// Writes the decided changes and the receipt.
+/// Writes the decided changes and the receipt, and returns the ids of the events. A write
+/// that changes anything must append at least one event.
 async fn write(
     tx: &mut SqliteConnection,
     request: &WriteRequest,
     auth: &Auth,
     decision: &Decision,
-) -> Result<(), Failure> {
+) -> Result<Vec<i64>, Failure> {
+    if !decision.changes.is_empty()
+        && !decision
+            .changes
+            .iter()
+            .any(|c| matches!(c, Change::Event(_)))
+    {
+        return Err(internal(
+            "a write that changes something must append an event",
+        ));
+    }
     let identity = &request.identity;
     let mut new_cards = Vec::new();
     let mut events = Vec::new();
@@ -621,5 +634,5 @@ async fn write(
         .bind(&auth.now)
         .execute(&mut *tx)
         .await?;
-    Ok(())
+    Ok(events)
 }

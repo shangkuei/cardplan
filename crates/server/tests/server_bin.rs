@@ -52,3 +52,52 @@ fn bad_arguments_exit_with_usage() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8(out.stderr).unwrap().contains("usage:"));
 }
+
+#[test]
+fn serve_refuses_to_start_without_a_secret() {
+    let db = std::env::temp_dir().join(format!("cardplan-bin-serve-{}.db", std::process::id()));
+    for secret in [None, Some("")] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cardplan-server"));
+        command.args(["serve", "--db", db.to_str().unwrap()]);
+        match secret {
+            None => command.env_remove("CARDPLAN_SECRET"),
+            Some(value) => command.env("CARDPLAN_SECRET", value),
+        };
+        let out = command.output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(
+            String::from_utf8(out.stderr)
+                .unwrap()
+                .contains("CARDPLAN_SECRET")
+        );
+        assert!(!db.exists());
+    }
+}
+
+#[test]
+fn serve_starts_with_a_secret() {
+    use std::io::{BufRead, BufReader};
+    let dir = std::env::temp_dir().join(format!("cardplan-bin-serve-ok-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("db.sqlite");
+    let db = db.to_str().unwrap();
+    assert!(server(&["migrate", "--db", db]).status.success());
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cardplan-server"))
+        .args(["serve", "--db", db])
+        .env("CARDPLAN_SECRET", "test-secret")
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stderr.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert!(child.try_wait().unwrap().is_none(), "exited: {line}");
+    assert!(line.contains("ready"), "{line}");
+    assert!(!line.contains("test-secret"), "{line}");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

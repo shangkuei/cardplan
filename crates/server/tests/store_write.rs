@@ -123,7 +123,15 @@ impl WriteLogic for Logic {
     }
 }
 
-fn ok(changes: Vec<Change>) -> Result<Decision, Reject> {
+/// An accepted decision; a project event is appended when the changes carry none.
+fn ok(mut changes: Vec<Change>) -> Result<Decision, Reject> {
+    if !changes.is_empty() && !changes.iter().any(|c| matches!(c, Change::Event(_))) {
+        changes.push(Change::Event(EventRow {
+            kind: "content".into(),
+            project_id: Some(1),
+            ..EventRow::default()
+        }));
+    }
     Ok(Decision {
         changes,
         status: 200,
@@ -351,7 +359,9 @@ async fn events_inbox_and_receipt_commit_together_and_replay() {
         first,
         Outcome::Applied {
             status: 201,
-            response: json!({"ok": true})
+            response: json!({"ok": true}),
+            claim_hash: Some(vec![9; 32]),
+            events: vec![1],
         }
     );
     assert_eq!(count(&store, "event").await, 1);
@@ -646,6 +656,8 @@ async fn retry_is_attempted_at_most_three_times() {
     let applied = Outcome::Applied {
         status: 200,
         response: json!({}),
+        claim_hash: None,
+        events: vec![],
     };
     let store = Scripted(
         Mutex::new(vec![Outcome::Retry, Outcome::Retry, applied.clone()]),
@@ -947,4 +959,82 @@ async fn imports_keep_carried_pairs_only_when_they_are_new_text() {
     let a = store.card("demo", "A1").await.unwrap().unwrap();
     assert_eq!(a.fields["audit"]["updated_by"], "importer");
     assert_ne!(a.fields["audit"]["updated_at"], "2026-03-01T00:00:00.000Z");
+}
+
+#[tokio::test]
+async fn a_change_without_an_event_is_internal_and_writes_nothing() {
+    let store = seeded().await;
+    let logic = Logic::new(|_| {
+        Ok(Decision {
+            changes: vec![insert("A1", fields(1, "todo", json!([])))],
+            status: 200,
+            response: json!({}),
+            claim_hash: None,
+        })
+    });
+    let out = store.execute(&request("w1", Some(1), None), &logic).await;
+    assert!(matches!(out, Err(StoreError::Internal(_))), "{out:?}");
+    for table in ["card", "event", "write_receipt"] {
+        assert_eq!(count(&store, table).await, 0, "{table}");
+    }
+    // A write that changes nothing stores only its receipt.
+    let logic = Logic::new(|_| ok(vec![]));
+    let out = store.execute(&request("w2", Some(1), None), &logic).await;
+    assert!(
+        matches!(&out, Ok(Outcome::Applied { events, .. }) if events.is_empty()),
+        "{out:?}"
+    );
+    assert_eq!(count(&store, "event").await, 0);
+    assert_eq!(count(&store, "write_receipt").await, 1);
+}
+
+#[tokio::test]
+async fn a_failing_event_inbox_or_receipt_insert_rolls_the_whole_write_back() {
+    for (table, trigger) in [
+        (
+            "event",
+            "CREATE TRIGGER fail BEFORE INSERT ON event BEGIN SELECT RAISE(ABORT, 'no'); END",
+        ),
+        (
+            "inbox_item",
+            "CREATE TRIGGER fail BEFORE INSERT ON inbox_item BEGIN SELECT RAISE(ABORT, 'no'); END",
+        ),
+        (
+            "write_receipt",
+            "CREATE TRIGGER fail BEFORE INSERT ON write_receipt BEGIN SELECT RAISE(ABORT, 'no'); END",
+        ),
+    ] {
+        let store = seeded().await;
+        sqlx::query(trigger).execute(store.pool()).await.unwrap();
+        let logic = Logic::new(|_| {
+            ok(vec![
+                insert("A1", fields(1, "todo", json!([]))),
+                Change::Event(EventRow {
+                    kind: "content".into(),
+                    project_id: Some(1),
+                    card: Some(CardRef::New(0)),
+                    ..EventRow::default()
+                }),
+                Change::Inbox {
+                    event: 0,
+                    card: CardRef::New(0),
+                    seq: 0,
+                    kind: "ask".into(),
+                    text: "why".into(),
+                },
+            ])
+        });
+        let out = store.execute(&request("w1", Some(1), None), &logic).await;
+        assert!(
+            matches!(out, Err(StoreError::Internal(_))),
+            "{table}: {out:?}"
+        );
+        for t in ["card", "card_index", "event", "inbox_item", "write_receipt"] {
+            assert_eq!(
+                count(&store, t).await,
+                0,
+                "{table} trigger left a row in {t}"
+            );
+        }
+    }
 }

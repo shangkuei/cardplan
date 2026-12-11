@@ -1,10 +1,13 @@
+use cardplan_server::app::secret::Secret;
 use cardplan_server::app::token;
+use cardplan_server::app::write::App;
 use cardplan_server::store::{AdminStore, SqliteStore, StoreError};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-const USAGE: &str = "usage: cardplan-server migrate --db PATH
+const USAGE: &str = "usage: cardplan-server serve --db PATH
+       cardplan-server migrate --db PATH
        cardplan-server token bootstrap --db PATH [--actor NAME]";
 
 /// How long a command waits for the database lock.
@@ -13,6 +16,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Version,
+    Serve { db: PathBuf },
     Migrate { db: PathBuf },
     Bootstrap { db: PathBuf, actor: String },
 }
@@ -21,6 +25,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let (command, flags) = match words.as_slice() {
         [] | ["--version"] => return Ok(Command::Version),
+        ["serve", rest @ ..] => ("serve", rest),
         ["migrate", rest @ ..] => ("migrate", rest),
         ["token", "bootstrap", rest @ ..] => ("bootstrap", rest),
         _ => return Err("unknown command".into()),
@@ -43,6 +48,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
     }
     let db = PathBuf::from(db.ok_or("--db is required")?);
     Ok(match command {
+        "serve" => Command::Serve { db },
         "migrate" => Command::Migrate { db },
         _ => {
             let actor = actor.unwrap_or_else(|| "owner".into());
@@ -60,9 +66,44 @@ fn parse(args: &[String]) -> Result<Command, String> {
     })
 }
 
-async fn run(command: Command) -> Result<(), StoreError> {
+/// An existing database, so a mistyped path is not created empty.
+fn existing(db: &Path) -> Result<(), StoreError> {
+    if db.is_file() {
+        Ok(())
+    } else {
+        Err(StoreError::Internal(format!(
+            "{} does not exist; run migrate first",
+            db.display()
+        )))
+    }
+}
+
+/// Resolves on Ctrl-C or, on Unix, SIGTERM.
+async fn shutdown() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        tokio::select! {
+            r = tokio::signal::ctrl_c() => r,
+            _ = term.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await
+}
+
+async fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
     match command {
         Command::Version => println!("cardplan-server {}", cardplan_core::VERSION),
+        Command::Serve { db } => {
+            // The secret comes first: without it the server does not start.
+            let secret = Secret::from_env()?;
+            existing(&db)?;
+            let store = SqliteStore::open(&db, BUSY_TIMEOUT).await?;
+            let _app = App::new(store, secret);
+            eprintln!("cardplan-server ready on {}", db.display());
+            shutdown().await?;
+        }
         Command::Migrate { db } => {
             let store = SqliteStore::open(&db, BUSY_TIMEOUT).await?;
             if store.migrate().await? {
@@ -70,12 +111,7 @@ async fn run(command: Command) -> Result<(), StoreError> {
             }
         }
         Command::Bootstrap { db, actor } => {
-            if !db.is_file() {
-                return Err(StoreError::Internal(format!(
-                    "{} does not exist; run migrate first",
-                    db.display()
-                )));
-            }
+            existing(&db)?;
             let store = SqliteStore::open(&db, BUSY_TIMEOUT).await?;
             let issued = token::bootstrap(&store, &actor).await?;
             eprintln!("owner token {} created; it is shown only once", issued.id);
@@ -116,6 +152,10 @@ mod tests {
     fn parses_commands_and_rejects_the_rest() {
         assert_eq!(parse_words(&[]), Ok(Command::Version));
         assert_eq!(
+            parse_words(&["serve", "--db", "a.db"]),
+            Ok(Command::Serve { db: "a.db".into() })
+        );
+        assert_eq!(
             parse_words(&["migrate", "--db", "a.db"]),
             Ok(Command::Migrate { db: "a.db".into() })
         );
@@ -135,6 +175,8 @@ mod tests {
         );
         for bad in [
             &["serve"][..],
+            &["serve", "--db", "a", "--actor", "me"],
+            &["listen"],
             &["migrate"],
             &["migrate", "--db"],
             &["migrate", "--db", "--actor"],

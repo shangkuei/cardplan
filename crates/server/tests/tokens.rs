@@ -1,4 +1,6 @@
+use cardplan_server::app::secret::Secret;
 use cardplan_server::app::token::{self, Caller, ReadScope};
+use cardplan_server::app::write::App;
 use cardplan_server::store::{
     AdminStore, Change, Constraint, Decision, Outcome, ReadPlan, Rejection, Route, Scope, Snapshot,
     SqliteStore, Target, WriteLogic, WriteRequest, WriteStore,
@@ -8,6 +10,11 @@ use sqlx::Row;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
+
+/// The write path over `store`.
+fn app(store: &SqliteStore) -> App<SqliteStore> {
+    App::new(store.clone(), Secret::new("test").unwrap())
+}
 
 fn temp_db() -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);
@@ -59,7 +66,7 @@ fn session_body(plans: &[&str]) -> Value {
 }
 
 async fn issue_session(store: &SqliteStore, owner: &Caller, id: &str, plans: &[&str]) -> Value {
-    match token::issue(store, &req(owner, id, session_body(plans)))
+    match token::issue(&app(store), &req(owner, id, session_body(plans)))
         .await
         .unwrap()
     {
@@ -166,10 +173,13 @@ async fn owner_issues_a_session_token_and_replay_hides_the_secret() {
         "actor": "env-demo", "scope": "session", "plans": ["demo/p1", "other/*"],
         "ttl_seconds": 3600
     });
-    let first = token::issue(&store, &req(&owner, "w1", body.clone()))
+    let first = token::issue(&app(&store), &req(&owner, "w1", body.clone()))
         .await
         .unwrap();
-    let Outcome::Applied { status, response } = first else {
+    let Outcome::Applied {
+        status, response, ..
+    } = first
+    else {
         panic!("{first:?}")
     };
     assert_eq!(status, 201);
@@ -204,7 +214,7 @@ async fn owner_issues_a_session_token_and_replay_hides_the_secret() {
     assert_eq!(response["expires_at"], json!(row.expires_at));
 
     // The same write again returns the stored response, which never held the secret.
-    let replay = token::issue(&store, &req(&owner, "w1", body))
+    let replay = token::issue(&app(&store), &req(&owner, "w1", body))
         .await
         .unwrap();
     let Outcome::Replayed(receipt) = replay else {
@@ -222,13 +232,13 @@ async fn secrets_and_hashes_are_never_recorded() {
     let id = issued["id"].as_i64().unwrap();
     let secret = issued["token"].as_str().unwrap();
     token::bind(
-        &store,
+        &app(&store),
         &req(&owner, "w2", json!({"plans": ["demo/p2"]})),
         id,
     )
     .await
     .unwrap();
-    token::revoke(&store, &req(&owner, "w3", json!({})), id)
+    token::revoke(&app(&store), &req(&owner, "w3", json!({})), id)
         .await
         .unwrap();
     let dump: Vec<String> = sqlx::query(
@@ -266,13 +276,13 @@ async fn token_writes_record_token_events() {
     let issued = issue_session(&store, &owner, "w1", &["demo/p1"]).await;
     let id = issued["id"].as_i64().unwrap();
     token::bind(
-        &store,
+        &app(&store),
         &req(&owner, "w2", json!({"plans": ["demo/p2"]})),
         id,
     )
     .await
     .unwrap();
-    token::revoke(&store, &req(&owner, "w3", json!({})), id)
+    token::revoke(&app(&store), &req(&owner, "w3", json!({})), id)
         .await
         .unwrap();
     let events: Vec<(String, String, String, Option<i64>)> =
@@ -310,9 +320,14 @@ async fn only_owners_manage_tokens() {
     let sess = session(&store, &issued).await;
     let id = sess.token_id;
     for out in [
-        token::issue(&store, &req(&sess, "s1", session_body(&["demo/p1"]))).await,
-        token::bind(&store, &req(&sess, "s2", json!({"plans": ["demo/p2"]})), id).await,
-        token::revoke(&store, &req(&sess, "s3", json!({})), owner.token_id).await,
+        token::issue(&app(&store), &req(&sess, "s1", session_body(&["demo/p1"]))).await,
+        token::bind(
+            &app(&store),
+            &req(&sess, "s2", json!({"plans": ["demo/p2"]})),
+            id,
+        )
+        .await,
+        token::revoke(&app(&store), &req(&sess, "s3", json!({})), owner.token_id).await,
     ] {
         rejected_with(out.unwrap(), 403, "out_of_scope");
     }
@@ -403,7 +418,7 @@ async fn issue_validates_its_body() {
         ),
     ];
     for (n, (body, path)) in cases.into_iter().enumerate() {
-        let out = token::issue(&store, &req(&owner, &format!("w{n}"), body.clone()))
+        let out = token::issue(&app(&store), &req(&owner, &format!("w{n}"), body.clone()))
             .await
             .unwrap();
         let detail = rejected_with(out, 422, "field_invalid");
@@ -412,7 +427,7 @@ async fn issue_validates_its_body() {
     let mut raw = req(&owner, "raw", json!({}));
     raw.body = b"not json".to_vec();
     rejected_with(
-        token::issue(&store, &raw).await.unwrap(),
+        token::issue(&app(&store), &raw).await.unwrap(),
         422,
         "field_invalid",
     );
@@ -425,7 +440,7 @@ async fn the_longest_lifetime_is_accepted() {
     let (store, owner, _) = seeded().await;
     let body = json!({"actor": "a", "scope": "session", "plans": ["demo/*"],
                       "ttl_seconds": token::MAX_TTL_SECONDS});
-    let out = token::issue(&store, &req(&owner, "w1", body))
+    let out = token::issue(&app(&store), &req(&owner, "w1", body))
         .await
         .unwrap();
     assert!(
@@ -438,7 +453,7 @@ async fn the_longest_lifetime_is_accepted() {
 async fn owner_tokens_can_be_issued_without_bindings() {
     let (store, owner, _) = seeded().await;
     let out = token::issue(
-        &store,
+        &app(&store),
         &req(&owner, "w1", json!({"actor": "laptop", "scope": "owner"})),
     )
     .await
@@ -458,7 +473,7 @@ async fn owner_tokens_can_be_issued_without_bindings() {
 async fn duplicate_bindings_are_refused() {
     let (store, owner, _) = seeded().await;
     let out = token::issue(
-        &store,
+        &app(&store),
         &req(&owner, "w1", session_body(&["demo/p1", "demo/p1"])),
     )
     .await
@@ -473,7 +488,7 @@ async fn duplicate_bindings_are_refused() {
     let id = issued["id"].as_i64().unwrap();
     for (n, plans) in [["demo/p1"], ["demo/*"]].iter().enumerate() {
         let out = token::bind(
-            &store,
+            &app(&store),
             &req(&owner, &format!("b{n}"), json!({"plans": plans})),
             id,
         )
@@ -493,13 +508,16 @@ async fn bind_adds_scopes_to_a_live_session_token() {
     let issued = issue_session(&store, &owner, "w1", &["demo/p1"]).await;
     let id = issued["id"].as_i64().unwrap();
     let out = token::bind(
-        &store,
+        &app(&store),
         &req(&owner, "w2", json!({"plans": ["demo/p2", "other/*"]})),
         id,
     )
     .await
     .unwrap();
-    let Outcome::Applied { status, response } = out else {
+    let Outcome::Applied {
+        status, response, ..
+    } = out
+    else {
         panic!("{out:?}")
     };
     assert_eq!(status, 200);
@@ -520,7 +538,7 @@ async fn bind_adds_scopes_to_a_live_session_token() {
 
     let revoked = issue_session(&store, &owner, "w3", &["demo/p1"]).await;
     let gone = revoked["id"].as_i64().unwrap();
-    token::revoke(&store, &req(&owner, "w4", json!({})), gone)
+    token::revoke(&app(&store), &req(&owner, "w4", json!({})), gone)
         .await
         .unwrap();
     let old = issue_session(&store, &owner, "w5", &["demo/p1"]).await;
@@ -570,12 +588,12 @@ async fn bind_adds_scopes_to_a_live_session_token() {
         ),
     ];
     // The body is checked before the token, so a bad body is 422 even for an unknown id.
-    let out = token::bind(&store, &req(&owner, "y", json!({"plans": "x"})), 999)
+    let out = token::bind(&app(&store), &req(&owner, "y", json!({"plans": "x"})), 999)
         .await
         .unwrap();
     rejected_with(out, 422, "field_invalid");
     for (n, (token_id, body, status, code, path)) in cases.into_iter().enumerate() {
-        let out = token::bind(&store, &req(&owner, &format!("x{n}"), body), token_id)
+        let out = token::bind(&app(&store), &req(&owner, &format!("x{n}"), body), token_id)
             .await
             .unwrap();
         let detail = rejected_with(out, status, code);
@@ -591,7 +609,7 @@ async fn revoke_is_immediate_and_idempotent() {
     let issued = issue_session(&store, &owner, "w1", &["demo/p1"]).await;
     let sess = session(&store, &issued).await;
     let id = sess.token_id;
-    let out = token::revoke(&store, &req(&owner, "w2", json!({})), id)
+    let out = token::revoke(&app(&store), &req(&owner, "w2", json!({})), id)
         .await
         .unwrap();
     let Outcome::Applied { response, .. } = out else {
@@ -634,26 +652,33 @@ async fn revoke_is_immediate_and_idempotent() {
 
     // Revoking again changes nothing: no event, the first time is kept.
     let events = count(&store, "event").await;
-    let out = token::revoke(&store, &req(&owner, "w3", json!({})), id)
+    let out = token::revoke(&app(&store), &req(&owner, "w3", json!({})), id)
         .await
         .unwrap();
-    let Outcome::Applied { status, response } = out else {
+    let Outcome::Applied {
+        status, response, ..
+    } = out
+    else {
         panic!("{out:?}")
     };
     assert_eq!((status, response["revoked_at"].as_str()), (200, Some(&*at)));
     assert_eq!(count(&store, "event").await, events);
-    let out = token::revoke(&store, &req(&owner, "w4", json!({})), 999)
+    let out = token::revoke(&app(&store), &req(&owner, "w4", json!({})), 999)
         .await
         .unwrap();
     rejected_with(out, 404, "not_found");
-    let out = token::revoke(&store, &req(&owner, "w5", json!({"plans": ["demo/*"]})), id)
-        .await
-        .unwrap();
+    let out = token::revoke(
+        &app(&store),
+        &req(&owner, "w5", json!({"plans": ["demo/*"]})),
+        id,
+    )
+    .await
+    .unwrap();
     assert_eq!(rejected_with(out, 422, "field_invalid")["path"], "/plans");
     let mut empty = req(&owner, "w6", json!({}));
     empty.body.clear();
     assert!(matches!(
-        token::revoke(&store, &empty, id).await.unwrap(),
+        token::revoke(&app(&store), &empty, id).await.unwrap(),
         Outcome::Applied { status: 200, .. }
     ));
 }
@@ -676,7 +701,7 @@ async fn a_session_token_without_bindings_is_refused() {
         scope: Scope::Session,
         targets: vec![],
     };
-    let out = token::issue(&store, &req(&caller, "w1", session_body(&["demo/*"])))
+    let out = token::issue(&app(&store), &req(&caller, "w1", session_body(&["demo/*"])))
         .await
         .unwrap();
     assert_eq!(out, Outcome::Rejected(Rejection::TokenInvalid));
@@ -715,7 +740,7 @@ async fn revocation_races_are_decided_in_the_transaction() {
         write.route.project = Some("demo".into());
         let revoke = req(&owner, &format!("r{round}"), json!({}));
         let (a, b) = tokio::join!(store.execute(&write, &Note), async {
-            token::revoke(&store, &revoke, sess.token_id).await
+            token::revoke(&app(&store), &revoke, sess.token_id).await
         });
         assert!(matches!(b.unwrap(), Outcome::Applied { .. }));
         let order: Vec<String> =
@@ -789,17 +814,17 @@ async fn web_writes_manage_tokens_and_dead_owner_tokens_cannot() {
         via: "web".into(),
         actor: "owner".into(),
     };
-    let out = token::issue(&store, &web).await.unwrap();
+    let out = token::issue(&app(&store), &web).await.unwrap();
     assert!(
         matches!(out, Outcome::Applied { status: 201, .. }),
         "{out:?}"
     );
 
     // The owner revokes its own token; it is refused from then on, bootstrap recovers.
-    token::revoke(&store, &req(&owner, "w2", json!({})), owner.token_id)
+    token::revoke(&app(&store), &req(&owner, "w2", json!({})), owner.token_id)
         .await
         .unwrap();
-    let out = token::issue(&store, &req(&owner, "w3", session_body(&["demo/p1"])))
+    let out = token::issue(&app(&store), &req(&owner, "w3", session_body(&["demo/p1"])))
         .await
         .unwrap();
     assert_eq!(out, Outcome::Rejected(Rejection::TokenInvalid));
@@ -808,7 +833,7 @@ async fn web_writes_manage_tokens_and_dead_owner_tokens_cannot() {
         .await
         .unwrap()
         .unwrap();
-    let out = token::issue(&store, &req(&fresh, "w4", session_body(&["demo/p1"])))
+    let out = token::issue(&app(&store), &req(&fresh, "w4", session_body(&["demo/p1"])))
         .await
         .unwrap();
     assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
