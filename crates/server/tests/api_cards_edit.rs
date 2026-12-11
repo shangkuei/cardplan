@@ -540,6 +540,12 @@ async fn merging_an_active_card_needs_force() {
     let (status, answer) = patch(&s, A1, &s.owner, "f2", body).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["versions"]["workflow"], 4);
+    let flags: Option<String> =
+        sqlx::query_scalar("SELECT flags FROM event ORDER BY id DESC LIMIT 1")
+            .fetch_one(s.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(flags.as_deref(), Some(r#"{"force":true}"#));
     let (_, card) = s.get(A1, &s.owner).await;
     assert_eq!(card["fields"]["workflow"]["state"], "doing");
     assert!(

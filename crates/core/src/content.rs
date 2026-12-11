@@ -56,6 +56,8 @@ pub struct ContentDecision {
     pub index_rows: Vec<IndexRow>,
     /// The version keys this write set or bumped, with their new versions.
     pub versions: BTreeMap<String, u64>,
+    /// Whether the owner's force let an active card merge.
+    pub forced: bool,
 }
 
 /// A refused content write.
@@ -231,6 +233,7 @@ pub fn create(
         ));
     }
     Ok(ContentDecision {
+        forced: false,
         versions: decided.card.versions(),
         card: decided.card,
         index_rows: decided.index_rows,
@@ -425,6 +428,8 @@ pub fn edit(
     }
 
     let merge = check_merge(input, card, &mut draft, request.force)?;
+    let forced = merge.is_some_and(|(_, forced)| forced);
+    let merge = merge.map(|(merge, _)| merge);
 
     let data: Vec<&DataSchema> = input
         .schemas
@@ -438,16 +443,17 @@ pub fn edit(
         plan: Some(input.plan),
         links: Some(input.links),
     };
+    let op = match merge {
+        _ if type_changed => Operation::ChangeType,
+        Some(Merge::Into) => Operation::Merge,
+        Some(Merge::Out) => Operation::Unmerge,
+        None => Operation::Content,
+    };
     let change = CardChange {
-        op: match merge {
-            _ if type_changed => Operation::ChangeType,
-            Some(Merge::Into) => Operation::Merge,
-            Some(Merge::Out) => Operation::Unmerge,
-            None => Operation::Content,
-        },
+        op,
         source: Source::Normal,
         // Force only means something to a merge.
-        force: request.force && merge == Some(Merge::Into),
+        force: request.force && op == Operation::Merge,
         pr_in_request: false,
         old: CardHead::of(card),
         new: CardHead::of(&draft),
@@ -466,6 +472,7 @@ pub fn edit(
         .filter(|(k, v)| before.get(k) != Some(v))
         .collect();
     Ok(ContentDecision {
+        forced,
         versions,
         card: decided.card,
         index_rows: decided.index_rows,
@@ -499,7 +506,7 @@ fn check_type_change(input: &EditInput<'_>, card: &Card, draft: &Card) -> Result
         return Err(locked());
     }
     // As the write leaves it: unmerging in the same write lifts the rule.
-    if merged_into(draft).is_some() && records(draft) {
+    if merge_of(draft).is_some() && records(draft) {
         return Err(locked());
     }
     Ok(())
@@ -513,10 +520,12 @@ enum Merge {
     Out,
 }
 
-fn merged_into(card: &Card) -> Option<i64> {
+/// The card's `lifecycle.merged_into` as stored, when it is not null: the card counts
+/// as merged whatever number it holds.
+pub fn merge_of(card: &Card) -> Option<&Value> {
     card.live("lifecycle")
         .and_then(|l| l.get("merged_into"))
-        .and_then(Value::as_i64)
+        .filter(|v| !v.is_null())
 }
 
 /// The merge rules, and what a merge or unmerge does to the workflow: merging an active
@@ -527,11 +536,11 @@ fn check_merge(
     card: &Card,
     draft: &mut Card,
     force: bool,
-) -> Result<Option<Merge>, ContentError> {
-    let (old, new) = (merged_into(card), merged_into(draft));
-    if old == new {
+) -> Result<Option<(Merge, bool)>, ContentError> {
+    if merge_of(card) == merge_of(draft) {
         return Ok(None);
     }
+    let new = merge_of(draft).map(|v| v.as_i64());
     let path = "/fields/lifecycle/merged_into";
     let invalid =
         || ContentError::Rejected(Reject::new("lifecycle", "field_invalid").with_detail(path));
@@ -540,7 +549,8 @@ fn check_merge(
         .and_then(|s| input.workflow.class_of(&s))
         == Some(StateClass::Active);
     let merge = match new {
-        Some(to) => {
+        Some(None) => return Err(invalid()),
+        Some(Some(to)) => {
             let Some(target) = input.merge_target.filter(|t| t.id == to) else {
                 return Err(invalid());
             };
@@ -581,13 +591,15 @@ fn check_merge(
             .write(draft, &value, true)
             .map_err(ContentError::Invalid)?;
         if draft.versions().get(WORKFLOW_KEY).copied() == before {
+            // A workflow stored without a version is at version 0.
             let v = before
-                .and_then(|v| v.checked_add(1))
+                .unwrap_or(0)
+                .checked_add(1)
                 .ok_or_else(|| ContentError::Bug("workflow version cannot advance".into()))?;
             draft.fields[WORKFLOW_KEY][VERSION_KEY] = Value::from(v);
         }
     }
-    Ok(Some(merge))
+    Ok(Some((merge, active && merge == Merge::Into)))
 }
 
 /// Whether following stored merges from `from` reaches `to`.

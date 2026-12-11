@@ -106,12 +106,6 @@ fn merge_code(fields: &Map<String, Value>) -> Result<Option<String>, Reject> {
 
 const MERGED_INTO: &str = "/fields/lifecycle/merged_into";
 
-fn merged_into(card: &cardplan_core::card::Card) -> Option<i64> {
-    card.live("lifecycle")
-        .and_then(|l| l.get("merged_into"))
-        .and_then(Value::as_i64)
-}
-
 struct EditLogic<'a> {
     registry: &'a Registry,
 }
@@ -210,7 +204,6 @@ impl EditLogic<'_> {
                     .filter_map(Value::as_i64),
             );
         }
-
         let links = LinkGraph {
             ends: snapshot
                 .cards
@@ -305,7 +298,7 @@ impl EditLogic<'_> {
         if !added.is_empty() || !removed.is_empty() {
             payload["links"] = json!({ "added": added, "removed": removed });
         }
-        let (from, to) = (merged_into(&card), merged_into(&decided.card));
+        let (from, to) = (content::merge_of(&card), content::merge_of(&decided.card));
         if from != to {
             payload["merged_into"] = json!({ "from": from, "to": to });
         }
@@ -338,6 +331,7 @@ impl EditLogic<'_> {
                     card: Some(CardRef::Id(head.id)),
                     versions: Some(Value::Object(versions)),
                     payload: Some(payload),
+                    flags: decided.forced.then(|| json!({ "force": true })),
                     from_state: moved.then_some(from_state).flatten(),
                     to_state: moved.then_some(to_state).flatten(),
                     ..EventRow::default()

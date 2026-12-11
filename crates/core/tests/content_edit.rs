@@ -675,3 +675,34 @@ fn a_merged_card_moves_to_another_target_under_the_same_rules() {
         .unwrap();
     assert_eq!(d.card.fields["type"]["name"], "decide");
 }
+
+#[test]
+fn a_card_never_merges_into_itself_and_forced_merges_say_so() {
+    let mut world = World::new();
+    world.links.ends.push(end(1, "code", "todo"));
+    assert_eq!(
+        world.refused(merge_to(json!(1)), json!({"lifecycle": 1})),
+        (
+            "field_invalid",
+            Some("/fields/lifecycle/merged_into".into())
+        )
+    );
+    // A workflow stored without a version moves to version 1.
+    let mut world = World::new();
+    world.card.fields["workflow"] = json!({"state": "doing"});
+    world.force = true;
+    let d = world
+        .run(None, merge_to(json!(7)), json!({"lifecycle": 1}))
+        .unwrap();
+    assert_eq!(d.card.fields["workflow"]["_v"], json!(1));
+    assert!(d.forced);
+    // A stored number counts as merged, whatever its form.
+    let mut world = World::new();
+    world.card.fields["lifecycle"] = json!({"_v": 2, "merged_into": 7.0});
+    world.card.fields["workflow"] = json!({"_v": 4, "state": "doing"});
+    let d = world
+        .run(None, merge_to(Value::Null), json!({"lifecycle": 2}))
+        .unwrap();
+    assert_eq!(d.card.fields["workflow"]["state"], "todo");
+    assert!(!d.forced);
+}
