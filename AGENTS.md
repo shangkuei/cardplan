@@ -20,10 +20,10 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-features --locked
 cargo build -p cardplan-core --target wasm32-unknown-unknown --locked
 scripts/check-cli-deps.sh   # cardplan links nothing but cardplan-core and client crates
-.githooks/test-commit-msg.sh   # the commit-msg hook (CI also runs it on the PR title)
+.githooks/test-commit-msg.sh   # tests for the commit-msg hook, which CI also runs on the PR title
 ```
 
-Toolchain: latest stable (`rust-toolchain.toml`); CI: GitHub Actions (`.github/workflows/ci.yml`, `.github/workflows/pr-title.yml`). Enable the git hooks once per clone: `git config core.hooksPath .githooks`.
+Toolchain: latest stable (`rust-toolchain.toml`); CI: GitHub Actions (`.github/workflows/ci.yml`, `.github/workflows/pr-title.yml`). Enable the git hooks once per clone with `git config core.hooksPath .githooks` (this replaces `.git/hooks`); branch commits are checked only once it is set.
 
 ## Working conventions
 

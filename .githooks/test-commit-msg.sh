@@ -1,29 +1,39 @@
 #!/usr/bin/env bash
-# Tests for .githooks/commit-msg: each case is "expected-exit<TAB>message".
+# Tests for .githooks/commit-msg: each case is "expected-exit<TAB>mode<TAB>message",
+# where mode is "commit" (git hook) or "title" (--pr-title, as CI runs it).
 set -u
 hook="$(dirname "$0")/commit-msg"
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT
 fail=0
-while IFS=$'\t' read -r want msg; do
+while IFS=$'\t' read -r want mode msg; do
   printf '%b' "$msg" > "$tmp"
-  python3 "$hook" "$tmp" >/dev/null 2>&1
+  if [ "$mode" = title ]; then python3 "$hook" --pr-title "$tmp" >/dev/null 2>&1
+  else python3 "$hook" "$tmp" >/dev/null 2>&1; fi
   got=$?
   [ "$got" -ne 0 ] && got=1
-  if [ "$got" != "$want" ]; then echo "FAIL (want $want, got $got): $msg"; fail=1; fi
+  if [ "$got" != "$want" ]; then echo "FAIL (want $want, got $got, $mode): $msg"; fail=1; fi
 done <<'CASES'
-0	feat(core): add the links module
-0	fix: refuse an empty title
-0	feat(server)!: drop the v1 routes
-0	docs(agents): set the commit format\n\nBody.\n\nCo-Authored-By: Claude <noreply@anthropic.com>
-0	# comment\nci: run the title check
-0	Revert "feat(core): add the links module"
-1	Add the links module to core
-1	feat add the links module
-1	feature(core): add the links module
-1	feat(core):add the links module
-1	fix: refuse an empty title\n\nClaude-Session: https://claude.ai/code/session_x
-1	docs: see https://claude.ai/project/x
+0	commit	feat(core): add the links module
+0	commit	fix: refuse an empty title
+0	commit	feat(server)!: drop the v1 routes
+0	commit	docs(agents): set the commit format\n\nBody.\n\nCo-Authored-By: Claude <noreply@anthropic.com>
+0	commit	# comment\nci: run the title check
+0	commit	Revert "feat(core): add the links module"
+0	commit	test: cover links\n# ------------------------ >8 ------------------------\n+see https://claude.ai/code/x
+1	commit	Add the links module to core
+1	commit	feat add the links module
+1	commit	feature(core): add the links module
+1	commit	feat(core):add the links module
+1	commit	fix: refuse an empty title\n\nClaude-Session: https://claude.ai/code/session_x
+1	commit	docs: see https://claude.ai/project/x
+1	commit	fix: x\n\n# session https://claude.ai
+0	title	feat(core): add the links module
+1	title	Revert "feat(core): add the links module"
+1	title	Merge the links module
+1	title	fixup! core tweaks
+0	title	docs: state the claude.ai link rule
+1	title	docs: see https://claude.ai
 CASES
 [ "$fail" -eq 0 ] && echo "commit-msg tests passed"
 exit "$fail"

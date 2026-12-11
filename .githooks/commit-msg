@@ -1,21 +1,40 @@
 #!/usr/bin/env python3
 """commit-msg: the subject follows the commit format and the message has no claude.ai links.
 
-CI runs the same script on the PR title (.github/workflows/pr-title.yml),
-since the title becomes the squash commit's subject on main.
+Usage: commit-msg <message-file>            (git hook)
+       commit-msg --pr-title <title-file>   (CI, on the PR title)
+
+The PR title becomes the squash commit's subject on main, so it gets no
+exemptions; local commits may also be merges, reverts, fixups and squashes.
 """
 import re
+import subprocess
 import sys
 
 TYPES = "feat|fix|docs|chore|refactor|test|perf|build|ci|style|revert"
 
-text = open(sys.argv[1], encoding="utf-8").read()
-lines = [line for line in text.splitlines() if not line.startswith("#")]
-subject = next((line.strip() for line in lines if line.strip()), "")
+pr_title = sys.argv[1] == "--pr-title"
+text = open(sys.argv[-1], encoding="utf-8").read()
 
-if re.search(r"claude\.ai/|^Claude-Session:", "\n".join(lines), re.IGNORECASE | re.MULTILINE):
+comment = "#"
+if not pr_title:
+    res = subprocess.run(["git", "config", "core.commentChar"], capture_output=True, text=True)
+    if res.returncode == 0 and res.stdout.strip() not in ("", "auto"):
+        comment = res.stdout.strip()
+
+lines = text.splitlines()
+# `git commit -v` appends the diff below a scissors line; git drops it later.
+for i, line in enumerate(lines):
+    if line.startswith(comment) and line.endswith(" >8 ------------------------"):
+        lines = lines[:i]
+        break
+
+# Checked before comment lines are dropped: `git commit -m` keeps them.
+if re.search(r"https?://\S*claude\.ai|claude\.ai/|^Claude-Session:", "\n".join(lines), re.IGNORECASE | re.MULTILINE):
     sys.exit("Commit messages and PR titles carry no claude.ai links or Claude-Session trailers (AGENTS.md).")
-if subject.startswith(("Merge ", 'Revert "', "fixup! ", "squash! ")):
+
+subject = next((l.strip() for l in lines if l.strip() and not l.startswith(comment)), "")
+if not pr_title and subject.startswith(("Merge ", 'Revert "', "fixup! ", "squash! ")):
     sys.exit(0)
 if not re.match(rf"^({TYPES})(\([\w./-]+\))?!?: \S", subject):
     sys.exit(

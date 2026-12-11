@@ -14,10 +14,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: .githooks/test-commit-msg.sh
       - name: Check the PR title
         env:
           TITLE: ${{ github.event.pull_request.title }}
         run: |
           printf '%s\n' "$TITLE" > "$RUNNER_TEMP/title"
-          python3 .githooks/commit-msg "$RUNNER_TEMP/title"
+          python3 .githooks/commit-msg --pr-title "$RUNNER_TEMP/title"
