@@ -56,6 +56,10 @@ pub async fn plans<S: Store>(
         let caller = caller(app.store(), &headers).await?;
         let query = query(raw, &["project"])?;
         let project = query.get("project").map(String::as_str);
+        if project.is_some_and(|p| !project::valid_slug(p)) {
+            return Err(ApiError::new(422, "field_invalid")
+                .with_detail(json!({"path": "?project", "reason": "expected a project slug"})));
+        }
         let rows = project::plans(app.store(), &caller, project)
             .await?
             .map_err(ApiError::from)?;

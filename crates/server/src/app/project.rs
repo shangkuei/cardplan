@@ -45,11 +45,15 @@ fn valid_repo(repo: &str) -> bool {
     part(owner) && part(name)
 }
 
-/// Characters that change how text around them shows: directional formatting, zero-width
-/// characters, line and paragraph separators, and the byte order mark.
+/// Format characters that change how the text around them shows or hide text:
+/// directional marks and overrides, zero-width spaces, soft hyphens, line and paragraph
+/// separators, invisible operators, annotations, tags and the byte order mark. The zero
+/// width joiner and non-joiner stay allowed: scripts and emoji sequences need them.
 fn invisible(c: char) -> bool {
     matches!(c,
-        '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+        '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
+        | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+        | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
 }
 
 /// Text of 1 to [`MAX_TITLE_CHARS`] characters after trimming, without control
@@ -264,7 +268,7 @@ impl ProjectLogic {
         let b = body(request, &["project", "slug", "title", "workflow"])?;
         let project = required(&b, "project")?;
         if !valid_slug(project) {
-            return Err(invalid("/project", "no such project"));
+            return Err(invalid("/project", "expected a project slug"));
         }
         let auth = &snapshot.base.auth;
         let (Some(project_id), Some(routed)) = (auth.project_id, request.route.project.as_deref())

@@ -106,9 +106,11 @@ pub fn write_request(
     headers: &HeaderMap,
     body: &Bytes,
 ) -> Result<WriteRequest, ApiError> {
-    let write_id = match headers.get(IDEMPOTENCY_KEY) {
-        None => None,
-        Some(v) => Some(
+    let mut keys = headers.get_all(IDEMPOTENCY_KEY).iter();
+    let write_id = match (keys.next(), keys.next()) {
+        (None, _) => None,
+        (Some(_), Some(_)) => return Err(ApiError::new(400, "write_id_missing")),
+        (Some(v), None) => Some(
             v.to_str()
                 .ok()
                 .filter(|id| valid_write_id(id))

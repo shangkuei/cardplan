@@ -189,6 +189,12 @@ async fn an_owner_adds_a_project_once_per_write_id() {
         .await;
     assert_eq!((status, &again), (StatusCode::CREATED, &first));
     assert_eq!(s.events().await, [("project".into(), Some(3), None)]);
+    let row = sqlx::query("SELECT via, token_id, actor FROM event")
+        .fetch_one(s.store.pool())
+        .await
+        .unwrap();
+    let recorded: (String, i64, String) = (row.get(0), row.get(1), row.get(2));
+    assert_eq!(recorded, ("api".into(), 1, "owner".into()));
     assert_eq!(
         s.payloads().await,
         [json!({"op": "add", "slug": "new-one", "name": "new-one", "repo": "someone/demo"})]
@@ -227,6 +233,16 @@ async fn writes_need_a_well_formed_write_id() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{key:?}");
         assert_eq!(err["code"], "write_id_missing");
     }
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/v1/projects")
+        .header("authorization", format!("Bearer {}", s.owner))
+        .header("idempotency-key", "a")
+        .header("idempotency-key", "b")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let response = s.router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert!(s.events().await.is_empty());
 }
 
@@ -372,6 +388,8 @@ async fn a_plan_listing_of_an_unreachable_project_is_refused() {
         assert_eq!((got.as_u16(), err["code"].as_str()), (status, Some(code)));
     }
     for uri in [
+        "/api/v1/plans?project=",
+        "/api/v1/plans?project=Demo",
         "/api/v1/plans?state=todo",
         "/api/v1/plans?project=demo&project=other",
         "/api/v1/projects?project=demo",
