@@ -34,8 +34,11 @@ pub fn index_rows(fields: &Value, indexed: &[String]) -> Vec<IndexRow> {
         push(path, at(fields, path));
     }
     // Card references are integer ids; anything else is not indexed.
-    let card_id = |v: &Value| match v.as_f64() {
-        Some(f) if f.fract() == 0.0 && f.abs() < 9.007_199_254_740_992e15 => Value::from(f as i64),
+    let card_id = |v: &Value| match (v.as_i64(), v.as_f64()) {
+        (Some(i), _) => Value::from(i),
+        (None, Some(f)) if f.fract() == 0.0 && f.abs() < 9.007_199_254_740_992e15 => {
+            Value::from(f as i64)
+        }
         _ => Value::Null,
     };
     push(
@@ -98,6 +101,8 @@ mod tests {
         assert_eq!(n(json!(1.0)), "1");
         assert_eq!(n(json!(-0.0)), "0");
         assert_eq!(n(json!(2.5)), "2.5");
+        let big = json!({"links": {"items": [{"to": 9007199254740993i64, "kind": "start"}]}});
+        assert_eq!(index_rows(&big, &[])[0].value, "9007199254740993");
         assert_eq!(
             n(json!(1152921504606846976u64)),
             n(json!(1152921504606846976.0))

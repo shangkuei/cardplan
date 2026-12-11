@@ -58,7 +58,7 @@ fn fields(project: i64, plan: i64, state: &str, links: Value) -> Value {
         "lifecycle": {"_v": 1, "archived_at": null, "merged_into": null},
         "links": {"_v": 1, "items": links},
         "audit": {"updated_at": "2026-12-10T08:00:00.000Z"},
-        "pccs": {"_v": 1, "effort": 2, "tags": ["a", "b", "a"]}
+        "demo": {"_v": 1, "effort": 2, "tags": ["a", "b", "a"]}
     })
 }
 
@@ -74,7 +74,7 @@ async fn put_card(store: &SqliteStore, id: i64, code: &str, fields: Value) {
 }
 
 fn indexed(_: &CardHead) -> Vec<String> {
-    vec!["pccs.effort".into(), "pccs.tags".into()]
+    vec!["demo.effort".into(), "demo.tags".into()]
 }
 
 #[tokio::test]
@@ -168,6 +168,12 @@ async fn reopened_connections_keep_foreign_keys_and_wal() {
         .unwrap()
         .get(0);
     assert_eq!(fk, 1);
+    let wait: i64 = sqlx::query("PRAGMA busy_timeout")
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(wait, 200);
     let orphan = sqlx::query(
         "INSERT INTO plan (project_id, slug, title, workflow_id, created_at, updated_at)
            VALUES (99, 's', 't', 1, 't', 't')",
@@ -257,10 +263,10 @@ async fn rebuild_writes_the_index_recomputed_from_fields() {
     assert_eq!(
         rows,
         [
+            "demo.effort=2",
+            "demo.tags=a",
+            "demo.tags=b",
             "links.start=1",
-            "pccs.effort=2",
-            "pccs.tags=a",
-            "pccs.tags=b",
             "plan.lane=1"
         ]
     );
