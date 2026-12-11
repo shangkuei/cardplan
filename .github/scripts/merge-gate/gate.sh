@@ -28,8 +28,9 @@ fetch_all() {
 
 if [[ -z ${PR_NUMBER:-} ]]; then
   : "${HEAD_SHA:?PR_NUMBER or HEAD_SHA is required}"
-  PR_NUMBER=$(gh api "repos/$repo/commits/$HEAD_SHA/pulls" \
-    --jq "[.[] | select(.state == \"open\" and .head.sha == \"$HEAD_SHA\")][0].number // empty")
+  fetch_all "repos/$repo/pulls" "$work/open.json"
+  PR_NUMBER=$(jq -r --arg sha "$HEAD_SHA" \
+    '[.[] | select(.head.sha == $sha)][0].number // empty' "$work/open.json")
   if [[ -z $PR_NUMBER ]]; then
     echo "No open pull request has head $HEAD_SHA; nothing to do."
     exit 0

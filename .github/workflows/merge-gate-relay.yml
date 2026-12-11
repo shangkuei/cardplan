@@ -2,7 +2,8 @@ name: Merge gate relay
 
 # Review events run workflows from the pull request's own branch, so the copy
 # of this file that runs may be the pull request's; it only signals that a
-# review changed and decides nothing. Merge gate picks the
+# review changed and decides nothing. The file is an owned path, so a pull
+# request that changes it needs the owner. Merge gate picks the
 # signal up through workflow_run, which runs from the default branch.
 
 on:

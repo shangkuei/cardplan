@@ -11,7 +11,7 @@ name: Merge gate
 on:
   pull_request_target:
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+    types: [opened, edited, synchronize, reopened, ready_for_review, labeled, unlabeled]
   issue_comment:
     types: [created, edited, deleted]
   workflow_run:
@@ -31,11 +31,12 @@ jobs:
     if: >-
       github.event_name != 'issue_comment' ||
       (github.event.issue.pull_request && github.event.comment.user.login == 'chatgpt-codex-connector[bot]')
-    # One run at a time for the repository; a newer run replaces a queued one.
-    # Each run reads live state, so the last run always posts current statuses.
-    # Job level, so runs skipped by the filter above never join the queue.
+    # One run at a time per pull request; a newer run replaces a queued one for
+    # the same pull request, and each run reads live state, so the last run
+    # posts current statuses. Job level, so runs skipped by the filter above
+    # never join a queue. A fork review relay has no number and queues by head.
     concurrency:
-      group: merge-gate
+      group: merge-gate-${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     steps:

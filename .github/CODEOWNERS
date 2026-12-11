@@ -6,6 +6,12 @@
 /Cargo.lock             @adavis10006
 /**/Cargo.toml          @adavis10006
 /rust-toolchain.toml    @adavis10006
+/.cargo/                @adavis10006
+/rustfmt.toml           @adavis10006
+/clippy.toml            @adavis10006
+/deny.toml              @adavis10006
+**/migrations/          @adavis10006
+**/fixtures/            @adavis10006
 /migrations/            @adavis10006
 /deploy/                @adavis10006
 /fixtures/              @adavis10006
