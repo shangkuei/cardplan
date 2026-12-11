@@ -3,7 +3,7 @@
 use super::schemas::REGISTRY;
 use super::{ApiError, Shared, Store, body, caller, json_response, query, write_request, written};
 use crate::app::card::{self, Filters};
-use crate::app::create;
+use crate::app::{create, edit as edit_card};
 use crate::store::{Route, StoreError};
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
@@ -104,6 +104,34 @@ pub async fn add<S: Store>(
             .as_ref()
             .map_err(|e| ApiError::from(StoreError::Internal(e.clone())))?;
         Ok::<_, ApiError>(written(create::create(&app, registry, &request).await))
+    };
+    run.await.unwrap_or_else(IntoResponse::into_response)
+}
+
+/// `PATCH /api/v1/cards/{project}/{code}`: edits the card's content (owner).
+pub async fn edit<S: Store>(
+    State(app): State<Shared<S>>,
+    Path((project, code)): Path<(String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    params: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    raw: Result<Bytes, BytesRejection>,
+) -> Response {
+    let run = async {
+        let caller = caller(app.store(), &headers).await?;
+        query(params, &[])?;
+        let raw = body(raw)?;
+        let route = Route {
+            project: Some(project),
+            card: Some(code),
+            plan: None,
+        };
+        let request = write_request(&caller, route, &method, &uri, &headers, &raw)?;
+        let registry = REGISTRY
+            .as_ref()
+            .map_err(|e| ApiError::from(StoreError::Internal(e.clone())))?;
+        Ok::<_, ApiError>(written(edit_card::edit(&app, registry, &request).await))
     };
     run.await.unwrap_or_else(IntoResponse::into_response)
 }

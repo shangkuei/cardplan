@@ -1,0 +1,421 @@
+use std::collections::BTreeMap;
+
+use cardplan_core::card::Card;
+use cardplan_core::content::{ContentDecision, ContentError, EditInput, EditRequest, edit};
+use cardplan_core::error::Error;
+use cardplan_core::module::{
+    Edge, LinkEnd, LinkGraph, LinkKind, PlanSettings, Registry, TypeConfig,
+};
+use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
+use cardplan_core::workflow::Workflow;
+use serde_json::{Map, Value, json};
+
+fn types() -> TypeConfig {
+    TypeConfig::parse(
+        &json!({"types": {
+            "code": {"schemas": ["extra"], "finish_targets": ["decide"]},
+            "decide": {"behaviours": ["decision_on_done"]},
+            "plain": {},
+            "noted": {"schemas": ["note"]}
+        }}),
+        &[],
+    )
+    .unwrap()
+}
+
+fn schema(name: &str, body: Value) -> DataSchema {
+    let def = SchemaDef::parse(&body, Layer::Project, &[]).unwrap();
+    merge(name, Some(&def), None).unwrap()
+}
+
+fn end(id: i64, ty: &str, state: &str) -> LinkEnd {
+    LinkEnd {
+        id,
+        state: state.into(),
+        class: Workflow::deferrable().class_of(state).unwrap(),
+        archived: false,
+        merged: false,
+        type_name: Some(ty.into()),
+        finish_targets: None,
+        valid_decision: None,
+    }
+}
+
+/// Card 1 of type `code` in `todo`, with `extra.model` set and a start link to card 7.
+fn card() -> Card {
+    let mut card = Card::new(1, "A1", "Old");
+    card.fields = json!({
+        "plan": {"_v": 1, "project_id": 1, "plan_id": 10},
+        "type": {"_v": 1, "name": "code"},
+        "workflow": {"_v": 1, "state": "todo"},
+        "lifecycle": {"_v": 1},
+        "links": {"_v": 1, "items": [{"to": 7, "kind": "start"}]},
+        "extra": {"_v": 2, "model": "m1"}
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+    card
+}
+
+struct World {
+    owner: bool,
+    card: Card,
+    workflow: Workflow,
+    types: TypeConfig,
+    plan: PlanSettings,
+    links: LinkGraph,
+    schemas: Vec<DataSchema>,
+    history: bool,
+}
+
+impl World {
+    fn new() -> World {
+        World {
+            owner: true,
+            card: card(),
+            workflow: Workflow::deferrable(),
+            types: types(),
+            plan: PlanSettings {
+                lanes: vec!["l1".into()],
+                phases: vec![],
+            },
+            links: LinkGraph {
+                ends: vec![
+                    end(7, "plain", "todo"),
+                    end(8, "decide", "todo"),
+                    end(9, "plain", "todo"),
+                ],
+                ..LinkGraph::default()
+            },
+            schemas: vec![
+                schema(
+                    "extra",
+                    json!({"properties": {"model": {"type": "string", "x-indexed": true},
+                                          "n": {"type": "integer"}}}),
+                ),
+                schema(
+                    "note",
+                    json!({"properties": {"text": {"type": "string"}}, "required": ["text"]}),
+                ),
+            ],
+            history: false,
+        }
+    }
+
+    fn run(
+        &self,
+        title: Option<&str>,
+        fields: Value,
+        if_version: Value,
+    ) -> Result<ContentDecision, ContentError> {
+        let Value::Object(fields) = fields else {
+            panic!("fields must be an object")
+        };
+        let if_version: BTreeMap<String, u64> = serde_json::from_value(if_version).unwrap();
+        let request = EditRequest {
+            title: title.map(Into::into),
+            fields,
+            if_version,
+        };
+        let input = EditInput {
+            owner: self.owner,
+            workflow: &self.workflow,
+            types: &self.types,
+            plan: &self.plan,
+            links: &self.links,
+            schemas: &self.schemas,
+            decision_history: self.history,
+        };
+        edit(
+            &Registry::new(vec![], &[]).unwrap(),
+            &input,
+            &self.card,
+            &request,
+        )
+    }
+
+    fn refused(&self, fields: Value, if_version: Value) -> (&'static str, Option<String>) {
+        match self.run(None, fields, if_version) {
+            Ok(d) => panic!("expected a refusal, got {d:?}"),
+            Err(ContentError::Invalid(Error::FieldInvalid(errors))) => {
+                ("field_invalid", errors.first().map(|e| e.path.clone()))
+            }
+            Err(ContentError::Rejected(r)) => (r.code, r.detail.clone()),
+            Err(e) => (e.code(), None),
+        }
+    }
+}
+
+#[test]
+fn only_the_owner_edits() {
+    let mut world = World::new();
+    world.owner = false;
+    let err = world
+        .run(Some("New"), json!({}), json!({"title": 1}))
+        .unwrap_err();
+    assert_eq!(err, ContentError::OutOfScope);
+}
+
+#[test]
+fn named_keys_need_a_matching_if_version() {
+    let world = World::new();
+    match world.run(
+        Some("New"),
+        json!({"plan": {"lane": "l1"}}),
+        json!({"plan": 1}),
+    ) {
+        Err(ContentError::Invalid(Error::IfVersionMissing(keys))) => assert_eq!(keys, ["title"]),
+        other => panic!("{other:?}"),
+    }
+    // A key the request names is compared even when its value does not change.
+    match world.run(None, json!({"extra": {"model": "m1"}}), json!({"extra": 1})) {
+        Err(ContentError::Invalid(Error::VersionConflict(found))) => {
+            assert_eq!((found[0].expected, found[0].actual), (1, 2));
+        }
+        other => panic!("{other:?}"),
+    }
+    // Known keys the request does not change are ignored; unknown ones are refused.
+    let d = world
+        .run(Some("New"), json!({}), json!({"title": 1, "links": 99}))
+        .unwrap();
+    assert_eq!(d.card.title, "New");
+    assert!(matches!(
+        world.run(Some("New"), json!({}), json!({"title": 1, "nope": 1})),
+        Err(ContentError::Invalid(Error::IfVersionUnknown(_)))
+    ));
+}
+
+#[test]
+fn only_changed_keys_get_new_versions() {
+    let world = World::new();
+    let d = world
+        .run(
+            Some("Old"),
+            json!({"extra": {"model": "m1"}, "plan": {"lane": "l1"}}),
+            json!({"title": 1, "extra": 2, "plan": 1}),
+        )
+        .unwrap();
+    assert_eq!(d.versions, BTreeMap::from([("plan".into(), 2)]));
+    assert_eq!(d.card.title_v, 1);
+}
+
+#[test]
+fn data_schemas_are_replaced_whole_and_built_ins_merge() {
+    let world = World::new();
+    let d = world
+        .run(
+            None,
+            json!({"extra": {"n": 3}, "plan": {"lane": "l1"}}),
+            json!({"extra": 2, "plan": 1}),
+        )
+        .unwrap();
+    assert_eq!(d.card.fields["extra"], json!({"_v": 3, "n": 3}));
+    assert_eq!(
+        d.card.fields["plan"],
+        json!({"_v": 2, "project_id": 1, "plan_id": 10, "lane": "l1"})
+    );
+    // null clears a built-in field, and a data schema as a whole.
+    let world = World {
+        card: d.card,
+        ..World::new()
+    };
+    let d = world
+        .run(
+            None,
+            json!({"extra": null, "plan": {"lane": null}}),
+            json!({"extra": 3, "plan": 2}),
+        )
+        .unwrap();
+    assert_eq!(d.card.fields["extra"], json!({"_v": 4}));
+    assert!(d.card.fields["plan"].get("lane").is_none());
+    assert_eq!(
+        d.versions,
+        BTreeMap::from([("extra".into(), 4), ("plan".into(), 3)])
+    );
+}
+
+#[test]
+fn server_written_and_unknown_keys_are_refused() {
+    let world = World::new();
+    for (fields, path) in [
+        (json!({"workflow": {"state": "doing"}}), "/fields/workflow"),
+        (
+            json!({"lifecycle": {"archived_at": "x"}}),
+            "/fields/lifecycle",
+        ),
+        (json!({"audit": {}}), "/fields/audit"),
+        (json!({"plan": {"plan_id": 2}}), "/fields/plan/plan_id"),
+        (json!({"plan": null}), "/fields/plan"),
+        (json!({"links": {"items": null}}), "/fields/links/items"),
+        (json!({"note": {"text": "t"}}), "/fields/note"),
+        (json!({"extra": {"_v": 9}}), "/fields/extra/_v"),
+        (json!({"extra": {"n": "x"}}), "/fields/extra/n"),
+        (json!({"plan": {"lane": "l9"}}), "/fields/plan/lane"),
+    ] {
+        let mut keys = Map::new();
+        for k in fields.as_object().unwrap().keys() {
+            keys.insert(
+                k.clone(),
+                json!(world.card.versions().get(k).copied().unwrap_or(0)),
+            );
+        }
+        assert_eq!(
+            world.refused(fields.clone(), Value::Object(keys)),
+            ("field_invalid", Some(path.into())),
+            "{fields}"
+        );
+    }
+}
+
+#[test]
+fn links_follow_the_link_rules() {
+    let mut world = World::new();
+    world.links.ends.push(LinkEnd {
+        archived: true,
+        ..end(5, "plain", "todo")
+    });
+    let links = |items: Value| json!({"links": {"items": items}});
+    let v = json!({"links": 1});
+    assert_eq!(
+        world.refused(links(json!([{"to": 6, "kind": "start"}])), v.clone()),
+        ("field_invalid", Some("/fields/links/items/0/to".into()))
+    );
+    assert_eq!(
+        world
+            .refused(links(json!([{"to": 5, "kind": "start"}])), v.clone())
+            .0,
+        "card_archived"
+    );
+    assert_eq!(
+        world
+            .refused(links(json!([{"to": 9, "kind": "finish"}])), v.clone())
+            .0,
+        "link_target_invalid"
+    );
+    world.links.reachable = vec![Edge {
+        from: 9,
+        to: 1,
+        kind: LinkKind::Start,
+    }];
+    assert_eq!(
+        world
+            .refused(links(json!([{"to": 9, "kind": "start"}])), v.clone())
+            .0,
+        "link_cycle"
+    );
+    // Removing every link and keeping an old link to an archived card are fine.
+    let d = world.run(None, links(json!([])), v).unwrap();
+    assert_eq!(d.card.fields["links"], json!({"_v": 2, "items": []}));
+}
+
+#[test]
+fn a_type_change_must_drop_the_old_data_and_fit_the_new_type() {
+    let world = World::new();
+    assert_eq!(
+        world.refused(json!({"type": {"name": "plain"}}), json!({"type": 1})),
+        ("field_invalid", Some("/fields/extra".into()))
+    );
+    let d = world
+        .run(
+            None,
+            json!({"type": {"name": "plain"}, "extra": null}),
+            json!({"type": 1, "extra": 2}),
+        )
+        .unwrap();
+    assert_eq!(d.card.fields["extra"], json!({"_v": 3}));
+    // The new type's required data is checked on the whole card.
+    assert_eq!(
+        world
+            .refused(
+                json!({"type": {"name": "noted"}, "extra": null}),
+                json!({"type": 1, "extra": 2})
+            )
+            .0,
+        "field_invalid"
+    );
+    let d = world
+        .run(
+            None,
+            json!({"type": {"name": "noted"}, "extra": null, "note": {"text": "t"}}),
+            json!({"type": 1, "extra": 2, "note": 0}),
+        )
+        .unwrap();
+    assert_eq!(d.card.fields["note"], json!({"_v": 1, "text": "t"}));
+    assert_eq!(
+        world.refused(
+            json!({"type": {"name": "nope"}, "extra": {"n": 1}}),
+            json!({"type": 1, "extra": 2})
+        ),
+        ("field_invalid", Some("/fields/type/name".into()))
+    );
+}
+
+#[test]
+fn a_type_is_locked_outside_the_open_class_or_with_decision_history() {
+    let change = json!({"type": {"name": "plain"}, "extra": null});
+    let v = json!({"type": 1, "extra": 2});
+    let mut world = World::new();
+    world.card.fields["workflow"] = json!({"_v": 2, "state": "doing"});
+    assert_eq!(world.refused(change.clone(), v.clone()).0, "type_locked");
+    let mut world = World::new();
+    world.history = true;
+    assert_eq!(world.refused(change, v).0, "type_locked");
+
+    // A decision card that finish links point at keeps recording decisions.
+    let mut world = World::new();
+    world.card.fields["type"] = json!({"_v": 1, "name": "decide"});
+    world.card.fields.remove("extra");
+    world.links.incoming = vec![Edge {
+        from: 9,
+        to: 1,
+        kind: LinkKind::Finish,
+    }];
+    let to_plain = json!({"type": {"name": "plain"}});
+    assert_eq!(
+        world.refused(to_plain.clone(), json!({"type": 1})).0,
+        "type_locked"
+    );
+    world.links.incoming.clear();
+    world.run(None, to_plain, json!({"type": 1})).unwrap();
+
+    // A merged card never becomes a decision card.
+    let mut world = World::new();
+    world.card.fields["lifecycle"] = json!({"_v": 2, "merged_into": 7});
+    assert_eq!(
+        world
+            .refused(
+                json!({"type": {"name": "decide"}, "extra": null}),
+                json!({"type": 1, "extra": 2})
+            )
+            .0,
+        "type_locked"
+    );
+}
+
+#[test]
+fn a_type_change_rechecks_finish_links_into_the_card() {
+    let mut world = World::new();
+    world.links.ends.push(LinkEnd {
+        finish_targets: Some(vec!["code".into()]),
+        ..end(9, "code", "todo")
+    });
+    world
+        .links
+        .ends
+        .retain(|e| !(e.id == 9 && e.finish_targets.is_none()));
+    world.links.incoming = vec![Edge {
+        from: 9,
+        to: 1,
+        kind: LinkKind::Finish,
+    }];
+    assert_eq!(
+        world
+            .refused(
+                json!({"type": {"name": "plain"}, "extra": null}),
+                json!({"type": 1, "extra": 2})
+            )
+            .0,
+        "link_target_invalid"
+    );
+}

@@ -1,0 +1,278 @@
+//! Editing cards: `PATCH /api/v1/cards/{project}/{code}`.
+
+mod common;
+
+use axum::http::StatusCode;
+use common::{SESSION, Server, server};
+use serde_json::{Value, json};
+
+const A1: &str = "/api/v1/cards/demo/A1";
+
+/// The fixture plus lane `l1` in p1, `extra.model` x-indexed, cards A2 (p1, type `op`)
+/// and Z1 (p1, archived), and type `noted` applying `note` (with `text` required).
+async fn setup() -> Server {
+    let s = server().await;
+    for sql in [
+        "INSERT INTO lane (plan_id, key, title, ord) VALUES (1, 'l1', 'L1', 1)",
+        r#"UPDATE schema_def SET body = '{"properties": {"model": {"type": "string", "x-indexed": true}}}'
+           WHERE name = 'extra'"#,
+        r#"UPDATE schema_def SET body = '{"types": {"code": {"schemas": ["extra"]}, "op": {"schemas": []},
+             "noted": {"schemas": ["note"]}}}' WHERE name = 'type'"#,
+        r#"INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at) VALUES
+             (1, NULL, 'note', '{"properties": {"text": {"type": "string"}}, "required": ["text"]}', 1, 't')"#,
+        r#"INSERT INTO card (id, code, title, fields) VALUES
+             (6, 'A2', 'A2', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1},
+               "type": {"_v": 1, "name": "op"}, "workflow": {"_v": 1, "state": "todo"},
+               "lifecycle": {"_v": 1}, "links": {"_v": 1, "items": []},
+               "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}'),
+             (7, 'Z1', 'Z1', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1},
+               "type": {"_v": 1, "name": "op"}, "workflow": {"_v": 1, "state": "todo"},
+               "lifecycle": {"_v": 2, "archived_at": "2026-12-10T09:00:00.000Z"},
+               "links": {"_v": 1, "items": []},
+               "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}')"#,
+    ] {
+        sqlx::query(sql).execute(s.store.pool()).await.unwrap();
+    }
+    s
+}
+
+async fn patch(s: &Server, uri: &str, token: &str, key: &str, body: Value) -> (StatusCode, Value) {
+    s.send("PATCH", uri, Some(token), Some(key), Some(body))
+        .await
+}
+
+async fn event_count(s: &Server) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM event")
+        .fetch_one(s.store.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_owner_edits_title_data_plan_and_links() {
+    let s = setup().await;
+    let body = json!({
+        "title": " Renamed ",
+        "fields": {
+            "extra": {"model": "m2"},
+            "plan": {"lane": "l1"},
+            "links": {"items": [{"to": "A2", "kind": "start"}, {"to": "B1", "kind": "finish"}]}
+        },
+        "ifVersion": {"title": 1, "extra": 1, "plan": 1, "links": 1}
+    });
+    let (status, answer) = patch(&s, A1, &s.owner, "e1", body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        answer["versions"],
+        json!({"title": 2, "plan": 2, "type": 1, "workflow": 1, "lifecycle": 1, "links": 2, "extra": 2})
+    );
+    let (_, card) = s.get(A1, &s.owner).await;
+    assert_eq!(card["title"], "Renamed");
+    assert_eq!(card["fields"]["extra"], json!({"model": "m2"}));
+    assert_eq!(card["fields"]["plan"]["lane"], "l1");
+    assert_eq!(
+        card["fields"]["links"]["items"],
+        json!([{"to": "A2", "kind": "start"}, {"to": "B1", "kind": "finish"}])
+    );
+    let index = s.index(1).await;
+    assert!(
+        index.contains(&("extra.model".into(), "m2".into())),
+        "{index:?}"
+    );
+    assert!(
+        index.contains(&("links.start".into(), "6".into())),
+        "{index:?}"
+    );
+    let payload = s.payloads().await.pop().unwrap();
+    assert_eq!(
+        payload,
+        json!({"op": "edit", "links": {
+            "added": [{"to": 6, "kind": "start"}, {"to": 2, "kind": "finish"}], "removed": []}})
+    );
+
+    // The same write id replays; a write that changes nothing writes no event.
+    let events = event_count(&s).await;
+    assert_eq!(
+        patch(&s, A1, &s.owner, "e1", body).await,
+        (StatusCode::OK, answer.clone())
+    );
+    let same = json!({"fields": {"extra": {"model": "m2"}}, "ifVersion": {"extra": 2}});
+    let (status, again) = patch(&s, A1, &s.owner, "e2", same).await;
+    assert_eq!((status, &again), (StatusCode::OK, &answer));
+    assert_eq!(event_count(&s).await, events);
+}
+
+#[tokio::test]
+async fn versions_are_required_and_checked() {
+    let s = setup().await;
+    let (status, answer) = patch(&s, A1, &s.owner, "v1", json!({"title": "T"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(answer["code"], "if_version_missing");
+    assert_eq!(answer["detail"], json!({"keys": ["title"]}));
+    let body = json!({"fields": {"extra": {"model": "x"}}, "ifVersion": {"extra": 5}});
+    let (status, answer) = patch(&s, A1, &s.owner, "v2", body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(answer["code"], "version_conflict");
+    assert_eq!(
+        answer["detail"]["mismatches"],
+        json!([{"key": "extra", "expected": 5, "actual": 1}])
+    );
+}
+
+#[tokio::test]
+async fn only_the_owner_edits_and_with_a_write_id() {
+    let s = setup().await;
+    let body = json!({"title": "T", "ifVersion": {"title": 1}});
+    let (status, _) = s
+        .send("PATCH", A1, Some(&s.owner), None, Some(body.clone()))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    for body in [body, json!([])] {
+        let (status, answer) = patch(&s, A1, SESSION, "s1", body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    }
+    let (status, _) = patch(&s, "/api/v1/cards/demo/NOPE", &s.owner, "n", json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn bad_edits_are_refused_at_their_path() {
+    let s = setup().await;
+    let v = |key: &str| json!({ key: 1 });
+    for (fields, if_version, code, path) in [
+        (
+            json!({"workflow": {"state": "doing"}}),
+            v("workflow"),
+            "field_invalid",
+            "/fields/workflow",
+        ),
+        (
+            json!({"lifecycle": {"archived_at": "x"}}),
+            v("lifecycle"),
+            "field_invalid",
+            "/fields/lifecycle",
+        ),
+        (
+            json!({"plan": {"lane": "l9"}}),
+            v("plan"),
+            "field_invalid",
+            "/fields/plan/lane",
+        ),
+        (
+            json!({"extra": {"model": 1}}),
+            v("extra"),
+            "field_invalid",
+            "/fields/extra/model",
+        ),
+        (
+            json!({"note": {"text": "t"}}),
+            v("note"),
+            "field_invalid",
+            "/fields/note",
+        ),
+        (
+            json!({"links": {"items": [{"to": "NOPE", "kind": "start"}]}}),
+            v("links"),
+            "field_invalid",
+            "/fields/links/items/0/to",
+        ),
+        (
+            json!({"links": {"items": [{"to": 6, "kind": "start"}]}}),
+            v("links"),
+            "field_invalid",
+            "/fields/links/items/0/to",
+        ),
+        (
+            json!({"type": {"name": "op"}}),
+            v("type"),
+            "field_invalid",
+            "/fields/extra",
+        ),
+    ] {
+        let body = json!({"fields": fields, "ifVersion": if_version});
+        let (status, answer) = patch(&s, A1, &s.owner, "b", body.clone()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {answer}");
+        assert_eq!(answer["code"], code, "{body}: {answer}");
+        assert_eq!(answer["detail"]["path"], path, "{body}: {answer}");
+    }
+    let (status, answer) = patch(
+        &s,
+        A1,
+        &s.owner,
+        "t",
+        json!({"title": " ", "ifVersion": {"title": 1}}),
+    )
+    .await;
+    assert_eq!(
+        (status, answer["detail"]["path"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("/title"))
+    );
+}
+
+#[tokio::test]
+async fn link_rules_name_the_cards_by_code() {
+    let s = setup().await;
+    let links = |to: &str| {
+        json!({"fields": {"links": {"items": [{"to": to, "kind": "start"}]}},
+                                  "ifVersion": {"links": 1}})
+    };
+    let (status, answer) = patch(&s, A1, &s.owner, "l1", links("Z1")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(answer["code"], "card_archived");
+    assert_eq!(answer["detail"]["cards"][0]["ref"], "demo/Z1");
+
+    let (status, answer) = patch(&s, "/api/v1/cards/demo/A2", &s.owner, "l2", links("A1")).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (status, answer) = patch(&s, A1, &s.owner, "l3", links("A2")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(answer["code"], "link_cycle");
+    assert_eq!(
+        answer["detail"]["path"],
+        json!(["demo/A1", "demo/A2", "demo/A1"])
+    );
+}
+
+#[tokio::test]
+async fn a_type_change_clears_old_data_and_is_locked_once_started() {
+    let s = setup().await;
+    let body = json!({
+        "fields": {"type": {"name": "noted"}, "extra": null, "note": {"text": "t"}},
+        "ifVersion": {"type": 1, "extra": 1, "note": 0}
+    });
+    let (status, answer) = patch(&s, A1, &s.owner, "t1", body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (_, card) = s.get(A1, &s.owner).await;
+    assert_eq!(card["fields"]["note"], json!({"text": "t"}));
+    assert!(card["fields"].get("extra").is_none(), "{card}");
+    assert!(s.index(1).await.iter().all(|(p, _)| p != "extra.model"));
+
+    sqlx::query(
+        "UPDATE card SET fields = json_set(fields, '$.workflow.state', 'doing') WHERE id = 6",
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let body = json!({"fields": {"type": {"name": "code"}}, "ifVersion": {"type": 1}});
+    let (status, answer) = patch(&s, "/api/v1/cards/demo/A2", &s.owner, "t2", body).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(answer["code"], "type_locked");
+}
+
+#[tokio::test]
+async fn an_archived_plan_takes_no_edits() {
+    let s = setup().await;
+    sqlx::query("UPDATE plan SET status = 'archived' WHERE id = 1")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let (status, answer) = patch(
+        &s,
+        A1,
+        &s.owner,
+        "a",
+        json!({"title": "T", "ifVersion": {"title": 1}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(answer["code"], "plan_archived");
+}

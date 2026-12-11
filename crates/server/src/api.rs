@@ -60,7 +60,10 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
             "/api/v1/plans/{project}/{plan}/cards",
             get(cards::list::<S>).post(cards::add::<S>),
         )
-        .route("/api/v1/cards/{project}/{code}", get(cards::one::<S>))
+        .route(
+            "/api/v1/cards/{project}/{code}",
+            get(cards::one::<S>).patch(cards::edit::<S>),
+        )
         .fallback(|| async { ApiError::new(404, "not_found") })
         .method_not_allowed_fallback(|| async { ApiError::new(405, "method_not_allowed") })
         .with_state(app)

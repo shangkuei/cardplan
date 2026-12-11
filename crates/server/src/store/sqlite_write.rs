@@ -152,8 +152,11 @@ async fn run(
                 .await?
                 .map(|r| r.try_get(0))
                 .transpose()?;
-            if let Some(id) = id
-                && !cards.iter().any(|c: &CardHead| c.id == id)
+            let Some(id) = id else { continue };
+            if plan.codes_reachable {
+                plan.reachable_from.push(id);
+            }
+            if !cards.iter().any(|c: &CardHead| c.id == id)
                 && let Some(card) = card_head(&mut tx, id).await?
             {
                 cards.push(card);
@@ -259,6 +262,16 @@ async fn run(
             plan_schemas.extend(rows.into_iter().filter(|s| s.plan_id.is_some()));
         }
     }
+    let decision_history = match (&base.card, plan.decision_history) {
+        (Some(card), true) => q!("decision_history")
+            .bind(card.id)
+            .fetch_one(&mut *tx)
+            .await?
+            .try_get(0)?,
+        _ => false,
+    };
+    plan.reachable_from.sort_unstable();
+    plan.reachable_from.dedup();
     let mut edges = Vec::new();
     for from in &plan.reachable_from {
         if let Some(card) = card_head(&mut tx, *from).await?
@@ -312,6 +325,7 @@ async fn run(
         cards,
         schemas: plan_schemas,
         edges,
+        decision_history,
         incoming,
         workflow,
         lanes,
