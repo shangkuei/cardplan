@@ -84,7 +84,8 @@ pub fn compose(
         .flat_map(|s| s.fields.values())
         .any(|f| f.role == Some(Role::TitleEn));
     let title = role_text(Role::TitleEn)
-        .filter(|t| !t.trim().is_empty())
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
         .unwrap_or(&card.title);
 
     let fill = |text: &str| substitute(text, &card.code, title, places);
@@ -93,10 +94,17 @@ pub fn compose(
     let parts: Vec<&str> = parts
         .iter()
         .flatten()
-        .map(|p| p.trim_end().trim_start_matches(['\n', '\r']))
+        .map(|p| drop_leading_blank_lines(p.trim_end()))
         .filter(|p| !p.is_empty())
         .collect();
     parts.join("\n\n")
+}
+
+/// `text` from its first line that is not blank, keeping that line's indent.
+fn drop_leading_blank_lines(text: &str) -> &str {
+    let lead = text.len() - text.trim_start().len();
+    let start = text[..lead].rfind('\n').map_or(0, |i| i + 1);
+    &text[start..]
 }
 
 fn substitute(text: &str, code: &str, title: &str, places: &Placeholders<'_>) -> String {
@@ -211,7 +219,8 @@ in this environment). Only touch card {REF}. This card has no PR. In order:
      cardplan status {REF} review --note \"<what was done, or the options>\"
   4. Only after I confirm the result (op) or give my answer (decide):
      cardplan status {REF} {DONE_STATE} --note \"<result, or my decision in my words>\"
-     with one --todo per thing left for me and one --ask per open question.
+     adding one --todo \"<thing left for me>\" per thing left for me and one
+     --ask \"<question>\" per open question.
      A decide card's note becomes the plan's decision and cannot be empty.
 ",
     on_failure!()

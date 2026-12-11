@@ -365,16 +365,25 @@ fn a_blank_title_en_falls_back_to_the_card_title() {
         compose(&card, &[&s], None, &places()),
         "Item K1: 卡片一\n\n卡片一"
     );
+    card.write_data_schema(
+        "extra",
+        &json!({"english": " Card one ", "instruction": "{TITLE}"}),
+    )
+    .unwrap();
+    assert_eq!(
+        compose(&card, &[&s], None, &places()),
+        "Item K1: Card one\n\nCard one"
+    );
 }
 
 #[test]
 fn leading_blank_lines_are_dropped_from_each_part() {
     let s = without_title_en();
     let mut card = Card::new(1, "K1", "卡片一");
-    card.write_data_schema("plain", &json!({"instruction": "\n\r\n  Do it."}))
+    card.write_data_schema("plain", &json!({"instruction": "\n \t\r\n  Do it."}))
         .unwrap();
     assert_eq!(
-        compose(&card, &[&s], Some("\nShared."), &places()),
+        compose(&card, &[&s], Some("  \nShared."), &places()),
         "Shared.\n\n  Do it."
     );
 }
@@ -388,6 +397,10 @@ fn step_two_leaves_already_claimed_to_the_failure_list() {
             .and_then(|s| s.split("  3. ").next())
             .unwrap();
         assert!(step_two.contains("not_ready"), "{step_two}");
+        assert!(
+            step_two.contains("already_claimed,\n     see below"),
+            "{step_two}"
+        );
         assert!(!step_two.contains("already_claimed, stop"), "{step_two}");
         assert!(
             !step_two.contains("not_ready or already_claimed"),
