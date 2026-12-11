@@ -49,6 +49,10 @@ done <<'CASES'
 1	title	fixup! core tweaks
 0	title	docs: state the claude.ai link rule
 1	title	docs: see https://claude.ai
+1	commit	feat:  x
+1	title	feat: 
+1	commit	feat(): x
+1	commit	feat(a b): x
 CASES
 [ "$fail" -eq 0 ] && echo "commit-msg tests passed"
 exit "$fail"

@@ -13,7 +13,7 @@ import sys
 
 TYPES = "feat|fix|docs|chore|refactor|test|perf|build|ci|style|revert"
 
-if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[1] != "--pr-title"):
+if len(sys.argv) not in (2, 3) or (sys.argv[1] == "--pr-title") != (len(sys.argv) == 3):
     sys.exit("usage: commit-msg [--pr-title] <file>")
 pr_title = sys.argv[1] == "--pr-title"
 text = open(sys.argv[-1], encoding="utf-8", errors="replace").read()
