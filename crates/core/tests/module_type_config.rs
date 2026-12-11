@@ -187,7 +187,7 @@ fn plan_layer_adds_types_to_the_project_layer() {
     .unwrap();
     let plan = TypeConfig::parse(
         &json!({"types": {"probe": {"finish_targets": ["decide"]}}}),
-        &project.names(),
+        &project.type_names(),
     )
     .unwrap();
 
@@ -237,9 +237,9 @@ fn schema_names_must_name_a_defined_data_schema() {
     .unwrap();
 
     config
-        .check_schemas(&["extra", "invoice", "missing"], &[])
+        .check_schemas(None, &["extra", "invoice", "missing"], &[])
         .unwrap();
-    let err = config.check_schemas(&["invoice"], &[]).unwrap_err();
+    let err = config.check_schemas(None, &["invoice"], &[]).unwrap_err();
     assert_eq!(
         reasons(err),
         [
@@ -265,7 +265,7 @@ fn schema_names_follow_the_name_rule_and_skip_reserved_names() {
 
     // A name outside the rule or reserved is refused even if listed as defined.
     let err = config
-        .check_schemas(&["Bad", "workflow", "title", "ext", "ok"], &["ext"])
+        .check_schemas(None, &["Bad", "workflow", "title", "ext", "ok"], &["ext"])
         .unwrap_err();
     assert_eq!(
         reasons(err),
@@ -291,20 +291,43 @@ fn schema_names_follow_the_name_rule_and_skip_reserved_names() {
 }
 
 #[test]
-fn plan_types_in_the_effective_settings_are_checked_too() {
-    let mut config = TypeConfig::parse(&json!({"types": {"a": {"schemas": ["x"]}}}), &[]).unwrap();
-    config = config
-        .with_plan(
-            "demo",
-            &TypeConfig::parse(&json!({"types": {"b": {"schemas": ["y"]}}}), &["a"]).unwrap(),
-        )
-        .unwrap();
-    let err = config.check_schemas(&["x"], &[]).unwrap_err();
+fn layering_refuses_plan_finish_targets_the_project_no_longer_has() {
+    let project = TypeConfig::parse(&json!({"types": {"code": {}, "decide": {}}}), &[]).unwrap();
+    let plan = TypeConfig::parse(
+        &json!({"types": {"probe": {"finish_targets": ["code", "decide"]}}}),
+        &project.type_names(),
+    )
+    .unwrap();
+    // The project layer later dropped `decide`.
+    let project = TypeConfig::parse(&json!({"types": {"code": {}}}), &[]).unwrap();
+
+    let Error::SchemaIncompatible(list) = project.with_plan("demo", &plan).unwrap_err() else {
+        panic!("expected schema_incompatible");
+    };
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].plan.as_deref(), Some("demo"));
+    assert_eq!(list[0].path, "/types/probe/finish_targets/1");
     assert_eq!(
-        reasons(err),
-        [(
-            "/types/b/schemas/0".to_owned(),
-            IncompatibleReason::UnknownSchema("y".into())
-        )]
+        list[0].reason,
+        IncompatibleReason::UnknownType("decide".into())
+    );
+}
+
+#[test]
+fn schema_issues_of_a_plan_layer_name_the_plan() {
+    let plan =
+        TypeConfig::parse(&json!({"types": {"probe": {"schemas": ["y"]}}}), &["code"]).unwrap();
+
+    let Error::SchemaIncompatible(list) =
+        plan.check_schemas(Some("demo"), &["x"], &[]).unwrap_err()
+    else {
+        panic!("expected schema_incompatible");
+    };
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].plan.as_deref(), Some("demo"));
+    assert_eq!(list[0].path, "/types/probe/schemas/0");
+    assert_eq!(
+        list[0].reason,
+        IncompatibleReason::UnknownSchema("y".into())
     );
 }

@@ -81,37 +81,52 @@ impl TypeConfig {
         if issues.is_empty() {
             Ok(TypeConfig { types })
         } else {
-            issues.sort_by(|a, b| a.path.cmp(&b.path));
-            Err(Error::SchemaIncompatible(issues))
+            Err(incompatible(None, issues))
         }
     }
 
     /// The effective settings of a plan: these project types plus the
-    /// plan's own. A type both layers define is refused, naming the plan.
+    /// plan layer's own. Refuses, naming the plan, a type both layers define
+    /// and a plan type's finish target that the merged types lack.
     pub fn with_plan(&self, plan: &str, layer: &TypeConfig) -> Result<TypeConfig, Error> {
         let mut types = self.types.clone();
         let mut issues = Vec::new();
         for (name, def) in &layer.types {
             if types.contains_key(name) {
-                issues.push(Incompatibility {
-                    plan: Some(plan.to_owned()),
-                    path: format!("/types/{}", token(name)),
-                    reason: IncompatibleReason::TypeExists,
-                });
+                issues.push(issue(
+                    &format!("/types/{}", token(name)),
+                    IncompatibleReason::TypeExists,
+                ));
             } else {
                 types.insert(name.clone(), def.clone());
+            }
+        }
+        for (name, def) in &layer.types {
+            for (i, target) in def.finish_targets.iter().flatten().enumerate() {
+                if !types.contains_key(target) {
+                    issues.push(issue(
+                        &format!("/types/{}/finish_targets/{i}", token(name)),
+                        IncompatibleReason::UnknownType(target.clone()),
+                    ));
+                }
             }
         }
         if issues.is_empty() {
             Ok(TypeConfig { types })
         } else {
-            Err(Error::SchemaIncompatible(issues))
+            Err(incompatible(Some(plan), issues))
         }
     }
 
-    /// Checks every `schemas` entry: the name rule, reserved and plugin
-    /// names, and that `defined` holds the data schema.
-    pub fn check_schemas(&self, defined: &[&str], plugins: &[&str]) -> Result<(), Error> {
+    /// Checks every `schemas` entry of this layer: the name rule, reserved
+    /// and plugin names, and that `defined` holds the data schema. For a plan
+    /// layer, pass its plan, and as `defined` the project's data schemas.
+    pub fn check_schemas(
+        &self,
+        plan: Option<&str>,
+        defined: &[&str],
+        plugins: &[&str],
+    ) -> Result<(), Error> {
         let mut issues = Vec::new();
         for (name, def) in &self.types {
             for (i, schema) in def.schemas.iter().enumerate() {
@@ -129,12 +144,13 @@ impl TypeConfig {
         if issues.is_empty() {
             Ok(())
         } else {
-            Err(Error::SchemaIncompatible(issues))
+            Err(incompatible(plan, issues))
         }
     }
 
-    /// The type names, sorted; a plan layer's `outer_types`.
-    pub fn names(&self) -> Vec<&str> {
+    /// The type names, sorted; for example the project's, as a plan layer's
+    /// `outer_types`.
+    pub fn type_names(&self) -> Vec<&str> {
         self.types.keys().map(String::as_str).collect()
     }
 
@@ -197,6 +213,15 @@ fn names(value: &Value, at: &str, issues: &mut Vec<Incompatibility>) -> Vec<Stri
         }
     }
     out
+}
+
+/// The issues sorted by path, each naming `plan`.
+fn incompatible(plan: Option<&str>, mut issues: Vec<Incompatibility>) -> Error {
+    for issue in &mut issues {
+        issue.plan = plan.map(str::to_owned);
+    }
+    issues.sort_by(|a, b| a.path.cmp(&b.path));
+    Error::SchemaIncompatible(issues)
 }
 
 fn issue(path: &str, reason: IncompatibleReason) -> Incompatibility {
