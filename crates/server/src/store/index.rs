@@ -30,15 +30,21 @@ pub fn index_rows(fields: &Value, indexed: &[String]) -> Vec<IndexRow> {
             v => add(v),
         }
     };
-    for path in ["plan.lane", "plan.phase", "lifecycle.merged_into"] {
+    for path in ["plan.lane", "plan.phase"] {
         push(path, at(fields, path));
     }
+    // Card references are integer ids; anything else is not indexed.
+    let card_id = |v: &Value| v.as_i64().map_or(Value::Null, Value::from);
+    push(
+        "lifecycle.merged_into",
+        &card_id(at(fields, "lifecycle.merged_into")),
+    );
     if let Some(items) = fields.pointer("/links/items").and_then(Value::as_array) {
         for item in items {
             if let Some(kind @ ("start" | "finish")) = item.get("kind").and_then(Value::as_str) {
                 push(
                     &format!("links.{kind}"),
-                    item.get("to").unwrap_or(&Value::Null),
+                    &card_id(item.get("to").unwrap_or(&Value::Null)),
                 );
             }
         }
@@ -102,7 +108,9 @@ mod tests {
             "plan": {"lane": "ui", "phase": null},
             "lifecycle": {"merged_into": 7},
             "links": {"items": [{"to": 3, "kind": "start"}, {"to": 3, "kind": "start"},
-                                {"to": 4, "kind": "finish"}, {"to": 5, "kind": "other"}]},
+                                {"to": 4, "kind": "finish"}, {"to": 5, "kind": "other"},
+                                {"to": 3.5, "kind": "start"}, {"to": "6x", "kind": "finish"},
+                                {"to": [8], "kind": "start"}]},
             "x": {"tags": ["b", "a", "b", null], "n": 1.0, "skip": 3}
         });
         let rows: Vec<_> = index_rows(&fields, &["x.tags".into(), "x.n".into(), "x.none".into()])

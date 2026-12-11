@@ -170,7 +170,10 @@ impl AdminStore for SqliteStore {
         sqlx::migrate!("../../migrations/sqlite")
             .run(&self.pool)
             .await
-            .map_err(internal)?;
+            .map_err(|e| match e {
+                sqlx::migrate::MigrateError::Execute(e) => db(e),
+                e => internal(e),
+            })?;
         let row = q!("rebuild_pending")
             .fetch_one(&self.pool)
             .await
