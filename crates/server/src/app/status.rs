@@ -463,6 +463,21 @@ impl StatusLogic<'_> {
             Ok(body) => body,
             Err(reject) => return Ok(Err(reject)),
         };
+        // An archived plan takes no card writes. Scope comes first: the store checked the
+        // token, the project and the card's plan; a session may not force or skip gates.
+        if base.plan_archived {
+            let session = base.auth.scope == Scope::Session;
+            let forced = body.request.force || body.request.ignore_gates;
+            return Ok(Err(if session && forced {
+                Reject {
+                    status: 403,
+                    code: "out_of_scope".into(),
+                    detail: Value::Null,
+                }
+            } else {
+                plan_archived()
+            }));
+        }
         // The store authorized the token and the project before the snapshot was read.
         let auth = Auth {
             caller: match base.auth.scope {
@@ -517,18 +532,7 @@ impl StatusLogic<'_> {
             claims: &claims,
             now: &base.auth.now,
         };
-        let decided = status::decide(self.registry, &input, &body.request);
-        // An archived plan takes no card writes; only the scope refusals come first.
-        if base.plan_archived {
-            let scope = matches!(
-                decided,
-                Err(StatusError::OutOfScope | StatusError::TokenInvalid)
-            );
-            if !scope {
-                return Ok(Err(plan_archived()));
-            }
-        }
-        let decided = match decided {
+        let decided = match status::decide(self.registry, &input, &body.request) {
             Ok(decided) => decided,
             Err(e) => {
                 let project = request.route.project.as_deref().unwrap_or_default();
@@ -688,6 +692,9 @@ impl WriteLogic for StatusLogic<'_> {
         let Ok(card) = card_of(head) else {
             return ReadPlan::default();
         };
+        if base.plan_archived {
+            return ReadPlan::default();
+        }
         let reads = status::plan_reads(self.registry, Some(&card), &body.request);
         let sources = reads.specs.contains(&ReadSpec::LinkSources);
         ReadPlan {

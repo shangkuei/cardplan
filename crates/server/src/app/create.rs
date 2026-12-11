@@ -282,9 +282,10 @@ fn refusal(error: ContentError, refs: &Refs) -> Result<Reject, String> {
 
 impl WriteLogic for CreateLogic<'_> {
     fn plan_reads(&self, base: &Base, request: &WriteRequest) -> ReadPlan {
-        // A session is refused whatever it sends, and a body that does not parse is refused
-        // before it needs any reads: decide parses it again first. Neither reads anything.
-        if base.auth.scope == Scope::Session {
+        // A session, or a write into an archived plan, is refused whatever it sends, and a
+        // body that does not parse is refused before it needs any reads (decide parses it
+        // again first). None of them reads anything.
+        if base.auth.scope == Scope::Session || base.plan_archived {
             return ReadPlan::default();
         }
         let Ok(body) = parse(&request.body) else {

@@ -601,6 +601,10 @@ async fn an_archived_plan_takes_no_status_writes_but_replays_still_answer() {
         let (status, code, _) = refused(send(&app, &reg, key, OWNER, code, body).await);
         assert_eq!((status, code.as_str()), (422, "plan_archived"));
     }
+    // Even a write that would change nothing.
+    let same = json!({"to": "todo", "ifVersion": {"workflow": 1}});
+    let (status, code, _) = refused(send(&app, &reg, "w7", OWNER, "A2", same).await);
+    assert_eq!((status, code.as_str()), (422, "plan_archived"));
     // Scope refusals come first: a session outside its plans, or asking for force.
     let (status, _, _) = refused(send(&app, &reg, "w4", SESSION, "D1", json!({})).await);
     assert_eq!(status, 403);
