@@ -1,4 +1,5 @@
-# Every PR needs the owner (human-only merge policy; see AGENTS.md › Pull requests).
+# Routes every PR to the owner for review. Agent merges under AGENTS.md › Merging
+# go through the admin bypass; this line alone does not make a path owned.
 *                       @adavis10006
 
 # Paths that always need the owner, whatever the policy becomes.
@@ -8,7 +9,16 @@
 /Cargo.lock             @adavis10006
 /**/Cargo.toml          @adavis10006
 /rust-toolchain.toml    @adavis10006
-/migrations/            @adavis10006
+/rust-toolchain         @adavis10006
+/.cargo/                @adavis10006
+/rustfmt.toml           @adavis10006
+/clippy.toml            @adavis10006
+/deny.toml              @adavis10006
+/.gitignore             @adavis10006
+**/migrations/          @adavis10006
+**/fixtures/            @adavis10006
 /deploy/                @adavis10006
+/docs/                  @adavis10006
+*.md                    @adavis10006
 /AGENTS.md              @adavis10006
 /CLAUDE.md              @adavis10006

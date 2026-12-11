@@ -73,15 +73,15 @@ These rules apply to every PR, whoever or whatever opens it.
 - Record the rounds, the instruction-file review (skills used, verdict, and the commit it ran on, which must be on or after the last change to either file), and every declined or deferred finding with its reason, in the PR body.
 - PR review with Codex, after the PR is marked ready (the Codex part of *Review rounds* in the body is filled in as results arrive; it is checked at merge, not at raise):
   - Comment `@codex review` on the PR, and again for every new head SHA (a new commit or a rebase). A review covers only the commit it ran on. Don't rely on automatic reviews (Codex also reviews on its own when a draft is marked ready); every Codex review of a head counts.
-  - Match the verdict to the head: Codex's reply names the reviewed commit (a short SHA), which must be a prefix of the PR's current head SHA. A reply that names no commit counts as no review.
+  - Match the verdict to the head: Codex's reply names the reviewed commit (a short SHA, at least 10 characters), which must be a prefix of the PR's current head SHA. A reply that names no commit counts as no review.
   - **Clean**: a reply saying "Didn't find any major issues" on the current head SHA, and no inline comments from any Codex review of that SHA.
   - **Findings**: every Codex inline comment (P0 to P3, nits included), on any head and whether or not you requested that review, is a finding. Move the PR back to draft and take the findings through the local rounds, which keep counting. Fixed findings: fix forward, reply on the thread with the fixing commit SHA, resolve it, mark ready again once the raise checklist holds, then comment `@codex review` on the new head. Declined or deferred findings: reply on the thread with the evidence or the follow-up issue, resolve it, and ask the owner to accept them. The PR does not merge until the owner accepts every declined or deferred Codex finding, whatever later heads Codex finds clean.
   - **No review**: any other outcome (a usage-limit or error reply, a request to set up an environment, or no reply within 30 minutes of the request) means no review ran. That is not clean. Tell the owner what Codex said. Once a usage limit resets, comment `@codex review` again; a later clean reply on the same head counts. Otherwise the PR waits, or merges only if the owner waives the Codex review for that head.
-- Every PR needs the owner's approval on its head commit before merge, unless it qualifies for an agent merge (see *Merging*). The session that authored a PR does not review or approve it.
+- Every PR needs the owner's approval on its head commit before merge, unless it qualifies for an agent merge (see *Merging*). The session that authored a PR does not review or approve it; an agent merge is not an approval, its qualifying conditions stand in for one.
 - A PR reviewing agent (other than Codex) gets the base and head SHAs, the `--stat` file list and the requirements, not the author's session. It stays read-only, reports findings as blocking or non-blocking with `file:line`, and posts comment reviews only (verdict in the body), never approvals or request-changes reviews. A clean review whose file list doesn't match the PR's diff is a failed review; run it again.
 - An approval covers its head commit. New commits need a fresh review of those commits.
 - Answering review: ask about every unclear comment before changing anything; check each comment against the code; push back with evidence when it is wrong. Close each thread with fix, commit, push, a reply naming the commit SHA, then resolve.
-- Owned paths (see `.github/CODEOWNERS`) always need the owner: CI config, scripts, toolchain and dependency manifests, migrations and seed data, deployment, and these policy files.
+- Owned paths always need the owner: the paths `.github/CODEOWNERS` lists below its catch-all `*` (CI config, scripts, toolchain, dependency manifests and lint config, migrations and fixtures, deployment, Markdown and docs, and these policy files). The catch-all only routes review to the owner; it does not make every path owned.
 
 ### Merging
 
@@ -100,13 +100,13 @@ A PR merges only when all of these are true on its head commit:
 
 Who merges: the owner; the authoring agent, without a per-PR instruction, when the PR qualifies for an agent merge; or an agent with the owner's explicit instruction naming this PR. An instruction from an earlier conversation or for another PR does not carry over.
 
-A PR qualifies for an agent merge when every item above holds (the owner's approval aside) and all of these are true:
+A PR qualifies for an agent merge when every other item above holds and all of these are true:
 
-- Code only: it touches no Markdown or docs, no `AGENTS.md` or `CLAUDE.md`, nothing under `.github/` (CI, `CODEOWNERS`, templates), no `Cargo.toml`, `Cargo.lock` or toolchain file, and no scripts, migrations, seed data or other config.
-- The code does what the design describes. A PR that departs from the design is Needs human.
-- The local review rounds ended with nothing to fix, and no Codex finding on the PR was declined, deferred or waived.
+- Code only: it touches no owned path (see *Reviewing*). Source, tests and SQL queries (`queries/`) count as code.
+- The code does what the design describes, and the PR body says how that was checked. If it departs from the design, the agent does not merge it and asks the owner.
+- The review rounds raised no Needs human item and never escalated to the owner, and no Codex finding on the PR was declined, deferred or waived.
 
-Otherwise the PR waits for the owner's explicit go-ahead. An agent merges with the reviewed head SHA (`gh api -X PUT repos/shangkuei/cardplan/pulls/<n>/merge -f sha=<reviewed-sha> -f merge_method=squash`) so a later push makes the merge fail. No native auto-merge.
+Otherwise the PR waits for the owner's explicit go-ahead. Right before merging, the agent re-reads the required checks and review threads on the head it merges, since the admin bypass does not wait for them. An agent merges with the reviewed head SHA (`gh api -X PUT repos/shangkuei/cardplan/pulls/<n>/merge -f sha=<reviewed-sha> -f merge_method=squash`) so a later push makes the merge fail. No native auto-merge.
 
 Fix red checks forward: a new commit on the same branch, with the PR back in draft until the fix is pushed and the raise checklist holds again. Don't amend pushed commits or force-push a branch under review, except to rebase onto `main`, and note the rebase in a PR comment. Never skip, disable or quarantine a test to get green.
 
@@ -114,4 +114,4 @@ Merge method: squash. The branch is deleted after merge.
 
 ### Known gaps
 
-- Agent sessions push and open PRs with the owner's GitHub account, so the host cannot tell an agent's approval from the owner's, and the owner cannot approve those PRs on GitHub (an author can't approve their own PR). Until agents get their own bot or App identity, "the owner approved" means the owner's explicit go-ahead in the PR or the project thread, and merges, the owner's or an agent's, go through the admin bypass with the owner's account. This rule is prose only.
+- Agent sessions push and open PRs with the owner's GitHub account, so the host cannot tell an agent's approval from the owner's, and the owner cannot approve those PRs on GitHub (an author can't approve their own PR). Until agents get their own bot or App identity, "the owner approved" means the owner's explicit go-ahead in the PR or the project thread, and merges, the owner's or an agent's, go through the admin bypass with the owner's account. This rule, and every agent-merge condition, is prose only: the host enforces none of them, and the owner reading merged PRs is what catches a slip.
