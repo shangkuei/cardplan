@@ -230,6 +230,13 @@ impl EditLogic<'_> {
             Ok(body) => body,
             Err(reject) => return Ok(Err(reject)),
         };
+        // A link request adds its link last: the only item a field check can blame on it.
+        let added_at = match self.mode {
+            Mode::Link { add: true } => body.fields["links"]["items"]
+                .as_array()
+                .and_then(|items| items.len().checked_sub(1)),
+            _ => None,
+        };
         // Link targets: codes of the project become ids, once, here. A link request
         // names its target by id already.
         let codes = match self.mode {
@@ -351,7 +358,11 @@ impl EditLogic<'_> {
                     cards: &known,
                     plans: base.auth.plans.as_deref(),
                 };
-                return Ok(Err(refusal(e, &refs, &card.versions())?));
+                let mut reject = refusal(e, &refs, &card.versions())?;
+                if let Some(i) = added_at {
+                    to_path(&mut reject, i);
+                }
+                return Ok(Err(reject));
             }
         };
         let all: Map<String, Value> = decided
@@ -386,8 +397,17 @@ impl EditLogic<'_> {
         };
         let (old, new) = (links_of(&card), links_of(&decided.card));
         let item = |l: &cardplan_core::module::Link| json!({"to": l.to, "kind": l.kind.as_str()});
-        let added: Vec<Value> = new.iter().filter(|l| !old.contains(l)).map(item).collect();
-        let removed: Vec<Value> = old.iter().filter(|l| !new.contains(l)).map(item).collect();
+        let mut added: Vec<Value> = new.iter().filter(|l| !old.contains(l)).map(item).collect();
+        let mut removed: Vec<Value> = old.iter().filter(|l| !new.contains(l)).map(item).collect();
+        // A link stored twice is one link.
+        for list in [&mut added, &mut removed] {
+            let mut seen = Vec::new();
+            list.retain(|l| {
+                let new = !seen.contains(l);
+                seen.push(l.clone());
+                new
+            });
+        }
         // A write that only reorders the links adds and removes nothing.
         if !added.is_empty() || !removed.is_empty() {
             payload["links"] = json!({ "added": added, "removed": removed });
@@ -453,14 +473,14 @@ impl WriteLogic for EditLogic<'_> {
         if base.auth.scope == Scope::Session || base.plan_archived {
             return ReadPlan::default();
         }
-        let Ok(card) = card_of(head) else {
-            return ReadPlan::default();
-        };
-        let targets: Vec<i64> = links_of(&card).iter().map(|l| l.to).collect();
+        let targets = || card_of(head).map(|card| links_of(&card).iter().map(|l| l.to).collect());
         let body = match self.mode {
             Mode::Edit => parse(&request.body),
             Mode::Link { add } => {
                 let Ok(link) = parse_link(&request.body) else {
+                    return ReadPlan::default();
+                };
+                let Ok(targets) = targets() else {
                     return ReadPlan::default();
                 };
                 return ReadPlan {
@@ -478,7 +498,7 @@ impl WriteLogic for EditLogic<'_> {
                 };
             }
         };
-        let Ok(body) = body else {
+        let (Ok(body), Ok(targets)) = (body, targets()) else {
             return ReadPlan::default();
         };
         ReadPlan {
@@ -502,14 +522,8 @@ impl WriteLogic for EditLogic<'_> {
     }
 
     fn decide(&self, snapshot: &Snapshot, request: &WriteRequest) -> Result<Decision, Reject> {
-        let mut decided = self
-            .decide_inner(snapshot, request)
-            .unwrap_or_else(|m| Err(bug(m)));
-        if let (Mode::Link { .. }, Err(reject)) = (self.mode, &mut decided) {
-            // The one link the request names is the only one a field check refuses.
-            to_path(reject);
-        }
-        decided
+        self.decide_inner(snapshot, request)
+            .unwrap_or_else(|m| Err(bug(m)))
     }
 }
 
@@ -550,18 +564,20 @@ fn links_body(link: LinkBody, add: bool, card: &Card, snapshot: &Snapshot) -> Re
     })
 }
 
-/// Points a field refusal inside `links.items` at the request's `to`.
-fn to_path(reject: &mut Reject) {
-    let at_items = |v: &Value| {
+/// Points a field refusal at item `i` of `links.items`, the request's own link, at
+/// the request's `to`. Refusals of other items keep their path.
+fn to_path(reject: &mut Reject, i: usize) {
+    let item = format!("/fields/links/items/{i}");
+    let at_item = |v: &Value| {
         v.as_str()
-            .is_some_and(|p| p.starts_with("/fields/links/items/"))
+            .is_some_and(|p| p == item || p.starts_with(&format!("{item}/")))
     };
-    if reject.code != "field_invalid" || !at_items(&reject.detail["path"]) {
+    if reject.code != "field_invalid" || !at_item(&reject.detail["path"]) {
         return;
     }
     reject.detail["path"] = Value::from("/to");
     if let Some(errors) = reject.detail["errors"].as_array_mut() {
-        for e in errors.iter_mut().filter(|e| at_items(&e["path"])) {
+        for e in errors.iter_mut().filter(|e| at_item(&e["path"])) {
             e["path"] = Value::from("/to");
         }
     }

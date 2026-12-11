@@ -296,3 +296,55 @@ async fn stored_items_are_kept_as_they_are() {
         json!([{"to": 999, "kind": "start"}])
     );
 }
+
+#[tokio::test]
+async fn a_bad_stored_item_is_not_blamed_on_the_request() {
+    let s = setup().await;
+    sqlx::query(
+        r#"UPDATE card SET fields = json_set(fields, '$.links',
+             json('{"_v": 1, "items": [{"to": 6, "kind": "both"}]}')) WHERE id = 1"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (status, answer) = send(&s, "POST", LINKS, "q", link("B1", "start", 1)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_ne!(answer["detail"]["path"], "/to", "{answer}");
+}
+
+#[tokio::test]
+async fn removals_are_refused_first_like_adds() {
+    let s = setup().await;
+    let (status, answer) = s
+        .send(
+            "DELETE",
+            LINKS,
+            Some(SESSION),
+            Some("s"),
+            Some(json!({"nope": 1})),
+        )
+        .await;
+    assert_eq!(
+        (status, answer["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("out_of_scope"))
+    );
+    let (status, _) = s
+        .send(
+            "DELETE",
+            LINKS,
+            Some(&s.owner),
+            None,
+            Some(link("A2", "start", 1)),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    sqlx::query("UPDATE plan SET status = 'archived' WHERE id = 1")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let (status, answer) = send(&s, "DELETE", LINKS, "p", link("A2", "start", 1)).await;
+    assert_eq!(
+        (status, answer["code"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("plan_archived"))
+    );
+}
