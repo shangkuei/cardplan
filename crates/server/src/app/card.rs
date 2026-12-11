@@ -95,11 +95,13 @@ async fn reach<S: ReadStore>(
     }
 }
 
-/// The ids of the plans `caller` may read in `set`, or `None` when it reads them all.
+/// The ids of the plans `caller` may read in `set`, or `None` when it reads them all. A
+/// caller with no scope in `project` reads none.
 fn readable(caller: &Caller, project: &str, set: &ProjectSchemas) -> Option<Vec<i64>> {
-    match caller.read_scope(project)? {
-        ReadScope::All => None,
-        ReadScope::Plans(slugs) => Some(
+    match caller.read_scope(project) {
+        None => Some(vec![]),
+        Some(ReadScope::All) => None,
+        Some(ReadScope::Plans(slugs)) => Some(
             set.plans
                 .iter()
                 .filter(|(_, s)| slugs.contains(s))
@@ -263,6 +265,11 @@ pub async fn card<S: ReadStore>(
         .get(&head.type_name)
         .map(|d| d.behaviours.clone())
         .unwrap_or_default();
+    // Readiness belongs to listings; a single read shows the card itself.
+    if let Value::Object(m) = &mut out {
+        m.remove("readiness");
+        m.remove("waits_on");
+    }
     out["blocks"] = Value::from(blocks);
     out["behaviours"] = json!(behaviours);
     Ok(Ok(out))

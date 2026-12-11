@@ -15,14 +15,14 @@ async fn cards() -> Server {
     for sql in [
         r#"UPDATE schema_def SET body = '{"properties": {"model": {"type": "string", "x-indexed": true},
              "n": {"type": "number", "x-indexed": true}, "k": {"type": "integer", "x-indexed": true},
-             "other": {"type": "string"}}}'
+             "flag": {"type": "boolean", "x-indexed": true}, "other": {"type": "string"}}}'
            WHERE name = 'extra'"#,
         r#"INSERT INTO card (id, code, title, fields) VALUES
              (3, 'A2', 'A2', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1, "lane": "l1"},
                "type": {"_v": 1, "name": "code"},
                "workflow": {"_v": 2, "state": "todo", "claim_hash": "h", "claimed_at": "2026-12-10T08:00:00.000Z"},
                "lifecycle": {"_v": 1}, "links": {"_v": 2, "items": [{"to": 1, "kind": "start"}]},
-               "extra": {"_v": 3, "model": "m2", "n": 1, "k": 2},
+               "extra": {"_v": 3, "model": "m2", "n": 1, "k": 2, "flag": true},
                "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}'),
              (4, 'A3', 'A3', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1},
                "type": {"_v": 1, "name": "code"}, "workflow": {"_v": 1, "state": "todo"},
@@ -46,6 +46,7 @@ async fn cards() -> Server {
                 "extra.k".to_owned(),
                 "extra.model".to_owned(),
                 "extra.n".to_owned(),
+                "extra.flag".to_owned(),
             ]
         } else {
             vec![]
@@ -83,7 +84,7 @@ async fn a_plan_lists_its_cards_as_clients_see_them() {
                 "workflow": {"state": "todo", "claimed": true, "claimed_at": "2026-12-10T08:00:00.000Z"},
                 "lifecycle": {},
                 "links": {"items": [{"to": "A1", "kind": "start"}]},
-                "extra": {"model": "m2", "n": 1, "k": 2},
+                "extra": {"model": "m2", "n": 1, "k": 2, "flag": true},
                 "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}
             },
             "versions": {"title": 1, "plan": 1, "type": 1, "workflow": 2, "lifecycle": 1,
@@ -122,6 +123,8 @@ async fn filters_narrow_the_listing() {
         ("f.extra.n=1.0", vec!["A2"]),
         ("f.extra.k=2.0", vec!["A2"]),
         ("f.extra.k=2", vec!["A2"]),
+        ("f.extra.flag=true", vec!["A2"]),
+        ("f.extra.flag=false", vec![]),
         ("f.extra.model=m2&state=todo&f.links.start=A1", vec!["A2"]),
         ("f.extra.model=m2&state=doing", vec![]),
         // A code that names no card matches nothing.
@@ -157,12 +160,14 @@ async fn only_indexed_paths_filter() {
     for (query, path) in [
         ("f.extra.n=abc", "?f.extra.n"),
         ("f.extra.k=2.5", "?f.extra.k"),
+        ("f.extra.flag=yes", "?f.extra.flag"),
         // Every filter is checked, even after one that can match nothing.
         ("f.links.start=ZZ9&f.extra.n=abc", "?f.extra.n"),
         ("readiness=soon", "?readiness"),
         ("color=red", "?color"),
         ("state=todo&state=doing", "?state"),
         ("f.extra.model=m1&f.extra.model=m2", "?f.extra.model"),
+        ("color=red&color=blue", "?color"),
     ] {
         let (status, err) = s
             .get(&format!("/api/v1/plans/demo/p1/cards?{query}"), &s.owner)
@@ -218,7 +223,8 @@ async fn one_card_shows_what_it_blocks_and_its_behaviours() {
     let (status, card) = s.get("/api/v1/cards/demo/A1", SESSION).await;
     assert_eq!(status, StatusCode::OK, "{card}");
     assert_eq!(card["code"], "A1");
-    assert_eq!(card["readiness"], "ready");
+    // Readiness is for listings.
+    assert!(card.get("readiness").is_none() && card.get("waits_on").is_none());
     // A2 waits on A1 through a start link; A3's merge is not a block.
     assert_eq!(card["blocks"], json!([{"ref": "demo/A2", "kind": "start"}]));
     assert_eq!(card["behaviours"], json!(["pr_on_review"]));
@@ -227,7 +233,6 @@ async fn one_card_shows_what_it_blocks_and_its_behaviours() {
     // A4 links to A2 through a finish link but is archived, so it blocks nothing.
     assert_eq!(card["blocks"], json!([]));
     assert!(card["fields"]["workflow"].get("claim_hash").is_none());
-    assert_eq!(card["waits_on"], json!(["A1"]));
     sqlx::query(
         r#"UPDATE card SET fields = json_remove(fields, '$.lifecycle.archived_at')
            WHERE code = 'A4'"#,
@@ -290,7 +295,10 @@ async fn cards_outside_a_sessions_plans_are_hidden() {
         card["fields"]["links"]["items"],
         json!([{"to": "A1", "kind": "start"}, {"hidden": true, "kind": "start"}])
     );
-    assert_eq!(card["waits_on"], json!(["A1", {"hidden": true}]));
+    let (_, list) = s.get("/api/v1/plans/demo/p1/cards", SESSION).await;
+    let a2 = &list["cards"][1];
+    assert_eq!(a2["code"], "A2");
+    assert_eq!(a2["waits_on"], json!(["A1", {"hidden": true}]));
     let (status, card) = s.get("/api/v1/cards/demo/A5", SESSION).await;
     assert_eq!(status, StatusCode::OK, "{card}");
     assert_eq!(
@@ -303,8 +311,8 @@ async fn cards_outside_a_sessions_plans_are_hidden() {
         card["blocks"],
         json!([{"ref": "demo/B1", "kind": "start"}, {"ref": "demo/A2", "kind": "start"}])
     );
-    let (_, card) = s.get("/api/v1/cards/demo/A2", &s.owner).await;
-    assert_eq!(card["waits_on"], json!(["A1", "B1"]));
+    let (_, list) = s.get("/api/v1/plans/demo/p1/cards", &s.owner).await;
+    assert_eq!(list["cards"][1]["waits_on"], json!(["A1", "B1"]));
     // A filter naming a card outside the session's plans matches nothing.
     let (_, list) = s
         .get("/api/v1/plans/demo/p1/cards?f.links.start=B1", &s.owner)

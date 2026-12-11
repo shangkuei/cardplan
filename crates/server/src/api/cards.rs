@@ -20,6 +20,10 @@ fn filters(raw: Result<Query<Vec<(String, String)>>, QueryRejection>) -> Result<
     let mut out = Filters::default();
     for (key, value) in pairs {
         let path = format!("?{key}");
+        let known = matches!(key.as_str(), "state" | "type" | "readiness") || key.starts_with("f.");
+        if !known {
+            return Err(refused(&path, "unknown parameter"));
+        }
         if !seen.insert(key.clone()) {
             return Err(refused(&path, "repeated parameter"));
         }
@@ -27,10 +31,10 @@ fn filters(raw: Result<Query<Vec<(String, String)>>, QueryRejection>) -> Result<
             "state" => out.state = Some(value),
             "type" => out.type_name = Some(value),
             "readiness" => out.readiness = Some(value),
-            k => match k.strip_prefix("f.") {
-                Some(index) => out.index.push((index.to_owned(), value)),
-                None => return Err(refused(&path, "unknown parameter")),
-            },
+            k => {
+                let index = k.strip_prefix("f.").unwrap_or(k);
+                out.index.push((index.to_owned(), value));
+            }
         }
     }
     Ok(out)
