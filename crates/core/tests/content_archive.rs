@@ -173,3 +173,18 @@ fn an_unarchived_card_cannot_wait_on_an_archived_one() {
     world.links.ends[0].archived = true;
     assert_eq!(world.code(false, 2, false), "card_archived");
 }
+
+#[test]
+fn a_merged_active_card_needs_no_force_and_keeps_its_state() {
+    let mut world = World::new();
+    world.card.fields["workflow"] = json!({"_v": 3, "state": "doing"});
+    world.card.fields["lifecycle"] = json!({"_v": 2, "merged_into": 7});
+    let d = world.run(true, 2, false).unwrap();
+    assert!(!d.forced);
+    world.card = d.card;
+    let d = world.run(false, 3, false).unwrap();
+    assert_eq!(
+        d.card.fields["workflow"],
+        json!({"_v": 3, "state": "doing"})
+    );
+}

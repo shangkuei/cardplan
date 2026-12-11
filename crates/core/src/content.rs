@@ -658,7 +658,7 @@ pub struct ArchiveRequest {
     /// `true` archives the card, `false` unarchives it.
     pub archived: bool,
     pub if_version: BTreeMap<String, u64>,
-    /// The owner's force: archiving an active card clears its claim.
+    /// The owner's force: an active card archives only with it, and any claim is cleared.
     pub force: bool,
 }
 
@@ -721,7 +721,8 @@ pub fn archive(
         .map_err(|e| ContentError::Bug(format!("lifecycle cannot be written: {e:?}")))?;
     if request.archived && claimed {
         release(card, &mut draft, None)?;
-    } else if !request.archived && active {
+    } else if !request.archived && claimed {
+        // A merged card stays as it is; unmerging it is what returns it to the start.
         release(card, &mut draft, Some(input.workflow.initial()))?;
     }
     let snap = Snapshot {

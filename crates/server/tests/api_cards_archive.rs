@@ -194,3 +194,25 @@ async fn an_archived_plan_takes_no_archive() {
         (StatusCode::UNPROCESSABLE_ENTITY, Some("plan_archived"))
     );
 }
+
+#[tokio::test]
+async fn sessions_and_unknown_keys_are_refused_first() {
+    let s = setup().await;
+    let mut body = v(1);
+    body["nope"] = json!(1);
+    let (status, answer) = post(&s, &format!("{A1}/archive"), &s.owner, "k1", body).await;
+    assert_eq!(
+        (status, answer["detail"]["path"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("/nope"))
+    );
+    // Unarchiving a card that is not archived changes nothing.
+    let (status, answer) = post(&s, &format!("{A1}/unarchive"), &s.owner, "k2", v(1)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(s.payloads().await.is_empty());
+    sqlx::query("UPDATE plan SET status = 'archived' WHERE id = 1")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let (status, _) = post(&s, &format!("{A1}/archive"), SESSION, "k3", v(1)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
