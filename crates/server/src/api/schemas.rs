@@ -95,7 +95,8 @@ async fn writing<S: Store>(
     run.await.unwrap_or_else(IntoResponse::into_response)
 }
 
-/// `PUT /api/v1/schemas/{project}/{name}`: writes a project-layer data schema (owner).
+/// `PUT /api/v1/schemas/{project}/{name}`: writes a project-layer data schema, or the
+/// project's type settings for the name `type` (owner).
 pub async fn put_project<S: Store>(
     State(app): State<Shared<S>>,
     Path((project, name)): Path<(String, String)>,
@@ -108,7 +109,8 @@ pub async fn put_project<S: Store>(
     writing(app, method, uri, headers, params, raw, project, None, name).await
 }
 
-/// `PUT /api/v1/schemas/{project}/{plan}/{name}`: writes a plan's extension (owner).
+/// `PUT /api/v1/schemas/{project}/{plan}/{name}`: writes a plan's extension, or the plan's
+/// own type settings for the name `type` (owner).
 pub async fn put_plan<S: Store>(
     State(app): State<Shared<S>>,
     Path((project, plan, name)): Path<(String, String, String)>,

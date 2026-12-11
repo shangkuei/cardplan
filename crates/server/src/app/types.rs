@@ -71,6 +71,7 @@ pub(super) fn decide(
         Some(_) => project.clone(),
         None => new.clone(),
     };
+    let mut clashes = Vec::new();
     for &p in &reached {
         let Some(row) = after
             .iter()
@@ -78,13 +79,17 @@ pub(super) fn decide(
         else {
             continue;
         };
-        let layer = match TypeConfig::parse(&row.body, &new_project.type_names()) {
-            Ok(layer) => layer,
-            Err(e) => return refuse(with_plan(e, Some(p))),
-        };
-        if let Err(e) = new_project.with_plan(&p.to_string(), &layer) {
+        let checked = TypeConfig::parse(&row.body, &new_project.type_names())
+            .map_err(|e| with_plan(e, Some(p)))
+            .and_then(|layer| new_project.with_plan(&p.to_string(), &layer));
+        if let Err(Error::SchemaIncompatible(issues)) = checked {
+            clashes.extend(issues);
+        } else if let Err(e) = checked {
             return refuse(e);
         }
+    }
+    if !clashes.is_empty() {
+        return refuse(Error::SchemaIncompatible(clashes));
     }
 
     // Types that have cards keep their rules.

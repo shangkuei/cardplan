@@ -559,3 +559,21 @@ fn behaviours_must_be_known() {
         ]
     );
 }
+
+#[test]
+fn loosening_ignores_links_that_already_missed() {
+    let old =
+        config(json!({"types": {"code": {"finish_targets": ["decide"]}, "decide": {}, "op": {}}}));
+    let new = config(
+        json!({"types": {"code": {"finish_targets": ["decide", "op"]}, "decide": {}, "op": {}}}),
+    );
+    let used = TypeUse {
+        in_use: vec!["code".into()],
+        finish_links: vec![FinishLink {
+            from: "C1".into(),
+            from_type: "code".into(),
+            to_type: String::new(),
+        }],
+    };
+    assert_eq!(old.check_change(&new, None, &used, &no_required), Ok(()));
+}

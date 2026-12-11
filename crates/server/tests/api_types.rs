@@ -443,3 +443,77 @@ async fn required_fields_count_only_where_the_cards_are() {
         ("required_added", "/types/code/schemas/1", &Value::Null)
     );
 }
+
+#[tokio::test]
+async fn more_refusals_name_their_scope() {
+    let s = server().await;
+    // Two project types defined by two plans are both reported.
+    for sql in [
+        r#"INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at) VALUES
+             (1, 1, 'type', '{"types": {"x": {}}}', 1, 't'),
+             (1, 2, 'type', '{"types": {"x": {}}}', 1, 't'),
+             (1, NULL, 'other', '{"properties": {"o": {"type": "string", "x-role": "model"}}}', 1, 't'),
+             (1, NULL, 'strict', '{"properties": {"s": {"type": "string"}}, "required": ["s"]}', 1, 't')"#,
+    ] {
+        s.sql(sql).await;
+    }
+    let mut types = seeded();
+    types["x"] = json!({});
+    let (status, err) = s.put_types("type", "w1", types, 1).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    let plans: Vec<&Value> = err["detail"]["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| &i["plan"])
+        .collect();
+    assert_eq!(plans, [&json!("p1"), &json!("p2")]);
+
+    // A role clash at the project layer itself.
+    s.sql(
+        r#"UPDATE schema_def SET body = '{"properties": {"model": {"type": "string", "x-role": "model"}}}'
+           WHERE name = 'extra'"#,
+    )
+    .await;
+    let mut types = seeded();
+    types["new"] = json!({"schemas": ["extra", "other"]});
+    let (status, err) = s.put_types("type", "w2", types, 1).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    let issue = &err["detail"]["issues"][0];
+    assert_eq!(
+        (&issue["reason"], &issue["plan"]),
+        (&json!("duplicate_role"), &Value::Null)
+    );
+
+    // Plan-layer refusals name the plan.
+    s.sql(
+        r#"INSERT INTO card (id, code, title, fields) VALUES
+             (3, 'X1', 'X1', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1},
+               "type": {"_v": 1, "name": "x"}, "workflow": {"_v": 1, "state": "todo"},
+               "lifecycle": {"_v": 1}, "links": {"_v": 1, "items": []},
+               "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}')"#,
+    )
+    .await;
+    for (x, reason, path) in [
+        (
+            json!({"schemas": ["strict"]}),
+            "required_added",
+            "/types/x/schemas/0",
+        ),
+        (
+            json!({"behaviours": ["fly"]}),
+            "unknown_behaviour",
+            "/types/x/behaviours/0",
+        ),
+    ] {
+        let (status, err) = s.put_types("p1/type", "w3", json!({"x": x}), 1).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+        assert_eq!(first_issue(&err), (reason, path, &json!("p1")));
+    }
+
+    // A type without cards may go.
+    let (status, err) = s
+        .put_types("type", "w4", json!({"code": {"schemas": ["extra"]}}), 1)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{err}");
+}

@@ -179,7 +179,7 @@ impl TypeConfig {
     /// that has cards stays, keeps its behaviours, and keeps every schema it
     /// applies; a schema it adds may not have required fields where its cards are
     /// (`has_required(type, schema)`). A changed `finish_targets` must still hold
-    /// every existing finish link out of the type. A type with cards that these
+    /// every existing finish link out of the type that the old targets held. A type with cards that these
     /// settings lack counts as defined empty. Issues name `plan`.
     pub fn check_change(
         &self,
@@ -233,7 +233,14 @@ impl TypeConfig {
                 let mut failing: Vec<String> = used
                     .finish_links
                     .iter()
+                    // Only links the change turns away; ones that already missed the
+                    // old targets are not this write's doing.
                     .filter(|l| l.from_type == *name && !targets.contains(&l.to_type))
+                    .filter(|l| {
+                        old.finish_targets
+                            .as_ref()
+                            .is_none_or(|o| o.contains(&l.to_type))
+                    })
                     .map(|l| l.from.clone())
                     .collect();
                 failing.sort();
