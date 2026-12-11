@@ -221,6 +221,19 @@ async fn run(
         true => Some(q!("next_token_id").fetch_one(&mut *tx).await?.try_get(0)?),
         false => None,
     };
+    let next_project_id = match plan.next_project_id {
+        true => Some(
+            q!("next_project_id")
+                .fetch_one(&mut *tx)
+                .await?
+                .try_get(0)?,
+        ),
+        false => None,
+    };
+    let next_plan_id = match plan.next_plan_id {
+        true => Some(q!("next_plan_id").fetch_one(&mut *tx).await?.try_get(0)?),
+        false => None,
+    };
     let snapshot = Snapshot {
         base,
         cards,
@@ -232,6 +245,8 @@ async fn run(
         tokens,
         targets,
         next_token_id,
+        next_project_id,
+        next_plan_id,
     };
     let decision = match logic.decide(&snapshot, request) {
         Ok(decision) => decision,
@@ -574,6 +589,7 @@ async fn write(
     }
     let identity = &request.identity;
     let mut new_cards = Vec::new();
+    let mut new_projects = Vec::new();
     let mut events = Vec::new();
     let resolve = |r: CardRef, new_cards: &[i64]| -> Result<i64, Failure> {
         match r {
@@ -592,13 +608,14 @@ async fn write(
         }
     };
     let new_project = |fields: &Value| fields.pointer("/plan/project_id").and_then(Value::as_i64);
-    let token_admin = || -> Result<(), Failure> {
+    let admin = |what: &str| -> Result<(), Failure> {
         if auth.scope == Scope::Session {
-            Err(internal("a session token cannot manage tokens"))
+            Err(internal(format!("a session token cannot {what}")))
         } else {
             Ok(())
         }
     };
+    let token_admin = || admin("manage tokens");
     for change in &decision.changes {
         match change {
             Change::InsertCard {
@@ -655,7 +672,11 @@ async fn write(
             }
             Change::Event(e) => {
                 let card = e.card.map(|r| resolve(r, &new_cards)).transpose()?;
-                if e.project_id.is_some() && e.project_id != auth.project_id {
+                // A project inserted by this write may be named only after its insert.
+                if let Some(project) = e.project_id
+                    && Some(project) != auth.project_id
+                    && !new_projects.contains(&project)
+                {
                     return Err(internal("event outside the project"));
                 }
                 if let Some(plan) = e.plan_id {
@@ -691,6 +712,49 @@ async fn write(
                     .await?
                     .try_get(0)?;
                 events.push(id);
+            }
+            Change::InsertProject {
+                id,
+                slug,
+                name,
+                repo,
+            } => {
+                admin("add projects")?;
+                if auth.project_id.is_some() {
+                    return Err(internal("a project insert on a project route"));
+                }
+                q!("insert_project")
+                    .bind(id)
+                    .bind(slug)
+                    .bind(name)
+                    .bind(repo)
+                    .bind(&auth.now)
+                    .execute(&mut *tx)
+                    .await?;
+                new_projects.push(*id);
+            }
+            Change::InsertPlan {
+                id,
+                slug,
+                title,
+                workflow,
+            } => {
+                admin("add plans")?;
+                let project = auth
+                    .project_id
+                    .ok_or_else(|| internal("a plan insert without a project route"))?;
+                let done = q!("insert_plan")
+                    .bind(id)
+                    .bind(project)
+                    .bind(slug)
+                    .bind(title)
+                    .bind(workflow)
+                    .bind(&auth.now)
+                    .execute(&mut *tx)
+                    .await?;
+                if done.rows_affected() != 1 {
+                    return Err(internal(format!("workflow {workflow} not found")));
+                }
             }
             Change::InsertToken {
                 id,

@@ -1,7 +1,8 @@
 //! SQLite store.
 
 use super::{
-    AdminStore, CardHead, Edge, IndexRow, ReadStore, StoreError, Target, TokenRow, index_rows,
+    AdminStore, CardHead, Edge, IndexRow, PlanRow, ProjectRow, ReadStore, StoreError, Target,
+    TokenRow, index_rows,
 };
 use serde_json::Value;
 use sqlx::sqlite::{
@@ -183,6 +184,46 @@ pub(super) async fn token_rows(
 }
 
 impl ReadStore for SqliteStore {
+    async fn projects(&self) -> Result<Vec<ProjectRow>, StoreError> {
+        let rows = q!("projects_all").fetch_all(&self.pool).await.map_err(db)?;
+        rows.iter()
+            .map(|row| {
+                Ok(ProjectRow {
+                    id: row.try_get(0)?,
+                    slug: row.try_get(1)?,
+                    name: row.try_get(2)?,
+                    repo: row.try_get(3)?,
+                    created_at: row.try_get(4)?,
+                })
+            })
+            .collect::<Result<_, sqlx::Error>>()
+            .map_err(db)
+    }
+
+    async fn plans(&self, project: Option<&str>) -> Result<Vec<PlanRow>, StoreError> {
+        let rows = q!("plans_all")
+            .bind(project)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?;
+        rows.iter()
+            .map(|row| {
+                Ok(PlanRow {
+                    id: row.try_get(0)?,
+                    project: row.try_get(1)?,
+                    slug: row.try_get(2)?,
+                    title: row.try_get(3)?,
+                    workflow: row.try_get(4)?,
+                    status: row.try_get(5)?,
+                    version: row.try_get(6)?,
+                    created_at: row.try_get(7)?,
+                    updated_at: row.try_get(8)?,
+                })
+            })
+            .collect::<Result<_, sqlx::Error>>()
+            .map_err(db)
+    }
+
     async fn tokens(&self) -> Result<Vec<TokenRow>, StoreError> {
         let mut conn = self.pool.begin().await.map_err(db)?;
         token_rows(&mut conn, Tokens::All, "now").await

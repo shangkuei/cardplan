@@ -1,14 +1,20 @@
+use cardplan_server::api;
 use cardplan_server::app::secret::Secret;
 use cardplan_server::app::token;
 use cardplan_server::app::write::App;
 use cardplan_server::store::{AdminStore, SqliteStore, StoreError};
+use std::future::IntoFuture;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
-const USAGE: &str = "usage: cardplan-server serve --db PATH
+const USAGE: &str = "usage: cardplan-server serve --db PATH --listen ADDR
        cardplan-server migrate --db PATH
        cardplan-server token bootstrap --db PATH [--actor NAME]";
+
+/// How long open connections may take to finish once a stop signal arrives.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long a command waits for the database lock.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -16,7 +22,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Version,
-    Serve { db: PathBuf },
+    Serve { db: PathBuf, listen: String },
     Migrate { db: PathBuf },
     Bootstrap { db: PathBuf, actor: String },
 }
@@ -30,12 +36,13 @@ fn parse(args: &[String]) -> Result<Command, String> {
         ["token", "bootstrap", rest @ ..] => ("bootstrap", rest),
         _ => return Err("unknown command".into()),
     };
-    let (mut db, mut actor) = (None, None);
+    let (mut db, mut actor, mut listen) = (None, None, None);
     let mut it = flags.iter();
     while let Some(flag) = it.next() {
         let slot = match (*flag, command) {
             ("--db", _) => &mut db,
             ("--actor", "bootstrap") => &mut actor,
+            ("--listen", "serve") => &mut listen,
             _ => return Err(format!("unknown option {flag}")),
         };
         let value = it
@@ -48,7 +55,10 @@ fn parse(args: &[String]) -> Result<Command, String> {
     }
     let db = PathBuf::from(db.ok_or("--db is required")?);
     Ok(match command {
-        "serve" => Command::Serve { db },
+        "serve" => Command::Serve {
+            db,
+            listen: listen.ok_or("--listen is required")?,
+        },
         "migrate" => Command::Migrate { db },
         _ => {
             let actor = actor.unwrap_or_else(|| "owner".into());
@@ -104,19 +114,50 @@ fn shutdown() -> std::io::Result<impl std::future::Future<Output = std::io::Resu
 async fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
     match command {
         Command::Version => println!("cardplan-server {}", cardplan_core::VERSION),
-        Command::Serve { db } => {
+        Command::Serve { db, listen } => {
             // The secret comes first: without it the server does not start.
             let secret = Secret::from_env()?;
             existing(&db)?;
             let store = SqliteStore::open(&db, BUSY_TIMEOUT).await?;
-            let _app = App::new(store, secret);
-            // The HTTP listener is added with the API.
+            let app = Arc::new(App::new(store, secret));
+            let listener = tokio::net::TcpListener::bind(&listen).await?;
             let stop = shutdown()?;
+            let (stopping_tx, mut stopping_rx) = tokio::sync::oneshot::channel();
             eprintln!(
-                "cardplan-server ready on {} (no listener yet)",
+                "cardplan-server ready on {} with {}",
+                listener.local_addr()?,
                 db.display()
             );
-            stop.await?;
+            let serve = axum::serve(listener, api::router(app))
+                .with_graceful_shutdown(async move {
+                    let _ = stopping_tx.send(stop.await);
+                })
+                .into_future();
+            tokio::pin!(serve);
+            let (stopping, served) = tokio::select! {
+                biased;
+                stopping = &mut stopping_rx => (stopping.ok(), None),
+                // A signal sent in the same poll that ended serving is still seen.
+                served = &mut serve => (stopping_rx.try_recv().ok(), Some(served)),
+            };
+            let served = match served {
+                Some(served) => Some(served),
+                // Open connections get a while to finish; the rest are dropped.
+                None => match tokio::time::timeout(DRAIN_TIMEOUT, &mut serve).await {
+                    Ok(served) => Some(served),
+                    Err(_) => {
+                        eprintln!("cardplan-server: dropped connections still open at shutdown");
+                        None
+                    }
+                },
+            };
+            if let Some(served) = served {
+                served?;
+            }
+            // A failed signal handler stops the server too, but is not a clean stop.
+            if let Some(Err(e)) = stopping {
+                return Err(e.into());
+            }
         }
         Command::Migrate { db } => {
             let store = SqliteStore::open(&db, BUSY_TIMEOUT).await?;
@@ -166,8 +207,11 @@ mod tests {
     fn parses_commands_and_rejects_the_rest() {
         assert_eq!(parse_words(&[]), Ok(Command::Version));
         assert_eq!(
-            parse_words(&["serve", "--db", "a.db"]),
-            Ok(Command::Serve { db: "a.db".into() })
+            parse_words(&["serve", "--listen", "0.0.0.0:9000", "--db", "a.db"]),
+            Ok(Command::Serve {
+                db: "a.db".into(),
+                listen: "0.0.0.0:9000".into()
+            })
         );
         assert_eq!(
             parse_words(&["migrate", "--db", "a.db"]),
@@ -196,6 +240,9 @@ mod tests {
             &["migrate", "--db", "--actor"],
             &["migrate", "--db", "a", "--db", "b"],
             &["migrate", "--db", "a", "--actor", "me"],
+            &["migrate", "--db", "a", "--listen", "x"],
+            &["serve", "--db", "a", "--listen"],
+            &["serve", "--db", "a"],
             &["token", "bootstrap", "--token", "x"],
             &["token", "bootstrap", "--db", "a", "--actor", " "],
             &["token"],

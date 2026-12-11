@@ -58,7 +58,13 @@ fn serve_refuses_to_start_without_a_secret() {
     let db = std::env::temp_dir().join(format!("cardplan-bin-serve-{}.db", std::process::id()));
     for secret in [None, Some(""), Some("too short")] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_cardplan-server"));
-        command.args(["serve", "--db", db.to_str().unwrap()]);
+        command.args([
+            "serve",
+            "--db",
+            db.to_str().unwrap(),
+            "--listen",
+            "127.0.0.1:0",
+        ]);
         match secret {
             None => command.env_remove("CARDPLAN_SECRET"),
             Some(value) => command.env("CARDPLAN_SECRET", value),
@@ -95,7 +101,7 @@ fn serve_starts_with_a_secret() {
     let secret = "test-secret-".repeat(3);
     let mut child = Running(
         Command::new(env!("CARGO_BIN_EXE_cardplan-server"))
-            .args(["serve", "--db", db])
+            .args(["serve", "--db", db, "--listen", "127.0.0.1:0"])
             .env("CARDPLAN_SECRET", &secret)
             .stderr(std::process::Stdio::piped())
             .spawn()
@@ -112,6 +118,23 @@ fn serve_starts_with_a_secret() {
     assert!(child.0.try_wait().unwrap().is_none(), "exited: {line}");
     assert!(line.contains("ready"), "{line}");
     assert!(!line.contains(&secret), "{line}");
+    // The listener answers: an unauthenticated read is refused with the error shape.
+    {
+        use std::io::{Read, Write};
+        let addr = line
+            .split_whitespace()
+            .find(|w| w.starts_with("127.0.0.1:"))
+            .unwrap_or_else(|| panic!("no address in {line}"));
+        let mut conn = std::net::TcpStream::connect(addr).unwrap();
+        conn.set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        conn.write_all(b"GET /api/v1/projects HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut answer = String::new();
+        conn.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
+        assert!(answer.contains(r#""code":"token_invalid""#), "{answer}");
+    }
     #[cfg(unix)]
     {
         let term = Command::new("kill")

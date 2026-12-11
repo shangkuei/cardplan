@@ -61,6 +61,44 @@ pub struct Edge {
     pub kind: String,
 }
 
+/// A stored project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectRow {
+    /// Project id.
+    pub id: i64,
+    /// Slug, unique.
+    pub slug: String,
+    /// Display name.
+    pub name: String,
+    /// Repository, `owner/name`.
+    pub repo: Option<String>,
+    /// Creation time.
+    pub created_at: String,
+}
+
+/// A stored plan with the slug of its project and the name of its workflow.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanRow {
+    /// Plan id.
+    pub id: i64,
+    /// Project slug.
+    pub project: String,
+    /// Plan slug, unique in its project.
+    pub slug: String,
+    /// Title.
+    pub title: String,
+    /// Workflow name.
+    pub workflow: String,
+    /// `active` or `archived`.
+    pub status: String,
+    /// Version of the plan's settings.
+    pub version: i64,
+    /// Creation time.
+    pub created_at: String,
+    /// Last change to the plan's settings.
+    pub updated_at: String,
+}
+
 /// Failures that are not answers to the request.
 #[derive(Debug)]
 pub enum StoreError {
@@ -84,6 +122,13 @@ impl std::error::Error for StoreError {}
 
 /// Reads for listings, boards, filters and prime.
 pub trait ReadStore: Send + Sync {
+    /// Every project, by slug.
+    fn projects(&self) -> impl Future<Output = Result<Vec<ProjectRow>, StoreError>> + Send;
+    /// The plans of the project `project`, or of every project, by project and plan slug.
+    fn plans(
+        &self,
+        project: Option<&str>,
+    ) -> impl Future<Output = Result<Vec<PlanRow>, StoreError>> + Send;
     /// A card by project slug and code.
     fn card(
         &self,
