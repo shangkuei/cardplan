@@ -1,9 +1,9 @@
 //! Token operations.
 
+use super::write::App;
 use crate::store::{
     AdminStore, Change, Decision, EventRow, Identity, Outcome, ReadPlan, ReadStore, Reject,
     Rejection, Scope, Snapshot, StoreError, Target, TokenRow, WriteLogic, WriteRequest, WriteStore,
-    execute_with_retry,
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -173,23 +173,30 @@ pub async fn list<S: ReadStore>(
 /// Issues a token: body `{actor, scope, plans?, ttl_seconds?}`. The secret is added to
 /// an applied response only; the receipt, and so a replay, never holds it.
 pub async fn issue<S: WriteStore>(
-    store: &S,
+    app: &App<S>,
     request: &WriteRequest,
 ) -> Result<Outcome, StoreError> {
     let secret = new_secret()?;
     let logic = TokenLogic(Op::Issue {
         hash: hash(&secret),
     });
-    let outcome = execute_with_retry(store, request, &logic).await?;
+    let outcome = app.write(request, &logic).await?;
     Ok(match outcome {
         Outcome::Applied {
             status,
             mut response,
+            claim_hash,
+            events,
         } => {
             if let Some(obj) = response.as_object_mut() {
                 obj.insert("token".to_owned(), Value::from(secret));
             }
-            Outcome::Applied { status, response }
+            Outcome::Applied {
+                status,
+                response,
+                claim_hash,
+                events,
+            }
         }
         other => other,
     })
@@ -197,20 +204,20 @@ pub async fn issue<S: WriteStore>(
 
 /// Binds token `id` to more projects or plans: body `{plans}`.
 pub async fn bind<S: WriteStore>(
-    store: &S,
+    app: &App<S>,
     request: &WriteRequest,
     id: i64,
 ) -> Result<Outcome, StoreError> {
-    execute_with_retry(store, request, &TokenLogic(Op::Bind { id })).await
+    app.write(request, &TokenLogic(Op::Bind { id })).await
 }
 
 /// Revokes token `id`.
 pub async fn revoke<S: WriteStore>(
-    store: &S,
+    app: &App<S>,
     request: &WriteRequest,
     id: i64,
 ) -> Result<Outcome, StoreError> {
-    execute_with_retry(store, request, &TokenLogic(Op::Revoke { id })).await
+    app.write(request, &TokenLogic(Op::Revoke { id })).await
 }
 
 enum Op {

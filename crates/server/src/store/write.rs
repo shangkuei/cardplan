@@ -323,7 +323,8 @@ pub struct Reject {
 pub trait WriteLogic: Send + Sync {
     /// Which extra data to read, from the base reads and the request.
     fn plan_reads(&self, base: &Base, request: &WriteRequest) -> ReadPlan;
-    /// Decide the changes, or refuse.
+    /// Decide the changes, or refuse. A refusal must carry a 4xx status; any other status
+    /// is a bug the store answers with an internal error, writing nothing.
     fn decide(&self, snapshot: &Snapshot, request: &WriteRequest) -> Result<Decision, Reject>;
 }
 
@@ -364,7 +365,8 @@ pub enum Constraint {
 }
 
 impl Constraint {
-    /// The error code sent to clients.
+    /// The constraint name a conflict carries in its detail; the error code itself is
+    /// `conflict`.
     pub fn code(self) -> &'static str {
         match self {
             Self::ProjectSlugTaken => "project_slug_taken",
@@ -392,10 +394,50 @@ pub enum Rejection {
     NotFound,
     /// 422: the write id was used by another identity or request.
     WriteIdReused,
+    /// 409: the receipt holds a claim the current secret no longer derives, so the
+    /// claim id cannot be returned. Answered by the app layer, never by a store.
+    ClaimLost,
     /// 409: a unique key.
     Conflict(Constraint),
     /// Refused by the logic.
     Logic(Reject),
+}
+
+impl Rejection {
+    /// The HTTP status.
+    pub fn status(&self) -> u16 {
+        match self {
+            Self::TokenInvalid => 401,
+            Self::OutOfScope => 403,
+            Self::NotFound => 404,
+            Self::WriteIdReused => 422,
+            Self::ClaimLost | Self::Conflict(_) => 409,
+            Self::Logic(r) => r.status,
+        }
+    }
+
+    /// The detail sent to clients: a conflict's constraint, a logic refusal's detail,
+    /// otherwise null.
+    pub fn detail(&self) -> Value {
+        match self {
+            Self::Conflict(c) => serde_json::json!({ "constraint": c.code() }),
+            Self::Logic(r) => r.detail.clone(),
+            _ => Value::Null,
+        }
+    }
+
+    /// The error code sent to clients; a conflict names its constraint in the detail.
+    pub fn code(&self) -> &str {
+        match self {
+            Self::TokenInvalid => "token_invalid",
+            Self::OutOfScope => "out_of_scope",
+            Self::NotFound => "not_found",
+            Self::WriteIdReused => "write_id_reused",
+            Self::ClaimLost => "claim_lost",
+            Self::Conflict(_) => "conflict",
+            Self::Logic(r) => &r.code,
+        }
+    }
 }
 
 /// The result of one write attempt.
@@ -407,6 +449,10 @@ pub enum Outcome {
         status: u16,
         /// Response stored in the receipt.
         response: Value,
+        /// Hash of the claim this write issued, as stored in the receipt.
+        claim_hash: Option<Vec<u8>>,
+        /// Ids of the events the write appended, in order; empty when it changed nothing.
+        events: Vec<i64>,
     },
     /// A matching receipt existed; nothing was written.
     Replayed(Receipt),
@@ -416,7 +462,8 @@ pub enum Outcome {
     Retry,
 }
 
-/// The single entry point for business writes.
+/// The store side of business writes. Callers go through the app's write path, which
+/// adds claim checks and publishing.
 pub trait WriteStore: Send + Sync {
     /// Runs one write in one transaction: authorize, look up the receipt, read, decide,
     /// write, store the receipt, commit.

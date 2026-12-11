@@ -52,3 +52,86 @@ fn bad_arguments_exit_with_usage() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8(out.stderr).unwrap().contains("usage:"));
 }
+
+#[test]
+fn serve_refuses_to_start_without_a_secret() {
+    let db = std::env::temp_dir().join(format!("cardplan-bin-serve-{}.db", std::process::id()));
+    for secret in [None, Some(""), Some("too short")] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cardplan-server"));
+        command.args(["serve", "--db", db.to_str().unwrap()]);
+        match secret {
+            None => command.env_remove("CARDPLAN_SECRET"),
+            Some(value) => command.env("CARDPLAN_SECRET", value),
+        };
+        let out = command.output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(
+            String::from_utf8(out.stderr)
+                .unwrap()
+                .contains("CARDPLAN_SECRET")
+        );
+        assert!(!db.exists());
+    }
+}
+
+#[test]
+fn serve_starts_with_a_secret() {
+    use std::io::{BufRead, BufReader};
+    let dir = std::env::temp_dir().join(format!("cardplan-bin-serve-ok-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("db.sqlite");
+    let db = db.to_str().unwrap();
+    assert!(server(&["migrate", "--db", db]).status.success());
+
+    /// Kills the server even when an assertion fails first.
+    struct Running(std::process::Child);
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let secret = "test-secret-".repeat(3);
+    let mut child = Running(
+        Command::new(env!("CARGO_BIN_EXE_cardplan-server"))
+            .args(["serve", "--db", db])
+            .env("CARDPLAN_SECRET", &secret)
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let stderr = child.0.stderr.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = BufReader::new(stderr).read_line(&mut line);
+        let _ = tx.send(line);
+    });
+    let line = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(child.0.try_wait().unwrap().is_none(), "exited: {line}");
+    assert!(line.contains("ready"), "{line}");
+    assert!(!line.contains(&secret), "{line}");
+    #[cfg(unix)]
+    {
+        let term = Command::new("kill")
+            .args(["-TERM", &child.0.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(term.success());
+        let started = std::time::Instant::now();
+        let status = loop {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "no exit on SIGTERM"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(status.success(), "{status:?}");
+    }
+    drop(child);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
