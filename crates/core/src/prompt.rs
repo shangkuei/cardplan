@@ -59,10 +59,11 @@ pub struct Placeholders<'a> {
     pub done_state: &'a str,
 }
 
-/// The opening prompt for `card`: the type's `preamble`, then
+/// The opening prompt for `card`: the shared text its type selects, then
 /// `Item <CODE>: <English title>` when a schema in `schemas` declares a
 /// `title_en` role, then the `prompt` role's value, joined by blank lines,
-/// with placeholders substituted. `schemas` are the data schemas the card's
+/// with placeholders substituted. Trailing whitespace is trimmed from each
+/// part and blank parts are left out. `schemas` are the data schemas the card's
 /// type applies, already checked with `check_type_roles`.
 ///
 /// The English title falls back to the card title when the `title_en` value
@@ -85,9 +86,11 @@ pub fn compose(
 
     let fill = |text: &str| substitute(text, &card.code, title, places);
     let item = has_title_en.then(|| format!("Item {}: {}", card.code, title));
-    let parts: Vec<String> = [preamble.map(fill), item, role_text(Role::Prompt).map(fill)]
-        .into_iter()
+    let parts = [preamble.map(fill), item, role_text(Role::Prompt).map(fill)];
+    let parts: Vec<&str> = parts
+        .iter()
         .flatten()
+        .map(|p| p.trim_end())
         .filter(|p| !p.is_empty())
         .collect();
     parts.join("\n\n")

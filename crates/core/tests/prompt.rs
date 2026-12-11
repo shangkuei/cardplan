@@ -125,6 +125,25 @@ fn an_empty_title_en_falls_back_to_the_card_title() {
 }
 
 #[test]
+fn trailing_whitespace_and_blank_parts_are_dropped() {
+    let s = with_title_en();
+    let mut card = Card::new(1, "K1", "卡片一");
+    card.write_data_schema(
+        "extra",
+        &json!({"english": "Card one", "instruction": "Do it.\n"}),
+    )
+    .unwrap();
+    assert_eq!(
+        compose(&card, &[&s], Some("Shared text.\n"), &places()),
+        "Shared text.\n\nItem K1: Card one\n\nDo it."
+    );
+    assert_eq!(
+        compose(&card, &[&s], Some(" \n"), &places()),
+        "Item K1: Card one\n\nDo it."
+    );
+}
+
+#[test]
 fn a_card_without_a_prompt_gets_no_trailing_blank_line() {
     let s = with_title_en();
     let mut card = Card::new(1, "K1", "卡片一");
@@ -214,16 +233,13 @@ fn progress_sections_use_only_known_placeholders() {
         let out = compose(&card, &[&s], Some(text), &places());
         assert!(out.contains("cardplan prime proj/K1 --json"), "{out}");
         assert!(out.contains("cardplan status proj/K1 merged"), "{out}");
-        assert!(
-            !out.contains("{REF}") && !out.contains("{DONE_STATE}"),
-            "{out}"
-        );
+        assert_eq!(leftover_placeholders(&out), Vec::<String>::new(), "{out}");
     }
 }
 
-// Golden tests: the seed plans in fixtures/import. The expected text follows
-// how the two page shapes build a card's prompt (shared text, optional item
-// line, card text), with placeholders substituted as compose documents.
+// Golden tests: cards from the seed plans in fixtures/import. The layout
+// (shared text, optional item line, card text) follows the two page shapes;
+// placeholder substitution follows compose's own rules.
 
 fn fixture(path: &str) -> String {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/import");
