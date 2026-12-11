@@ -151,6 +151,20 @@ fn substitute(text: &str, code: &str, title: &str, places: &Placeholders<'_>) ->
     out
 }
 
+/// Expands to how both progress sections describe the optional inbox flags
+/// of the final status command.
+macro_rules! inbox_flags {
+    () => {
+        "     adding one --todo \"<thing left for me>\" per thing left for me and one
+     --ask \"<question>\" per question I still need to answer (each lands in
+     my inbox); none if nothing is.
+"
+    };
+}
+
+/// How both progress sections describe the optional inbox flags.
+pub const INBOX_FLAGS: &str = inbox_flags!();
+
 /// Expands to the failure handling both progress sections end with, so the
 /// two cannot drift apart.
 macro_rules! on_failure {
@@ -193,10 +207,9 @@ in this environment). Only touch card {REF}. In order:
   4. Only after I explicitly say to merge and the squash commit is read back
      from main:
      cardplan status {REF} {DONE_STATE} --note \"已合併 PR #N\"
-     adding one --todo \"<thing left for me>\" per thing left for me and one
-     --ask \"<question>\" per question I still need to answer (each lands in
-     my inbox); none if nothing is.
-Never merge the PR yourself unless I say so.
+",
+    inbox_flags!(),
+    "Never merge the PR yourself unless I say so.
 ",
     on_failure!()
 );
@@ -219,9 +232,9 @@ in this environment). Only touch card {REF}. This card has no PR. In order:
      cardplan status {REF} review --note \"<what was done, or the options>\"
   4. Only after I confirm the result (op) or give my answer (decide):
      cardplan status {REF} {DONE_STATE} --note \"<result, or my decision in my words>\"
-     adding one --todo \"<thing left for me>\" per thing left for me and one
-     --ask \"<question>\" per open question.
-     A decide card's note becomes the plan's decision and cannot be empty.
+",
+    inbox_flags!(),
+    "     A decide card's note becomes the plan's decision and cannot be empty.
 ",
     on_failure!()
 );
