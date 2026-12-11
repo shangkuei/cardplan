@@ -1,3 +1,4 @@
+pub mod archive;
 pub mod card;
 pub mod create;
 pub mod edit;
