@@ -1,0 +1,215 @@
+//! SQLite store.
+
+use super::{AdminStore, CardHead, Edge, IndexRow, ReadStore, StoreError, index_rows};
+use serde_json::Value;
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteRow,
+    SqliteSynchronous,
+};
+use sqlx::{Row, SqliteConnection};
+use std::path::Path;
+use std::time::Duration;
+
+macro_rules! q {
+    ($name:literal) => {
+        sqlx::query(include_str!(concat!(
+            "../../../../queries/sqlite/",
+            $name,
+            ".sql"
+        )))
+    };
+}
+
+/// A store backed by one SQLite file.
+#[derive(Clone, Debug)]
+pub struct SqliteStore {
+    pool: SqlitePool,
+}
+
+impl SqliteStore {
+    /// Opens (creating if missing) the database at `path` with WAL, foreign keys and the
+    /// given busy timeout on every connection.
+    pub async fn open(path: &Path, busy_timeout: Duration) -> Result<Self, StoreError> {
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .foreign_keys(true)
+            .busy_timeout(busy_timeout);
+        let pool = SqlitePoolOptions::new()
+            .acquire_timeout(busy_timeout)
+            .connect_with(options)
+            .await
+            .map_err(db)?;
+        Ok(Self { pool })
+    }
+
+    /// The connection pool.
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+}
+
+/// Maps a driver error: lock waits that ran out are busy, the rest internal.
+fn db(e: sqlx::Error) -> StoreError {
+    if matches!(e, sqlx::Error::PoolTimedOut) {
+        return StoreError::Busy;
+    }
+    if let sqlx::Error::Database(d) = &e {
+        let code = d.code().and_then(|c| c.parse::<i32>().ok()).unwrap_or(0);
+        // SQLITE_BUSY with its extended codes.
+        if code & 0xff == 5 {
+            return StoreError::Busy;
+        }
+    }
+    StoreError::Internal(e.to_string())
+}
+
+fn internal(e: impl std::fmt::Display) -> StoreError {
+    StoreError::Internal(e.to_string())
+}
+
+fn head(row: &SqliteRow) -> Result<CardHead, StoreError> {
+    let fields: String = row.try_get(4).map_err(db)?;
+    Ok(CardHead {
+        id: row.try_get(0).map_err(db)?,
+        code: row.try_get(1).map_err(db)?,
+        title: row.try_get(2).map_err(db)?,
+        title_v: row.try_get(3).map_err(db)?,
+        fields: serde_json::from_str(&fields).map_err(internal)?,
+        project_id: row.try_get(5).map_err(db)?,
+        plan_id: row.try_get(6).map_err(db)?,
+        type_name: row.try_get(7).map_err(db)?,
+        state: row.try_get(8).map_err(db)?,
+        class: row.try_get(9).map_err(db)?,
+        archived: row.try_get(10).map_err(db)?,
+    })
+}
+
+/// Replaces a card's rows in the derived index with those computed from its fields.
+pub(crate) async fn write_index(
+    conn: &mut SqliteConnection,
+    card_id: i64,
+    fields: &Value,
+    indexed: &[String],
+) -> Result<(), StoreError> {
+    q!("delete_index")
+        .bind(card_id)
+        .execute(&mut *conn)
+        .await
+        .map_err(db)?;
+    for row in index_rows(fields, indexed) {
+        q!("insert_index")
+            .bind(card_id)
+            .bind(&row.path)
+            .bind(&row.value)
+            .execute(&mut *conn)
+            .await
+            .map_err(db)?;
+    }
+    Ok(())
+}
+
+/// Link edges reachable from `from` through the derived index, within its project.
+pub(crate) async fn reachable(
+    conn: &mut SqliteConnection,
+    from: i64,
+) -> Result<Vec<Edge>, StoreError> {
+    let rows = q!("reachable")
+        .bind(from)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db)?;
+    rows.iter()
+        .map(|row| {
+            Ok(Edge {
+                from: row.try_get(0).map_err(db)?,
+                to: row.try_get(1).map_err(db)?,
+                kind: row.try_get(2).map_err(db)?,
+            })
+        })
+        .collect()
+}
+
+impl ReadStore for SqliteStore {
+    async fn card(&self, project: &str, code: &str) -> Result<Option<CardHead>, StoreError> {
+        let row = q!("card_by_code")
+            .bind(project)
+            .bind(code)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db)?;
+        row.as_ref().map(head).transpose()
+    }
+
+    async fn reachable(&self, from: i64) -> Result<Vec<Edge>, StoreError> {
+        let mut conn = self.pool.acquire().await.map_err(db)?;
+        reachable(&mut conn, from).await
+    }
+
+    async fn index_of(&self, card_id: i64) -> Result<Vec<IndexRow>, StoreError> {
+        let rows = q!("index_of")
+            .bind(card_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?;
+        rows.iter()
+            .map(|row| {
+                Ok(IndexRow {
+                    path: row.try_get(0).map_err(db)?,
+                    value: row.try_get(1).map_err(db)?,
+                })
+            })
+            .collect()
+    }
+}
+
+impl AdminStore for SqliteStore {
+    async fn migrate(&self) -> Result<bool, StoreError> {
+        sqlx::migrate!("../../migrations/sqlite")
+            .run(&self.pool)
+            .await
+            .map_err(|e| match e {
+                sqlx::migrate::MigrateError::Execute(e)
+                | sqlx::migrate::MigrateError::ExecuteMigration(e, _) => db(e),
+                e => internal(e),
+            })?;
+        let row = q!("rebuild_pending")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db)?;
+        row.try_get(0).map_err(db)
+    }
+
+    async fn bootstrap_token(&self, actor: &str, hash: &[u8]) -> Result<i64, StoreError> {
+        let row = q!("insert_token")
+            .bind(actor)
+            .bind(hash)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db)?;
+        row.try_get(0).map_err(db)
+    }
+
+    async fn rebuild_index(
+        &self,
+        indexed: &(dyn Fn(&CardHead) -> Vec<String> + Sync),
+    ) -> Result<(), StoreError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let cards = q!("cards_all")
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(head)
+            .collect::<Result<Vec<_>, _>>()?;
+        q!("index_clear").execute(&mut *tx).await.map_err(db)?;
+        for card in &cards {
+            write_index(&mut tx, card.id, &card.fields, &indexed(card)).await?;
+        }
+        q!("rebuild_clear").execute(&mut *tx).await.map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(())
+    }
+}

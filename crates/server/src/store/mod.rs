@@ -1,0 +1,103 @@
+//! Store traits and types.
+
+use serde_json::Value;
+use std::future::Future;
+
+pub mod index;
+pub mod sqlite;
+
+pub use index::{IndexRow, index_rows};
+pub use sqlite::SqliteStore;
+
+/// The stored columns of a card plus the derived ones.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CardHead {
+    /// Card id.
+    pub id: i64,
+    /// Card code, unique in its project.
+    pub code: String,
+    /// Title.
+    pub title: String,
+    /// Version of the title.
+    pub title_v: i64,
+    /// All fields, grouped by schema.
+    pub fields: Value,
+    /// Derived: project.
+    pub project_id: i64,
+    /// Derived: plan.
+    pub plan_id: i64,
+    /// Derived: type name.
+    pub type_name: String,
+    /// Derived: workflow state.
+    pub state: String,
+    /// Class of the state in the plan's workflow; `None` when the state is not in it.
+    pub class: Option<String>,
+    /// Derived: archived.
+    pub archived: bool,
+}
+
+/// A link edge between two cards.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Edge {
+    /// Source card id.
+    pub from: i64,
+    /// Target card id.
+    pub to: i64,
+    /// `start` or `finish`.
+    pub kind: String,
+}
+
+/// Failures that are not answers to the request.
+#[derive(Debug)]
+pub enum StoreError {
+    /// 503: the write lock, or a pooled connection, did not come free in time.
+    Busy,
+    /// 500: anything else.
+    Internal(String),
+}
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Busy => f.write_str("busy"),
+            Self::Internal(m) => write!(f, "internal: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+/// Reads for listings, boards, filters and prime.
+pub trait ReadStore: Send + Sync {
+    /// A card by project slug and code.
+    fn card(
+        &self,
+        project: &str,
+        code: &str,
+    ) -> impl Future<Output = Result<Option<CardHead>, StoreError>> + Send;
+    /// Link edges reachable from `from`, within its project.
+    fn reachable(&self, from: i64) -> impl Future<Output = Result<Vec<Edge>, StoreError>> + Send;
+    /// The card's rows in the derived index, sorted.
+    fn index_of(
+        &self,
+        card_id: i64,
+    ) -> impl Future<Output = Result<Vec<IndexRow>, StoreError>> + Send;
+}
+
+/// Server-side maintenance.
+pub trait AdminStore: Send + Sync {
+    /// Applies pending migrations. Returns whether an index rebuild is pending.
+    fn migrate(&self) -> impl Future<Output = Result<bool, StoreError>> + Send;
+    /// Creates an owner token from the hash of its secret and returns its id.
+    fn bootstrap_token(
+        &self,
+        actor: &str,
+        hash: &[u8],
+    ) -> impl Future<Output = Result<i64, StoreError>> + Send;
+    /// Rebuilds the derived index of every card from its fields, in one transaction, and
+    /// clears the pending-rebuild mark. `indexed` gives a card's x-indexed paths.
+    fn rebuild_index(
+        &self,
+        indexed: &(dyn Fn(&CardHead) -> Vec<String> + Sync),
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+}
