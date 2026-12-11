@@ -102,7 +102,7 @@ pub fn message(code: &str) -> &'static str {
         "schema_incompatible" => "the schema change is not compatible",
         "if_version_missing" => "ifVersion lacks a key this write changes",
         "if_version_unknown" => "ifVersion names an unknown key",
-        "version_conflict" => "the card changed since the given version",
+        "version_conflict" => "the target changed since the given version",
         "busy" => "the server is busy; send the same write again",
         "internal" => "internal server error",
         _ => "the request was refused",

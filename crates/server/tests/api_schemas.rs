@@ -608,5 +608,117 @@ async fn sessions_cannot_write_schemas() {
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(err["code"], "out_of_scope");
+    let body = json!({"definition": extra(json!({})), "ifVersion": 1});
+    for (uri, token, status) in [
+        ("/api/v1/schemas/demo/extra", SESSION, StatusCode::FORBIDDEN),
+        (
+            "/api/v1/schemas/other/extra",
+            SESSION,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "/api/v1/schemas/nope/extra",
+            &*s.owner,
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let (got, _) = s.put(uri, token, "w2", body.clone()).await;
+        assert_eq!(got, status, "{uri}");
+    }
     assert!(s.events().await.is_empty());
+}
+
+#[tokio::test]
+async fn bodies_are_checked() {
+    let s = server().await;
+    let def = extra(json!({"model": {"type": "string"}}));
+    for (i, body) in [
+        json!({"definition": def, "ifVersion": 1, "x": 1}),
+        json!({"ifVersion": 1}),
+        json!({"definition": def, "ifVersion": -1}),
+        json!({"definition": def, "ifVersion": "1"}),
+        json!([def]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (status, err) = s
+            .put(
+                "/api/v1/schemas/demo/extra",
+                &s.owner,
+                &format!("w{i}"),
+                body.clone(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(err["code"], "field_invalid", "{body}");
+    }
+    assert!(s.events().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_plan_layer_changes_later_within_its_rules() {
+    let s = server().await;
+    let first = json!({"properties": {"model": {"enum": ["m1", "m2"], "x-indexed": true}}});
+    let (status, answer) = s
+        .put(
+            "/api/v1/schemas/demo/p1/extra",
+            &s.owner,
+            "w1",
+            json!({"definition": first, "ifVersion": 0}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    assert_eq!(answer, json!({"name": "extra", "plan": "p1", "version": 1}));
+    assert_eq!(s.events().await, [("schema".into(), Some(1), Some(1))]);
+    assert_eq!(s.index(1).await, [("extra.model".into(), "m1".into())]);
+
+    let unmarked = json!({"properties": {"model": {"enum": ["m1", "m2"]}}});
+    let (status, answer) = s
+        .put(
+            "/api/v1/schemas/demo/p1/extra",
+            &s.owner,
+            "w2",
+            json!({"definition": unmarked, "ifVersion": 1}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["version"], 2);
+    assert!(s.index(1).await.is_empty());
+    let (_, raw) = s.get("/api/v1/schemas/demo/p1?raw=1", &s.owner).await;
+    assert_eq!(raw["schemas"][0]["version"], 2);
+    assert_eq!(raw["schemas"][0]["definition"], unmarked);
+
+    let (status, err) = s
+        .put(
+            "/api/v1/schemas/demo/p1/extra",
+            &s.owner,
+            "w3",
+            json!({"definition": {"properties": {"model": {"enum": ["m1"]}}}, "ifVersion": 2}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    let issue = &err["detail"]["issues"][0];
+    assert_eq!(issue["reason"], "enum_narrowed", "{err}");
+    assert_eq!(issue["plan"], "p1", "{err}");
+
+    // A project change that breaks the extension names the plan by its slug.
+    let (status, err) = s
+        .put(
+            "/api/v1/schemas/demo/extra",
+            &s.owner,
+            "w4",
+            json!({"definition": extra(json!({"model": {"type": "integer"}})), "ifVersion": 1}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    assert!(
+        err["detail"]["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["plan"] == "p1"),
+        "{err}"
+    );
+    assert_eq!(s.events().await.len(), 2);
 }

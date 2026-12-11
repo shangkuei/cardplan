@@ -343,10 +343,15 @@ impl PutLogic {
                 json!({"mismatches": [{"key": self.name, "expected": if_version, "actual": current}]}),
             )));
         }
-        let scope = json!({ "plan": self.plan });
         if old.is_some_and(|r| r.body == body.definition) {
             // Nothing changes: no version, no event, only the receipt.
-            return Ok(Ok(answer(200, &self.name, &scope, current, vec![])));
+            return Ok(Ok(answer(
+                200,
+                &self.name,
+                self.plan.as_deref(),
+                current,
+                vec![],
+            )));
         }
         let parse_layer = |v: &Value, layer| SchemaDef::parse(v, layer, &[]);
         match plan_id {
@@ -412,7 +417,7 @@ impl PutLogic {
                     }
                 };
                 if let Err(e) = checked {
-                    return refuse(e);
+                    return refuse(with_plan(e, Some(plan)));
                 }
             }
         }
@@ -504,7 +509,13 @@ impl PutLogic {
             ..EventRow::default()
         }));
         let status = if current == 0 { 201 } else { 200 };
-        Ok(Ok(answer(status, &self.name, &scope, version, changes)))
+        Ok(Ok(answer(
+            status,
+            &self.name,
+            self.plan.as_deref(),
+            version,
+            changes,
+        )))
     }
 }
 
@@ -521,11 +532,17 @@ fn with_plan(error: Error, scope: Option<i64>) -> Error {
     }
 }
 
-fn answer(status: u16, name: &str, scope: &Value, version: i64, changes: Vec<Change>) -> Decision {
+fn answer(
+    status: u16,
+    name: &str,
+    plan: Option<&str>,
+    version: i64,
+    changes: Vec<Change>,
+) -> Decision {
     Decision {
         changes,
         status,
-        response: json!({"name": name, "plan": scope["plan"], "version": version}),
+        response: json!({"name": name, "plan": plan, "version": version}),
         claim_hash: None,
     }
 }

@@ -776,6 +776,14 @@ async fn write(
                 let project = auth
                     .project_id
                     .ok_or_else(|| internal("a schema write without a project route"))?;
+                if let Some(plan) = plan_id {
+                    let row = q!("plan_project")
+                        .bind(plan)
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                    let owner = row.map(|r| r.try_get(0)).transpose()?;
+                    in_project(owner, &format!("plan {plan}"))?;
+                }
                 let body = body.to_string();
                 let done = if *version == 1 {
                     q!("insert_schema")
