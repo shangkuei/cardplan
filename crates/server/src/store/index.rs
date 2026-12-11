@@ -83,6 +83,16 @@ pub fn normalize(v: &Value) -> Option<String> {
     }
 }
 
+/// A card id stored in fields: an integer, or a number with no fraction that an `f64`
+/// holds exactly. Reads and the index use this one rule.
+pub fn card_ref(v: &Value) -> Option<i64> {
+    v.as_i64().or_else(|| {
+        v.as_f64()
+            .filter(|f| f.fract() == 0.0 && f.abs() < 9.007_199_254_740_992e15)
+            .map(|f| f as i64)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,14 +144,4 @@ mod tests {
             ]
         );
     }
-}
-
-/// A card id stored in fields: an integer, or a number with no fraction that an `f64`
-/// holds exactly. Reads and the index use this one rule.
-pub fn card_ref(v: &Value) -> Option<i64> {
-    v.as_i64().or_else(|| {
-        v.as_f64()
-            .filter(|f| f.fract() == 0.0 && f.abs() < 9.007_199_254_740_992e15)
-            .map(|f| f as i64)
-    })
 }
