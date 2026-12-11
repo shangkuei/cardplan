@@ -1,5 +1,6 @@
 //! cardplan core library.
 
+pub mod card;
 pub mod error;
 pub mod readiness;
 pub mod schema;
