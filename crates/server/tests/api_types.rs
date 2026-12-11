@@ -410,7 +410,7 @@ async fn a_project_write_checks_roles_in_every_plan() {
 }
 
 #[tokio::test]
-async fn required_fields_count_only_where_the_cards_are() {
+async fn schemas_are_judged_where_the_cards_are() {
     let s = server().await;
     // `loose` is optional at the project layer, required in p2's extension; `op` gets a
     // card in p1 only.

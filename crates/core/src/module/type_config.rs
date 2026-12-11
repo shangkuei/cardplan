@@ -179,10 +179,9 @@ impl TypeConfig {
     /// that has cards stays, keeps its behaviours, and keeps every schema it
     /// applies; a schema it adds must fit the values its cards already hold
     /// (`nonconforming(type, schema)` names the cards that don't, and the refusal
-    /// lists them). A changed `finish_targets` must still hold
-    /// every existing finish link out of the type that the old targets held. A
-    /// type with cards that these settings lack counts as defined empty. Issues
-    /// name `plan`.
+    /// lists them). A changed `finish_targets` must still hold every existing
+    /// finish link out of the type that the old targets held. A type with cards
+    /// that these settings lack counts as defined empty. Issues name `plan`.
     pub fn check_change(
         &self,
         new: &TypeConfig,

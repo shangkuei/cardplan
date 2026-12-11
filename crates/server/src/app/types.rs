@@ -111,12 +111,9 @@ pub(super) fn decide(
         .map(|c| (c.id, c.type_name.as_str()))
         .collect();
     let mut in_use: BTreeSet<&str> = BTreeSet::new();
-    // The plans where each type has cards, for the required-field check.
-    let mut card_plans: BTreeSet<(&str, i64)> = BTreeSet::new();
     let mut used = TypeUse::default();
     for head in &cards {
         in_use.insert(&head.type_name);
-        card_plans.insert((&head.type_name, head.plan_id));
         let items = head
             .fields
             .pointer("/links/items")
@@ -164,6 +161,9 @@ pub(super) fn decide(
                 }
             }
         }
+    }
+    for codes in nonconforming.values_mut() {
+        codes.sort();
     }
     let nonconforming = |ty: &str, schema: &str| {
         nonconforming
