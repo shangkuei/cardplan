@@ -672,6 +672,7 @@ async fn write(
             }
             Change::Event(e) => {
                 let card = e.card.map(|r| resolve(r, &new_cards)).transpose()?;
+                // A project inserted by this write may be named only after its insert.
                 if let Some(project) = e.project_id
                     && Some(project) != auth.project_id
                     && !new_projects.contains(&project)

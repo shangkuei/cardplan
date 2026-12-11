@@ -431,6 +431,16 @@ async fn revoked_tokens_and_other_identities_are_refused() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(err["code"], "write_id_reused");
 
+    sqlx::query("UPDATE token SET expires_at = '2026-01-01T00:00:00.000Z' WHERE id = 1")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let (status, err) = s.get("/api/v1/projects", &s.owner).await;
+    assert_eq!(
+        (status, err["code"].as_str()),
+        (StatusCode::UNAUTHORIZED, Some("token_invalid"))
+    );
+
     sqlx::query("UPDATE token SET revoked_at = '2026-01-01T00:00:00.000Z' WHERE id = 9")
         .execute(s.store.pool())
         .await
@@ -450,6 +460,16 @@ async fn the_bearer_scheme_is_case_insensitive() {
         .unwrap();
     let response = s.router.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+
+    // Two Authorization headers are not a usable token.
+    let request = Request::builder()
+        .uri("/api/v1/projects")
+        .header("authorization", format!("Bearer {}", s.owner))
+        .header("authorization", "Bearer other")
+        .body(Body::empty())
+        .unwrap();
+    let response = s.router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

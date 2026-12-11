@@ -51,8 +51,10 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
 
 /// The caller of a request: the holder of the bearer token it carries.
 pub async fn caller<S: ReadStore>(store: &S, headers: &HeaderMap) -> Result<Caller, ApiError> {
-    let secret = headers
-        .get(header::AUTHORIZATION)
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let secret = values
+        .next()
+        .filter(|_| values.next().is_none())
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.split_once(' '))
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))

@@ -47,14 +47,18 @@ fn valid_repo(repo: &str) -> bool {
 
 /// Format characters that change how the text around them shows or hide text:
 /// directional marks and overrides, zero-width spaces, soft hyphens, line and paragraph
-/// separators, invisible operators, annotations, the language tag and the byte order mark.
-/// The zero width joiner and non-joiner and the emoji tag characters stay allowed:
-/// scripts and emoji sequences need them.
+/// separators, invisible operators, prepended number signs, shorthand and musical
+/// formatting controls, annotations, the language tag and the byte order mark. The zero
+/// width joiners, variation selectors and emoji tag characters are checked in context by
+/// [`valid_title`].
 fn invisible(c: char) -> bool {
     matches!(c,
-        '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{180e}' | '\u{200b}' | '\u{200e}'
-        | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
-        | '\u{fff9}'..='\u{fffb}' | '\u{e0001}')
+        '\u{00ad}' | '\u{034f}' | '\u{0600}'..='\u{0605}' | '\u{061c}' | '\u{06dd}'
+        | '\u{070f}' | '\u{0890}' | '\u{0891}' | '\u{08e2}' | '\u{180e}' | '\u{200b}'
+        | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+        | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{110bd}' | '\u{110cd}'
+        | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
+        | '\u{e0001}')
 }
 
 /// Letters that show as blank: the Hangul fillers and the blank Braille pattern.
@@ -65,16 +69,55 @@ fn blank(c: char) -> bool {
     )
 }
 
-/// Text of at most [`MAX_TITLE_CHARS`] characters after trimming, without control
-/// characters or [`invisible`] ones, holding at least one letter, digit or ASCII symbol
-/// that is not [`blank`].
+fn variation_selector(c: char) -> bool {
+    matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
+}
+
+/// The black flag that starts an emoji tag sequence, and the tag characters inside one.
+const TAG_BASE: char = '\u{1f3f4}';
+const CANCEL_TAG: char = '\u{e007f}';
+
+fn tag(c: char) -> bool {
+    matches!(c, '\u{e0020}'..='\u{e007e}')
+}
+
+/// Text of at most [`MAX_TITLE_CHARS`] characters after trimming that hides nothing: no
+/// control characters or [`invisible`] ones, variation selectors only right after a
+/// character they can vary, tag characters only in an emoji tag sequence (the black
+/// flag, tags, then the cancel tag), and at least one character that shows (not
+/// whitespace, [`blank`], a joiner, a selector or a tag).
 fn valid_title(text: &str) -> bool {
     let trimmed = text.trim();
-    trimmed.chars().count() <= MAX_TITLE_CHARS
-        && !trimmed.chars().any(|c| c.is_control() || invisible(c))
-        && trimmed
-            .chars()
-            .any(|c| (c.is_alphanumeric() || c.is_ascii_graphic()) && !blank(c))
+    if trimmed.chars().count() > MAX_TITLE_CHARS {
+        return false;
+    }
+    let mut prev: Option<char> = None;
+    let mut in_tags = false;
+    let mut shows = false;
+    for c in trimmed.chars() {
+        let ok = if tag(c) {
+            in_tags || prev == Some(TAG_BASE)
+        } else if c == CANCEL_TAG {
+            in_tags
+        } else if variation_selector(c) {
+            prev.is_some_and(|p| !variation_selector(p) && !p.is_whitespace())
+        } else {
+            !c.is_control() && !invisible(c)
+        };
+        if !ok {
+            return false;
+        }
+        in_tags = tag(c);
+        shows |= !c.is_whitespace()
+            && !blank(c)
+            && !tag(c)
+            && c != CANCEL_TAG
+            && !variation_selector(c)
+            && !matches!(c, '\u{200c}' | '\u{200d}');
+        prev = Some(c);
+    }
+    // A tag sequence must end with the cancel tag.
+    !in_tags && shows
 }
 
 /// The projects `caller` may read.
@@ -230,7 +273,7 @@ fn title<'a>(body: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>,
     match text(body, key)? {
         Some(t) if !valid_title(t) => Err(invalid(
             &format!("/{key}"),
-            "expected 1 to 200 characters without control characters",
+            "expected 1 to 200 characters that show and hide nothing",
         )),
         t => Ok(t.map(str::trim)),
     }
@@ -389,6 +432,9 @@ mod tests {
         assert!(valid_title(" Demo "));
         assert!(valid_title("Demo\n"));
         assert!(valid_title("計畫，第一版"));
+        assert!(valid_title("🚀"));
+        assert!(valid_title("★ ★"));
+        assert!(valid_title("❤\u{fe0f}"));
         for bad in [
             "",
             "   ",

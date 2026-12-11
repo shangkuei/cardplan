@@ -24,6 +24,7 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 
 - Writes sent to the REST API with a bearer token record `via = "api"` on their events and receipts, whatever client sent them; the server does not trust a client's own claim.
 - `cardplan-server serve` takes `--listen ADDR` and refuses to start without it; there is no default address.
+- Project names and plan titles, after trimming, hold 1 to 200 characters that hide nothing: no control characters, no directional, zero-width or other invisible format characters, variation selectors only right after a character, tag characters only inside an emoji tag sequence, and at least one character that shows. Symbols, emoji (joiners included) and punctuation of any script are accepted.
 
 ## Data schemas
 
