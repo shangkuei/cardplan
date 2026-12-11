@@ -47,6 +47,8 @@ jobs:
       - name: Set statuses
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.pull_requests[0].number }}
+          # A relay run is resolved by head: its pull_requests may name a pull
+          # request into another branch.
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: .github/scripts/merge-gate/gate.sh
