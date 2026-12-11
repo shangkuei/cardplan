@@ -13,6 +13,8 @@ use crate::module::{
 use crate::schema::{DataSchema, token};
 use crate::workflow::{StateClass, Workflow};
 
+const WORKFLOW_KEY: &str = "workflow";
+
 /// Built-in schemas a new card's request may not carry: the server writes them.
 const SERVER_WRITTEN: [&str; 3] = ["workflow", "lifecycle", "audit"];
 
@@ -54,6 +56,8 @@ pub struct ContentDecision {
     pub index_rows: Vec<IndexRow>,
     /// The version keys this write set or bumped, with their new versions.
     pub versions: BTreeMap<String, u64>,
+    /// Whether the owner's force let an active card merge.
+    pub forced: bool,
 }
 
 /// A refused content write.
@@ -229,6 +233,7 @@ pub fn create(
         ));
     }
     Ok(ContentDecision {
+        forced: false,
         versions: decided.card.versions(),
         card: decided.card,
         index_rows: decided.index_rows,
@@ -244,6 +249,8 @@ pub struct EditRequest {
     /// replaces its items, a data schema is replaced whole and `null` clears it.
     pub fields: Map<String, Value>,
     pub if_version: BTreeMap<String, u64>,
+    /// The owner's force: merging an active card clears its claim.
+    pub force: bool,
 }
 
 /// Everything [`edit`] looks at besides the card.
@@ -264,14 +271,28 @@ pub struct EditInput<'a> {
     pub schemas: &'a [DataSchema],
     /// Whether the card ever recorded a decision.
     pub decision_history: bool,
+    /// The card the request merges into, when it names one of the project.
+    pub merge_target: Option<MergeTarget>,
+    /// Stored merges `(card, merged into)` followed from the merge target.
+    pub merge_chain: &'a [(i64, i64)],
 }
 
-/// Refused keys of an edit: the server writes these, or a later operation does.
-const NOT_EDITABLE: [&str; 3] = ["workflow", "lifecycle", "audit"];
+/// A merge target as the merge rules see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MergeTarget {
+    pub id: i64,
+    pub archived: bool,
+    /// Whether the target's plan is archived.
+    pub plan_archived: bool,
+}
+
+/// Refused keys of an edit: the server writes these.
+const NOT_EDITABLE: [&str; 2] = ["workflow", "audit"];
 
 /// Decides a content edit of `card`: the owner only; the keys the request names must be
 /// in `ifVersion` and match, then the title, built-in and data schemas are written, a
-/// type change is checked, and the modules check the result.
+/// type change and a merge or unmerge are checked (`force` lets an active card merge),
+/// and the modules check the result.
 pub fn edit(
     registry: &Registry,
     input: &EditInput<'_>,
@@ -341,7 +362,7 @@ pub fn edit(
     {
         draft.set_title(title).map_err(ContentError::Invalid)?;
     }
-    for name in ["plan", "type", "links"] {
+    for name in ["plan", "type", "links", "lifecycle"] {
         if let Some(value) = request.fields.get(name) {
             builtin_schema(name)
                 .ok_or_else(|| ContentError::Bug(format!("{name} is not a built-in schema")))?
@@ -408,6 +429,10 @@ pub fn edit(
         }
     }
 
+    let merge = check_merge(input, card, &mut draft, request.force)?;
+    let forced = merge.is_some_and(|(_, forced)| forced);
+    let merge = merge.map(|(merge, _)| merge);
+
     let data: Vec<&DataSchema> = input
         .schemas
         .iter()
@@ -420,14 +445,17 @@ pub fn edit(
         plan: Some(input.plan),
         links: Some(input.links),
     };
+    let op = match merge {
+        _ if type_changed => Operation::ChangeType,
+        Some(Merge::Into) => Operation::Merge,
+        Some(Merge::Out) => Operation::Unmerge,
+        None => Operation::Content,
+    };
     let change = CardChange {
-        op: if type_changed {
-            Operation::ChangeType
-        } else {
-            Operation::Content
-        },
+        op,
         source: Source::Normal,
-        force: false,
+        // Force only means something when it let an active card merge.
+        force: forced && op == Operation::Merge,
         pr_in_request: false,
         old: CardHead::of(card),
         new: CardHead::of(&draft),
@@ -446,6 +474,7 @@ pub fn edit(
         .filter(|(k, v)| before.get(k) != Some(v))
         .collect();
     Ok(ContentDecision {
+        forced,
         versions,
         card: decided.card,
         index_rows: decided.index_rows,
@@ -478,14 +507,139 @@ fn check_type_change(input: &EditInput<'_>, card: &Card, draft: &Card) -> Result
     if records(card) && !records(draft) && pointed_at {
         return Err(locked());
     }
-    let merged = card
-        .live("lifecycle")
-        .and_then(|l| l.get("merged_into"))
-        .is_some_and(|v| !v.is_null());
-    if merged && records(draft) {
+    // As the write leaves it: unmerging in the same write lifts the rule.
+    if merge_of(draft).is_some() && records(draft) {
         return Err(locked());
     }
     Ok(())
+}
+
+/// How a write changes the card's merge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Merge {
+    /// Merged into a card, or into another one.
+    Into,
+    Out,
+}
+
+/// The card's `lifecycle.merged_into` as stored, when it is not null: the card counts
+/// as merged whatever number it holds.
+pub fn merge_of(card: &Card) -> Option<&Value> {
+    card.live("lifecycle")
+        .and_then(|l| l.get("merged_into"))
+        .filter(|v| !v.is_null())
+}
+
+/// Whether two stored merges name the same target: the same target in another number
+/// form (`7.0` stored, `7` sent) is no change, and whole numbers compare exactly.
+pub fn same_merge(a: Option<&Value>, b: Option<&Value>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => match (a.as_i64(), b.as_i64()) {
+            (Some(x), Some(y)) => x == y,
+            _ => a == b || (a.as_f64().is_some() && a.as_f64() == b.as_f64()),
+        },
+        _ => false,
+    }
+}
+
+/// The merge rules, and what a merge or unmerge does to the workflow: merging an active
+/// card takes the owner's force and clears its claim; unmerging one returns it to the
+/// workflow's initial state. Either way an active card's workflow gets a new version.
+fn check_merge(
+    input: &EditInput<'_>,
+    card: &Card,
+    draft: &mut Card,
+    force: bool,
+) -> Result<Option<(Merge, bool)>, ContentError> {
+    if same_merge(merge_of(card), merge_of(draft)) {
+        return Ok(None);
+    }
+    let new = merge_of(draft).map(|v| v.as_i64());
+    let path = "/fields/lifecycle/merged_into";
+    let invalid =
+        || ContentError::Rejected(Reject::new("lifecycle", "field_invalid").with_detail(path));
+    // A card merged before holds no claim: moving it to another target needs no force.
+    let active = CardHead::of(card)
+        .state
+        .and_then(|s| input.workflow.class_of(&s))
+        == Some(StateClass::Active)
+        && !(merge_of(card).is_some() && new.is_some());
+    let merge = match new {
+        Some(None) => return Err(invalid()),
+        Some(Some(to)) => {
+            let Some(target) = input.merge_target.filter(|t| t.id == to) else {
+                return Err(invalid());
+            };
+            if to == card.id || chain_reaches(input.merge_chain, to, card.id) {
+                return Err(invalid());
+            }
+            let records = CardHead::of(draft)
+                .type_name
+                .and_then(|t| input.types.get(&t))
+                .is_some_and(|d| d.behaviours.iter().any(|b| b == DECISION_ON_DONE));
+            if records {
+                return Err(invalid());
+            }
+            if target.plan_archived {
+                return Err(ContentError::Rejected(Reject::new(
+                    "lifecycle",
+                    "plan_archived",
+                )));
+            }
+            if target.archived {
+                return Err(ContentError::Rejected(
+                    Reject::new("lifecycle", "card_archived")
+                        .with_detail("the merge target is archived"),
+                ));
+            }
+            if active && !force {
+                return Err(ContentError::Rejected(Reject::new(
+                    "lifecycle",
+                    "card_active",
+                )));
+            }
+            Merge::Into
+        }
+        None => Merge::Out,
+    };
+    if active {
+        let mut value = serde_json::json!({"claim_hash": null, "claimed_at": null});
+        if merge == Merge::Out {
+            value["state"] = Value::from(input.workflow.initial());
+        }
+        let before = card.versions().get(WORKFLOW_KEY).copied();
+        builtin_schema(WORKFLOW_KEY)
+            .ok_or_else(|| ContentError::Bug("workflow is not a built-in schema".into()))?
+            .write(draft, &value, true)
+            // No request names the workflow: stored data it cannot advance is the server's.
+            .map_err(|e| ContentError::Bug(format!("workflow cannot be written: {e:?}")))?;
+        if draft.versions().get(WORKFLOW_KEY).copied() == before {
+            // A workflow stored without a version is at version 0.
+            let v = before
+                .unwrap_or(0)
+                .checked_add(1)
+                .ok_or_else(|| ContentError::Bug("workflow version cannot advance".into()))?;
+            draft.fields[WORKFLOW_KEY][VERSION_KEY] = Value::from(v);
+        }
+    }
+    Ok(Some((merge, active && merge == Merge::Into)))
+}
+
+/// Whether following stored merges from `from` reaches `to`.
+fn chain_reaches(chain: &[(i64, i64)], from: i64, to: i64) -> bool {
+    let mut at = from;
+    let mut seen = BTreeSet::new();
+    while let Some(&(_, next)) = chain.iter().find(|(c, _)| *c == at) {
+        if next == to {
+            return true;
+        }
+        if !seen.insert(next) {
+            return false;
+        }
+        at = next;
+    }
+    false
 }
 
 /// `null`, `{}` or an object of only `null`s: a data schema value that clears.

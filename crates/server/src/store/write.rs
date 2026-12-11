@@ -146,6 +146,9 @@ pub struct ReadPlan {
     pub codes_reachable: bool,
     /// Whether to check if the route card ever recorded a decision.
     pub decision_history: bool,
+    /// A card code of the route's project whose head to load, with the stored merges
+    /// followed from it into [`Snapshot::merge_chain`].
+    pub merge_code: Option<String>,
     /// Cards whose reachable link subgraph to load; ids outside the route's project are
     /// left out.
     pub reachable_from: Vec<i64>,
@@ -250,6 +253,10 @@ pub struct Snapshot {
     pub edges: Vec<Edge>,
     /// When asked for, whether the route card ever recorded a decision.
     pub decision_history: bool,
+    /// Stored merges `(card, merged into)` followed from [`ReadPlan::merge_code`].
+    pub merge_chain: Vec<(i64, i64)>,
+    /// Whether the plan of the [`ReadPlan::merge_code`] card is archived.
+    pub merge_plan_archived: bool,
     /// Edges into the cards of [`ReadPlan::incoming`].
     pub incoming: Vec<Edge>,
     /// The workflow of the route card's plan (or the route's plan), when asked for.
