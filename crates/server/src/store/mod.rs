@@ -99,6 +99,15 @@ pub struct PlanRow {
     pub updated_at: String,
 }
 
+/// The schema definitions of a project, read together.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectSchemas {
+    /// Every plan of the project as `(id, slug)`.
+    pub plans: Vec<(i64, String)>,
+    /// Every stored definition, project layer first.
+    pub rows: Vec<SchemaRow>,
+}
+
 /// Failures that are not answers to the request.
 #[derive(Debug)]
 pub enum StoreError {
@@ -129,6 +138,12 @@ pub trait ReadStore: Send + Sync {
         &self,
         project: Option<&str>,
     ) -> impl Future<Output = Result<Vec<PlanRow>, StoreError>> + Send;
+    /// The plans and schema definitions of the project `project`, in one read; `None`
+    /// when it does not exist.
+    fn schemas(
+        &self,
+        project: &str,
+    ) -> impl Future<Output = Result<Option<ProjectSchemas>, StoreError>> + Send;
     /// A card by project slug and code.
     fn card(
         &self,

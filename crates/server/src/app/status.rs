@@ -165,7 +165,7 @@ fn parse(body: &[u8]) -> Result<Body, Reject> {
 }
 
 /// A store card head as a core card.
-fn card_of(head: &CardHead) -> Result<Card, String> {
+pub(super) fn card_of(head: &CardHead) -> Result<Card, String> {
     let fields = head
         .fields
         .as_object()
@@ -188,14 +188,18 @@ fn bug(message: impl Into<String>) -> Reject {
     }
 }
 
-/// The effective type settings of `plan`: the project layer with the plan's own.
-fn types_of(rows: &[&SchemaRow], plan: i64) -> Result<TypeConfig, String> {
+/// The effective type settings of `plan`: the project layer with the plan's own; the
+/// project layer alone for `None`.
+pub(super) fn types_of(rows: &[&SchemaRow], plan: Option<i64>) -> Result<TypeConfig, String> {
     let project = match rows
         .iter()
         .find(|r| r.name == "type" && r.plan_id.is_none())
     {
         Some(row) => TypeConfig::parse(&row.body, &[]).map_err(|e| e.to_string())?,
         None => TypeConfig::default(),
+    };
+    let Some(plan) = plan else {
+        return Ok(project);
     };
     match rows
         .iter()
@@ -212,10 +216,10 @@ fn types_of(rows: &[&SchemaRow], plan: i64) -> Result<TypeConfig, String> {
     }
 }
 
-/// The merged data schemas `names` in `plan`.
-fn data_schemas(
+/// The merged data schemas `names` in `plan`, or of the project layer alone for `None`.
+pub(super) fn data_schemas(
     rows: &[&SchemaRow],
-    plan: i64,
+    plan: Option<i64>,
     names: &[String],
 ) -> Result<Vec<DataSchema>, String> {
     names
@@ -229,7 +233,10 @@ fn data_schemas(
                     .map_err(|e| e.to_string())
             };
             let project = layer(None, Layer::Project)?;
-            let plan = layer(Some(plan), Layer::Plan)?;
+            let plan = match plan {
+                Some(plan) => layer(Some(plan), Layer::Plan)?,
+                None => None,
+            };
             merge(name, project.as_ref(), plan.as_ref()).map_err(|e| e.to_string())
         })
         .collect()
@@ -280,7 +287,7 @@ fn end_of(head: &CardHead, rows: &[&SchemaRow], decided: &[i64]) -> Result<LinkE
         .as_deref()
         .and_then(StateClass::parse)
         .ok_or_else(|| format!("card {} has no state class", head.id))?;
-    let types = types_of(rows, head.plan_id)?;
+    let types = types_of(rows, Some(head.plan_id))?;
     let def = types.get(&head.type_name);
     let records = def.is_some_and(|d| d.behaviours.iter().any(|b| b == DECISION_ON_DONE));
     let merged = head
@@ -469,12 +476,12 @@ impl StatusLogic<'_> {
         }
         let rows: Vec<&SchemaRow> = base.schemas.iter().chain(&snapshot.schemas).collect();
         let workflow = workflow_of(snapshot)?;
-        let types = types_of(&rows, head.plan_id)?;
+        let types = types_of(&rows, Some(head.plan_id))?;
         let applied: Vec<String> = types
             .get(&head.type_name)
             .map(|d| d.schemas.clone())
             .unwrap_or_default();
-        let schemas = data_schemas(&rows, head.plan_id, &applied)?;
+        let schemas = data_schemas(&rows, Some(head.plan_id), &applied)?;
         let data: Vec<&DataSchema> = schemas.iter().collect();
         let ends = snapshot
             .cards
@@ -633,7 +640,7 @@ impl StatusLogic<'_> {
 }
 
 /// The x-indexed data field paths of the merged schemas, as `schema.field`.
-fn indexed_paths(schemas: &[DataSchema]) -> Vec<String> {
+pub(super) fn indexed_paths(schemas: &[DataSchema]) -> Vec<String> {
     let mut paths: Vec<String> = schemas
         .iter()
         .flat_map(|s| {

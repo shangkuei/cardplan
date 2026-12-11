@@ -1,0 +1,569 @@
+//! Schemas: listing what a project or plan uses, and writing a data schema layer.
+
+use super::status::{card_of, data_schemas, indexed_paths, types_of};
+use super::token::{Caller, ReadScope};
+use super::write::App;
+use crate::store::{
+    Base, Change, Decision, EventRow, Outcome, ReadPlan, ReadStore, Reject, Rejection, SchemaRow,
+    Scope, Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
+};
+use cardplan_core::error::{Error, IncompatibleReason};
+use cardplan_core::module::{BUILTIN_ORDER, ModuleSchema, ModuleType, TypeConfig, builtin_schema};
+use cardplan_core::schema::{
+    DataSchema, FieldType, Layer, SchemaDef, check_initial_extension, check_plan_change,
+    check_project_change, check_schema_name, check_type_roles, merge,
+};
+use serde_json::{Map, Value, json};
+
+/// The name the type settings are stored under.
+pub const TYPE: &str = "type";
+
+/// The schemas of `project`, or of its plan `plan`, that `caller` may read: merged, or
+/// with `raw` the layer's own definitions with their versions. A project or plan the
+/// caller cannot reach is [`Rejection::OutOfScope`] for sessions; one that does not exist
+/// is [`Rejection::NotFound`] for owners.
+pub async fn list<S: ReadStore>(
+    store: &S,
+    caller: &Caller,
+    project: &str,
+    plan: Option<&str>,
+    raw: bool,
+) -> Result<Result<Value, Rejection>, StoreError> {
+    let missing = || {
+        Ok(Err(if caller.scope == Scope::Owner {
+            Rejection::NotFound
+        } else {
+            Rejection::OutOfScope
+        }))
+    };
+    let scope = caller.read_scope(project);
+    if scope.is_none() {
+        return Ok(Err(Rejection::OutOfScope));
+    }
+    let Some(set) = store.schemas(project).await? else {
+        return missing();
+    };
+    let plan_id = match plan {
+        None => None,
+        Some(slug) => {
+            if let Some(ReadScope::Plans(plans)) = &scope
+                && !plans.iter().any(|p| p == slug)
+            {
+                return Ok(Err(Rejection::OutOfScope));
+            }
+            match set.plans.iter().find(|(_, s)| s == slug) {
+                Some((id, _)) => Some(*id),
+                None => return missing(),
+            }
+        }
+    };
+    let rows: Vec<&SchemaRow> = set.rows.iter().collect();
+    let listed = if raw {
+        rows.iter()
+            .filter(|r| r.plan_id == plan_id)
+            .map(|r| {
+                json!({
+                    "name": r.name,
+                    "kind": if r.name == TYPE { "config" } else { "data" },
+                    "version": r.version,
+                    "definition": r.body,
+                })
+            })
+            .collect()
+    } else {
+        merged(&rows, plan_id).map_err(StoreError::Internal)?
+    };
+    Ok(Ok(json!({ "schemas": listed })))
+}
+
+/// The merged schemas in scope: built-in, then the type settings, then data schemas.
+fn merged(rows: &[&SchemaRow], plan: Option<i64>) -> Result<Vec<Value>, String> {
+    let mut out: Vec<Value> = BUILTIN_ORDER
+        .iter()
+        .filter_map(|name| builtin_schema(name))
+        .map(|s| json!({"name": s.name, "kind": "builtin", "definition": module_json(s)}))
+        .collect();
+    if rows.iter().any(|r| r.name == TYPE) {
+        let types = types_of(rows, plan)?;
+        out.push(json!({"name": TYPE, "kind": "config", "definition": config_json(&types)}));
+    }
+    let names: Vec<String> = rows
+        .iter()
+        .filter(|r| r.plan_id.is_none() && r.name != TYPE)
+        .map(|r| r.name.clone())
+        .collect();
+    for schema in data_schemas(rows, plan, &names)? {
+        out.push(json!({"name": schema.name, "kind": "data", "definition": data_json(&schema)}));
+    }
+    Ok(out)
+}
+
+fn type_json(ty: FieldType) -> Value {
+    match ty {
+        FieldType::Scalar(s) => json!({"type": s.as_str()}),
+        FieldType::Array(s) => json!({"type": "array", "items": {"type": s.as_str()}}),
+    }
+}
+
+/// A merged data schema in the subset it was written in.
+pub fn data_json(schema: &DataSchema) -> Value {
+    let mut properties = Map::new();
+    for (name, f) in &schema.fields {
+        let mut field = type_json(f.ty);
+        let obj = field.as_object_mut().expect("type_json gives an object");
+        let mut set = |key: &str, value: Option<Value>| {
+            if let Some(v) = value {
+                obj.insert(key.to_owned(), v);
+            }
+        };
+        set("enum", f.enum_values.clone().map(Value::from));
+        set("maxLength", f.max_length.map(Value::from));
+        set("maxItems", f.max_items.map(Value::from));
+        set("title", f.title.clone().map(Value::from));
+        set("description", f.description.clone().map(Value::from));
+        set("x-indexed", f.indexed.then_some(Value::Bool(true)));
+        set("x-role", f.role.map(|r| Value::from(r.as_str())));
+        properties.insert(name.clone(), field);
+    }
+    let mut out = json!({"type": "object", "properties": properties});
+    if !schema.required.is_empty() {
+        out["required"] = schema.required.iter().cloned().collect();
+    }
+    for (key, value) in [
+        ("title", &schema.title),
+        ("description", &schema.description),
+    ] {
+        if let Some(v) = value {
+            out[key] = Value::from(v.as_str());
+        }
+    }
+    out
+}
+
+/// A built-in schema: its fields, with which are nullable and which only the server
+/// writes. Link targets are card codes.
+pub fn module_json(schema: &ModuleSchema) -> Value {
+    let mut properties = Map::new();
+    for f in schema.fields {
+        let mut field = match f.ty {
+            ModuleType::Plain(ty) => type_json(ty),
+            ModuleType::LinkItems => json!({
+                "type": "array",
+                "items": {"type": "object", "properties": {
+                    "to": {"type": "string"},
+                    "kind": {"type": "string", "enum": ["start", "finish"]},
+                }},
+            }),
+        };
+        if f.nullable {
+            field["nullable"] = Value::Bool(true);
+        }
+        if f.server_managed {
+            field["x-server-managed"] = Value::Bool(true);
+        }
+        if let Some(max) = f.max_length {
+            field["maxLength"] = Value::from(max);
+        }
+        properties.insert(f.name.to_owned(), field);
+    }
+    json!({"type": "object", "properties": properties})
+}
+
+/// Type settings in the form they are written in.
+pub fn config_json(types: &TypeConfig) -> Value {
+    let types: Map<String, Value> = types
+        .iter()
+        .map(|(name, def)| {
+            let preamble = def.preamble.map(|p| match p {
+                cardplan_core::module::Preamble::Preamble => "preamble",
+                cardplan_core::module::Preamble::OpPreamble => "op_preamble",
+            });
+            (
+                name.to_owned(),
+                json!({
+                    "schemas": def.schemas,
+                    "preamble": preamble,
+                    "behaviours": def.behaviours,
+                    "finish_targets": def.finish_targets,
+                }),
+            )
+        })
+        .collect();
+    json!({ "types": types })
+}
+
+/// Writes one data schema layer of the route's project: body `{definition, ifVersion}`,
+/// where `ifVersion` is the layer's current version (0 when it does not exist yet). Only
+/// compatible changes are accepted; adding or removing `x-indexed` rewrites the index
+/// of the cards it applies to in the same write. Owners only. Answers `{name, plan,
+/// version}`, 201 when the layer is new.
+pub async fn put<S: WriteStore>(
+    app: &App<S>,
+    request: &WriteRequest,
+    plan: Option<String>,
+    name: String,
+) -> Result<Outcome, StoreError> {
+    app.write(request, &PutLogic { plan, name }).await
+}
+
+struct PutLogic {
+    plan: Option<String>,
+    name: String,
+}
+
+fn reject(status: u16, code: &str, detail: Value) -> Reject {
+    Reject {
+        status,
+        code: code.into(),
+        detail,
+    }
+}
+
+fn invalid(path: &str, reason: &str) -> Reject {
+    reject(
+        422,
+        "field_invalid",
+        json!({"path": path, "reason": reason}),
+    )
+}
+
+fn bug(message: impl Into<String>) -> Reject {
+    reject(500, "internal", json!({ "message": message.into() }))
+}
+
+/// The reason of an incompatibility as a word, with its argument when it has one.
+fn reason_json(reason: &IncompatibleReason) -> Value {
+    use IncompatibleReason as R;
+    let (word, arg): (&str, Option<Value>) = match reason {
+        R::Malformed => ("malformed", None),
+        R::UnsupportedKeyword(k) => ("unsupported_keyword", Some(k.as_str().into())),
+        R::BadName => ("bad_name", None),
+        R::ReservedName => ("reserved_name", None),
+        R::BadType => ("bad_type", None),
+        R::KeywordNotForType(k) => ("keyword_not_for_type", Some(k.as_str().into())),
+        R::BadEnumValue => ("bad_enum_value", None),
+        R::KeywordNotForLayer(k) => ("keyword_not_for_layer", Some(k.as_str().into())),
+        R::UnknownRole(r) => ("unknown_role", Some(r.as_str().into())),
+        R::RoleTypeMismatch { role, .. } => ("role_type_mismatch", Some(role.as_str().into())),
+        R::DuplicateRole(role) => ("duplicate_role", Some(role.as_str().into())),
+        R::RoleConflict => ("role_conflict", None),
+        R::RequiredUnknown => ("required_unknown", None),
+        R::NoProjectSchema => ("no_project_schema", None),
+        R::MissingType => ("missing_type", None),
+        R::TypeChanged => ("type_changed", None),
+        R::FieldRemoved => ("field_removed", None),
+        R::RequiredAdded => ("required_added", None),
+        R::EnumNarrowed => ("enum_narrowed", None),
+        R::EmptyEnum => ("empty_enum", None),
+        R::LimitChanged(k) => ("limit_changed", Some(k.as_str().into())),
+        R::ChangeNotAllowed(k) => ("change_not_allowed", Some(k.as_str().into())),
+        R::UnknownType(t) => ("unknown_type", Some(t.as_str().into())),
+        R::TypeExists => ("type_exists", None),
+        R::UnknownSchema(s) => ("unknown_schema", Some(s.as_str().into())),
+        R::CardsDoNotConform(codes) => ("cards_do_not_conform", Some(codes.clone().into())),
+    };
+    match arg {
+        Some(arg) => json!({"reason": word, "detail": arg}),
+        None => json!({ "reason": word }),
+    }
+}
+
+/// A core refusal of a schema change as a rejection; plan ids in issues become slugs.
+fn refused(error: Error, plans: &[(i64, String)]) -> Reject {
+    match error {
+        Error::SchemaIncompatible(issues) => {
+            let issues: Vec<Value> = issues
+                .iter()
+                .map(|i| {
+                    let mut v = reason_json(&i.reason);
+                    v["path"] = Value::from(i.path.as_str());
+                    if let Some(plan) = &i.plan {
+                        // Plans are named by id inside the server.
+                        let slug = plan
+                            .parse::<i64>()
+                            .ok()
+                            .and_then(|id| plans.iter().find(|(p, _)| *p == id))
+                            .map_or(plan.as_str(), |(_, s)| s.as_str());
+                        v["plan"] = Value::from(slug);
+                    }
+                    v
+                })
+                .collect();
+            reject(422, "schema_incompatible", json!({ "issues": issues }))
+        }
+        other => reject(other.status(), other.code(), Value::Null),
+    }
+}
+
+impl PutLogic {
+    fn decide_inner(
+        &self,
+        snapshot: &Snapshot,
+        request: &WriteRequest,
+    ) -> Result<Result<Decision, Reject>, String> {
+        let plans = &snapshot.plans;
+        let refuse = |e| Ok(Err(refused(e, plans)));
+        let plan_id = match &self.plan {
+            None => None,
+            Some(slug) => match plans.iter().find(|(_, s)| s == slug) {
+                Some((id, _)) => Some(*id),
+                None => return Ok(Err(reject(404, "not_found", Value::Null))),
+            },
+        };
+        let body = match parse(&request.body) {
+            Ok(body) => body,
+            Err(r) => return Ok(Err(r)),
+        };
+        if let Err(e) = check_schema_name(&self.name, &[]) {
+            return refuse(e);
+        }
+        let rows = &snapshot.schemas;
+        let find = |plan: Option<i64>| {
+            rows.iter()
+                .find(|r| r.name == self.name && r.plan_id == plan)
+        };
+        let old = find(plan_id);
+        let current = old.map_or(0, |r| r.version);
+        let Some(if_version) = body.if_version else {
+            return Ok(Err(reject(
+                400,
+                "if_version_missing",
+                json!({"keys": [self.name]}),
+            )));
+        };
+        if if_version != current {
+            return Ok(Err(reject(
+                409,
+                "version_conflict",
+                json!({"mismatches": [{"key": self.name, "expected": if_version, "actual": current}]}),
+            )));
+        }
+        let scope = json!({ "plan": self.plan });
+        if old.is_some_and(|r| r.body == body.definition) {
+            // Nothing changes: no version, no event, only the receipt.
+            return Ok(Ok(answer(200, &self.name, &scope, current, vec![])));
+        }
+        let parse_layer = |v: &Value, layer| SchemaDef::parse(v, layer, &[]);
+        match plan_id {
+            None => {
+                let new = match parse_layer(&body.definition, Layer::Project) {
+                    Ok(def) => def,
+                    Err(e) => return refuse(e),
+                };
+                let old = old
+                    .map(|r| parse_layer(&r.body, Layer::Project))
+                    .transpose()
+                    .map_err(|e| format!("stored schema {}: {e}", self.name))?;
+                let mut exts = Vec::new();
+                for row in rows.iter().filter(|r| r.name == self.name) {
+                    if let Some(plan) = row.plan_id {
+                        let def = parse_layer(&row.body, Layer::Plan)
+                            .map_err(|e| format!("stored schema {}: {e}", self.name))?;
+                        exts.push((plan.to_string(), def));
+                    }
+                }
+                let exts: Vec<(&str, &SchemaDef)> =
+                    exts.iter().map(|(p, d)| (p.as_str(), d)).collect();
+                if let Err(e) = check_project_change(&self.name, old.as_ref(), &new, &exts) {
+                    return refuse(e);
+                }
+            }
+            Some(plan) => {
+                let new = match parse_layer(&body.definition, Layer::Plan) {
+                    Ok(def) => def,
+                    Err(e) => return refuse(e),
+                };
+                let project = match find(None) {
+                    Some(row) => parse_layer(&row.body, Layer::Project)
+                        .map_err(|e| format!("stored schema {}: {e}", self.name))?,
+                    // Merging reports the missing project layer.
+                    None => match merge(&self.name, None, Some(&new)) {
+                        Err(e) => return refuse(e),
+                        Ok(_) => return Err("a plan layer merged without a project".into()),
+                    },
+                };
+                let checked = match old {
+                    None => {
+                        let types = types_of(&rows.iter().collect::<Vec<_>>(), Some(plan))?;
+                        let mut cards = Vec::new();
+                        for head in snapshot.cards.iter().filter(|c| c.plan_id == plan) {
+                            let applies = types
+                                .get(&head.type_name)
+                                .is_some_and(|t| t.schemas.contains(&self.name));
+                            if applies {
+                                cards.push((head.code.as_str(), card_of(head)?));
+                            }
+                        }
+                        let values: Vec<(&str, Option<&Value>)> = cards
+                            .iter()
+                            .map(|(code, card)| (*code, card.live(&self.name)))
+                            .collect();
+                        check_initial_extension(&self.name, &project, &new, &values)
+                    }
+                    Some(row) => {
+                        let old = parse_layer(&row.body, Layer::Plan)
+                            .map_err(|e| format!("stored schema {}: {e}", self.name))?;
+                        check_plan_change(&self.name, &project, &old, &new)
+                    }
+                };
+                if let Err(e) = checked {
+                    return refuse(e);
+                }
+            }
+        }
+
+        // The rows as they will be, for the checks that span types and cards.
+        let version = current + 1;
+        let mut after: Vec<SchemaRow> = rows
+            .iter()
+            .filter(|r| !(r.name == self.name && r.plan_id == plan_id))
+            .cloned()
+            .collect();
+        after.push(SchemaRow {
+            name: self.name.clone(),
+            plan_id,
+            body: body.definition.clone(),
+            version,
+        });
+        let before: Vec<&SchemaRow> = rows.iter().collect();
+        let after: Vec<&SchemaRow> = after.iter().collect();
+        let scopes: Vec<Option<i64>> = match plan_id {
+            Some(plan) => vec![Some(plan)],
+            None => std::iter::once(None)
+                .chain(plans.iter().map(|(id, _)| Some(*id)))
+                .collect(),
+        };
+        for scope in &scopes {
+            let types = types_of(&after, *scope)?;
+            for (_, def) in types.iter() {
+                if !def.schemas.contains(&self.name) {
+                    continue;
+                }
+                let merged = data_schemas(&after, *scope, &def.schemas)?;
+                let refs: Vec<&DataSchema> = merged.iter().collect();
+                if let Err(e) = check_type_roles(&refs) {
+                    return Ok(Err(refused(with_plan(e, *scope), plans)));
+                }
+            }
+        }
+
+        let mut changes = vec![Change::PutSchema {
+            plan_id,
+            name: self.name.clone(),
+            body: body.definition.clone(),
+            version,
+        }];
+        for head in &snapshot.cards {
+            if plan_id.is_some_and(|p| p != head.plan_id) {
+                continue;
+            }
+            let indexed = |rows: &[&SchemaRow]| -> Result<Option<Vec<String>>, String> {
+                let types = types_of(rows, Some(head.plan_id))?;
+                let Some(def) = types.get(&head.type_name) else {
+                    return Ok(None);
+                };
+                if !def.schemas.contains(&self.name) {
+                    return Ok(None);
+                }
+                Ok(Some(indexed_paths(&data_schemas(
+                    rows,
+                    Some(head.plan_id),
+                    &def.schemas,
+                )?)))
+            };
+            if let (Some(old), Some(new)) = (indexed(&before)?, indexed(&after)?)
+                && old != new
+            {
+                changes.push(Change::Reindex {
+                    id: head.id,
+                    indexed: new,
+                });
+            }
+        }
+        changes.push(Change::Event(EventRow {
+            kind: "schema".into(),
+            project_id: snapshot.base.auth.project_id,
+            plan_id,
+            payload: Some(json!({
+                "name": self.name, "version": version, "plan": self.plan,
+            })),
+            ..EventRow::default()
+        }));
+        let status = if current == 0 { 201 } else { 200 };
+        Ok(Ok(answer(status, &self.name, &scope, version, changes)))
+    }
+}
+
+/// Names `scope` as the plan of every issue that names none.
+fn with_plan(error: Error, scope: Option<i64>) -> Error {
+    match (error, scope) {
+        (Error::SchemaIncompatible(mut issues), Some(plan)) => {
+            for issue in &mut issues {
+                issue.plan.get_or_insert_with(|| plan.to_string());
+            }
+            Error::SchemaIncompatible(issues)
+        }
+        (error, _) => error,
+    }
+}
+
+fn answer(status: u16, name: &str, scope: &Value, version: i64, changes: Vec<Change>) -> Decision {
+    Decision {
+        changes,
+        status,
+        response: json!({"name": name, "plan": scope["plan"], "version": version}),
+        claim_hash: None,
+    }
+}
+
+struct PutBody {
+    definition: Value,
+    if_version: Option<i64>,
+}
+
+fn parse(body: &[u8]) -> Result<PutBody, Reject> {
+    let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(body) else {
+        return Err(invalid("", "expected a JSON object"));
+    };
+    if let Some(key) = obj
+        .keys()
+        .find(|k| !["definition", "ifVersion"].contains(&k.as_str()))
+    {
+        let path = format!("/{}", key.replace('~', "~0").replace('/', "~1"));
+        return Err(invalid(&path, "unknown field"));
+    }
+    let definition = obj
+        .get("definition")
+        .cloned()
+        .ok_or_else(|| invalid("/definition", "required"))?;
+    let if_version = match obj.get("ifVersion") {
+        None => None,
+        Some(v) => Some(
+            v.as_i64()
+                .filter(|n| *n >= 0)
+                .ok_or_else(|| invalid("/ifVersion", "expected a version"))?,
+        ),
+    };
+    Ok(PutBody {
+        definition,
+        if_version,
+    })
+}
+
+impl WriteLogic for PutLogic {
+    fn plan_reads(&self, _: &Base, _: &WriteRequest) -> ReadPlan {
+        ReadPlan {
+            project_plans: true,
+            project_cards: true,
+            ..ReadPlan::default()
+        }
+    }
+
+    fn decide(&self, snapshot: &Snapshot, request: &WriteRequest) -> Result<Decision, Reject> {
+        if snapshot.base.auth.scope == Scope::Session {
+            return Err(reject(403, "out_of_scope", Value::Null));
+        }
+        self.decide_inner(snapshot, request)
+            .unwrap_or_else(|m| Err(bug(m)))
+    }
+}
