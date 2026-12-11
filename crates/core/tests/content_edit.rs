@@ -388,6 +388,20 @@ fn a_type_change_must_drop_the_old_data_and_fit_the_new_type() {
         world.refused(json!({"extra": {"model": "m2"}}), json!({"extra": 1})),
         ("field_invalid", Some("/fields/extra".into()))
     );
+    // Leaving it for a known type still has to clear what that type does not apply.
+    assert_eq!(
+        world.refused(json!({"type": {"name": "plain"}}), json!({"type": 1})),
+        ("field_invalid", Some("/fields/extra".into()))
+    );
+    // An unknown type comes before a server-written key.
+    let world = World::new();
+    assert_eq!(
+        world.refused(
+            json!({"type": {"name": "nope"}, "workflow": {"state": "x"}}),
+            json!({"type": 1})
+        ),
+        ("field_invalid", Some("/fields/type/name".into()))
+    );
 }
 
 #[test]

@@ -67,7 +67,8 @@ fn parse(body: &[u8]) -> Result<Body, Reject> {
     };
     let mut if_version = BTreeMap::new();
     match obj.remove("ifVersion") {
-        None => {}
+        // As with `fields`, null is the same as leaving it out.
+        None | Some(Value::Null) => {}
         Some(Value::Object(map)) => {
             for (key, v) in map {
                 let v = v

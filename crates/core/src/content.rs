@@ -284,27 +284,11 @@ pub fn edit(
     let invalid = |path: String, reason| {
         ContentError::Invalid(Error::FieldInvalid(vec![FieldError { path, reason }]))
     };
-    if let Some(name) = NOT_EDITABLE
-        .iter()
-        .find(|name| request.fields.contains_key(**name))
-    {
-        return Err(invalid(
-            format!("/fields/{name}"),
-            FieldReason::ServerManaged,
-        ));
-    }
     let old_type = CardHead::of(card).type_name;
     let new_type = match request.fields.get("type").and_then(|t| t.get("name")) {
         Some(Value::String(name)) => Some(name.clone()),
         _ => old_type.clone(),
     };
-    let applies = |ty: &Option<String>| -> Vec<&str> {
-        ty.as_deref()
-            .and_then(|t| input.types.get(t))
-            .map(|d| d.schemas.iter().map(String::as_str).collect())
-            .unwrap_or_default()
-    };
-    let (old_applied, new_applied) = (applies(&old_type), applies(&new_type));
     // An unknown new type is what is wrong, whatever else the write sends or misses.
     if new_type != old_type
         && !new_type
@@ -315,6 +299,22 @@ pub fn edit(
             Reject::new("type", "field_invalid").with_detail("/fields/type/name"),
         ));
     }
+    if let Some(name) = NOT_EDITABLE
+        .iter()
+        .find(|name| request.fields.contains_key(**name))
+    {
+        return Err(invalid(
+            format!("/fields/{name}"),
+            FieldReason::ServerManaged,
+        ));
+    }
+    let applies = |ty: &Option<String>| -> Vec<&str> {
+        ty.as_deref()
+            .and_then(|t| input.types.get(t))
+            .map(|d| d.schemas.iter().map(String::as_str).collect())
+            .unwrap_or_default()
+    };
+    let (old_applied, new_applied) = (applies(&old_type), applies(&new_type));
     for (name, value) in &request.fields {
         if builtin_schema(name).is_some() {
             continue;
@@ -392,14 +392,15 @@ pub fn edit(
     }
 
     let type_changed = CardHead::of(&draft).type_name != old_type;
-    // An unknown new type is the type module's to refuse.
     if type_changed {
         check_type_change(input, card, &draft)?;
         // What the new type no longer applies must be cleared in the same request.
-        if let Some(name) = old_applied
-            .iter()
-            .find(|n| !new_applied.contains(n) && draft.live(n).is_some())
-        {
+        // Any data the card still holds counts, also what no type applies any more.
+        if let Some(name) = draft.fields.keys().find(|n| {
+            builtin_schema(n).is_none()
+                && !new_applied.contains(&n.as_str())
+                && draft.live(n).is_some()
+        }) {
             return Err(invalid(
                 format!("/fields/{}", token(name)),
                 FieldReason::Unknown,

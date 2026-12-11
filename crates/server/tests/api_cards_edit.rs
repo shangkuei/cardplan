@@ -108,6 +108,12 @@ async fn versions_are_required_and_checked() {
     let (status, answer) = patch(&s, A1, &s.owner, "v1", json!({"title": "T"})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
     assert_eq!(answer["code"], "if_version_missing");
+    let null = json!({"title": "T", "ifVersion": null});
+    let (status, answer) = patch(&s, A1, &s.owner, "v0", null).await;
+    assert_eq!(
+        (status, answer["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("if_version_missing"))
+    );
     assert_eq!(answer["detail"], json!({"keys": ["title"]}));
     let body = json!({"fields": {"extra": {"model": "x"}}, "ifVersion": {"extra": 5}});
     let (status, answer) = patch(&s, A1, &s.owner, "v2", body).await;
