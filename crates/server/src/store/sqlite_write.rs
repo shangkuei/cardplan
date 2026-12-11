@@ -147,7 +147,7 @@ async fn run(
     };
     let decision = match logic.decide(&snapshot, request) {
         Ok(decision) => decision,
-        Err(reject) if reject.status >= 400 => {
+        Err(reject) if (400..=499).contains(&reject.status) => {
             return Ok(Outcome::Rejected(Rejection::Logic(reject)));
         }
         Err(_) => return Err(internal("rejection status is not an error")),
@@ -205,6 +205,9 @@ async fn authorize(
         now,
     };
     let Some(slug) = &request.route.project else {
+        if request.route.card.is_some() {
+            return Err(internal("card route without a project"));
+        }
         return Ok(Ok((auth, None)));
     };
     let row = q!("project_scope")
@@ -334,9 +337,11 @@ fn stamp(
         Some((time.clone(), from.get(by).cloned().unwrap_or(Value::Null)))
     };
     let stored_map = stored.and_then(Value::as_object);
+    // A card without a creation pair was created when last updated.
     let created = match stored_map {
-        Some(old) => pair(old, "created_at", "created_by"),
-        // An imported card without a creation pair was created when last updated.
+        Some(old) => {
+            pair(old, "created_at", "created_by").or_else(|| pair(old, "updated_at", "updated_by"))
+        }
         None if import => pair(&carried, "created_at", "created_by")
             .or_else(|| pair(&carried, "updated_at", "updated_by")),
         None => None,
@@ -406,6 +411,11 @@ async fn write(
                 indexed,
             } => {
                 let fields = &stamp(fields, None, auth, identity)?;
+                // Checked before the insert too, so another project's keys are never hit.
+                in_project(
+                    fields.pointer("/plan/project_id").and_then(Value::as_i64),
+                    0,
+                )?;
                 let row = q!("insert_card")
                     .bind(code)
                     .bind(title)
@@ -451,6 +461,14 @@ async fn write(
                 let card = e.card.map(|r| resolve(r, &new_cards)).transpose()?;
                 if e.project_id.is_some() && e.project_id != auth.project_id {
                     return Err(internal("event outside the project"));
+                }
+                if let Some(plan) = e.plan_id {
+                    let row = q!("plan_project")
+                        .bind(plan)
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                    let project = row.map(|r| r.try_get(0)).transpose()?;
+                    in_project(project, plan)?;
                 }
                 if let Some(id) = card {
                     in_project(card_project(tx, id).await?, id)?;

@@ -746,6 +746,15 @@ async fn writes_outside_the_route_project_are_internal_errors() {
             project_id: Some(2),
             ..EventRow::default()
         })],
+        // An event on a plan of another project.
+        vec![Change::Event(EventRow {
+            kind: "plan".into(),
+            project_id: Some(1),
+            plan_id: Some(9),
+            ..EventRow::default()
+        })],
+        // A code taken in the other project is not reported as a conflict.
+        vec![insert("F", foreign.clone())],
     ];
     for (n, changes) in cases.into_iter().enumerate() {
         let logic = Logic::new(move |_| ok(changes.clone()));
@@ -822,4 +831,28 @@ async fn a_rejection_without_an_error_status_is_internal() {
     });
     let out = store.execute(&request("w1", Some(1), None), &logic).await;
     assert!(matches!(out, Err(StoreError::Internal(_))), "{out:?}");
+}
+
+#[tokio::test]
+async fn an_update_without_a_stored_creation_pair_keeps_the_last_update_as_creation() {
+    let store = seeded().await;
+    sqlx::query("INSERT INTO card (id, code, title, fields) VALUES (5, 'A1', 'A1', ?1)")
+        .bind(fields(1, "todo", json!([])).to_string())
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let changes = vec![Change::UpdateCard {
+        id: 5,
+        title: None,
+        fields: fields(1, "doing", json!([])),
+        indexed: vec![],
+    }];
+    let logic = Logic::new(move |_| ok(changes.clone()));
+    store
+        .execute(&request("w1", Some(1), Some("A1")), &logic)
+        .await
+        .unwrap();
+    let a = store.card("demo", "A1").await.unwrap().unwrap();
+    assert_eq!(a.fields["audit"]["created_at"], "2026-12-10T08:00:00.000Z");
+    assert_eq!(a.fields["audit"]["updated_by"], "owner");
 }
