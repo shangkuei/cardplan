@@ -137,6 +137,8 @@ pub enum IncompatibleReason {
     UnknownType(String),
     /// A plan layer redefines one of the project's types.
     TypeExists,
+    /// A type setting names a data schema that is not defined.
+    UnknownSchema(String),
     /// Existing cards do not satisfy the definition; lists their codes.
     CardsDoNotConform(Vec<String>),
 }

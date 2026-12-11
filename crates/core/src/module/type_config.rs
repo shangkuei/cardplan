@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use super::valid_name;
 use crate::error::{Error, Incompatibility, IncompatibleReason};
-use crate::schema::token;
+use crate::schema::{check_field_name, token};
 
 /// The type settings of a project or plan: which types exist and what each
 /// one applies. Not a JSON Schema; a plan layer can only add types.
@@ -84,6 +84,58 @@ impl TypeConfig {
             issues.sort_by(|a, b| a.path.cmp(&b.path));
             Err(Error::SchemaIncompatible(issues))
         }
+    }
+
+    /// The effective settings of a plan: these project types plus the
+    /// plan's own. A type both layers define is refused, naming the plan.
+    pub fn with_plan(&self, plan: &str, layer: &TypeConfig) -> Result<TypeConfig, Error> {
+        let mut types = self.types.clone();
+        let mut issues = Vec::new();
+        for (name, def) in &layer.types {
+            if types.contains_key(name) {
+                issues.push(Incompatibility {
+                    plan: Some(plan.to_owned()),
+                    path: format!("/types/{}", token(name)),
+                    reason: IncompatibleReason::TypeExists,
+                });
+            } else {
+                types.insert(name.clone(), def.clone());
+            }
+        }
+        if issues.is_empty() {
+            Ok(TypeConfig { types })
+        } else {
+            Err(Error::SchemaIncompatible(issues))
+        }
+    }
+
+    /// Checks every `schemas` entry: the name rule, reserved and plugin
+    /// names, and that `defined` holds the data schema.
+    pub fn check_schemas(&self, defined: &[&str], plugins: &[&str]) -> Result<(), Error> {
+        let mut issues = Vec::new();
+        for (name, def) in &self.types {
+            for (i, schema) in def.schemas.iter().enumerate() {
+                let at = format!("/types/{}/schemas/{i}", token(name));
+                match check_field_name(schema, plugins) {
+                    Err(found) => issues.push(issue(&at, found.reason)),
+                    Ok(()) if !defined.contains(&schema.as_str()) => issues.push(issue(
+                        &at,
+                        IncompatibleReason::UnknownSchema(schema.clone()),
+                    )),
+                    Ok(()) => {}
+                }
+            }
+        }
+        if issues.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::SchemaIncompatible(issues))
+        }
+    }
+
+    /// The type names, sorted; a plan layer's `outer_types`.
+    pub fn names(&self) -> Vec<&str> {
+        self.types.keys().map(String::as_str).collect()
     }
 
     /// The settings of `name`.

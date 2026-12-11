@@ -177,3 +177,134 @@ fn finish_targets_may_name_a_type_with_its_own_error() {
         )]
     );
 }
+
+#[test]
+fn plan_layer_adds_types_to_the_project_layer() {
+    let project = TypeConfig::parse(
+        &json!({"types": {"code": {"schemas": ["invoice"]}, "decide": {}}}),
+        &[],
+    )
+    .unwrap();
+    let plan = TypeConfig::parse(
+        &json!({"types": {"probe": {"finish_targets": ["decide"]}}}),
+        &project.names(),
+    )
+    .unwrap();
+
+    let effective = project.with_plan("demo", &plan).unwrap();
+
+    assert_eq!(
+        effective.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+        ["code", "decide", "probe"]
+    );
+    assert_eq!(effective.get("code"), project.get("code"));
+    assert_eq!(effective.get("probe"), plan.get("probe"));
+}
+
+#[test]
+fn an_empty_plan_layer_leaves_the_project_types() {
+    let project = TypeConfig::parse(&json!({"types": {"code": {}}}), &[]).unwrap();
+    assert_eq!(
+        project.with_plan("demo", &TypeConfig::default()).unwrap(),
+        project
+    );
+}
+
+#[test]
+fn layering_refuses_a_type_both_layers_define() {
+    // The project layer added a type a plan layer already defines.
+    let project = TypeConfig::parse(&json!({"types": {"code": {}, "probe": {}}}), &[]).unwrap();
+    let plan = TypeConfig::parse(&json!({"types": {"probe": {}}}), &[]).unwrap();
+
+    let Error::SchemaIncompatible(list) = project.with_plan("demo", &plan).unwrap_err() else {
+        panic!("expected schema_incompatible");
+    };
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].plan.as_deref(), Some("demo"));
+    assert_eq!(list[0].path, "/types/probe");
+    assert_eq!(list[0].reason, IncompatibleReason::TypeExists);
+}
+
+#[test]
+fn schema_names_must_name_a_defined_data_schema() {
+    let config = TypeConfig::parse(
+        &json!({"types": {
+            "code": {"schemas": ["invoice", "extra"]},
+            "op": {"schemas": ["missing"]}
+        }}),
+        &[],
+    )
+    .unwrap();
+
+    config
+        .check_schemas(&["extra", "invoice", "missing"], &[])
+        .unwrap();
+    let err = config.check_schemas(&["invoice"], &[]).unwrap_err();
+    assert_eq!(
+        reasons(err),
+        [
+            (
+                "/types/code/schemas/1".to_owned(),
+                IncompatibleReason::UnknownSchema("extra".into())
+            ),
+            (
+                "/types/op/schemas/0".to_owned(),
+                IncompatibleReason::UnknownSchema("missing".into())
+            ),
+        ]
+    );
+}
+
+#[test]
+fn schema_names_follow_the_name_rule_and_skip_reserved_names() {
+    let config = TypeConfig::parse(
+        &json!({"types": {"code": {"schemas": ["Bad", "workflow", "title", "ext", "ok"]}}}),
+        &[],
+    )
+    .unwrap();
+
+    // A name outside the rule or reserved is refused even if listed as defined.
+    let err = config
+        .check_schemas(&["Bad", "workflow", "title", "ext", "ok"], &["ext"])
+        .unwrap_err();
+    assert_eq!(
+        reasons(err),
+        [
+            (
+                "/types/code/schemas/0".to_owned(),
+                IncompatibleReason::BadName
+            ),
+            (
+                "/types/code/schemas/1".to_owned(),
+                IncompatibleReason::ReservedName
+            ),
+            (
+                "/types/code/schemas/2".to_owned(),
+                IncompatibleReason::ReservedName
+            ),
+            (
+                "/types/code/schemas/3".to_owned(),
+                IncompatibleReason::ReservedName
+            ),
+        ]
+    );
+}
+
+#[test]
+fn plan_types_in_the_effective_settings_are_checked_too() {
+    let mut config = TypeConfig::parse(&json!({"types": {"a": {"schemas": ["x"]}}}), &[]).unwrap();
+    config = config
+        .with_plan(
+            "demo",
+            &TypeConfig::parse(&json!({"types": {"b": {"schemas": ["y"]}}}), &["a"]).unwrap(),
+        )
+        .unwrap();
+    let err = config.check_schemas(&["x"], &[]).unwrap_err();
+    assert_eq!(
+        reasons(err),
+        [(
+            "/types/b/schemas/0".to_owned(),
+            IncompatibleReason::UnknownSchema("y".into())
+        )]
+    );
+}
