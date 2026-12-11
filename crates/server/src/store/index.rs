@@ -34,7 +34,10 @@ pub fn index_rows(fields: &Value, indexed: &[String]) -> Vec<IndexRow> {
         push(path, at(fields, path));
     }
     // Card references are integer ids; anything else is not indexed.
-    let card_id = |v: &Value| v.as_i64().map_or(Value::Null, Value::from);
+    let card_id = |v: &Value| match v.as_f64() {
+        Some(f) if f.fract() == 0.0 && f.abs() < 9.007_199_254_740_992e15 => Value::from(f as i64),
+        _ => Value::Null,
+    };
     push(
         "lifecycle.merged_into",
         &card_id(at(fields, "lifecycle.merged_into")),
@@ -75,9 +78,7 @@ pub fn normalize(v: &Value) -> Option<String> {
             (Some(i), _, _) => i.to_string(),
             (_, Some(u), _) => u.to_string(),
             (_, _, Some(0.0)) => "0".to_owned(),
-            (_, _, Some(f)) if f.fract() == 0.0 && f.abs() < 9.007_199_254_740_992e15 => {
-                format!("{f:.0}")
-            }
+            (_, _, Some(f)) if f.fract() == 0.0 => format!("{f:.0}"),
             (_, _, Some(f)) => f.to_string(),
             _ => n.to_string(),
         }),
@@ -97,6 +98,10 @@ mod tests {
         assert_eq!(n(json!(1.0)), "1");
         assert_eq!(n(json!(-0.0)), "0");
         assert_eq!(n(json!(2.5)), "2.5");
+        assert_eq!(
+            n(json!(1152921504606846976u64)),
+            n(json!(1152921504606846976.0))
+        );
         assert_eq!(n(json!(true)), "true");
         assert_eq!(normalize(&Value::Null), None);
         assert_eq!(normalize(&json!({"a": 1})), None);
@@ -106,7 +111,7 @@ mod tests {
     fn rows_cover_builtin_paths_and_indexed_fields() {
         let fields = json!({
             "plan": {"lane": "ui", "phase": null},
-            "lifecycle": {"merged_into": 7},
+            "lifecycle": {"merged_into": 7.0},
             "links": {"items": [{"to": 3, "kind": "start"}, {"to": 3, "kind": "start"},
                                 {"to": 4, "kind": "finish"}, {"to": 5, "kind": "other"},
                                 {"to": 3.5, "kind": "start"}, {"to": "6x", "kind": "finish"},

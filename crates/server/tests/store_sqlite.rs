@@ -351,3 +351,28 @@ async fn a_held_write_lock_answers_busy() {
     held.rollback().await.unwrap();
     store.rebuild_index(&indexed).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_migration_waiting_on_the_lock_answers_busy() {
+    let path = temp_db();
+    let store = store_at(&path).await;
+    // Put the database one migration behind.
+    exec(
+        &store,
+        "DELETE FROM workflow_transition; DELETE FROM workflow_state; DELETE FROM workflow;
+         DELETE FROM _sqlx_migrations WHERE version = 2;",
+    )
+    .await;
+    let other = SqliteStore::open(&path, Duration::from_millis(50))
+        .await
+        .unwrap();
+    let mut held = other.pool().begin_with("BEGIN IMMEDIATE").await.unwrap();
+    sqlx::query("INSERT INTO app_meta VALUES ('k', 'v')")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let out = store.migrate().await;
+    assert!(matches!(out, Err(StoreError::Busy)), "{out:?}");
+    held.rollback().await.unwrap();
+    assert!(!store.migrate().await.unwrap());
+}

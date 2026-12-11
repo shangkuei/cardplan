@@ -58,8 +58,8 @@ fn db(e: sqlx::Error) -> StoreError {
     }
     if let sqlx::Error::Database(d) = &e {
         let code = d.code().and_then(|c| c.parse::<i32>().ok()).unwrap_or(0);
-        // SQLITE_BUSY and SQLITE_LOCKED, with their extended codes.
-        if matches!(code & 0xff, 5 | 6) {
+        // SQLITE_BUSY with its extended codes.
+        if code & 0xff == 5 {
             return StoreError::Busy;
         }
     }
@@ -171,7 +171,8 @@ impl AdminStore for SqliteStore {
             .run(&self.pool)
             .await
             .map_err(|e| match e {
-                sqlx::migrate::MigrateError::Execute(e) => db(e),
+                sqlx::migrate::MigrateError::Execute(e)
+                | sqlx::migrate::MigrateError::ExecuteMigration(e, _) => db(e),
                 e => internal(e),
             })?;
         let row = q!("rebuild_pending")
