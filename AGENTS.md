@@ -98,15 +98,15 @@ A PR merges only when all of these are true on its head commit:
 - [ ] The branch contains the `main` tip.
 - [ ] Not a draft, and the title has no WIP or DO NOT MERGE marker.
 
-Who merges: the owner; the authoring agent, without a per-PR instruction, when the PR qualifies for an agent merge; or an agent with the owner's explicit instruction naming this PR. An instruction from an earlier conversation or for another PR does not carry over.
+Who merges: the owner; the agent session that holds the PR (the one that opened it, or one that took it over), without a per-PR instruction, when the PR qualifies for an agent merge; or an agent with the owner's explicit instruction naming this PR. An instruction from an earlier conversation or for another PR does not carry over.
 
 A PR qualifies for an agent merge when every other item above holds and all of these are true:
 
-- Code only: it touches no owned path (see *Reviewing*). Source, tests and SQL queries (`queries/`) count as code.
-- The code does what the design describes, and the PR body says how that was checked. If it departs from the design, the agent does not merge it and asks the owner.
-- The review rounds raised no Needs human item and never escalated to the owner, and no Codex finding on the PR was declined, deferred or waived.
+- Code only: it touches no owned path (see *Reviewing*) and adds no seed data, data files or config anywhere else. Source, tests and SQL queries (`queries/`) count as code.
+- The owner pointed this session to the design, the code does what it describes, and the PR body says under *Acceptance criteria* how that was checked, without quoting, naming or linking the design. If the code departs from the design, the agent does not merge it and asks the owner.
+- Nothing went to the owner: no Needs human item, no 3-round or 3-Codex-heads escalation, no size approval, no declined or deferred Codex finding, and no waived Codex review on any head.
 
-Otherwise the PR waits for the owner's explicit go-ahead. Right before merging, the agent re-reads the required checks and review threads on the head it merges, since the admin bypass does not wait for them. An agent merges with the reviewed head SHA (`gh api -X PUT repos/shangkuei/cardplan/pulls/<n>/merge -f sha=<reviewed-sha> -f merge_method=squash`) so a later push makes the merge fail. No native auto-merge.
+Otherwise the PR waits for the owner's explicit go-ahead. Right before merging, the agent re-reads, on the head it merges, the required checks, the review threads, Codex's clean reply and that the branch contains the `main` tip, since the admin bypass enforces none of them. An agent merges with the reviewed head SHA (`gh api -X PUT repos/shangkuei/cardplan/pulls/<n>/merge -f sha=<reviewed-sha> -f merge_method=squash`) so a later push makes the merge fail. No native auto-merge.
 
 Fix red checks forward: a new commit on the same branch, with the PR back in draft until the fix is pushed and the raise checklist holds again. Don't amend pushed commits or force-push a branch under review, except to rebase onto `main`, and note the rebase in a PR comment. Never skip, disable or quarantine a test to get green.
 

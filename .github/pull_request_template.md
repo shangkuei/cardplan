@@ -33,7 +33,7 @@
 - [ ] One concern; no unrelated changes in the diff
 - [ ] Local checks pass; required checks pass on the head commit
 - [ ] Touches an owned path (listed in CODEOWNERS below the catch-all): owner review requested
-- [ ] Merged by an agent without a per-PR go-ahead: qualifies under AGENTS.md › Merging, and the design check is stated under Acceptance criteria
+- [ ] To be merged by an agent without a per-PR go-ahead: qualifies under AGENTS.md › Merging, and the design check is stated under Acceptance criteria
 - [ ] Opened by an agent: the authoring session is not the reviewer
 - [ ] AGENTS.md or CLAUDE.md changed: instruction-file review ran on or after the last change to either file
 - [ ] Before merge: Codex review clean on the head SHA (or the owner's waiver recorded), and the owner accepted any declined or deferred Codex finding
