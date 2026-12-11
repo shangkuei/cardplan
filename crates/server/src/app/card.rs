@@ -95,6 +95,29 @@ async fn reach<S: ReadStore>(
     }
 }
 
+/// The ids of the plans `caller` may read in `set`, or `None` when it reads them all.
+fn readable(caller: &Caller, project: &str, set: &ProjectSchemas) -> Option<Vec<i64>> {
+    match caller.read_scope(project)? {
+        ReadScope::All => None,
+        ReadScope::Plans(slugs) => Some(
+            set.plans
+                .iter()
+                .filter(|(_, s)| slugs.contains(s))
+                .map(|(id, _)| *id)
+                .collect(),
+        ),
+    }
+}
+
+/// A card id stored in fields: an integer, or a number with no fraction.
+fn ref_id(v: &Value) -> Option<i64> {
+    v.as_i64().or_else(|| {
+        v.as_f64()
+            .filter(|f| f.fract() == 0.0 && f.abs() < 9.007_199_254_740_992e15)
+            .map(|f| f as i64)
+    })
+}
+
 /// The cards of `project`'s plan `plan` that pass `filters`, by id, as clients see them.
 pub async fn plan_cards<S: ReadStore>(
     store: &S,
@@ -118,14 +141,19 @@ pub async fn plan_cards<S: ReadStore>(
     }
     let rows: Vec<&SchemaRow> = set.rows.iter().collect();
     let mut index = Vec::new();
+    let mut nothing = false;
     for (path, raw) in &filters.index {
         match index_value(store, &rows, plan_id, project, path, raw).await? {
             Ok(Some(value)) => index.push((path.clone(), value)),
             // A card reference that names no card matches nothing.
-            Ok(None) => return Ok(Ok(json!({ "cards": [] }))),
+            Ok(None) => nothing = true,
             Err(r) => return Ok(Err(r)),
         }
     }
+    if nothing {
+        return Ok(Ok(json!({ "cards": [] })));
+    }
+    let readable = readable(caller, project, &set);
     let heads = store
         .plan_cards(
             plan_id,
@@ -137,7 +165,8 @@ pub async fn plan_cards<S: ReadStore>(
     let others = targets(store, &heads).await?;
     let mut cards = Vec::new();
     for head in &heads {
-        let (ready, card) = card_json(head, &others).map_err(StoreError::Internal)?;
+        let (ready, card) =
+            card_json(head, &others, readable.as_deref()).map_err(StoreError::Internal)?;
         if filters
             .readiness
             .as_deref()
@@ -161,14 +190,20 @@ pub async fn card<S: ReadStore>(
         Ok(found) => found,
         Err(r) => return Ok(Err(r)),
     };
+    let readable = readable(caller, project, &set);
+    // A session cannot tell a missing card from one outside its plans.
     let Some(head) = store.card(project, code).await? else {
-        return Ok(Err(Rejection::NotFound));
+        return Ok(Err(if caller.scope == Scope::Owner {
+            Rejection::NotFound
+        } else {
+            Rejection::OutOfScope
+        }));
     };
-    if let Some(ReadScope::Plans(plans)) = caller.read_scope(project) {
-        let slug = set.plans.iter().find(|(id, _)| *id == head.plan_id);
-        if !slug.is_some_and(|(_, s)| plans.contains(s)) {
-            return Ok(Err(Rejection::OutOfScope));
-        }
+    if readable
+        .as_ref()
+        .is_some_and(|plans| !plans.contains(&head.plan_id))
+    {
+        return Ok(Err(Rejection::OutOfScope));
     }
     let heads = std::slice::from_ref(&head);
     let mut others = targets(store, heads).await?;
@@ -181,12 +216,20 @@ pub async fn card<S: ReadStore>(
     for other in store.cards_by_ids(&missing).await? {
         others.insert(other.id, other);
     }
-    let (_, mut out) = card_json(&head, &others).map_err(StoreError::Internal)?;
+    let (_, mut out) =
+        card_json(&head, &others, readable.as_deref()).map_err(StoreError::Internal)?;
     let blocks: Vec<Value> = edges
         .iter()
         .filter_map(|e| {
             let from = others.get(&e.from)?;
-            Some(json!({"ref": format!("{project}/{}", from.code), "kind": e.kind}))
+            let hidden = readable
+                .as_ref()
+                .is_some_and(|p| !p.contains(&from.plan_id));
+            Some(if hidden {
+                json!({"hidden": true, "kind": e.kind})
+            } else {
+                json!({"ref": format!("{project}/{}", from.code), "kind": e.kind})
+            })
         })
         .collect();
     let rows: Vec<&SchemaRow> = set.rows.iter().collect();
@@ -256,12 +299,17 @@ async fn index_value<S: ReadStore>(
     let value = match scalar {
         ScalarType::String => Some(raw.to_owned()),
         ScalarType::Boolean => matches!(raw, "true" | "false").then(|| raw.to_owned()),
-        ScalarType::Integer => raw.parse::<i64>().ok().map(|i| i.to_string()),
-        ScalarType::Number => raw
-            .parse::<f64>()
-            .ok()
-            .filter(|f| f.is_finite())
-            .and_then(|f| normalize(&Value::from(f))),
+        ScalarType::Integer | ScalarType::Number => {
+            let number = serde_json::from_str::<Value>(raw)
+                .ok()
+                .filter(Value::is_number);
+            let integral = |n: &Value| {
+                n.is_i64() || n.is_u64() || n.as_f64().is_some_and(|f| f.fract() == 0.0)
+            };
+            number
+                .filter(|n| scalar == ScalarType::Number || integral(n))
+                .and_then(|n| normalize(&n))
+        }
     };
     Ok(match value {
         Some(v) => Ok(Some(v)),
@@ -286,14 +334,14 @@ async fn targets<S: ReadStore>(
             .pointer("/links/items")
             .and_then(Value::as_array);
         for item in items.into_iter().flatten() {
-            if let Some(id) = item.get("to").and_then(Value::as_i64) {
+            if let Some(id) = item.get("to").and_then(ref_id) {
                 wanted.insert(id);
             }
         }
         if let Some(id) = head
             .fields
             .pointer("/lifecycle/merged_into")
-            .and_then(Value::as_i64)
+            .and_then(ref_id)
         {
             wanted.insert(id);
         }
@@ -321,15 +369,19 @@ fn class(head: &CardHead) -> Result<StateClass, String> {
         .ok_or_else(|| format!("card {} has no state class", head.id))
 }
 
-/// A card as clients see it, with its readiness: card references as codes, no claim
-/// hash but whether it is claimed, no `_v` keys and no tombstones (their versions stay
-/// in `versions`).
+/// A card as clients see it, with its readiness: card references as codes (a card in a
+/// plan outside `readable` as `{"hidden": true}`), no claim hash but whether it is
+/// claimed, no `_v` keys and no tombstones (their versions stay in `versions`).
 fn card_json(
     head: &CardHead,
     others: &HashMap<i64, CardHead>,
+    readable: Option<&[i64]>,
 ) -> Result<(Readiness, Value), String> {
-    let code = |v: &Value| match v.as_i64().and_then(|id| others.get(&id)) {
-        Some(other) => Value::from(other.code.clone()),
+    let target = |v: &Value| ref_id(v).and_then(|id| others.get(&id));
+    let hidden = |t: &CardHead| readable.is_some_and(|p| !p.contains(&t.plan_id));
+    let code = |v: &Value| match target(v) {
+        Some(t) if hidden(t) => json!({"hidden": true}),
+        Some(t) => Value::from(t.code.clone()),
         None => v.clone(),
     };
     let card = card_of(head)?;
@@ -354,14 +406,21 @@ fn card_json(
                 "links" => {
                     let items = value.get_mut("items").and_then(Value::as_array_mut);
                     for item in items.into_iter().flatten() {
-                        if let Some(to) = item.get("to").map(&code) {
-                            item["to"] = to;
+                        let Some(to) = item.get("to") else { continue };
+                        match target(to) {
+                            Some(t) if hidden(t) => {
+                                if let Value::Object(m) = item {
+                                    m.remove("to");
+                                    m.insert("hidden".into(), Value::Bool(true));
+                                }
+                            }
+                            _ => item["to"] = code(to),
                         }
                     }
                 }
                 "lifecycle" => {
-                    if let Some(to) = value.get("merged_into").filter(|v| !v.is_null()).map(&code) {
-                        value["merged_into"] = to;
+                    if let Some(to) = value.get("merged_into").filter(|v| !v.is_null()) {
+                        value["merged_into"] = code(to);
                     }
                 }
                 _ => {}
@@ -369,14 +428,17 @@ fn card_json(
             fields.insert(name.clone(), value);
         }
     }
-    let start: Vec<LinkTarget> = head
+    let starts: Vec<&CardHead> = head
         .fields
         .pointer("/links/items")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter(|item| item.get("kind").and_then(Value::as_str) == Some("start"))
-        .filter_map(|item| others.get(&item.get("to")?.as_i64()?))
+        .filter_map(|item| target(item.get("to")?))
+        .collect();
+    let start: Vec<LinkTarget> = starts
+        .iter()
         .map(|t| {
             Ok(LinkTarget {
                 code: t.code.clone(),
@@ -393,6 +455,18 @@ fn card_json(
         },
         &start,
     );
+    let waits_on: Vec<Value> = ready
+        .waits_on()
+        .iter()
+        .filter_map(|c| starts.iter().find(|t| t.code == *c))
+        .map(|t| {
+            if hidden(t) {
+                json!({"hidden": true})
+            } else {
+                Value::from(t.code.clone())
+            }
+        })
+        .collect();
     let out = json!({
         "id": head.id,
         "code": head.code,
@@ -400,7 +474,7 @@ fn card_json(
         "fields": fields,
         "versions": card.versions(),
         "readiness": ready.as_str(),
-        "waits_on": ready.waits_on(),
+        "waits_on": waits_on,
     });
     Ok((ready, out))
 }

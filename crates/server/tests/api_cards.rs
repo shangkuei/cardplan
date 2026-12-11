@@ -14,14 +14,15 @@ async fn cards() -> Server {
     let s = server().await;
     for sql in [
         r#"UPDATE schema_def SET body = '{"properties": {"model": {"type": "string", "x-indexed": true},
-             "n": {"type": "number", "x-indexed": true}, "other": {"type": "string"}}}'
+             "n": {"type": "number", "x-indexed": true}, "k": {"type": "integer", "x-indexed": true},
+             "other": {"type": "string"}}}'
            WHERE name = 'extra'"#,
         r#"INSERT INTO card (id, code, title, fields) VALUES
              (3, 'A2', 'A2', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1, "lane": "l1"},
                "type": {"_v": 1, "name": "code"},
                "workflow": {"_v": 2, "state": "todo", "claim_hash": "h", "claimed_at": "2026-12-10T08:00:00.000Z"},
                "lifecycle": {"_v": 1}, "links": {"_v": 2, "items": [{"to": 1, "kind": "start"}]},
-               "extra": {"_v": 3, "model": "m2", "n": 1},
+               "extra": {"_v": 3, "model": "m2", "n": 1, "k": 2},
                "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}'),
              (4, 'A3', 'A3', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1},
                "type": {"_v": 1, "name": "code"}, "workflow": {"_v": 1, "state": "todo"},
@@ -41,7 +42,11 @@ async fn cards() -> Server {
     }
     let indexed = |head: &cardplan_server::store::CardHead| {
         if head.type_name == "code" {
-            vec!["extra.model".to_owned(), "extra.n".to_owned()]
+            vec![
+                "extra.k".to_owned(),
+                "extra.model".to_owned(),
+                "extra.n".to_owned(),
+            ]
         } else {
             vec![]
         }
@@ -78,7 +83,7 @@ async fn a_plan_lists_its_cards_as_clients_see_them() {
                 "workflow": {"state": "todo", "claimed": true, "claimed_at": "2026-12-10T08:00:00.000Z"},
                 "lifecycle": {},
                 "links": {"items": [{"to": "A1", "kind": "start"}]},
-                "extra": {"model": "m2", "n": 1},
+                "extra": {"model": "m2", "n": 1, "k": 2},
                 "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}
             },
             "versions": {"title": 1, "plan": 1, "type": 1, "workflow": 2, "lifecycle": 1,
@@ -115,6 +120,8 @@ async fn filters_narrow_the_listing() {
         ("f.plan.lane=l1", vec!["A2"]),
         // Numbers match by value, not spelling.
         ("f.extra.n=1.0", vec!["A2"]),
+        ("f.extra.k=2.0", vec!["A2"]),
+        ("f.extra.k=2", vec!["A2"]),
         ("f.extra.model=m2&state=todo&f.links.start=A1", vec!["A2"]),
         ("f.extra.model=m2&state=doing", vec![]),
         // A code that names no card matches nothing.
@@ -149,6 +156,9 @@ async fn only_indexed_paths_filter() {
     }
     for (query, path) in [
         ("f.extra.n=abc", "?f.extra.n"),
+        ("f.extra.k=2.5", "?f.extra.k"),
+        // Every filter is checked, even after one that can match nothing.
+        ("f.links.start=ZZ9&f.extra.n=abc", "?f.extra.n"),
         ("readiness=soon", "?readiness"),
         ("color=red", "?color"),
         ("state=todo&state=doing", "?state"),
@@ -190,9 +200,9 @@ async fn card_reads_follow_the_read_scope() {
         assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {err}");
         assert_eq!(err["code"], "not_found", "{uri}");
     }
-    // A missing card in a reachable plan is not found for a session too.
-    let (status, _) = s.get("/api/v1/cards/demo/ZZ9", SESSION).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    // A session cannot tell a missing card from one outside its plans.
+    let (status, err) = s.get("/api/v1/cards/demo/ZZ9", SESSION).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{err}");
 }
 
 #[tokio::test]
@@ -226,4 +236,53 @@ async fn one_card_shows_what_it_blocks_and_its_behaviours() {
     // Query parameters are refused.
     let (status, err) = s.get("/api/v1/cards/demo/A1?full=1", &s.owner).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+}
+
+#[tokio::test]
+async fn cards_outside_a_sessions_plans_are_hidden() {
+    let s = cards().await;
+    // B1 (p2) waits on A1; A2 also waits on B1; A5 is merged into B1.
+    for sql in [
+        r#"UPDATE card SET fields = json_set(fields, '$.links.items',
+             json('[{"to": 1, "kind": "start"}]')) WHERE code = 'B1'"#,
+        r#"UPDATE card SET fields = json_set(fields, '$.links.items',
+             json('[{"to": 1, "kind": "start"}, {"to": 2, "kind": "start"}]')) WHERE code = 'A2'"#,
+        r#"INSERT INTO card (id, code, title, fields) VALUES
+             (7, 'A5', 'A5', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1},
+               "type": {"_v": 1, "name": "op"}, "workflow": {"_v": 1, "state": "todo"},
+               "lifecycle": {"_v": 2, "merged_into": 2}, "links": {"_v": 1, "items": []},
+               "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}')"#,
+    ] {
+        sqlx::query(sql).execute(s.store.pool()).await.unwrap();
+    }
+    let indexed = |_: &cardplan_server::store::CardHead| vec![];
+    s.store.rebuild_index(&indexed).await.unwrap();
+
+    let (status, card) = s.get("/api/v1/cards/demo/A1", SESSION).await;
+    assert_eq!(status, StatusCode::OK, "{card}");
+    assert_eq!(
+        card["blocks"],
+        json!([{"hidden": true, "kind": "start"}, {"ref": "demo/A2", "kind": "start"}])
+    );
+    let (status, card) = s.get("/api/v1/cards/demo/A2", SESSION).await;
+    assert_eq!(status, StatusCode::OK, "{card}");
+    assert_eq!(
+        card["fields"]["links"]["items"],
+        json!([{"to": "A1", "kind": "start"}, {"hidden": true, "kind": "start"}])
+    );
+    assert_eq!(card["waits_on"], json!(["A1", {"hidden": true}]));
+    let (status, card) = s.get("/api/v1/cards/demo/A5", SESSION).await;
+    assert_eq!(status, StatusCode::OK, "{card}");
+    assert_eq!(
+        card["fields"]["lifecycle"]["merged_into"],
+        json!({"hidden": true})
+    );
+    // Owners see every code.
+    let (_, card) = s.get("/api/v1/cards/demo/A1", &s.owner).await;
+    assert_eq!(
+        card["blocks"],
+        json!([{"ref": "demo/B1", "kind": "start"}, {"ref": "demo/A2", "kind": "start"}])
+    );
+    let (_, card) = s.get("/api/v1/cards/demo/A2", &s.owner).await;
+    assert_eq!(card["waits_on"], json!(["A1", "B1"]));
 }
