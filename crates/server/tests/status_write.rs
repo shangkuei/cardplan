@@ -480,7 +480,7 @@ async fn a_recorded_decision_takes_the_time_of_its_event() {
     let (app, reg) = seeded().await;
     let body = json!({"to": "done", "note": "n", "force": true, "ifVersion": {"workflow": 1}});
     applied(send(&app, &reg, "w1", OWNER, "D1", body).await);
-    let row = sqlx::query("SELECT d.decided_at, e.at FROM decision d, event e")
+    let row = sqlx::query("SELECT d.decided_at, e.created_at FROM decision d, event e")
         .fetch_one(app.store().pool())
         .await
         .unwrap();

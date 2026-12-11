@@ -6,6 +6,9 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 
 - `pr_required` applies only to status writes, and only when the write changes the state or carries `pr`, the card's type turns on the PR-on-review behaviour, the resulting state is `review` and the PR is empty. The owner's force skips it. Creating a card, changing its type, content edits, archiving, merging and imports never check it.
 - Moving a card into the active class without the owner's force requires its readiness to be `ready`. A move into the active class from the done or parked class (possible only in a custom workflow) is `not_ready`; the card first moves to an open-class state, or the owner uses force.
+- A malformed body (unknown keys, wrong types, an empty `todo` or `ask` item, or one longer than a workflow note) is answered with `field_invalid` before the core's own checks (archived, merged, claim, `ifVersion`, transition). There is no limit on how many `todo` and `ask` items one write carries.
+- If a card linked to or from the written card has a state outside its plan's workflow, or its plan's type settings don't parse, the status write answers 500 `internal` rather than skipping that card.
+- With `ignoreGates`, the event's `skipped` flags hold the skipped cards' ids and states as stored. Filtering by the reader's plans happens when events are served.
 
 ## Links and archiving
 
@@ -26,4 +29,5 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 
 ## Storage
 
+- Every timestamp column ends in `_at` and holds UTC ISO 8601 with milliseconds (`2026-12-11T06:06:04.123Z`). A recorded decision's `decided_at` is the time of the event that recorded it.
 - The SQLite pool acquire timeout is the larger of `busy_timeout` and 5 seconds, so pool exhaustion waits at least 5 seconds before answering `busy`. Lock waits inside SQLite still use `busy_timeout`.
