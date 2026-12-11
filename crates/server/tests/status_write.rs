@@ -611,6 +611,9 @@ async fn an_archived_plan_takes_no_status_writes_but_replays_still_answer() {
     let forced = json!({"to": "doing", "force": true, "ifVersion": {"workflow": 1}});
     let (status, _, _) = refused(send(&app, &reg, "w5", SESSION, "A2", forced).await);
     assert_eq!(status, 403);
+    let skipped = json!({"to": "doing", "ignoreGates": true, "ifVersion": {"workflow": 1}});
+    let (status, _, _) = refused(send(&app, &reg, "w8", SESSION, "A2", skipped).await);
+    assert_eq!(status, 403);
     // A session in scope learns the plan is archived.
     let note = json!({"note": "n", "ifVersion": {"workflow": 1}});
     let (status, code, _) = refused(send(&app, &reg, "w6", SESSION, "A2", note).await);
