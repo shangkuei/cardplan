@@ -302,14 +302,14 @@ mod tests {
     }
 
     /// A module in the decision module's place that returns `effects`.
-    struct Decider(Vec<Effect>);
+    struct Decider(Vec<Effect>, bool);
 
     impl CardModule for Decider {
         fn name(&self) -> &'static str {
             "decision"
         }
         fn behaviours(&self) -> &'static [&'static str] {
-            &[DECISION_ON_DONE]
+            if self.1 { &[DECISION_ON_DONE] } else { &[] }
         }
         fn on_change(
             &self,
@@ -322,10 +322,14 @@ mod tests {
     }
 
     fn decide(effects: Vec<Effect>, from: &str, to: &str) -> Result<Decided, HookError> {
-        let registry = Registry::from_modules(vec![Box::new(Decider(effects))]);
+        decide_as(Decider(effects, true), "decide", from, to)
+    }
+
+    fn decide_as(module: Decider, ty: &str, from: &str, to: &str) -> Result<Decided, HookError> {
+        let registry = Registry::from_modules(vec![Box::new(module)]);
         let head = |state: &str| CardHead {
             title: "t".into(),
-            type_name: Some("decide".into()),
+            type_name: Some(ty.into()),
             state: Some(state.into()),
             note: Some("n".into()),
             pr: None,
@@ -333,7 +337,7 @@ mod tests {
         let card = Card::new(1, "C1", "t");
         let workflow = Workflow::deferrable();
         let types = TypeConfig::parse(
-            &json!({"types": {"decide": {"behaviours": ["decision_on_done"]}}}),
+            &json!({"types": {"decide": {"behaviours": ["decision_on_done"]}, "plain": {}}}),
             &[],
         )
         .unwrap();
@@ -362,6 +366,16 @@ mod tests {
         };
         assert!(decide(vec![record.clone()], "review", "done").is_ok());
         assert!(decide(vec![Effect::ReopenDecisions], "done", "review").is_ok());
+        // Only the module that provides the behaviour, and only when it is on.
+        for (module, ty) in [
+            (Decider(vec![record.clone()], false), "decide"),
+            (Decider(vec![record.clone()], true), "plain"),
+        ] {
+            assert!(matches!(
+                decide_as(module, ty, "review", "done"),
+                Err(HookError::Bug(_))
+            ));
+        }
         for (effects, from, to) in [
             (vec![record.clone()], "done", "done"),
             (vec![record.clone()], "done", "review"),
