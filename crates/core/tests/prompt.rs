@@ -145,10 +145,10 @@ fn every_placeholder_is_substituted_everywhere() {
         &json!({"english": "Card one", "instruction": "{CODE} {TITLE} {REF} again {CODE}"}),
     )
     .unwrap();
-    let preamble = "{CODE}|{TITLE}|{PAGE_URL}|{PLAN}|{REF}|{DONE_STATE}|{UNKNOWN}|{CODE";
+    let preamble = "{CODE}|{TITLE}|{PAGE_URL}|{PLAN}|{REF}|{DONE_STATE}|{UNKNOWN}|{{CODE}}|{CODE";
     assert_eq!(
         compose(&card, &[&s], Some(preamble), &places()),
-        "K1|Card one|https://cards.example/proj/K1|proj/round1|proj/K1|merged|{UNKNOWN}|{CODE\n\n\
+        "K1|Card one|https://cards.example/proj/K1|proj/round1|proj/K1|merged|{UNKNOWN}|{K1}|{CODE\n\n\
          Item K1: Card one\n\n\
          K1 Card one proj/K1 again K1"
     );
@@ -191,6 +191,21 @@ fn both_progress_sections_share_the_failure_text() {
     assert!(!OP_PROGRESS.contains("--pr"));
 }
 
+/// Every `{NAME}` left in `text`, NAME being uppercase letters and underscores.
+fn leftover_placeholders(text: &str) -> Vec<String> {
+    text.split('{')
+        .skip(1)
+        .filter_map(|s| s.split_once('}').map(|(name, _)| name))
+        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn leftover_placeholders_finds_unknown_names() {
+    assert_eq!(leftover_placeholders("a {PR_URL} {x} {} b"), vec!["PR_URL"]);
+}
+
 #[test]
 fn progress_sections_use_only_known_placeholders() {
     let s = without_title_en();
@@ -206,8 +221,9 @@ fn progress_sections_use_only_known_placeholders() {
     }
 }
 
-// Golden tests: the seed plans in fixtures/import, composed the way their
-// pages compose them, apart from the placeholders those pages did not know.
+// Golden tests: the seed plans in fixtures/import. The expected text follows
+// how the two page shapes build a card's prompt (shared text, optional item
+// line, card text), with placeholders substituted as compose documents.
 
 fn fixture(path: &str) -> String {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/import");
@@ -299,9 +315,18 @@ fn golden_html_plan_cards() {
     };
 
     // A working card: the shared opening, then the card's own text.
+    let preambles = Preambles {
+        preamble: Some(preamble),
+        op_preamble: None,
+    };
     let b = card_of(2, &item("B"));
     assert_eq!(
-        compose(&b, &[&s], Some(preamble), &places),
+        compose(
+            &b,
+            &[&s],
+            preambles.select(Some(PreambleKind::Preamble)),
+            &places
+        ),
         "種子共用開場：B　種子項目 B。\n- 種子規則一。\n- 種子規則二。\n\n\
          種子提示 B。\n- 種子項目一。\n- 種子項目二。"
     );
@@ -309,7 +334,7 @@ fn golden_html_plan_cards() {
     // A reference card: its type sets no preamble, so only its own text.
     let a = card_of(1, &item("A"));
     assert_eq!(
-        compose(&a, &[&s], None, &places),
+        compose(&a, &[&s], preambles.select(None), &places),
         "種子參考文字 A。\n- 種子項目。"
     );
 }

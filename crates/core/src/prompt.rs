@@ -112,13 +112,20 @@ fn substitute(text: &str, code: &str, title: &str, places: &Placeholders<'_>) ->
     while let Some(start) = rest.find('{') {
         out.push_str(&rest[..start]);
         let after = &rest[start + 1..];
-        match after
-            .find('}')
-            .and_then(|end| value(&after[..end]).map(|v| (end, v)))
+        // A name is a run of uppercase letters and underscores, so the scan
+        // never runs past the next character that cannot be in one.
+        let len = after
+            .bytes()
+            .take_while(|b| b.is_ascii_uppercase() || *b == b'_')
+            .count();
+        match after[len..]
+            .starts_with('}')
+            .then(|| value(&after[..len]))
+            .flatten()
         {
-            Some((end, v)) => {
+            Some(v) => {
                 out.push_str(v);
-                rest = &after[end + 1..];
+                rest = &after[len + 1..];
             }
             None => {
                 out.push('{');
@@ -155,7 +162,8 @@ Never edit card content."
 /// progress sections.
 pub const ON_FAILURE: &str = on_failure!();
 
-/// The progress section of the opening text for cards that report a PR.
+/// The progress section for a plan's `preamble` text, for cards that report
+/// a PR. [`compose`] does not add it: it is part of the preamble the plan stores.
 pub const CODE_PROGRESS: &str = concat!(
     "Keep this card's progress current with the cardplan CLI (already on PATH;
 CARDPLAN_SERVER, CARDPLAN_TOKEN and the Cloudflare Access credentials are set
@@ -177,7 +185,8 @@ Never merge the PR yourself unless I say so.
     on_failure!()
 );
 
-/// The progress section of the opening text for cards without a PR.
+/// The progress section for a plan's `op_preamble` text, for cards without
+/// a PR. [`compose`] does not add it: it is part of the preamble the plan stores.
 pub const OP_PROGRESS: &str = concat!(
     "Keep this card's progress current with the cardplan CLI (already on PATH;
 CARDPLAN_SERVER, CARDPLAN_TOKEN and the Cloudflare Access credentials are set
