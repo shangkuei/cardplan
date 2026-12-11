@@ -400,12 +400,21 @@ fn modules_ask_for_bounded_reads() {
         [ReadSpec::LinkTargets, ReadSpec::LinkSources]
     );
     assert_eq!(
-        registry.reads(Operation::Content, &head)[0],
-        ReadSpec::PlanSettings
+        registry.reads(Operation::Content, &head),
+        [
+            ReadSpec::PlanSettings,
+            ReadSpec::LinkTargets,
+            ReadSpec::LinkReachable,
+            ReadSpec::LinkSources
+        ]
     );
     assert_eq!(
-        registry.reads(Operation::Create, &head)[0],
-        ReadSpec::PlanSettings
+        registry.reads(Operation::Create, &head),
+        [
+            ReadSpec::PlanSettings,
+            ReadSpec::LinkTargets,
+            ReadSpec::LinkReachable
+        ]
     );
 }
 

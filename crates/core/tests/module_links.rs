@@ -733,7 +733,7 @@ fn blocks_lists_the_unfinished_cards_waiting_on_this_one() {
             archived: true,
             ..end(10, "plain", "todo")
         },
-        // Already started: a start link no longer holds it back.
+        // Started cards still count: archiving this one would strand them.
         end(11, "plain", "doing"),
     ];
     assert_eq!(
@@ -746,6 +746,10 @@ fn blocks_lists_the_unfinished_cards_waiting_on_this_one() {
             Blocked {
                 card: 8,
                 kind: Finish
+            },
+            Blocked {
+                card: 11,
+                kind: Start
             }
         ]
     );
@@ -916,4 +920,32 @@ fn item_errors_come_in_item_order() {
         paths,
         ["/fields/links/items/2/to", "/fields/links/items/10/to"]
     );
+}
+
+#[test]
+fn writes_that_keep_the_links_do_not_recheck_the_list() {
+    // Repeats in stored links only matter when a write changes the list.
+    let stored = card("plain", "todo", &[(2, Start), (2, Start)]);
+    let g = graph(vec![end(2, "plain", "todo")], vec![], vec![]);
+    run(
+        Operation::Status,
+        &stored,
+        card("plain", "doing", &[(2, Start), (2, Start)]),
+        Some(&g),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_merged_card_can_be_archived_while_others_link_to_it() {
+    let g = graph(
+        vec![end(7, "plain", "todo")],
+        vec![],
+        vec![edge(7, 1, Start)],
+    );
+    let mut old = card("plain", "todo", &[]);
+    old.fields["lifecycle"] = json!({"_v": 2, "merged_into": 4});
+    let mut new = archived(card("plain", "todo", &[]));
+    new.fields["lifecycle"]["merged_into"] = json!(4);
+    run(Operation::Archive, &old, new, Some(&g)).unwrap();
 }

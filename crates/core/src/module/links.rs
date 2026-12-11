@@ -165,10 +165,11 @@ pub fn gates_open(links: &[Link], ends: &[LinkEnd]) -> Vec<LinkedCard> {
         .collect()
 }
 
-/// The unfinished cards that wait on `this`, in the order of `incoming`: a
-/// start link holds a card that has not started until `this` is closed, a
-/// finish link holds a card until `this` satisfies the gate. Sources not in
-/// `sources` are left out.
+/// The visible, unfinished cards that wait on `this`, in the order of
+/// `incoming`: through a start link until `this` is closed, through a finish
+/// link until it satisfies the gate. These are the cards that keep an
+/// unfinished `this` from being archived. Sources not in `sources` are left
+/// out.
 pub fn blocks(this: &LinkEnd, incoming: &[Edge], sources: &[LinkEnd]) -> Vec<Blocked> {
     incoming
         .iter()
@@ -178,11 +179,9 @@ pub fn blocks(this: &LinkEnd, incoming: &[Edge], sources: &[LinkEnd]) -> Vec<Blo
             LinkKind::Finish => !this.target().satisfies_gate(),
         })
         .filter(|e| {
-            sources.iter().any(|s| {
-                s.id == e.from
-                    && s.visible_unfinished()
-                    && (e.kind == LinkKind::Finish || s.class != StateClass::Active)
-            })
+            sources
+                .iter()
+                .any(|s| s.id == e.from && s.visible_unfinished())
         })
         .map(|e| Blocked {
             card: e.from,
@@ -257,8 +256,9 @@ fn check(snap: &Snapshot<'_>, graph: &LinkGraph, card: &Card) -> Result<(), Reje
             return Err(reject("field_invalid").with_detail(format!("/fields/links/items/{i}/to")));
         }
     }
+    // The whole list is checked when the write changes it.
     let mut seen = BTreeSet::new();
-    if !new.iter().all(|l| seen.insert((l.to, l.kind))) {
+    if new != old && !new.iter().all(|l| seen.insert((l.to, l.kind))) {
         return Err(reject("conflict").with_detail("link_exists"));
     }
 
