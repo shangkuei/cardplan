@@ -387,8 +387,8 @@ fn config(json: serde_json::Value) -> TypeConfig {
     TypeConfig::parse(&json, &[]).unwrap()
 }
 
-fn no_required(_: &str, _: &str) -> bool {
-    false
+fn all_conform(_: &str, _: &str) -> Vec<String> {
+    vec![]
 }
 
 #[test]
@@ -399,7 +399,7 @@ fn types_without_cards_change_freely() {
     }}));
     let new = config(json!({"types": {"other": {"schemas": ["b"]}}}));
     let used = TypeUse::default();
-    assert_eq!(old.check_change(&new, None, &used, &no_required), Ok(()));
+    assert_eq!(old.check_change(&new, None, &used, &all_conform), Ok(()));
 }
 
 #[test]
@@ -418,7 +418,10 @@ fn types_with_cards_keep_their_rules() {
         finish_links: vec![],
     };
     let err = old
-        .check_change(&new, Some("7"), &used, &|t, s| t == "code" && s == "d")
+        .check_change(&new, Some("7"), &used, &|t, s| match (t, s) {
+            ("code", "d") => vec!["C1".into()],
+            _ => vec![],
+        })
         .unwrap_err();
     assert_eq!(
         reasons(err.clone()),
@@ -433,7 +436,7 @@ fn types_with_cards_keep_their_rules() {
             ),
             (
                 "/types/code/schemas/2".to_owned(),
-                IncompatibleReason::RequiredAdded
+                IncompatibleReason::CardsDoNotConform(vec!["C1".into()])
             ),
             ("/types/gone".to_owned(), IncompatibleReason::TypeInUse),
         ]
@@ -452,7 +455,7 @@ fn behaviours_compare_as_sets() {
         in_use: vec!["code".into()],
         finish_links: vec![],
     };
-    assert_eq!(old.check_change(&new, None, &used, &no_required), Ok(()));
+    assert_eq!(old.check_change(&new, None, &used, &all_conform), Ok(()));
 }
 
 #[test]
@@ -486,12 +489,12 @@ fn finish_targets_tighten_only_when_links_conform() {
         json!({"types": {"code": {"finish_targets": ["decide", "op"]},
                                        "op": {}, "decide": {}}}),
     );
-    assert_eq!(old.check_change(&fits, None, &used, &no_required), Ok(()));
+    assert_eq!(old.check_change(&fits, None, &used, &all_conform), Ok(()));
     let tight = config(json!({"types": {"code": {"finish_targets": ["decide"]},
                                         "op": {"finish_targets": []}, "decide": {}}}));
     assert_eq!(
         reasons(
-            old.check_change(&tight, None, &used, &no_required)
+            old.check_change(&tight, None, &used, &all_conform)
                 .unwrap_err()
         ),
         [
@@ -523,8 +526,11 @@ fn a_type_with_cards_missing_from_the_settings_counts_as_empty() {
     };
     assert_eq!(
         reasons(
-            old.check_change(&new, None, &used, &|_, s| s == "strict")
-                .unwrap_err()
+            old.check_change(&new, None, &used, &|_, s| match s {
+                "strict" => vec!["L1".into()],
+                _ => vec![],
+            })
+            .unwrap_err()
         ),
         [
             (
@@ -533,7 +539,7 @@ fn a_type_with_cards_missing_from_the_settings_counts_as_empty() {
             ),
             (
                 "/types/legacy/schemas/0".to_owned(),
-                IncompatibleReason::RequiredAdded
+                IncompatibleReason::CardsDoNotConform(vec!["L1".into()])
             ),
         ]
     );
@@ -575,5 +581,5 @@ fn loosening_ignores_links_that_already_missed() {
             to_type: String::new(),
         }],
     };
-    assert_eq!(old.check_change(&new, None, &used, &no_required), Ok(()));
+    assert_eq!(old.check_change(&new, None, &used, &all_conform), Ok(()));
 }

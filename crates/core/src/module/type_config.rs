@@ -177,8 +177,9 @@ impl TypeConfig {
 
     /// Checks a change of one layer of type settings from these to `new`. A type
     /// that has cards stays, keeps its behaviours, and keeps every schema it
-    /// applies; a schema it adds may not have required fields where its cards are
-    /// (`has_required(type, schema)`). A changed `finish_targets` must still hold
+    /// applies; a schema it adds must fit the values its cards already hold
+    /// (`nonconforming(type, schema)` names the cards that don't, and the refusal
+    /// lists them). A changed `finish_targets` must still hold
     /// every existing finish link out of the type that the old targets held. A
     /// type with cards that these settings lack counts as defined empty. Issues
     /// name `plan`.
@@ -187,7 +188,7 @@ impl TypeConfig {
         new: &TypeConfig,
         plan: Option<&str>,
         used: &TypeUse,
-        has_required: &dyn Fn(&str, &str) -> bool,
+        nonconforming: &dyn Fn(&str, &str) -> Vec<String>,
     ) -> Result<(), Error> {
         let mut issues = Vec::new();
         let empty = TypeDef::default();
@@ -220,10 +221,14 @@ impl TypeConfig {
                     ));
                 }
                 for (i, schema) in def.schemas.iter().enumerate() {
-                    if !old.schemas.contains(schema) && has_required(name, schema) {
+                    if old.schemas.contains(schema) {
+                        continue;
+                    }
+                    let failing = nonconforming(name, schema);
+                    if !failing.is_empty() {
                         issues.push(issue(
                             &format!("{at}/schemas/{i}"),
-                            IncompatibleReason::RequiredAdded,
+                            IncompatibleReason::CardsDoNotConform(failing),
                         ));
                     }
                 }

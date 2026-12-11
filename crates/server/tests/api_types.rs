@@ -201,7 +201,7 @@ async fn types_with_cards_keep_their_rules() {
         ),
         (
             json!({"schemas": ["extra", "strict"]}),
-            "required_added",
+            "cards_do_not_conform",
             "/types/code/schemas/1",
         ),
     ] {
@@ -440,8 +440,13 @@ async fn required_fields_count_only_where_the_cards_are() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
     assert_eq!(
         first_issue(&err),
-        ("required_added", "/types/code/schemas/1", &Value::Null)
+        (
+            "cards_do_not_conform",
+            "/types/code/schemas/1",
+            &Value::Null
+        )
     );
+    assert_eq!(err["detail"]["issues"][0]["detail"], json!(["B1"]));
 }
 
 #[tokio::test]
@@ -497,7 +502,7 @@ async fn more_refusals_name_their_scope() {
     for (x, reason, path) in [
         (
             json!({"schemas": ["strict"]}),
-            "required_added",
+            "cards_do_not_conform",
             "/types/x/schemas/0",
         ),
         (
@@ -555,5 +560,39 @@ async fn unchanged_schema_lists_keep_the_roles_they_had() {
     let types = json!({"code": {"schemas": ["extra", "other"], "preamble": "preamble"},
                        "op": {"schemas": []}});
     let (status, err) = s.put_types("type", "w1", types, 1).await;
+    assert_eq!(status, StatusCode::OK, "{err}");
+}
+
+#[tokio::test]
+async fn existing_values_are_checked_when_a_type_gains_a_schema() {
+    let s = server().await;
+    // A1 already holds a fitting `strict` value, B1 a wrong one.
+    for sql in [
+        r#"INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at) VALUES
+             (1, NULL, 'strict', '{"properties": {"s": {"type": "string"}}, "required": ["s"]}', 1, 't')"#,
+        r#"UPDATE card SET fields = json_set(fields, '$.strict', json('{"_v": 1, "s": "ok"}'))
+           WHERE code = 'A1'"#,
+        r#"UPDATE card SET fields = json_set(fields, '$.strict', json('{"_v": 1, "s": 5}'))
+           WHERE code = 'B1'"#,
+    ] {
+        s.sql(sql).await;
+    }
+    let mut types = seeded();
+    types["code"]["schemas"] = json!(["extra", "strict"]);
+    let (status, err) = s.put_types("type", "w1", types.clone(), 1).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    assert_eq!(
+        first_issue(&err),
+        (
+            "cards_do_not_conform",
+            "/types/code/schemas/1",
+            &Value::Null
+        )
+    );
+    assert_eq!(err["detail"]["issues"][0]["detail"], json!(["B1"]));
+    // Once every card fits, the required field is no reason to refuse.
+    s.sql(r#"UPDATE card SET fields = json_set(fields, '$.strict.s', 'fine') WHERE code = 'B1'"#)
+        .await;
+    let (status, err) = s.put_types("type", "w2", types, 1).await;
     assert_eq!(status, StatusCode::OK, "{err}");
 }

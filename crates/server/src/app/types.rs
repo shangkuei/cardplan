@@ -1,7 +1,7 @@
 //! Writing type settings (`schema put type`) at the project or plan layer.
 
 use super::schema::{TYPE, defined, refused, reindex, with_plan};
-use super::status::{data_schemas, types_of};
+use super::status::{card_of, data_schemas, types_of};
 use crate::store::{Change, Reject, SchemaRow, Snapshot};
 use cardplan_core::error::Error;
 use cardplan_core::module::{FinishLink, Registry, TypeConfig, TypeUse};
@@ -137,25 +137,41 @@ pub(super) fn decide(
         }
     }
     used.in_use = in_use.iter().map(|t| (*t).to_owned()).collect();
-    // Whether each schema the new layer lists has required fields in each plan with cards.
-    let mut required: HashMap<(i64, &str), bool> = HashMap::new();
+    // The cards of each in-use type whose values don't fit a schema the type gains,
+    // each judged by the schema as merged in its own plan.
+    let mut nonconforming: HashMap<(&str, &str), Vec<String>> = HashMap::new();
+    let mut merged: HashMap<(i64, &str), DataSchema> = HashMap::new();
     for (name, def) in new.iter() {
-        for schema in &def.schemas {
-            for &(_, p) in card_plans.iter().filter(|(t, _)| *t == name) {
-                if let Entry::Vacant(slot) = required.entry((p, schema.as_str())) {
-                    let merged = data_schemas(&rows, Some(p), std::slice::from_ref(schema))?;
-                    slot.insert(merged.iter().any(|m| !m.required.is_empty()));
+        let had = old.get(name).map(|d| d.schemas.as_slice()).unwrap_or(&[]);
+        for schema in def.schemas.iter().filter(|s| !had.contains(s)) {
+            for head in cards.iter().filter(|c| c.type_name == *name) {
+                let merged = match merged.entry((head.plan_id, schema.as_str())) {
+                    Entry::Occupied(slot) => slot.into_mut(),
+                    Entry::Vacant(slot) => {
+                        let mut one =
+                            data_schemas(&rows, Some(head.plan_id), std::slice::from_ref(schema))?;
+                        slot.insert(one.remove(0))
+                    }
+                };
+                if merged
+                    .validate_value(card_of(head)?.live(schema), "")
+                    .is_err()
+                {
+                    nonconforming
+                        .entry((name, schema))
+                        .or_default()
+                        .push(head.code.clone());
                 }
             }
         }
     }
-    let has_required = |ty: &str, schema: &str| {
-        card_plans
-            .iter()
-            .filter(|(t, _)| *t == ty)
-            .any(|(_, p)| required.get(&(*p, schema)).copied().unwrap_or(false))
+    let nonconforming = |ty: &str, schema: &str| {
+        nonconforming
+            .get(&(ty, schema))
+            .cloned()
+            .unwrap_or_default()
     };
-    if let Err(e) = old.check_change(&new, named.as_deref(), &used, &has_required) {
+    if let Err(e) = old.check_change(&new, named.as_deref(), &used, &nonconforming) {
         return refuse(e);
     }
 
