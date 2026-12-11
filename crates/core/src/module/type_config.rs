@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
@@ -24,6 +24,26 @@ pub struct TypeDef {
     pub behaviours: Vec<String>,
     /// The types a finish link may point at; `None` allows any type.
     pub finish_targets: Option<Vec<String>>,
+}
+
+/// What existing cards hold that a change of type settings must keep valid.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TypeUse {
+    /// The types that have cards, archived ones included.
+    pub in_use: Vec<String>,
+    /// The existing finish links out of cards of these types.
+    pub finish_links: Vec<FinishLink>,
+}
+
+/// One existing finish link, by the types at both ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinishLink {
+    /// The code of the source card.
+    pub from: String,
+    /// The type of the source card.
+    pub from_type: String,
+    /// The type of the target card.
+    pub to_type: String,
 }
 
 /// Which shared preamble a type's prompts start with.
@@ -155,6 +175,120 @@ impl TypeConfig {
         }
     }
 
+    /// Checks a change of one layer of type settings from these to `new`. A type
+    /// that has cards stays, keeps its behaviours, and keeps every schema it
+    /// applies; a schema it adds must fit the values its cards already hold
+    /// (`nonconforming(type, schema)` names the cards that don't, and the refusal
+    /// lists them). A changed `finish_targets` must still hold every existing
+    /// finish link out of the type that the old targets held. A type with cards
+    /// that these settings lack counts as defined empty. Issues name `plan`.
+    pub fn check_change(
+        &self,
+        new: &TypeConfig,
+        plan: Option<&str>,
+        used: &TypeUse,
+        nonconforming: &dyn Fn(&str, &str) -> Vec<String>,
+    ) -> Result<(), Error> {
+        let mut issues = Vec::new();
+        let empty = TypeDef::default();
+        let names: BTreeSet<&String> = self
+            .types
+            .keys()
+            .chain(new.types.keys().filter(|n| used.in_use.contains(n)))
+            .collect();
+        for name in names {
+            let old = self.types.get(name).unwrap_or(&empty);
+            let at = format!("/types/{}", token(name));
+            let in_use = used.in_use.contains(name);
+            let Some(def) = new.types.get(name) else {
+                if in_use {
+                    issues.push(issue(&at, IncompatibleReason::TypeInUse));
+                }
+                continue;
+            };
+            if in_use {
+                if differ_as_sets(&old.behaviours, &def.behaviours) {
+                    issues.push(issue(
+                        &format!("{at}/behaviours"),
+                        IncompatibleReason::BehavioursChanged,
+                    ));
+                }
+                for schema in old.schemas.iter().filter(|s| !def.schemas.contains(s)) {
+                    issues.push(issue(
+                        &format!("{at}/schemas"),
+                        IncompatibleReason::SchemaRemoved(schema.clone()),
+                    ));
+                }
+                for (i, schema) in def.schemas.iter().enumerate() {
+                    if old.schemas.contains(schema) {
+                        continue;
+                    }
+                    let failing = nonconforming(name, schema);
+                    if !failing.is_empty() {
+                        issues.push(issue(
+                            &format!("{at}/schemas/{i}"),
+                            IncompatibleReason::CardsDoNotConform(failing),
+                        ));
+                    }
+                }
+            }
+            if let Some(targets) = &def.finish_targets
+                && def.finish_targets != old.finish_targets
+            {
+                let mut failing: Vec<String> = used
+                    .finish_links
+                    .iter()
+                    // Only links the change turns away; ones that already missed the
+                    // old targets are not this write's doing.
+                    .filter(|l| l.from_type == *name && !targets.contains(&l.to_type))
+                    .filter(|l| {
+                        old.finish_targets
+                            .as_ref()
+                            .is_none_or(|o| o.contains(&l.to_type))
+                    })
+                    .map(|l| l.from.clone())
+                    .collect();
+                failing.sort();
+                failing.dedup();
+                if !failing.is_empty() {
+                    issues.push(issue(
+                        &format!("{at}/finish_targets"),
+                        IncompatibleReason::LinksDoNotConform(failing),
+                    ));
+                }
+            }
+        }
+        if issues.is_empty() {
+            Ok(())
+        } else {
+            Err(incompatible(plan, issues))
+        }
+    }
+
+    /// Checks that every behaviour this layer turns on is `known`. Issues name `plan`.
+    pub fn check_behaviours(
+        &self,
+        plan: Option<&str>,
+        known: &dyn Fn(&str) -> bool,
+    ) -> Result<(), Error> {
+        let mut issues = Vec::new();
+        for (name, def) in &self.types {
+            for (i, behaviour) in def.behaviours.iter().enumerate() {
+                if !known(behaviour) {
+                    issues.push(issue(
+                        &format!("/types/{}/behaviours/{i}", token(name)),
+                        IncompatibleReason::UnknownBehaviour(behaviour.clone()),
+                    ));
+                }
+            }
+        }
+        if issues.is_empty() {
+            Ok(())
+        } else {
+            Err(incompatible(plan, issues))
+        }
+    }
+
     /// The type names, sorted; for example the project's, as a plan layer's
     /// `outer_types`.
     pub fn type_names(&self) -> Vec<&str> {
@@ -170,6 +304,11 @@ impl TypeConfig {
     pub fn iter(&self) -> impl Iterator<Item = (&str, &TypeDef)> {
         self.types.iter().map(|(k, v)| (k.as_str(), v))
     }
+}
+
+/// Whether two lists differ as sets.
+fn differ_as_sets(a: &[String], b: &[String]) -> bool {
+    a.iter().collect::<BTreeSet<_>>() != b.iter().collect::<BTreeSet<_>>()
 }
 
 fn parse_type(json: &Value, at: &str, issues: &mut Vec<Incompatibility>) -> Option<TypeDef> {

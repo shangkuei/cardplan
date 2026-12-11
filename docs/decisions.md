@@ -34,6 +34,12 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 - Only the project layer sets a schema's or a field's `title` and `description`.
 - Conformance checks on a schema write (a plan's first extension, or a new project layer for a schema that type settings already list) cover every card the layer applies to, archived and merged cards included.
 
+## Type settings
+
+- A type settings write is checked against today's rules as a whole, so stored type settings that no longer pass them (an unknown behaviour, a schema with no project layer on a type in use, a layer that does not parse) cannot be rewritten through the API; admin tooling repairs them.
+- When a type that has cards gains a schema, each of its cards (archived and merged included) is checked against that schema as merged in the card's plan; the write is refused, naming the cards, only when some hold values that don't fit.
+- A type that has cards may not move from a plan layer to the project layer: the project and plan layers never define the same type name.
+
 ## Storage
 
 - Every timestamp column ends in `_at` and holds UTC ISO 8601 with milliseconds (`2026-12-11T06:06:04.123Z`). A recorded decision's `decided_at` is the time of the event that recorded it.

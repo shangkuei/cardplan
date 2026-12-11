@@ -2,13 +2,19 @@
 
 use super::{ApiError, Shared, Store, body, caller, json_response, query, write_request, written};
 use crate::app::schema;
-use crate::store::Route;
+use crate::store::{Route, StoreError};
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::{IntoResponse, Response};
+use cardplan_core::module::Registry;
 use serde_json::json;
+use std::sync::LazyLock;
+
+/// No plugins are registered yet: the built-in modules provide every behaviour.
+static REGISTRY: LazyLock<Result<Registry, String>> =
+    LazyLock::new(|| Registry::new(vec![], &[]).map_err(|e| format!("registry: {e:?}")));
 
 type Params = Result<Query<Vec<(String, String)>>, QueryRejection>;
 
@@ -79,12 +85,18 @@ async fn writing<S: Store>(
             card: None,
         };
         let request = write_request(&caller, route, &method, &uri, &headers, &raw)?;
-        Ok::<_, ApiError>(written(schema::put(&app, &request, plan, name).await))
+        let registry = REGISTRY
+            .as_ref()
+            .map_err(|e| ApiError::from(StoreError::Internal(e.clone())))?;
+        Ok::<_, ApiError>(written(
+            schema::put(&app, registry, &request, plan, name).await,
+        ))
     };
     run.await.unwrap_or_else(IntoResponse::into_response)
 }
 
-/// `PUT /api/v1/schemas/{project}/{name}`: writes a project-layer data schema (owner).
+/// `PUT /api/v1/schemas/{project}/{name}`: writes a project-layer data schema, or the
+/// project's type settings for the name `type` (owner).
 pub async fn put_project<S: Store>(
     State(app): State<Shared<S>>,
     Path((project, name)): Path<(String, String)>,
@@ -97,7 +109,8 @@ pub async fn put_project<S: Store>(
     writing(app, method, uri, headers, params, raw, project, None, name).await
 }
 
-/// `PUT /api/v1/schemas/{project}/{plan}/{name}`: writes a plan's extension (owner).
+/// `PUT /api/v1/schemas/{project}/{plan}/{name}`: writes a plan's extension, or the plan's
+/// own type settings for the name `type` (owner).
 pub async fn put_plan<S: Store>(
     State(app): State<Shared<S>>,
     Path((project, plan, name)): Path<(String, String, String)>,

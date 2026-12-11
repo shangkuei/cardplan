@@ -143,6 +143,16 @@ pub enum IncompatibleReason {
     UnknownSchema(String),
     /// Existing cards do not satisfy the definition; lists their codes.
     CardsDoNotConform(Vec<String>),
+    /// A type that has cards is missing from new type settings.
+    TypeInUse,
+    /// The behaviours of a type that has cards changed.
+    BehavioursChanged,
+    /// A type that has cards no longer applies this data schema.
+    SchemaRemoved(String),
+    /// Existing finish links leave the new `finish_targets`; lists the source cards.
+    LinksDoNotConform(Vec<String>),
+    /// A type turns on a behaviour no registered module provides.
+    UnknownBehaviour(String),
 }
 
 /// An `ifVersion` key whose value differs from the stored version.
