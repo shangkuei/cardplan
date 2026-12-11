@@ -16,6 +16,7 @@ use std::time::Duration;
 use tower::ServiceExt;
 
 const SESSION: &str = "cps_session-secret";
+const WHOLE: &str = "cps_whole-project";
 
 fn temp_db() -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);
@@ -138,6 +139,20 @@ impl Server {
             .iter()
             .map(|r| (r.get(0), r.get(1)))
             .collect()
+    }
+
+    /// Adds a session token, [`WHOLE`], bound to the whole of project `demo`.
+    async fn whole_project_session(&self) {
+        for sql in [
+            "INSERT INTO token (id, actor, hash, scope, created_at) VALUES (10, 'all', ?, 'session', 't')",
+            "INSERT INTO token_scope (token_id, project_id, plan_id) VALUES (10, 1, NULL)",
+        ] {
+            sqlx::query(sql)
+                .bind(token::hash(WHOLE))
+                .execute(self.store.pool())
+                .await
+                .unwrap();
+        }
     }
 
     async fn get(&self, uri: &str, token: &str) -> (StatusCode, Value) {
@@ -266,6 +281,7 @@ async fn versions_are_checked() {
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(err["code"], "version_conflict");
     assert_eq!(err["detail"]["mismatches"][0]["actual"], 1);
+    assert_eq!(err["detail"]["versions"], json!({"extra": 1}));
     // The version is checked before an unchanged definition is answered.
     let (status, err) = s
         .put(
@@ -432,11 +448,29 @@ async fn a_schema_listed_before_it_is_defined_can_be_written() {
         .await;
     assert_eq!(status, StatusCode::OK, "{err}");
     assert_eq!(s.index(1).await, [("extra.model".into(), "m1".into())]);
+    // The new schema applies at once to the cards of types that list it.
     let (status, err) = s
         .put(
             "/api/v1/schemas/demo/later",
             &s.owner,
             "w2",
+            json!({"definition": {"properties": {"n": {"type": "string"}}, "required": ["n"]},
+                   "ifVersion": 0}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    assert_eq!(
+        err["detail"]["issues"],
+        json!([
+            {"reason": "cards_do_not_conform", "detail": ["A1"], "path": "", "plan": "p1"},
+            {"reason": "cards_do_not_conform", "detail": ["B1"], "path": "", "plan": "p2"},
+        ])
+    );
+    let (status, err) = s
+        .put(
+            "/api/v1/schemas/demo/later",
+            &s.owner,
+            "w3",
             json!({"definition": extra(json!({"n": {"type": "string"}})), "ifVersion": 0}),
         )
         .await;
@@ -471,6 +505,16 @@ async fn a_plan_layer_role_may_not_repeat_one_of_the_type() {
 #[tokio::test]
 async fn adding_and_removing_x_indexed_rewrites_the_index() {
     let s = server().await;
+    sqlx::query(
+        r#"UPDATE card SET fields = json_set(fields, '$.plan.lane', 'L1',
+             '$.links.items', json('[{"kind": "start", "to": 2}]'))
+           WHERE id = 1"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let paths =
+        |rows: Vec<(String, String)>| -> Vec<String> { rows.into_iter().map(|(p, _)| p).collect() };
     let indexed = extra(json!({"model": {"type": "string", "x-indexed": true}}));
     let (status, _) = s
         .put(
@@ -481,7 +525,11 @@ async fn adding_and_removing_x_indexed_rewrites_the_index() {
         )
         .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(s.index(1).await, [("extra.model".into(), "m1".into())]);
+    // The built-in rows are written again alongside the schema's.
+    assert_eq!(
+        paths(s.index(1).await),
+        ["extra.model", "links.start", "plan.lane"]
+    );
     assert!(s.index(2).await.is_empty());
 
     let plain = extra(json!({"model": {"type": "string"}}));
@@ -494,7 +542,7 @@ async fn adding_and_removing_x_indexed_rewrites_the_index() {
         )
         .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(s.index(1).await.is_empty());
+    assert_eq!(paths(s.index(1).await), ["links.start", "plan.lane"]);
 }
 
 #[tokio::test]
@@ -649,24 +697,13 @@ async fn listings_merge_the_layers_and_follow_the_read_scope() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 
     // A session bound to the whole project learns nothing about plans that do not exist.
-    for sql in [
-        "INSERT INTO token (id, actor, hash, scope, created_at) VALUES (10, 'all', ?, 'session', 't')",
-        "INSERT INTO token_scope (token_id, project_id, plan_id) VALUES (10, 1, NULL)",
-    ] {
-        sqlx::query(sql)
-            .bind(token::hash("cps_whole-project"))
-            .execute(s.store.pool())
-            .await
-            .unwrap();
-    }
-    let (status, err) = s
-        .get("/api/v1/schemas/demo/nope", "cps_whole-project")
-        .await;
+    s.whole_project_session().await;
+    let (status, err) = s.get("/api/v1/schemas/demo/nope", WHOLE).await;
     assert_eq!(
         (status, &err["code"]),
         (StatusCode::FORBIDDEN, &json!("out_of_scope"))
     );
-    let (status, _) = s.get("/api/v1/schemas/demo/p2", "cps_whole-project").await;
+    let (status, _) = s.get("/api/v1/schemas/demo/p2", WHOLE).await;
     assert_eq!(status, StatusCode::OK);
 }
 
@@ -689,6 +726,7 @@ async fn type_settings_are_listed_only_where_they_apply() {
 #[tokio::test]
 async fn sessions_cannot_write_schemas() {
     let s = server().await;
+    s.whole_project_session().await;
     let (status, err) = s
         .put(
             "/api/v1/schemas/demo/p1/extra",
@@ -711,6 +749,17 @@ async fn sessions_cannot_write_schemas() {
             "/api/v1/schemas/nope/extra",
             &*s.owner,
             StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/v1/schemas/demo/p1/type",
+            &*s.owner,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        ("/api/v1/schemas/demo/extra", WHOLE, StatusCode::FORBIDDEN),
+        (
+            "/api/v1/schemas/demo/p1/extra",
+            WHOLE,
+            StatusCode::FORBIDDEN,
         ),
     ] {
         let (got, _) = s.put(uri, token, "w2", body.clone()).await;

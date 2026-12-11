@@ -7,7 +7,7 @@ use crate::store::{
     Base, Change, Decision, EventRow, Outcome, ReadPlan, ReadStore, Reject, Rejection, SchemaRow,
     Scope, Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
 };
-use cardplan_core::error::{Error, IncompatibleReason};
+use cardplan_core::error::{Error, Incompatibility, IncompatibleReason};
 use cardplan_core::module::{BUILTIN_ORDER, ModuleSchema, ModuleType, TypeConfig, builtin_schema};
 use cardplan_core::schema::{
     DataSchema, FieldType, Layer, SchemaDef, check_initial_extension, check_plan_change,
@@ -340,7 +340,10 @@ impl PutLogic {
             return Ok(Err(reject(
                 409,
                 "version_conflict",
-                json!({"mismatches": [{"key": self.name, "expected": if_version, "actual": current}]}),
+                json!({
+                    "mismatches": [{"key": self.name, "expected": if_version, "actual": current}],
+                    "versions": Map::from_iter([(self.name.clone(), Value::from(current))]),
+                }),
             )));
         }
         if old.is_some_and(|r| r.body == body.definition) {
@@ -454,6 +457,40 @@ impl PutLogic {
                 if let Err(e) = check_type_roles(&refs) {
                     return Ok(Err(refused(with_plan(e, *scope), plans)));
                 }
+            }
+        }
+
+        // A new project layer applies at once to the cards whose types already list it.
+        if plan_id.is_none() && current == 0 {
+            let mut failing: Vec<(i64, Vec<String>)> = Vec::new();
+            for head in &snapshot.cards {
+                let types = types_of(&after, Some(head.plan_id))?;
+                if !types
+                    .get(&head.type_name)
+                    .is_some_and(|t| t.schemas.contains(&self.name))
+                {
+                    continue;
+                }
+                let merged =
+                    data_schemas(&after, Some(head.plan_id), std::slice::from_ref(&self.name))?;
+                let card = card_of(head)?;
+                if merged[0].validate_value(card.live(&self.name), "").is_err() {
+                    match failing.iter_mut().find(|(p, _)| *p == head.plan_id) {
+                        Some((_, codes)) => codes.push(head.code.clone()),
+                        None => failing.push((head.plan_id, vec![head.code.clone()])),
+                    }
+                }
+            }
+            if !failing.is_empty() {
+                let issues = failing
+                    .into_iter()
+                    .map(|(plan, codes)| Incompatibility {
+                        plan: Some(plan.to_string()),
+                        path: String::new(),
+                        reason: IncompatibleReason::CardsDoNotConform(codes),
+                    })
+                    .collect();
+                return refuse(Error::SchemaIncompatible(issues));
             }
         }
 
