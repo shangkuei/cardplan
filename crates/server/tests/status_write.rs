@@ -493,23 +493,32 @@ async fn a_recorded_decision_takes_the_time_of_its_event() {
 async fn todo_and_ask_items_must_hold_text_no_longer_than_a_note() {
     let (app, reg) = seeded().await;
     let long = "字".repeat(cardplan_core::module::NOTE_MAX_LENGTH as usize + 1);
-    for (body, path) in [
+    let max = cardplan_core::module::NOTE_MAX_LENGTH;
+    let required = |p: &str| json!({"path": p, "reason": "required"});
+    for (id, body, path, error) in [
         (
+            "w1a",
             json!({"todo": [""], "ifVersion": {"workflow": 1}}),
             "/todo/0",
+            required("/todo/0"),
         ),
         (
+            "w1b",
             json!({"ask": ["ok", "  "], "ifVersion": {"workflow": 1}}),
             "/ask/1",
+            required("/ask/1"),
         ),
         (
+            "w1c",
             json!({"todo": [long], "ifVersion": {"workflow": 1}}),
             "/todo/0",
+            json!({"path": "/todo/0", "reason": "too_long", "max": max}),
         ),
     ] {
-        let (status, code, detail) = refused(send(&app, &reg, "w1", OWNER, "A1", body).await);
+        let (status, code, detail) = refused(send(&app, &reg, id, OWNER, "A1", body).await);
         assert_eq!((status, code.as_str()), (422, "field_invalid"));
         assert_eq!(detail["path"], path);
+        assert_eq!(detail["errors"], json!([error]));
     }
     let fits = "字".repeat(cardplan_core::module::NOTE_MAX_LENGTH as usize);
     applied(

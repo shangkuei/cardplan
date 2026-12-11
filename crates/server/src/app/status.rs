@@ -51,6 +51,16 @@ fn field_invalid(path: &str) -> Reject {
     }
 }
 
+/// `field_invalid` at `path` with the core's reason for it.
+fn field_refused(path: &str, reason: &FieldReason) -> Reject {
+    let mut error = reason_of(reason);
+    error["path"] = Value::from(path);
+    Reject {
+        detail: json!({ "path": path, "errors": [error] }),
+        ..field_invalid(path)
+    }
+}
+
 /// `key` as one JSON pointer segment.
 fn segment(key: &str) -> String {
     key.replace('~', "~0").replace('/', "~1")
@@ -74,12 +84,16 @@ fn parse(body: &[u8]) -> Result<Body, Reject> {
                 .iter()
                 .enumerate()
                 .map(|(i, v)| {
-                    v.as_str()
-                        .filter(|s| {
-                            !s.trim().is_empty() && s.chars().count() as u64 <= NOTE_MAX_LENGTH
-                        })
-                        .map(str::to_owned)
-                        .ok_or_else(|| field_invalid(&format!("/{}/{i}", segment(key))))
+                    let path = format!("/{}/{i}", segment(key));
+                    let text = v.as_str().ok_or_else(|| field_invalid(&path))?;
+                    if text.trim().is_empty() {
+                        return Err(field_refused(&path, &FieldReason::Required));
+                    }
+                    if text.chars().count() as u64 > NOTE_MAX_LENGTH {
+                        let max = NOTE_MAX_LENGTH;
+                        return Err(field_refused(&path, &FieldReason::TooLong { max }));
+                    }
+                    Ok(text.to_owned())
                 })
                 .collect(),
             Some(_) => Err(field_invalid(&format!("/{}", segment(key)))),
@@ -413,9 +427,15 @@ impl StatusLogic<'_> {
     ) -> Result<Result<Decision, Reject>, String> {
         let base = &snapshot.base;
         let Some(head) = base.card.as_ref() else {
+            // As the store answers a missing card: a plan-bound session cannot tell it
+            // from one outside its plans.
+            let (status, code) = match base.auth.plans {
+                Some(_) => (403, "out_of_scope"),
+                None => (404, "not_found"),
+            };
             return Ok(Err(Reject {
-                status: 404,
-                code: "not_found".into(),
+                status,
+                code: code.into(),
                 detail: Value::Null,
             }));
         };
