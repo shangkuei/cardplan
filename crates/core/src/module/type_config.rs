@@ -101,7 +101,11 @@ impl TypeConfig {
                 types.insert(name.clone(), def.clone());
             }
         }
-        for (name, def) in &layer.types {
+        let added = layer
+            .types
+            .iter()
+            .filter(|(name, _)| !self.types.contains_key(*name));
+        for (name, def) in added {
             for (i, target) in def.finish_targets.iter().flatten().enumerate() {
                 if !types.contains_key(target) {
                     issues.push(issue(
@@ -215,12 +219,21 @@ fn names(value: &Value, at: &str, issues: &mut Vec<Incompatibility>) -> Vec<Stri
     out
 }
 
-/// The issues sorted by path, each naming `plan`.
+/// The issues sorted by path, array indexes as numbers, each naming `plan`.
 fn incompatible(plan: Option<&str>, mut issues: Vec<Incompatibility>) -> Error {
     for issue in &mut issues {
         issue.plan = plan.map(str::to_owned);
     }
-    issues.sort_by(|a, b| a.path.cmp(&b.path));
+    issues.sort_by_cached_key(|issue| {
+        issue
+            .path
+            .split('/')
+            .map(|seg| match seg.parse::<u64>() {
+                Ok(n) => (0, n, String::new()),
+                Err(_) => (1, 0, seg.to_owned()),
+            })
+            .collect::<Vec<_>>()
+    });
     Error::SchemaIncompatible(issues)
 }
 

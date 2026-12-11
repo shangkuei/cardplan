@@ -256,7 +256,7 @@ fn schema_names_must_name_a_defined_data_schema() {
 }
 
 #[test]
-fn schema_names_follow_the_name_rule_and_skip_reserved_names() {
+fn schema_names_follow_the_name_rule_and_refuse_reserved_names() {
     let config = TypeConfig::parse(
         &json!({"types": {"code": {"schemas": ["Bad", "workflow", "title", "ext", "ok"]}}}),
         &[],
@@ -330,4 +330,54 @@ fn schema_issues_of_a_plan_layer_name_the_plan() {
         list[0].reason,
         IncompatibleReason::UnknownSchema("y".into())
     );
+}
+
+#[test]
+fn layering_reports_every_issue_in_path_order_naming_the_plan() {
+    let project = TypeConfig::parse(&json!({"types": {"code": {}, "probe": {}}}), &[]).unwrap();
+    let targets: Vec<String> = (0..11).map(|i| format!("t{i}")).collect();
+    // The plan layer was parsed while the project still had these types.
+    let mut earlier: Vec<&str> = targets.iter().map(String::as_str).collect();
+    earlier.extend(["code", "gone"]);
+    let plan = TypeConfig::parse(
+        &json!({"types": {
+            "probe": {"finish_targets": ["gone"]},
+            "extra": {"finish_targets": targets},
+        }}),
+        &earlier,
+    )
+    .unwrap();
+
+    let Error::SchemaIncompatible(list) = project.with_plan("demo", &plan).unwrap_err() else {
+        panic!("expected schema_incompatible");
+    };
+    assert!(list.iter().all(|i| i.plan.as_deref() == Some("demo")));
+    let paths: Vec<&str> = list.iter().map(|i| i.path.as_str()).collect();
+    let mut expected: Vec<String> = (0..11)
+        .map(|i| format!("/types/extra/finish_targets/{i}"))
+        .collect();
+    // The refused `probe` gets no finish target issue of its own.
+    expected.push("/types/probe".to_owned());
+    assert_eq!(paths, expected);
+}
+
+#[test]
+fn plan_types_may_point_finish_links_at_each_other() {
+    let project = TypeConfig::parse(&json!({"types": {"code": {}}}), &[]).unwrap();
+    let plan = TypeConfig::parse(
+        &json!({"types": {"probe": {"finish_targets": ["check", "code"]}, "check": {}}}),
+        &project.type_names(),
+    )
+    .unwrap();
+    let effective = project.with_plan("demo", &plan).unwrap();
+    assert_eq!(effective.type_names(), ["check", "code", "probe"]);
+}
+
+#[test]
+fn schema_issues_of_the_project_layer_name_no_plan() {
+    let config = TypeConfig::parse(&json!({"types": {"code": {"schemas": ["y"]}}}), &[]).unwrap();
+    let Error::SchemaIncompatible(list) = config.check_schemas(None, &[], &[]).unwrap_err() else {
+        panic!("expected schema_incompatible");
+    };
+    assert_eq!(list[0].plan, None);
 }
