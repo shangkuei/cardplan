@@ -5,8 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value};
 
 use crate::card::{Card, VERSION_KEY};
-
-const WORKFLOW_KEY: &str = "workflow";
 use crate::error::{Error, FieldError, FieldReason};
 use crate::module::{
     CardChange, CardHead, DECISION_ON_DONE, HookError, IndexRow, LinkGraph, LinkKind, Operation,
@@ -14,6 +12,8 @@ use crate::module::{
 };
 use crate::schema::{DataSchema, token};
 use crate::workflow::{StateClass, Workflow};
+
+const WORKFLOW_KEY: &str = "workflow";
 
 /// Built-in schemas a new card's request may not carry: the server writes them.
 const SERVER_WRITTEN: [&str; 3] = ["workflow", "lifecycle", "audit"];
@@ -268,9 +268,17 @@ pub struct EditInput<'a> {
     pub schemas: &'a [DataSchema],
     /// Whether the card ever recorded a decision.
     pub decision_history: bool,
-    /// Stored merges `(card, merged into)` reachable from the merge target, when the
-    /// request sends one.
+    /// The card the request merges into, when it names one of the project.
+    pub merge_target: Option<MergeTarget>,
+    /// Stored merges `(card, merged into)` followed from the merge target.
     pub merge_chain: &'a [(i64, i64)],
+}
+
+/// A merge target as the merge rules see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MergeTarget {
+    pub id: i64,
+    pub archived: bool,
 }
 
 /// Refused keys of an edit: the server writes these.
@@ -278,7 +286,8 @@ const NOT_EDITABLE: [&str; 2] = ["workflow", "audit"];
 
 /// Decides a content edit of `card`: the owner only; the keys the request names must be
 /// in `ifVersion` and match, then the title, built-in and data schemas are written, a
-/// type change is checked, and the modules check the result.
+/// type change and a merge or unmerge are checked (`force` lets an active card merge),
+/// and the modules check the result.
 pub fn edit(
     registry: &Registry,
     input: &EditInput<'_>,
@@ -437,7 +446,8 @@ pub fn edit(
             None => Operation::Content,
         },
         source: Source::Normal,
-        force: request.force,
+        // Force only means something to a merge.
+        force: request.force && merge == Some(Merge::Into),
         pr_in_request: false,
         old: CardHead::of(card),
         new: CardHead::of(&draft),
@@ -488,11 +498,8 @@ fn check_type_change(input: &EditInput<'_>, card: &Card, draft: &Card) -> Result
     if records(card) && !records(draft) && pointed_at {
         return Err(locked());
     }
-    let merged = card
-        .live("lifecycle")
-        .and_then(|l| l.get("merged_into"))
-        .is_some_and(|v| !v.is_null());
-    if merged && records(draft) {
+    // As the write leaves it: unmerging in the same write lifts the rule.
+    if merged_into(draft).is_some() && records(draft) {
         return Err(locked());
     }
     Ok(())
@@ -514,7 +521,7 @@ fn merged_into(card: &Card) -> Option<i64> {
 
 /// The merge rules, and what a merge or unmerge does to the workflow: merging an active
 /// card takes the owner's force and clears its claim; unmerging one returns it to the
-/// workflow's initial state. Either way the workflow gets a new version.
+/// workflow's initial state. Either way an active card's workflow gets a new version.
 fn check_merge(
     input: &EditInput<'_>,
     card: &Card,
@@ -526,19 +533,15 @@ fn check_merge(
         return Ok(None);
     }
     let path = "/fields/lifecycle/merged_into";
-    let invalid = || {
-        ContentError::Invalid(Error::FieldInvalid(vec![FieldError {
-            path: path.into(),
-            reason: FieldReason::Unknown,
-        }]))
-    };
+    let invalid =
+        || ContentError::Rejected(Reject::new("lifecycle", "field_invalid").with_detail(path));
     let active = CardHead::of(card)
         .state
         .and_then(|s| input.workflow.class_of(&s))
         == Some(StateClass::Active);
     let merge = match new {
         Some(to) => {
-            let Some(target) = input.links.ends.iter().find(|e| e.id == to) else {
+            let Some(target) = input.merge_target.filter(|t| t.id == to) else {
                 return Err(invalid());
             };
             if to == card.id || chain_reaches(input.merge_chain, to, card.id) {

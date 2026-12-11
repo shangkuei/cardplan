@@ -11,7 +11,7 @@ use crate::store::{
     Base, CardRef, Change, Decision, EventRow, Outcome, ReadPlan, Reject, SchemaRow, Scope,
     Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
 };
-use cardplan_core::content::{self, EditInput, EditRequest};
+use cardplan_core::content::{self, EditInput, EditRequest, MergeTarget};
 use cardplan_core::error::FieldReason;
 use cardplan_core::module::{LinkGraph, PlanSettings, Registry, links_of};
 use serde_json::{Map, Value, json};
@@ -210,7 +210,7 @@ impl EditLogic<'_> {
                     .filter_map(Value::as_i64),
             );
         }
-        ends_of.extend(merge_target);
+
         let links = LinkGraph {
             ends: snapshot
                 .cards
@@ -242,6 +242,13 @@ impl EditLogic<'_> {
             links: &links,
             schemas: &schemas,
             decision_history: snapshot.decision_history,
+            merge_target: merge_target.and_then(|id| {
+                let head = snapshot.cards.iter().find(|c| c.id == id)?;
+                Some(MergeTarget {
+                    id,
+                    archived: head.archived,
+                })
+            }),
             merge_chain: &snapshot.merge_chain,
         };
         let edit = EditRequest {
@@ -302,6 +309,15 @@ impl EditLogic<'_> {
         if from != to {
             payload["merged_into"] = json!({ "from": from, "to": to });
         }
+        // An unmerge can move the card back to the start.
+        let state = |c: &cardplan_core::card::Card| {
+            c.live("workflow")
+                .and_then(|w| w.get("state"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        let (from_state, to_state) = (state(&card), state(&decided.card));
+        let moved = from_state != to_state;
         let versions: Map<String, Value> = decided
             .versions
             .iter()
@@ -322,6 +338,8 @@ impl EditLogic<'_> {
                     card: Some(CardRef::Id(head.id)),
                     versions: Some(Value::Object(versions)),
                     payload: Some(payload),
+                    from_state: moved.then_some(from_state).flatten(),
+                    to_state: moved.then_some(to_state).flatten(),
                     ..EventRow::default()
                 }),
             ],

@@ -553,4 +553,32 @@ async fn merging_an_active_card_needs_force() {
     assert_eq!(answer["versions"]["workflow"], 5);
     let (_, card) = s.get(A1, &s.owner).await;
     assert_eq!(card["fields"]["workflow"]["state"], "todo");
+    let (from, to): (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT from_state, to_state FROM event ORDER BY id DESC LIMIT 1")
+            .fetch_one(s.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        (from.as_deref(), to.as_deref()),
+        (Some("doing"), Some("todo"))
+    );
+
+    let mut body = merge(json!("A2"), 3);
+    body["force"] = json!("yes");
+    let (status, answer) = patch(&s, A1, &s.owner, "f4", body).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(answer["detail"]["path"], "/force");
+}
+
+#[tokio::test]
+async fn a_merge_target_with_bad_data_takes_the_merge() {
+    let s = setup().await;
+    sqlx::query(
+        "UPDATE card SET fields = json_set(fields, '$.workflow.state', 'nope') WHERE id = 2",
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (status, answer) = patch(&s, A1, &s.owner, "b", merge(json!("B1"), 1)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
 }

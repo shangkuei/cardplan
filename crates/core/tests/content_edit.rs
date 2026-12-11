@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
 use cardplan_core::card::Card;
-use cardplan_core::content::{ContentDecision, ContentError, EditInput, EditRequest, edit};
+use cardplan_core::content::{
+    ContentDecision, ContentError, EditInput, EditRequest, MergeTarget, edit,
+};
 use cardplan_core::error::Error;
 use cardplan_core::module::{
     Edge, LinkEnd, LinkGraph, LinkKind, PlanSettings, Registry, TypeConfig,
@@ -117,6 +119,16 @@ impl World {
             panic!("fields must be an object")
         };
         let if_version: BTreeMap<String, u64> = serde_json::from_value(if_version).unwrap();
+        // As the server finds it: a card of the project.
+        let merge_target = fields
+            .get("lifecycle")
+            .and_then(|l| l.get("merged_into"))
+            .and_then(Value::as_i64)
+            .and_then(|id| self.links.ends.iter().find(|e| e.id == id))
+            .map(|e| MergeTarget {
+                id: e.id,
+                archived: e.archived,
+            });
         let request = EditRequest {
             title: title.map(Into::into),
             fields,
@@ -131,6 +143,7 @@ impl World {
             links: &self.links,
             schemas: &self.schemas,
             decision_history: self.history,
+            merge_target,
             merge_chain: &self.merge_chain,
         };
         edit(
@@ -634,4 +647,31 @@ fn unmerging_an_archived_card_keeps_waiting_cards_in_mind() {
     world
         .run(None, merge_to(Value::Null), json!({"lifecycle": 3}))
         .unwrap();
+}
+
+#[test]
+fn a_merged_card_moves_to_another_target_under_the_same_rules() {
+    let mut world = World::new();
+    world.card.fields["lifecycle"] = json!({"_v": 2, "merged_into": 7});
+    world.links.ends[2].archived = true;
+    assert_eq!(
+        world.refused(merge_to(json!(9)), json!({"lifecycle": 2})).0,
+        "card_archived"
+    );
+    world.links.ends[2].archived = false;
+    // A loop already stored further along does not hang the check.
+    world.merge_chain = vec![(9, 8), (8, 9)];
+    let d = world
+        .run(None, merge_to(json!(9)), json!({"lifecycle": 2}))
+        .unwrap();
+    assert_eq!(d.card.fields["lifecycle"]["merged_into"], json!(9));
+    // Unmerging while becoming a decision card is one write.
+    let d = world
+        .run(
+            None,
+            json!({"lifecycle": {"merged_into": null}, "type": {"name": "decide"}, "extra": null}),
+            json!({"lifecycle": 2, "type": 1, "extra": 2}),
+        )
+        .unwrap();
+    assert_eq!(d.card.fields["type"]["name"], "decide");
 }
