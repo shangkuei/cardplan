@@ -78,7 +78,20 @@ async fn an_owner_adds_types_at_both_layers() {
     assert_eq!(listed, ["code", "local", "op", "task"]);
     let (_, p2) = s.get("/api/v1/schemas/demo/p2?raw=1", &s.owner).await;
     assert!(names(&p2).is_empty());
-    assert_eq!(s.events().await.len(), 2);
+    assert_eq!(
+        s.events().await,
+        [
+            ("schema".into(), Some(1), None),
+            ("schema".into(), Some(1), Some(1))
+        ]
+    );
+    assert_eq!(
+        s.payloads().await,
+        [
+            json!({"name": "type", "version": 2, "plan": null}),
+            json!({"name": "type", "version": 1, "plan": "p1"})
+        ]
+    );
 }
 
 #[tokio::test]
@@ -346,11 +359,54 @@ async fn plan_types_with_cards_keep_their_rules() {
         .put_types(
             "p1/type",
             "w4",
-            json!({"pt": {"finish_targets": ["code"]}}),
+            json!({"pt": {"finish_targets": null, "behaviours": ["pr_on_review"]}}),
+            1,
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    assert_eq!(
+        first_issue(&err),
+        ("behaviours_changed", "/types/pt/behaviours", &json!("p1"))
+    );
+    // A new indexed schema on the plan type reindexes its cards.
+    s.sql(
+        r#"INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at)
+           VALUES (1, NULL, 'tagged', '{"properties": {"t": {"type": "string", "x-indexed": true}}}', 1, 't')"#,
+    )
+    .await;
+    s.sql(r#"UPDATE card SET fields = json_set(fields, '$.tagged', json('{"_v": 1, "t": "v"}')) WHERE id = 3"#)
+        .await;
+    let (status, err) = s
+        .put_types(
+            "p1/type",
+            "w5",
+            json!({"pt": {"finish_targets": ["code"], "schemas": ["tagged"]}}),
             1,
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{err}");
+    assert!(s.index(3).await.contains(&("tagged.t".into(), "v".into())));
+}
+
+#[tokio::test]
+async fn a_project_write_checks_roles_in_every_plan() {
+    let s = server().await;
+    s.sql(
+        r#"INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at) VALUES
+             (1, NULL, 'roled', '{"properties": {"m": {"type": "string"}}}', 1, 't'),
+             (1, 2, 'roled', '{"properties": {"m": {"x-role": "model"}}}', 1, 't'),
+             (1, NULL, 'other', '{"properties": {"o": {"type": "string", "x-role": "model"}}}', 1, 't')"#,
+    )
+    .await;
+    let mut types = seeded();
+    types["both"] = json!({"schemas": ["roled", "other"]});
+    let (status, err) = s.put_types("type", "w1", types, 1).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    let issue = &err["detail"]["issues"][0];
+    assert_eq!(
+        (&issue["reason"], &issue["plan"]),
+        (&json!("duplicate_role"), &json!("p2"))
+    );
 }
 
 #[tokio::test]

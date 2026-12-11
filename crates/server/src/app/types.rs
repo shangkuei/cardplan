@@ -120,22 +120,22 @@ pub(super) fn decide(
             if item.get("kind").and_then(Value::as_str) != Some("finish") {
                 continue;
             }
+            // A target that is not a card of the project fits no finish targets.
             let to = item.get("to").and_then(Value::as_i64);
-            if let Some(to_type) = to.and_then(|id| types_by_id.get(&id)) {
-                used.finish_links.push(FinishLink {
-                    from: head.code.clone(),
-                    from_type: head.type_name.clone(),
-                    to_type: (*to_type).to_owned(),
-                });
-            }
+            let to_type = to.and_then(|id| types_by_id.get(&id)).copied();
+            used.finish_links.push(FinishLink {
+                from: head.code.clone(),
+                from_type: head.type_name.clone(),
+                to_type: to_type.unwrap_or_default().to_owned(),
+            });
         }
     }
     used.in_use = in_use.iter().map(|t| (*t).to_owned()).collect();
     // Whether each schema the new layer lists has required fields in each plan with cards.
     let mut required: HashMap<(i64, &str), bool> = HashMap::new();
-    for (_, def) in new.iter() {
+    for (name, def) in new.iter() {
         for schema in &def.schemas {
-            for &(_, p) in &card_plans {
+            for &(_, p) in card_plans.iter().filter(|(t, _)| *t == name) {
                 if let Entry::Vacant(slot) = required.entry((p, schema.as_str())) {
                     let merged = data_schemas(&rows, Some(p), std::slice::from_ref(schema))?;
                     slot.insert(merged.iter().any(|m| !m.required.is_empty()));
@@ -162,7 +162,12 @@ pub(super) fn decide(
     };
     for scope in scopes {
         let types = types_of(&after, scope)?;
-        for (_, def) in types.iter() {
+        let was = types_of(&rows, scope)?;
+        for (name, def) in types.iter() {
+            // A type whose schema list stays keeps the roles it had.
+            if was.get(name).is_some_and(|w| w.schemas == def.schemas) {
+                continue;
+            }
             let merged = data_schemas(&after, scope, &defined(&after, &def.schemas))?;
             let refs: Vec<&DataSchema> = merged.iter().collect();
             if let Err(e) = check_type_roles(&refs) {

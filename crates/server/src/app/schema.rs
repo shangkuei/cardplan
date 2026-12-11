@@ -616,8 +616,9 @@ pub(super) fn reindex(
     Ok(changes)
 }
 
-/// The names among `names` that have a project layer in `rows`. Type settings may list a
-/// schema before it is defined; writing that schema must not fail on its own absence.
+/// The names among `names` that have a project layer in `rows`. Stored type settings
+/// (seeded or imported) may list a schema before it is defined; writing that schema must
+/// not fail on its own absence.
 pub(super) fn defined(rows: &[&SchemaRow], names: &[String]) -> Vec<String> {
     names
         .iter()
