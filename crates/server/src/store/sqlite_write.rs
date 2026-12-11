@@ -9,6 +9,7 @@ use super::{
 use serde_json::{Map, Value};
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection};
+use std::collections::HashSet;
 
 /// Failure classes inside a write, before they become outcomes or store errors.
 #[derive(Debug)]
@@ -146,6 +147,21 @@ async fn run(
             cards.push(card);
         }
     }
+    if plan.project_cards
+        && let Some(project) = project
+    {
+        let known: HashSet<i64> = cards.iter().map(|c| c.id).collect();
+        for row in q!("cards_of_project")
+            .bind(project)
+            .fetch_all(&mut *tx)
+            .await?
+        {
+            let card = head(&row)?;
+            if !known.contains(&card.id) {
+                cards.push(card);
+            }
+        }
+    }
     cards.sort_by_key(|c| c.id);
     let mut plans = plan.plans.clone();
     if plan.card_plans {
@@ -180,6 +196,21 @@ async fn run(
     decided.sort_unstable();
     decided.dedup();
     let mut plan_schemas = Vec::new();
+    let mut project_plans = Vec::new();
+    if plan.project_plans
+        && let Some(project) = project
+    {
+        for row in q!("plans_of_project")
+            .bind(project)
+            .fetch_all(&mut *tx)
+            .await?
+        {
+            project_plans.push((row.try_get(0)?, row.try_get(1)?));
+        }
+        plan_schemas = schema_rows(q!("schemas_of_project").bind(project), &mut tx).await?;
+        // These rows already cover every plan the other fields asked for.
+        plans.clear();
+    }
     if let Some(project) = project {
         for plan_id in &plans {
             let rows = schemas(&mut tx, project, Some(*plan_id)).await?;
@@ -246,6 +277,7 @@ async fn run(
         targets,
         next_token_id,
         next_project_id,
+        plans: project_plans,
         next_plan_id,
     };
     let decision = match logic.decide(&snapshot, request) {
@@ -460,11 +492,14 @@ async fn schemas(
     project: i64,
     plan: Option<i64>,
 ) -> Result<Vec<SchemaRow>, Failure> {
-    let rows = q!("schemas")
-        .bind(project)
-        .bind(plan)
-        .fetch_all(&mut *tx)
-        .await?;
+    schema_rows(q!("schemas").bind(project).bind(plan), tx).await
+}
+
+async fn schema_rows(
+    query: sqlx::query::Query<'_, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>,
+    tx: &mut SqliteConnection,
+) -> Result<Vec<SchemaRow>, Failure> {
+    let rows = query.fetch_all(&mut *tx).await?;
     rows.iter()
         .map(|row| {
             let body: String = row.try_get(2)?;
@@ -732,6 +767,64 @@ async fn write(
                     .execute(&mut *tx)
                     .await?;
                 new_projects.push(*id);
+            }
+            Change::PutSchema {
+                plan_id,
+                name,
+                body,
+                version,
+            } => {
+                admin("write schemas")?;
+                let project = auth
+                    .project_id
+                    .ok_or_else(|| internal("a schema write without a project route"))?;
+                if let Some(plan) = plan_id {
+                    let row = q!("plan_project")
+                        .bind(plan)
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                    let owner = row.map(|r| r.try_get(0)).transpose()?;
+                    in_project(owner, &format!("plan {plan}"))?;
+                }
+                let body = body.to_string();
+                let done = if *version == 1 {
+                    q!("insert_schema")
+                        .bind(project)
+                        .bind(plan_id)
+                        .bind(name)
+                        .bind(&body)
+                        .bind(&auth.now)
+                        .execute(&mut *tx)
+                        .await?
+                } else {
+                    q!("update_schema")
+                        .bind(project)
+                        .bind(plan_id)
+                        .bind(name)
+                        .bind(&body)
+                        .bind(version)
+                        .bind(&auth.now)
+                        .execute(&mut *tx)
+                        .await?
+                };
+                if done.rows_affected() != 1 {
+                    return Err(internal(format!(
+                        "schema {name} not at version {}",
+                        version - 1
+                    )));
+                }
+            }
+            Change::Reindex { id, indexed } => {
+                let row = q!("reindex_card")
+                    .bind(id)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .ok_or_else(|| internal(format!("card {id} not found")))?;
+                in_project(Some(row.try_get(0)?), &format!("card {id}"))?;
+                let fields: String = row.try_get(1)?;
+                let fields: Value =
+                    serde_json::from_str(&fields).map_err(|e| internal(e.to_string()))?;
+                write_index(tx, *id, &fields, indexed).await?;
             }
             Change::InsertPlan {
                 id,

@@ -2,6 +2,7 @@
 
 mod error;
 mod projects;
+mod schemas;
 
 pub use error::{ApiError, message};
 
@@ -14,7 +15,7 @@ use axum::extract::Query;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, put};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -43,6 +44,16 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
         .route(
             "/api/v1/plans",
             get(projects::plans::<S>).post(projects::add_plan::<S>),
+        )
+        .route("/api/v1/schemas/{project}", get(schemas::of_project::<S>))
+        // One segment after the project names a plan on GET and a schema on PUT.
+        .route(
+            "/api/v1/schemas/{project}/{name}",
+            get(schemas::of_plan::<S>).put(schemas::put_project::<S>),
+        )
+        .route(
+            "/api/v1/schemas/{project}/{plan}/{name}",
+            put(schemas::put_plan::<S>),
         )
         .fallback(|| async { ApiError::new(404, "not_found") })
         .method_not_allowed_fallback(|| async { ApiError::new(405, "method_not_allowed") })

@@ -1,8 +1,8 @@
 //! SQLite store.
 
 use super::{
-    AdminStore, CardHead, Edge, IndexRow, PlanRow, ProjectRow, ReadStore, StoreError, Target,
-    TokenRow, index_rows,
+    AdminStore, CardHead, Edge, IndexRow, PlanRow, ProjectRow, ProjectSchemas, ReadStore,
+    SchemaRow, StoreError, Target, TokenRow, index_rows,
 };
 use serde_json::Value;
 use sqlx::sqlite::{
@@ -198,6 +198,45 @@ impl ReadStore for SqliteStore {
             })
             .collect::<Result<_, sqlx::Error>>()
             .map_err(db)
+    }
+
+    async fn schemas(&self, project: &str) -> Result<Option<ProjectSchemas>, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let Some(row) = q!("project_by_slug")
+            .bind(project)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?
+        else {
+            return Ok(None);
+        };
+        let id: i64 = row.try_get(0).map_err(db)?;
+        let plans = q!("plans_of_project")
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(|r| Ok((r.try_get(0)?, r.try_get(1)?)))
+            .collect::<Result<_, sqlx::Error>>()
+            .map_err(db)?;
+        let rows = q!("schemas_of_project")
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(|r| {
+                let body: String = r.try_get(2).map_err(db)?;
+                Ok(SchemaRow {
+                    name: r.try_get(0).map_err(db)?,
+                    plan_id: r.try_get(1).map_err(db)?,
+                    body: serde_json::from_str(&body).map_err(internal)?,
+                    version: r.try_get(3).map_err(db)?,
+                })
+            })
+            .collect::<Result<_, StoreError>>()?;
+        Ok(Some(ProjectSchemas { plans, rows }))
     }
 
     async fn plans(&self, project: Option<&str>) -> Result<Vec<PlanRow>, StoreError> {

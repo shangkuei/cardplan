@@ -153,6 +153,11 @@ pub struct ReadPlan {
     pub next_token_id: bool,
     /// Whether to read the id the next inserted project gets.
     pub next_project_id: bool,
+    /// Whether to load every plan of the route's project with its slug, and every schema
+    /// row of the project, into [`Snapshot::plans`] and [`Snapshot::schemas`].
+    pub project_plans: bool,
+    /// Whether to load every card of the route's project, archived ones included.
+    pub project_cards: bool,
     /// Whether to read the id the next inserted plan gets.
     pub next_plan_id: bool,
 }
@@ -220,7 +225,9 @@ pub struct Snapshot {
     pub base: Base,
     /// Card heads from the read plan.
     pub cards: Vec<CardHead>,
-    /// Schema rows of the plans in the read plan.
+    /// Schema rows of the plans in the read plan. With [`ReadPlan::project_plans`] it holds
+    /// every row of the project instead, project layer included, so a logic that asks for
+    /// it reads these rows alone rather than chaining them after [`Base::schemas`].
     pub schemas: Vec<SchemaRow>,
     /// Edges reachable from the plan's start cards.
     pub edges: Vec<Edge>,
@@ -239,6 +246,8 @@ pub struct Snapshot {
     pub next_token_id: Option<i64>,
     /// The id the next inserted project gets, when asked for.
     pub next_project_id: Option<i64>,
+    /// Every plan of the route's project as `(id, slug)`, when asked for.
+    pub plans: Vec<(i64, String)>,
     /// The id the next inserted plan gets, when asked for.
     pub next_plan_id: Option<i64>,
 }
@@ -294,6 +303,26 @@ pub enum Change {
         name: String,
         /// Repository, `owner/name`.
         repo: Option<String>,
+    },
+    /// Write one schema definition of the route's project: insert it at version 1, or
+    /// replace the stored one whose version is one less.
+    PutSchema {
+        /// Plan layer; `None` for the project layer.
+        plan_id: Option<i64>,
+        /// Schema name.
+        name: String,
+        /// The definition.
+        body: Value,
+        /// Its new version.
+        version: i64,
+    },
+    /// Rewrite a card's derived index rows from its stored fields, with these x-indexed
+    /// data field paths.
+    Reindex {
+        /// Card id.
+        id: i64,
+        /// x-indexed data field paths.
+        indexed: Vec<String>,
     },
     /// Insert a plan into the route's project. Only owners and web writes may add plans.
     InsertPlan {

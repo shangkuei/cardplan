@@ -32,6 +32,7 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 - A later change to an existing schema layer is compatible only when it adds optional fields, adds enum values, or adds, removes or changes `x-indexed` or `x-role` (role checks still apply). Anything else, including loosening a limit or changing `title` or `description`, is refused. A plan's first extension of a project schema may also narrow `enum` or add `required`, as long as every card it applies to still passes.
 - Field names match `[a-z][a-z0-9_]*` and may not be reserved names or plugin names.
 - Only the project layer sets a schema's or a field's `title` and `description`.
+- Conformance checks on a schema write (a plan's first extension, or a new project layer for a schema that type settings already list) cover every card the layer applies to, archived and merged cards included.
 
 ## Storage
 
