@@ -1,0 +1,307 @@
+//! Adding a card to a plan: the core decision run inside the store's transaction.
+
+use super::project::valid_title;
+use super::status::{
+    Refs, bug, data_schemas, end_of, error_detail, field_invalid, field_refused, indexed_paths,
+    refused_at, segment, types_of, workflow_of,
+};
+use super::write::App;
+use crate::store::{
+    Base, CardHead, CardRef, Change, Decision, EventRow, Outcome, ReadPlan, Reject, SchemaRow,
+    Scope, Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
+};
+use cardplan_core::content::{self, ContentError, CreateInput, CreateRequest};
+use cardplan_core::error::FieldReason;
+use cardplan_core::module::{LinkGraph, PlanSettings, Registry};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+
+/// The longest card code.
+const MAX_CODE_CHARS: usize = 16;
+
+/// Adds a card to the route's plan: body `{code, title, fields?}`, where `fields` holds
+/// `plan`, `type`, `links` (targets as codes of the project) and the data schemas the
+/// type applies. Answers 201 `{code, versions}`.
+pub async fn create<S: WriteStore>(
+    app: &App<S>,
+    registry: &Registry,
+    request: &WriteRequest,
+) -> Result<Outcome, StoreError> {
+    app.write(request, &CreateLogic { registry }).await
+}
+
+/// A request body as sent, link targets still codes.
+struct Body {
+    code: String,
+    title: String,
+    fields: Map<String, Value>,
+}
+
+/// An uppercase letter, then up to 15 uppercase letters or digits.
+fn valid_code(code: &str) -> bool {
+    let mut chars = code.chars();
+    chars.next().is_some_and(|c| c.is_ascii_uppercase())
+        && code.len() <= MAX_CODE_CHARS
+        && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+}
+
+/// Parses the body. Unknown keys and wrong types are `field_invalid` at their path.
+fn parse(body: &[u8]) -> Result<Body, Reject> {
+    let value: Value = serde_json::from_slice(body).map_err(|_| field_invalid(""))?;
+    let Value::Object(mut obj) = value else {
+        return Err(field_invalid(""));
+    };
+    if let Some(key) = obj
+        .keys()
+        .find(|k| !["code", "title", "fields"].contains(&k.as_str()))
+    {
+        return Err(field_refused(
+            &format!("/{}", segment(key)),
+            &FieldReason::Unknown,
+        ));
+    }
+    let code = match obj.remove("code") {
+        None => return Err(field_refused("/code", &FieldReason::Required)),
+        Some(Value::String(c)) if valid_code(&c) => c,
+        Some(_) => {
+            return Err(refused_at(
+                "/code",
+                json!({"reason": "invalid", "expected": "A-Z first, then A-Z or 0-9, 1 to 16 characters"}),
+            ));
+        }
+    };
+    let title = match obj.remove("title") {
+        None => return Err(field_refused("/title", &FieldReason::Required)),
+        Some(Value::String(t)) if valid_title(&t) => t.trim().to_owned(),
+        Some(_) => {
+            return Err(refused_at(
+                "/title",
+                json!({"reason": "invalid", "expected": "1 to 200 characters that show and hide nothing"}),
+            ));
+        }
+    };
+    let fields = match obj.remove("fields") {
+        None => Map::new(),
+        Some(Value::Object(f)) => f,
+        Some(_) => return Err(field_invalid("/fields")),
+    };
+    Ok(Body {
+        code,
+        title,
+        fields,
+    })
+}
+
+/// The link targets of the body by item, as codes; items without a string `to` are
+/// left for the core to refuse.
+fn target_codes(fields: &Map<String, Value>) -> Vec<(usize, String)> {
+    fields
+        .get("links")
+        .and_then(|l| l.get("items"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(i, item)| Some((i, item.get("to")?.as_str()?.to_owned())))
+        .collect()
+}
+
+/// The type the body names, if it names one as text.
+fn type_name(fields: &Map<String, Value>) -> Option<&str> {
+    fields.get("type")?.get("name")?.as_str()
+}
+
+struct CreateLogic<'a> {
+    registry: &'a Registry,
+}
+
+impl CreateLogic<'_> {
+    fn decide_inner(
+        &self,
+        snapshot: &Snapshot,
+        request: &WriteRequest,
+    ) -> Result<Result<Decision, Reject>, String> {
+        let base = &snapshot.base;
+        let project_id = base
+            .auth
+            .project_id
+            .ok_or("a card write without a project")?;
+        let plan_id = base.plan.ok_or("a card write without a plan")?;
+        // Only the owner writes content; a session learns nothing about the body.
+        if base.auth.scope == Scope::Session {
+            return Ok(Err(Reject {
+                status: 403,
+                code: "out_of_scope".into(),
+                detail: Value::Null,
+            }));
+        }
+        let mut body = match parse(&request.body) {
+            Ok(body) => body,
+            Err(reject) => return Ok(Err(reject)),
+        };
+        // Link targets: codes of the project become ids, once, here.
+        let mut targets = Vec::new();
+        for (i, code) in target_codes(&body.fields) {
+            let Some(card) = snapshot.cards.iter().find(|c| c.code == code) else {
+                return Ok(Err(field_invalid(&format!("/fields/links/items/{i}/to"))));
+            };
+            body.fields["links"]["items"][i]["to"] = Value::from(card.id);
+            if !targets.iter().any(|t: &CardHead| t.id == card.id) {
+                targets.push(card.clone());
+            }
+        }
+        let rows: Vec<&SchemaRow> = base.schemas.iter().chain(&snapshot.schemas).collect();
+        let workflow = workflow_of(snapshot)?;
+        let types = types_of(&rows, Some(plan_id))?;
+        let applied: Vec<String> = type_name(&body.fields)
+            .and_then(|t| types.get(t))
+            .map(|d| d.schemas.clone())
+            .unwrap_or_default();
+        let schemas = data_schemas(&rows, Some(plan_id), &applied)?;
+        let links = LinkGraph {
+            ends: targets
+                .iter()
+                .map(|c| end_of(c, &rows, &snapshot.decided))
+                .collect::<Result<_, _>>()?,
+            // A new card has no incoming links, so no cycle can pass through it.
+            reachable: vec![],
+            incoming: vec![],
+        };
+        let plan = PlanSettings {
+            lanes: snapshot.lanes.clone(),
+            phases: snapshot.phases.clone(),
+        };
+        let input = CreateInput {
+            owner: base.auth.scope != Scope::Session,
+            project_id,
+            plan_id,
+            workflow: &workflow,
+            types: &types,
+            plan: &plan,
+            links: &links,
+            schemas: &schemas,
+        };
+        let create = CreateRequest {
+            code: body.code.clone(),
+            title: body.title.clone(),
+            fields: body.fields,
+        };
+        let decided = match content::create(self.registry, &input, &create) {
+            Ok(decided) => decided,
+            Err(e) => {
+                let refs = Refs {
+                    project: request.route.project.as_deref().unwrap_or_default(),
+                    cards: &targets,
+                    plans: base.auth.plans.as_deref(),
+                };
+                return Ok(Err(refusal(e, &refs)?));
+            }
+        };
+        // Module index paths come from the core's rows; the store reads their values from
+        // the fields like the schema paths.
+        let mut indexed = indexed_paths(&schemas);
+        indexed.extend(decided.index_rows.iter().map(|r| r.path.clone()));
+        indexed.sort();
+        indexed.dedup();
+        let versions: Map<String, Value> = decided
+            .versions
+            .iter()
+            .map(|(k, v)| (k.clone(), Value::from(*v)))
+            .collect();
+        let state = decided
+            .card
+            .fields
+            .get("workflow")
+            .and_then(|w| w.get("state"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        Ok(Ok(Decision {
+            changes: vec![
+                Change::InsertCard {
+                    code: body.code.clone(),
+                    title: body.title,
+                    fields: Value::Object(decided.card.fields),
+                    indexed,
+                },
+                Change::Event(EventRow {
+                    kind: "content".into(),
+                    project_id: Some(project_id),
+                    plan_id: Some(plan_id),
+                    card: Some(CardRef::New(0)),
+                    versions: Some(Value::Object(versions.clone())),
+                    to_state: state,
+                    payload: Some(json!({ "op": "create" })),
+                    ..EventRow::default()
+                }),
+            ],
+            status: 201,
+            response: json!({ "code": body.code, "versions": versions }),
+            claim_hash: None,
+        }))
+    }
+}
+
+/// A core refusal as a rejection, card ids named as references.
+fn refusal(error: ContentError, refs: &Refs) -> Result<Reject, String> {
+    let detail = match &error {
+        ContentError::Invalid(e) => error_detail(e, &BTreeMap::new()),
+        ContentError::Rejected(r) if r.code == "field_invalid" => {
+            field_invalid(r.detail.as_deref().unwrap_or_default()).detail
+        }
+        ContentError::Rejected(r) => {
+            let mut d = json!({ "cards": refs.cards(&r.cards)? });
+            if let Some(text) = &r.detail {
+                d["message"] = Value::from(text.as_str());
+            }
+            d
+        }
+        ContentError::Bug(message) => return Ok(bug(message.as_str())),
+        ContentError::OutOfScope => Value::Null,
+    };
+    Ok(Reject {
+        status: error.status(),
+        code: error.code().into(),
+        detail,
+    })
+}
+
+impl WriteLogic for CreateLogic<'_> {
+    fn plan_reads(&self, _base: &Base, request: &WriteRequest) -> ReadPlan {
+        // A body that does not parse reads nothing: decide parses it again first and
+        // refuses it before it needs any of the reads.
+        let Ok(body) = parse(&request.body) else {
+            return ReadPlan::default();
+        };
+        ReadPlan {
+            codes: target_codes(&body.fields)
+                .into_iter()
+                .map(|(_, c)| c)
+                .collect(),
+            card_plans: true,
+            workflow: true,
+            plan_settings: true,
+            decisions: true,
+            ..ReadPlan::default()
+        }
+    }
+
+    fn decide(&self, snapshot: &Snapshot, request: &WriteRequest) -> Result<Decision, Reject> {
+        self.decide_inner(snapshot, request)
+            .unwrap_or_else(|m| Err(bug(m)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_code;
+
+    #[test]
+    fn codes_start_with_a_letter_and_use_uppercase_and_digits() {
+        for ok in ["A", "A1", "DEMO", "Z123456789ABCDEF"] {
+            assert!(valid_code(ok), "{ok}");
+        }
+        for bad in ["", "1A", "a1", "A-1", "A 1", "AÉ", "Z123456789ABCDEFG"] {
+            assert!(!valid_code(bad), "{bad}");
+        }
+    }
+}

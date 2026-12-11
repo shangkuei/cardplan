@@ -74,6 +74,7 @@ fn write(write_id: &str, token: i64, state: &str) -> WriteRequest {
         route: Route {
             project: Some("demo".into()),
             card: Some("A1".into()),
+            plan: None,
         },
         method: "POST",
         path_and_query: "/api/v1/cards/demo/A1/status",

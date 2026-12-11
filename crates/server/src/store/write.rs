@@ -22,6 +22,8 @@ pub struct Route {
     pub project: Option<String>,
     /// Card code inside the project, for single-card writes.
     pub card: Option<String>,
+    /// Plan slug inside the project, for writes into a plan such as adding a card.
+    pub plan: Option<String>,
 }
 
 /// A write as the store receives it: route and raw body, decoded by the logic only when
@@ -120,7 +122,9 @@ pub struct Base {
     pub auth: Auth,
     /// The route's card, for single-card writes.
     pub card: Option<CardHead>,
-    /// Schema rows of the project and of the card's plan.
+    /// The route's plan id, for writes into a plan.
+    pub plan: Option<i64>,
+    /// Schema rows of the project and of the card's plan (or the route's plan).
     pub schemas: Vec<SchemaRow>,
 }
 
@@ -131,6 +135,9 @@ pub struct Base {
 pub struct ReadPlan {
     /// Card heads to load; ids that do not exist in the route's project are left out.
     pub cards: Vec<i64>,
+    /// Card heads to load by code; codes that name no card of the route's project are
+    /// left out.
+    pub codes: Vec<String>,
     /// Cards whose reachable link subgraph to load; ids outside the route's project are
     /// left out.
     pub reachable_from: Vec<i64>,
@@ -141,8 +148,10 @@ pub struct ReadPlan {
     pub plans: Vec<i64>,
     /// Whether to load the schema rows of the plans of every loaded card too.
     pub card_plans: bool,
-    /// Whether to load the workflow of the route card's plan.
+    /// Whether to load the workflow of the route card's plan (or the route's plan).
     pub workflow: bool,
+    /// Whether to load the lanes and phases of the route card's plan (or the route's plan).
+    pub plan_settings: bool,
     /// Whether to check which loaded cards hold a valid decision.
     pub decisions: bool,
     /// Tokens to load, in any project; unknown ids are left out.
@@ -233,8 +242,13 @@ pub struct Snapshot {
     pub edges: Vec<Edge>,
     /// Edges into the cards of [`ReadPlan::incoming`].
     pub incoming: Vec<Edge>,
-    /// The workflow of the route card's plan, when asked for.
+    /// The workflow of the route card's plan (or the route's plan), when asked for.
     pub workflow: Option<WorkflowRows>,
+    /// The lane keys of the route card's plan (or the route's plan) in display order,
+    /// when asked for.
+    pub lanes: Vec<String>,
+    /// The phase keys, as for [`Snapshot::lanes`].
+    pub phases: Vec<String>,
     /// When asked for, the loaded cards (base and planned) that hold a decision that is
     /// neither superseded nor reopened, sorted.
     pub decided: Vec<i64>,

@@ -643,6 +643,7 @@ async fn revoke_is_immediate_and_idempotent() {
         write.route = Route {
             project: Some("demo".into()),
             card: Some(card.into()),
+            plan: None,
         };
         assert_eq!(
             store.execute(&write, &Never).await.unwrap(),

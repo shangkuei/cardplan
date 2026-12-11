@@ -81,7 +81,7 @@ async fn run(
     logic: &dyn WriteLogic,
 ) -> Result<Outcome, Failure> {
     let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let (auth, card_id) = match authorize(&mut tx, request).await? {
+    let (auth, card_id, route_plan) = match authorize(&mut tx, request).await? {
         Ok(found) => found,
         Err(rejection) => return Ok(Outcome::Rejected(rejection)),
     };
@@ -100,13 +100,16 @@ async fn run(
         ),
         None => None,
     };
+    // The plan the write is about: the route card's, or the one the route names.
+    let home_plan = card.as_ref().map(|c| c.plan_id).or(route_plan);
     let base_schemas = match auth.project_id {
-        Some(project) => schemas(&mut tx, project, card.as_ref().map(|c| c.plan_id)).await?,
+        Some(project) => schemas(&mut tx, project, home_plan).await?,
         None => Vec::new(),
     };
     let base = Base {
         auth,
         card,
+        plan: route_plan,
         schemas: base_schemas,
     };
     let mut plan = logic.plan_reads(&base, request);
@@ -127,6 +130,23 @@ async fn run(
             && Some(card.project_id) == project
         {
             cards.push(card);
+        }
+    }
+    if let Some(project) = project {
+        for code in &plan.codes {
+            let id: Option<i64> = q!("card_id_by_code")
+                .bind(project)
+                .bind(code)
+                .fetch_optional(&mut *tx)
+                .await?
+                .map(|r| r.try_get(0))
+                .transpose()?;
+            if let Some(id) = id
+                && !cards.iter().any(|c: &CardHead| c.id == id)
+                && let Some(card) = card_head(&mut tx, id).await?
+            {
+                cards.push(card);
+            }
         }
     }
     let mut incoming = Vec::new();
@@ -169,10 +189,21 @@ async fn run(
         plans.sort_unstable();
         plans.dedup();
     }
-    let workflow = match (&base.card, plan.workflow) {
-        (Some(card), true) => Some(workflow(&mut tx, card.plan_id).await?),
+    let workflow = match (home_plan, plan.workflow) {
+        (Some(id), true) => Some(workflow(&mut tx, id).await?),
         _ => None,
     };
+    let (mut lanes, mut phases) = (Vec::new(), Vec::new());
+    if let (Some(id), true) = (home_plan, plan.plan_settings) {
+        for (query, out) in [
+            (q!("lanes_of_plan"), &mut lanes),
+            (q!("phases_of_plan"), &mut phases),
+        ] {
+            for row in query.bind(id).fetch_all(&mut *tx).await? {
+                out.push(row.try_get(0)?);
+            }
+        }
+    }
     let mut decided = Vec::new();
     let decision_cards = match plan.decisions {
         true => base
@@ -272,6 +303,8 @@ async fn run(
         edges,
         incoming,
         workflow,
+        lanes,
+        phases,
         decided,
         tokens,
         targets,
@@ -305,7 +338,8 @@ async fn run(
     })
 }
 
-type Authorized = Result<(Auth, Option<i64>), Rejection>;
+/// The authorization, the route card's id and the route plan's id.
+type Authorized = Result<(Auth, Option<i64>, Option<i64>), Rejection>;
 
 /// Token validity, project scope, then the card and its plan scope, all inside the lock.
 async fn authorize(
@@ -347,10 +381,10 @@ async fn authorize(
         now,
     };
     let Some(slug) = &request.route.project else {
-        if request.route.card.is_some() {
-            return Err(internal("card route without a project"));
+        if request.route.card.is_some() || request.route.plan.is_some() {
+            return Err(internal("card or plan route without a project"));
         }
-        return Ok(Ok((auth, None)));
+        return Ok(Ok((auth, None, None)));
     };
     let row = q!("project_scope")
         .bind(token)
@@ -384,8 +418,30 @@ async fn authorize(
             auth.plans = Some(plans.into_iter().flatten().collect());
         }
     }
+    let plan = match &request.route.plan {
+        None => None,
+        Some(slug) => {
+            let found: Option<i64> = q!("plan_by_slug")
+                .bind(project_id)
+                .bind(slug)
+                .fetch_optional(&mut *tx)
+                .await?
+                .map(|r| r.try_get(0))
+                .transpose()?;
+            // A session bound to some plans cannot tell a missing plan from one outside
+            // them.
+            match (found, &auth.plans) {
+                (Some(id), Some(plans)) if !plans.contains(&id) => {
+                    return Ok(Err(Rejection::OutOfScope));
+                }
+                (Some(id), _) => Some(id),
+                (None, Some(_)) => return Ok(Err(Rejection::OutOfScope)),
+                (None, None) => return Ok(Err(Rejection::NotFound)),
+            }
+        }
+    };
     let Some(code) = &request.route.card else {
-        return Ok(Ok((auth, None)));
+        return Ok(Ok((auth, None, plan)));
     };
     let Some(row) = q!("card_scope")
         .bind(token)
@@ -405,7 +461,7 @@ async fn authorize(
     if !row.try_get::<bool, _>(1)? {
         return Ok(Err(Rejection::OutOfScope));
     }
-    Ok(Ok((auth, Some(row.try_get(0)?))))
+    Ok(Ok((auth, Some(row.try_get(0)?), plan)))
 }
 
 /// A receipt answers only the same identity and the same request bytes.
