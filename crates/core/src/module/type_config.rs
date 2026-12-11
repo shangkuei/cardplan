@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use super::valid_name;
 use crate::error::{Error, Incompatibility, IncompatibleReason};
-use crate::schema::token;
+use crate::schema::{check_field_name, token};
 
 /// The type settings of a project or plan: which types exist and what each
 /// one applies. Not a JSON Schema; a plan layer can only add types.
@@ -81,9 +81,84 @@ impl TypeConfig {
         if issues.is_empty() {
             Ok(TypeConfig { types })
         } else {
-            issues.sort_by(|a, b| a.path.cmp(&b.path));
-            Err(Error::SchemaIncompatible(issues))
+            Err(incompatible(None, issues))
         }
+    }
+
+    /// The effective settings of a plan: these project types plus the
+    /// plan layer's own. Refuses, naming the plan, a type both layers define
+    /// and a plan type's finish target that the merged types lack. It does
+    /// not check `schemas`; run [`TypeConfig::check_schemas`] on each layer.
+    pub fn with_plan(&self, plan: &str, layer: &TypeConfig) -> Result<TypeConfig, Error> {
+        let mut types = self.types.clone();
+        let mut issues = Vec::new();
+        for (name, def) in &layer.types {
+            if types.contains_key(name) {
+                issues.push(issue(
+                    &format!("/types/{}", token(name)),
+                    IncompatibleReason::TypeExists,
+                ));
+            } else {
+                types.insert(name.clone(), def.clone());
+            }
+        }
+        let added = layer
+            .types
+            .iter()
+            .filter(|(name, _)| !self.types.contains_key(*name));
+        for (name, def) in added {
+            for (i, target) in def.finish_targets.iter().flatten().enumerate() {
+                if !types.contains_key(target) {
+                    issues.push(issue(
+                        &format!("/types/{}/finish_targets/{i}", token(name)),
+                        IncompatibleReason::UnknownType(target.clone()),
+                    ));
+                }
+            }
+        }
+        if issues.is_empty() {
+            Ok(TypeConfig { types })
+        } else {
+            Err(incompatible(Some(plan), issues))
+        }
+    }
+
+    /// Checks every `schemas` entry of this layer: the name rule, reserved
+    /// and plugin names, and that `defined` holds the data schema. For a plan
+    /// layer, pass its plan, and as `defined` the project's data schemas.
+    /// Run it on one layer, not on settings from [`TypeConfig::with_plan`],
+    /// or project issues would name the plan.
+    pub fn check_schemas(
+        &self,
+        plan: Option<&str>,
+        defined: &[&str],
+        plugins: &[&str],
+    ) -> Result<(), Error> {
+        let mut issues = Vec::new();
+        for (name, def) in &self.types {
+            for (i, schema) in def.schemas.iter().enumerate() {
+                let at = format!("/types/{}/schemas/{i}", token(name));
+                match check_field_name(schema, plugins) {
+                    Err(found) => issues.push(issue(&at, found.reason)),
+                    Ok(()) if !defined.contains(&schema.as_str()) => issues.push(issue(
+                        &at,
+                        IncompatibleReason::UnknownSchema(schema.clone()),
+                    )),
+                    Ok(()) => {}
+                }
+            }
+        }
+        if issues.is_empty() {
+            Ok(())
+        } else {
+            Err(incompatible(plan, issues))
+        }
+    }
+
+    /// The type names, sorted; for example the project's, as a plan layer's
+    /// `outer_types`.
+    pub fn type_names(&self) -> Vec<&str> {
+        self.types.keys().map(String::as_str).collect()
     }
 
     /// The settings of `name`.
@@ -145,6 +220,24 @@ fn names(value: &Value, at: &str, issues: &mut Vec<Incompatibility>) -> Vec<Stri
         }
     }
     out
+}
+
+/// The issues sorted by path, array indexes as numbers, each naming `plan`.
+fn incompatible(plan: Option<&str>, mut issues: Vec<Incompatibility>) -> Error {
+    for issue in &mut issues {
+        issue.plan = plan.map(str::to_owned);
+    }
+    issues.sort_by_cached_key(|issue| {
+        issue
+            .path
+            .split('/')
+            .map(|seg| match seg.parse::<u64>() {
+                Ok(n) => (0, n, String::new()),
+                Err(_) => (1, 0, seg.to_owned()),
+            })
+            .collect::<Vec<_>>()
+    });
+    Error::SchemaIncompatible(issues)
 }
 
 fn issue(path: &str, reason: IncompatibleReason) -> Incompatibility {
