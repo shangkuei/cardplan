@@ -17,8 +17,9 @@ use cardplan_core::module::{LinkGraph, PlanSettings, Registry, links_of};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
-/// Edits the route's card: body `{title?, fields?, ifVersion}`, where `fields` holds
-/// `plan`, `type`, `links` (targets as codes of the project) and data schemas. Answers
+/// Edits the route's card: body `{title?, fields?, ifVersion, force?}`, where `fields`
+/// holds `plan`, `type`, `links` (targets as codes of the project), `lifecycle`
+/// (`merged_into` as a code of the project, or null) and data schemas. Answers
 /// `{versions}` with the card's versions after the write.
 pub async fn edit<S: WriteStore>(
     app: &App<S>,
@@ -33,6 +34,7 @@ struct Body {
     title: Option<String>,
     fields: Map<String, Value>,
     if_version: BTreeMap<String, u64>,
+    force: bool,
 }
 
 /// Parses the body. Unknown keys and wrong types are `field_invalid` at their path.
@@ -43,7 +45,7 @@ fn parse(body: &[u8]) -> Result<Body, Reject> {
     };
     if let Some(key) = obj
         .keys()
-        .find(|k| !["title", "fields", "ifVersion"].contains(&k.as_str()))
+        .find(|k| !["title", "fields", "ifVersion", "force"].contains(&k.as_str()))
     {
         return Err(field_refused(
             &format!("/{}", segment(key)),
@@ -79,11 +81,35 @@ fn parse(body: &[u8]) -> Result<Body, Reject> {
         }
         Some(_) => return Err(field_invalid("/ifVersion")),
     }
+    let force = match obj.remove("force") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => b,
+        Some(_) => return Err(field_invalid("/force")),
+    };
     Ok(Body {
         title,
         fields,
         if_version,
+        force,
     })
+}
+
+/// The merge target the body names, as a code; `Ok(None)` when it names none or clears
+/// the merge.
+fn merge_code(fields: &Map<String, Value>) -> Result<Option<String>, Reject> {
+    match fields.get("lifecycle").and_then(|l| l.get("merged_into")) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(code)) => Ok(Some(code.clone())),
+        Some(_) => Err(field_invalid(MERGED_INTO)),
+    }
+}
+
+const MERGED_INTO: &str = "/fields/lifecycle/merged_into";
+
+fn merged_into(card: &cardplan_core::card::Card) -> Option<i64> {
+    card.live("lifecycle")
+        .and_then(|l| l.get("merged_into"))
+        .and_then(Value::as_i64)
 }
 
 struct EditLogic<'a> {
@@ -135,6 +161,19 @@ impl EditLogic<'_> {
             };
             body.fields["links"]["items"][i]["to"] = Value::from(card.id);
         }
+        // The merge target too.
+        let merge = match merge_code(&body.fields) {
+            Ok(code) => code,
+            Err(reject) => return Ok(Err(reject)),
+        };
+        let mut merge_target = None;
+        if let Some(code) = merge {
+            let Some(target) = snapshot.cards.iter().find(|c| c.code == code) else {
+                return Ok(Err(field_invalid(MERGED_INTO)));
+            };
+            body.fields["lifecycle"]["merged_into"] = Value::from(target.id);
+            merge_target = Some(target.id);
+        }
         let card = card_of(head)?;
         let rows: Vec<&SchemaRow> = base.schemas.iter().chain(&snapshot.schemas).collect();
         let workflow = workflow_of(snapshot)?;
@@ -171,6 +210,7 @@ impl EditLogic<'_> {
                     .filter_map(Value::as_i64),
             );
         }
+        ends_of.extend(merge_target);
         let links = LinkGraph {
             ends: snapshot
                 .cards
@@ -202,11 +242,13 @@ impl EditLogic<'_> {
             links: &links,
             schemas: &schemas,
             decision_history: snapshot.decision_history,
+            merge_chain: &snapshot.merge_chain,
         };
         let edit = EditRequest {
             title: body.title,
             fields: body.fields,
             if_version: body.if_version,
+            force: body.force,
         };
         let decided = match content::edit(self.registry, &input, &card, &edit) {
             Ok(decided) => decided,
@@ -255,6 +297,10 @@ impl EditLogic<'_> {
         // A write that only reorders the links adds and removes nothing.
         if !added.is_empty() || !removed.is_empty() {
             payload["links"] = json!({ "added": added, "removed": removed });
+        }
+        let (from, to) = (merged_into(&card), merged_into(&decided.card));
+        if from != to {
+            payload["merged_into"] = json!({ "from": from, "to": to });
         }
         let versions: Map<String, Value> = decided
             .versions
@@ -318,6 +364,7 @@ impl WriteLogic for EditLogic<'_> {
             plan_settings: true,
             decisions: true,
             decision_history: true,
+            merge_code: merge_code(&body.fields).ok().flatten(),
             ..ReadPlan::default()
         }
     }

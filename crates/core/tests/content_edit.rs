@@ -67,6 +67,8 @@ struct World {
     links: LinkGraph,
     schemas: Vec<DataSchema>,
     history: bool,
+    force: bool,
+    merge_chain: Vec<(i64, i64)>,
 }
 
 impl World {
@@ -100,6 +102,8 @@ impl World {
                 ),
             ],
             history: false,
+            force: false,
+            merge_chain: vec![],
         }
     }
 
@@ -117,6 +121,7 @@ impl World {
             title: title.map(Into::into),
             fields,
             if_version,
+            force: self.force,
         };
         let input = EditInput {
             owner: self.owner,
@@ -126,6 +131,7 @@ impl World {
             links: &self.links,
             schemas: &self.schemas,
             decision_history: self.history,
+            merge_chain: &self.merge_chain,
         };
         edit(
             &Registry::new(vec![], &[]).unwrap(),
@@ -242,7 +248,7 @@ fn server_written_and_unknown_keys_are_refused() {
         (json!({"workflow": {"state": "doing"}}), "/fields/workflow"),
         (
             json!({"lifecycle": {"archived_at": "x"}}),
-            "/fields/lifecycle",
+            "/fields/lifecycle/archived_at",
         ),
         (json!({"audit": {}}), "/fields/audit"),
         (json!({"plan": {"plan_id": 2}}), "/fields/plan/plan_id"),
@@ -471,4 +477,161 @@ fn a_type_change_rechecks_finish_links_into_the_card() {
             .0,
         "link_target_invalid"
     );
+}
+
+fn merge_to(to: Value) -> Value {
+    json!({"lifecycle": {"merged_into": to}})
+}
+
+#[test]
+fn a_card_merges_into_another_and_back() {
+    let world = World::new();
+    let d = world
+        .run(None, merge_to(json!(7)), json!({"lifecycle": 1}))
+        .unwrap();
+    assert_eq!(
+        d.card.fields["lifecycle"],
+        json!({"_v": 2, "merged_into": 7})
+    );
+    assert_eq!(d.versions, BTreeMap::from([("lifecycle".to_owned(), 2)]));
+    assert!(
+        d.index_rows
+            .iter()
+            .any(|r| r.path == "lifecycle.merged_into" && r.value == json!(7))
+    );
+
+    // Unmerging an open card leaves its workflow alone.
+    let mut world = World::new();
+    world.card.fields["lifecycle"] = json!({"_v": 2, "merged_into": 7});
+    let d = world
+        .run(None, merge_to(Value::Null), json!({"lifecycle": 2}))
+        .unwrap();
+    assert_eq!(d.card.fields["lifecycle"], json!({"_v": 3}));
+    assert_eq!(d.versions, BTreeMap::from([("lifecycle".to_owned(), 3)]));
+}
+
+#[test]
+fn a_merge_target_is_another_card_off_any_merge_cycle() {
+    let mut world = World::new();
+    let at = Some("/fields/lifecycle/merged_into".to_owned());
+    for to in [json!(1), json!(99)] {
+        assert_eq!(
+            world.refused(merge_to(to), json!({"lifecycle": 1})),
+            ("field_invalid", at.clone())
+        );
+    }
+    // 7 is merged into 9, and 9 into this card.
+    world.merge_chain = vec![(7, 9), (9, 1)];
+    assert_eq!(
+        world.refused(merge_to(json!(7)), json!({"lifecycle": 1})),
+        ("field_invalid", at.clone())
+    );
+    world.merge_chain = vec![(7, 9)];
+    world
+        .run(None, merge_to(json!(7)), json!({"lifecycle": 1}))
+        .unwrap();
+    // The archive time stays the server's.
+    assert_eq!(
+        world.refused(
+            json!({"lifecycle": {"archived_at": "2026-12-11T00:00:00.000Z"}}),
+            json!({"lifecycle": 1})
+        ),
+        (
+            "field_invalid",
+            Some("/fields/lifecycle/archived_at".into())
+        )
+    );
+}
+
+#[test]
+fn decision_cards_and_archived_targets_take_no_merge() {
+    let mut world = World::new();
+    world.card.fields["type"] = json!({"_v": 1, "name": "decide"});
+    world.card.fields.remove("extra");
+    assert_eq!(
+        world.refused(merge_to(json!(7)), json!({"lifecycle": 1})),
+        (
+            "field_invalid",
+            Some("/fields/lifecycle/merged_into".into())
+        )
+    );
+
+    let mut world = World::new();
+    world.links.ends[0].archived = true;
+    assert_eq!(
+        world.refused(merge_to(json!(7)), json!({"lifecycle": 1})).0,
+        "card_archived"
+    );
+}
+
+#[test]
+fn merging_an_active_card_needs_force_and_clears_its_claim() {
+    let mut world = World::new();
+    world.card.fields["workflow"] =
+        json!({"_v": 4, "state": "doing", "claim_hash": "h", "claimed_at": "t"});
+    assert_eq!(
+        world.refused(merge_to(json!(7)), json!({"lifecycle": 1})).0,
+        "card_active"
+    );
+    world.force = true;
+    let d = world
+        .run(None, merge_to(json!(7)), json!({"lifecycle": 1}))
+        .unwrap();
+    assert_eq!(
+        d.card.fields["workflow"],
+        json!({"_v": 5, "state": "doing"})
+    );
+    assert_eq!(
+        d.versions,
+        BTreeMap::from([("lifecycle".to_owned(), 2), ("workflow".to_owned(), 5)])
+    );
+    // A card with no claim still gets a new workflow version.
+    world.card.fields["workflow"] = json!({"_v": 4, "state": "doing"});
+    let d = world
+        .run(None, merge_to(json!(7)), json!({"lifecycle": 1}))
+        .unwrap();
+    assert_eq!(d.card.fields["workflow"]["_v"], json!(5));
+}
+
+#[test]
+fn unmerging_an_active_card_returns_it_to_the_start() {
+    let mut world = World::new();
+    world.card.fields["workflow"] = json!({"_v": 4, "state": "review"});
+    world.card.fields["lifecycle"] = json!({"_v": 2, "merged_into": 9});
+    let d = world
+        .run(None, merge_to(Value::Null), json!({"lifecycle": 2}))
+        .unwrap();
+    assert_eq!(d.card.fields["workflow"]["state"], "todo");
+    assert_eq!(d.card.fields["workflow"]["_v"], json!(5));
+
+    // Back in sight and unfinished, it cannot wait on an archived, unfinished card.
+    world.links.ends[0].archived = true;
+    assert_eq!(
+        world
+            .refused(merge_to(Value::Null), json!({"lifecycle": 2}))
+            .0,
+        "card_archived"
+    );
+}
+
+#[test]
+fn unmerging_an_archived_card_keeps_waiting_cards_in_mind() {
+    let mut world = World::new();
+    world.card.fields["lifecycle"] =
+        json!({"_v": 3, "merged_into": 9, "archived_at": "2026-12-11T00:00:00.000Z"});
+    world.links.incoming = vec![Edge {
+        from: 8,
+        to: 1,
+        kind: LinkKind::Start,
+    }];
+    assert_eq!(
+        world
+            .refused(merge_to(Value::Null), json!({"lifecycle": 3}))
+            .0,
+        "still_depended"
+    );
+    world.links.incoming.clear();
+    world
+        .run(None, merge_to(Value::Null), json!({"lifecycle": 3}))
+        .unwrap();
 }

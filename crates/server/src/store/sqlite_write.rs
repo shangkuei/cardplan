@@ -163,6 +163,26 @@ async fn run(
             }
         }
     }
+    let mut merge_chain = Vec::new();
+    if let (Some(project), Some(code)) = (project, &plan.merge_code) {
+        let id: Option<i64> = q!("card_id_by_code")
+            .bind(project)
+            .bind(code)
+            .fetch_optional(&mut *tx)
+            .await?
+            .map(|r| r.try_get(0))
+            .transpose()?;
+        if let Some(id) = id {
+            if !cards.iter().any(|c: &CardHead| c.id == id)
+                && let Some(card) = card_head(&mut tx, id).await?
+            {
+                cards.push(card);
+            }
+            for row in q!("merge_chain").bind(id).fetch_all(&mut *tx).await? {
+                merge_chain.push((row.try_get(0)?, row.try_get(1)?));
+            }
+        }
+    }
     plan.reachable_from.sort_unstable();
     plan.reachable_from.dedup();
     let mut edges = Vec::new();
@@ -337,6 +357,7 @@ async fn run(
         schemas: plan_schemas,
         edges,
         decision_history,
+        merge_chain,
         incoming,
         workflow,
         lanes,

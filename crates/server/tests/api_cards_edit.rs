@@ -156,7 +156,7 @@ async fn bad_edits_are_refused_at_their_path() {
             json!({"lifecycle": {"archived_at": "x"}}),
             v("lifecycle"),
             "field_invalid",
-            "/fields/lifecycle",
+            "/fields/lifecycle/archived_at",
         ),
         (
             json!({"plan": {"lane": "l9"}}),
@@ -448,4 +448,109 @@ async fn a_null_title_is_refused_and_a_reorder_writes_no_links_payload() {
     let (status, answer) = patch(&s, A1, &s.owner, "r2", links(swapped, 2)).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(s.payloads().await.pop().unwrap(), json!({"op": "edit"}));
+}
+
+fn merge(to: Value, v: u64) -> Value {
+    json!({"fields": {"lifecycle": {"merged_into": to}}, "ifVersion": {"lifecycle": v}})
+}
+
+#[tokio::test]
+async fn a_card_merges_by_code_and_unmerges() {
+    let s = setup().await;
+    let (status, answer) = patch(&s, A1, &s.owner, "m1", merge(json!("A2"), 1)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (_, card) = s.get(A1, &s.owner).await;
+    assert_eq!(card["fields"]["lifecycle"]["merged_into"], "A2");
+    assert!(
+        s.index(1)
+            .await
+            .contains(&("lifecycle.merged_into".into(), "6".into()))
+    );
+    assert_eq!(
+        s.payloads().await.pop().unwrap(),
+        json!({"op": "edit", "merged_into": {"from": null, "to": 6}})
+    );
+
+    let (status, answer) = patch(&s, A1, &s.owner, "m2", merge(Value::Null, 2)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (_, card) = s.get(A1, &s.owner).await;
+    assert!(
+        card["fields"]["lifecycle"].get("merged_into").is_none(),
+        "{card}"
+    );
+    assert!(
+        s.index(1)
+            .await
+            .iter()
+            .all(|(p, _)| p != "lifecycle.merged_into")
+    );
+    assert_eq!(
+        s.payloads().await.pop().unwrap(),
+        json!({"op": "edit", "merged_into": {"from": 6, "to": null}})
+    );
+}
+
+#[tokio::test]
+async fn merge_targets_are_checked() {
+    let s = setup().await;
+    let at = |answer: &Value| answer["detail"]["path"].as_str().map(str::to_owned);
+    for (to, key) in [(json!("NOPE"), "t1"), (json!("A1"), "t2"), (json!(6), "t3")] {
+        let (status, answer) = patch(&s, A1, &s.owner, key, merge(to, 1)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        assert_eq!(
+            at(&answer).as_deref(),
+            Some("/fields/lifecycle/merged_into")
+        );
+    }
+    let (status, answer) = patch(&s, A1, &s.owner, "t4", merge(json!("Z1"), 1)).await;
+    assert_eq!(
+        (status, answer["code"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("card_archived"))
+    );
+
+    // A2 merges into A1; A1 into A2 would close a loop.
+    let a2 = "/api/v1/cards/demo/A2";
+    let (status, answer) = patch(&s, a2, &s.owner, "t5", merge(json!("A1"), 1)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (status, answer) = patch(&s, A1, &s.owner, "t6", merge(json!("A2"), 1)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(
+        at(&answer).as_deref(),
+        Some("/fields/lifecycle/merged_into")
+    );
+}
+
+#[tokio::test]
+async fn merging_an_active_card_needs_force() {
+    let s = setup().await;
+    sqlx::query(
+        r#"UPDATE card SET fields = json_set(fields, '$.workflow', json('{"_v": 3, "state": "doing", "claim_hash": "h", "claimed_at": "t"}'))
+           WHERE id = 1"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (status, answer) = patch(&s, A1, &s.owner, "f1", merge(json!("A2"), 1)).await;
+    assert_eq!(
+        (status, answer["code"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("card_active"))
+    );
+    let mut body = merge(json!("A2"), 1);
+    body["force"] = json!(true);
+    let (status, answer) = patch(&s, A1, &s.owner, "f2", body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["versions"]["workflow"], 4);
+    let (_, card) = s.get(A1, &s.owner).await;
+    assert_eq!(card["fields"]["workflow"]["state"], "doing");
+    assert!(
+        card["fields"]["workflow"].get("claimed_at").is_none(),
+        "{card}"
+    );
+
+    // Unmerging it returns it to the start.
+    let (status, answer) = patch(&s, A1, &s.owner, "f3", merge(Value::Null, 2)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["versions"]["workflow"], 5);
+    let (_, card) = s.get(A1, &s.owner).await;
+    assert_eq!(card["fields"]["workflow"]["state"], "todo");
 }
