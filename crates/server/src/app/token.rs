@@ -53,12 +53,22 @@ impl std::fmt::Debug for Issued {
     }
 }
 
+/// Characters that do not show as themselves: controls, format characters such as
+/// direction overrides and zero-width marks, and line or paragraph separators.
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{feff}')
+        || ('\u{200b}'..='\u{200f}').contains(&c)
+        || ('\u{2028}'..='\u{202e}').contains(&c)
+        || ('\u{2060}'..='\u{206f}').contains(&c)
+        || ('\u{fff9}'..='\u{fffb}').contains(&c)
+}
+
 /// The actor name, trimmed, when it is usable.
 pub fn actor_name(actor: &str) -> Option<&str> {
     let actor = actor.trim();
-    let usable = !actor.is_empty()
-        && actor.chars().count() <= MAX_ACTOR_CHARS
-        && !actor.chars().any(char::is_control);
+    let usable =
+        !actor.is_empty() && actor.chars().count() <= MAX_ACTOR_CHARS && !actor.chars().any(hidden);
     usable.then_some(actor)
 }
 
@@ -67,7 +77,7 @@ pub fn actor_name(actor: &str) -> Option<&str> {
 pub async fn bootstrap<S: AdminStore>(store: &S, actor: &str) -> Result<Issued, StoreError> {
     let actor = actor_name(actor).ok_or_else(|| {
         StoreError::Internal(format!(
-            "the actor must be 1 to {MAX_ACTOR_CHARS} characters"
+            "the actor must be 1 to {MAX_ACTOR_CHARS} visible characters"
         ))
     })?;
     let token = new_secret()?;
@@ -98,6 +108,8 @@ impl Caller {
         }
     }
 
+    /// As of [`authenticate`]; authenticate each request so revokes and binds apply.
+    ///
     /// What it may read in `project`: everything for owners and whole-project bindings,
     /// only the bound plans for a session bound to single plans, `None` when nothing.
     pub fn read_scope(&self, project: &str) -> Option<ReadScope> {
@@ -422,6 +434,7 @@ impl WriteLogic for TokenLogic {
                 Ok(decision(changes, 201, response))
             }
             Op::Bind { id } => {
+                let asked = targets(&body(request, BIND_FIELDS)?, true)?;
                 let token = snapshot
                     .tokens
                     .iter()
@@ -433,7 +446,6 @@ impl WriteLogic for TokenLogic {
                 if token.scope != "session" {
                     return Err(invalid("/plans", "an owner token has no bindings"));
                 }
-                let asked = targets(&body(request, BIND_FIELDS)?, true)?;
                 let ids = resolve(snapshot, &asked)?;
                 let plans = names(&asked);
                 let mut changes: Vec<Change> = binds(*id, &ids).collect();

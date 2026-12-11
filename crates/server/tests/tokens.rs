@@ -119,6 +119,9 @@ async fn bootstrap_gives_an_owner_token_shown_once() {
         "  ",
         "a\nb",
         "a\u{1b}[0m",
+        "ci\u{202e}x",
+        "a\u{200b}b",
+        "a\u{2028}b",
         &"x".repeat(token::MAX_ACTOR_CHARS + 1),
     ] {
         assert!(token::bootstrap(&store, bad).await.is_err());
@@ -551,6 +554,11 @@ async fn bind_adds_scopes_to_a_live_session_token() {
             Some("/plans/0"),
         ),
     ];
+    // The body is checked before the token, so a bad body is 422 even for an unknown id.
+    let out = token::bind(&store, &req(&owner, "y", json!({"plans": "x"})), 999)
+        .await
+        .unwrap();
+    rejected_with(out, 422, "field_invalid");
     for (n, (token_id, body, status, code, path)) in cases.into_iter().enumerate() {
         let out = token::bind(&store, &req(&owner, &format!("x{n}"), body), token_id)
             .await

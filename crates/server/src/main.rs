@@ -47,7 +47,10 @@ fn parse(args: &[String]) -> Result<Command, String> {
         _ => {
             let actor = actor.unwrap_or_else(|| "owner".into());
             let actor = token::actor_name(&actor).ok_or_else(|| {
-                format!("--actor must be 1 to {} characters", token::MAX_ACTOR_CHARS)
+                format!(
+                    "--actor must be 1 to {} visible characters",
+                    token::MAX_ACTOR_CHARS
+                )
             })?;
             Command::Bootstrap {
                 db,
@@ -63,7 +66,7 @@ async fn run(command: Command) -> Result<(), StoreError> {
         Command::Migrate { db } => {
             let store = SqliteStore::open(&db, BUSY_TIMEOUT).await?;
             if store.migrate().await? {
-                eprintln!("index rebuild pending");
+                eprintln!("migrated; the derived index still needs a rebuild");
             }
         }
         Command::Bootstrap { db, actor } => {
