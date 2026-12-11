@@ -343,6 +343,19 @@ async fn incompatible_changes_are_refused() {
     assert!(s.events().await.is_empty());
 }
 
+/// An archived card (B3) and a card merged into B1 (B4), both in p2, of a type that
+/// lists `extra`, and with no field values: conformance checks still cover them.
+const ARCHIVED_AND_MERGED: &str = r#"INSERT INTO card (id, code, title, fields) VALUES
+     (4, 'B3', 'B3', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 2},
+       "type": {"_v": 1, "name": "code"}, "workflow": {"_v": 1, "state": "todo"},
+       "lifecycle": {"_v": 1, "archived_at": "2026-12-10T09:00:00.000Z"},
+       "links": {"_v": 1, "items": []},
+       "audit": {"updated_at": "2026-12-10T09:00:00.000Z"}}'),
+     (5, 'B4', 'B4', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 2},
+       "type": {"_v": 1, "name": "code"}, "workflow": {"_v": 1, "state": "todo"},
+       "lifecycle": {"_v": 1, "merged_into": 2}, "links": {"_v": 1, "items": []},
+       "audit": {"updated_at": "2026-12-10T09:00:00.000Z"}}')"#;
+
 #[tokio::test]
 async fn a_plan_extension_must_fit_the_cards_it_applies_to() {
     let s = server().await;
@@ -358,7 +371,11 @@ async fn a_plan_extension_must_fit_the_cards_it_applies_to() {
     .execute(s.store.pool())
     .await
     .unwrap();
-    // B1 in p2 has no model.
+    sqlx::query(ARCHIVED_AND_MERGED)
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    // B1, archived B3 and merged B4 in p2 have no model.
     let (status, err) = s
         .put(
             "/api/v1/schemas/demo/p2/extra",
@@ -369,7 +386,10 @@ async fn a_plan_extension_must_fit_the_cards_it_applies_to() {
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(err["detail"]["issues"][0]["reason"], "cards_do_not_conform");
-    assert_eq!(err["detail"]["issues"][0]["detail"], json!(["B1"]));
+    assert_eq!(
+        err["detail"]["issues"][0]["detail"],
+        json!(["B1", "B3", "B4"])
+    );
     // A1 in p1 has one.
     let (status, ok) = s
         .put("/api/v1/schemas/demo/p1/extra", &s.owner, "w2", narrow)
@@ -435,6 +455,7 @@ async fn a_schema_listed_before_it_is_defined_can_be_written() {
            WHERE name = 'type'"#,
         r#"UPDATE card SET fields = json_set(fields, '$.later', json('{"_v": 1, "n": "v"}'))
            WHERE id = 1"#,
+        ARCHIVED_AND_MERGED,
     ] {
         sqlx::query(sql).execute(s.store.pool()).await.unwrap();
     }
@@ -449,7 +470,8 @@ async fn a_schema_listed_before_it_is_defined_can_be_written() {
         .await;
     assert_eq!(status, StatusCode::OK, "{err}");
     assert_eq!(s.index(1).await, [("extra.model".into(), "m1".into())]);
-    // The new schema applies at once to the cards of types that list it: B1 has no value.
+    // The new schema applies at once to the cards of types that list it, archived and
+    // merged ones included: B1, B3 and B4 have no value.
     let (status, err) = s
         .put(
             "/api/v1/schemas/demo/later",
@@ -462,7 +484,7 @@ async fn a_schema_listed_before_it_is_defined_can_be_written() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
     assert_eq!(
         err["detail"]["issues"],
-        json!([{"reason": "cards_do_not_conform", "detail": ["B1"], "path": "", "plan": "p2"}])
+        json!([{"reason": "cards_do_not_conform", "detail": ["B1", "B3", "B4"], "path": "", "plan": "p2"}])
     );
     // Its indexed fields are backfilled for those cards.
     let (status, err) = s

@@ -319,6 +319,7 @@ impl PutLogic {
             Ok(body) => body,
             Err(r) => return Ok(Err(r)),
         };
+        // The server registers no plugins yet, so no plugin names are reserved here.
         if let Err(e) = check_schema_name(&self.name, &[]) {
             return refuse(e);
         }
@@ -356,6 +357,7 @@ impl PutLogic {
                 vec![],
             )));
         }
+        // No plugin names to reserve yet (see the name check above).
         let parse_layer = |v: &Value, layer| SchemaDef::parse(v, layer, &[]);
         match plan_id {
             None => {
