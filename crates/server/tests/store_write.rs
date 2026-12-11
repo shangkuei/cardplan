@@ -1065,6 +1065,8 @@ async fn incoming_edges_bring_their_sources_with_the_workflow_plans_and_decision
     logic.reads = ReadPlan {
         incoming: vec![1, 999],
         card_plans: true,
+        workflow: true,
+        decisions: true,
         ..ReadPlan::default()
     };
     store
@@ -1083,7 +1085,7 @@ async fn incoming_edges_bring_their_sources_with_the_workflow_plans_and_decision
     assert_eq!(snap.decided, [2]);
     // Card A2 lives in plan 2, so its plan's rows come along.
     assert!(snap.schemas.iter().any(|s| s.plan_id == Some(2)));
-    let workflow = snap.base.workflow.unwrap();
+    let workflow = snap.workflow.unwrap();
     assert_eq!(workflow.name, "deferrable");
     assert!(workflow.states.iter().any(|s| s.key == "todo" && s.initial));
     assert!(
@@ -1141,4 +1143,38 @@ async fn recorded_decisions_supersede_the_last_and_reopening_marks_the_current_o
         .unwrap()
         .get(0);
     assert_eq!(version, 4);
+}
+
+#[tokio::test]
+async fn reopening_without_a_current_decision_keeps_the_plan_version() {
+    let store = seeded().await;
+    create(&store, "w1", vec![("A1", fields(1, "todo", json!([])))]).await;
+    let version = || async {
+        sqlx::query("SELECT version FROM plan WHERE id = 1")
+            .fetch_one(store.pool())
+            .await
+            .unwrap()
+            .get::<i64, _>(0)
+    };
+    let before = version().await;
+    let reopen = Logic::new(|_| ok(vec![Change::ReopenDecisions { card: 1 }]));
+    store
+        .execute(&request("w2", Some(1), Some("A1")), &reopen)
+        .await
+        .unwrap();
+    assert_eq!(version().await, before);
+}
+
+#[tokio::test]
+async fn workflow_and_decisions_load_only_when_asked() {
+    let store = seeded().await;
+    create(&store, "w1", vec![("A1", fields(1, "todo", json!([])))]).await;
+    let logic = Logic::new(|_| ok(vec![]));
+    store
+        .execute(&request("w2", Some(1), Some("A1")), &logic)
+        .await
+        .unwrap();
+    let snap = logic.seen.lock().unwrap()[0].clone();
+    assert!(snap.workflow.is_none());
+    assert!(snap.decided.is_empty());
 }

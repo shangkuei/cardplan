@@ -179,7 +179,10 @@ async fn a_session_claims_a_ready_card_and_keeps_writing_with_its_claim() {
     let out = applied(send(&app, &reg, "w1", SESSION, "A1", body).await);
     let claim = out["claimId"].as_str().unwrap().to_owned();
     assert_eq!(claim, app.secret().claim_id("w1"));
-    assert_eq!(out["versions"], json!({"workflow": 2}));
+    assert_eq!(
+        out["versions"],
+        json!({"lifecycle": 1, "links": 1, "plan": 1, "title": 1, "type": 1, "workflow": 2})
+    );
     let fields = card(&app, "A1").await;
     assert_eq!(fields["workflow"]["state"], "doing");
     assert_eq!(
@@ -226,7 +229,7 @@ async fn a_card_waiting_on_its_start_links_is_not_ready() {
     let body = json!({"to": "doing", "ifVersion": {"workflow": 1}});
     let (status, code, detail) = refused(send(&app, &reg, "w1", SESSION, "A2", body).await);
     assert_eq!((status, code.as_str()), (422, "not_ready"));
-    assert_eq!(detail["cards"][0]["card"], 1);
+    assert_eq!(detail["cards"][0]["ref"], "demo/A1");
     assert_eq!(count(&app, "SELECT count(*) FROM write_receipt").await, 0);
 }
 
@@ -239,7 +242,7 @@ async fn a_decision_card_records_and_reopens_its_decision_and_opens_the_gate() {
     let merge = json!({"to": "merged", "ifVersion": {"workflow": 2}});
     let (status, code, detail) = refused(send(&app, &reg, "w2", OWNER, "A3", merge.clone()).await);
     assert_eq!((status, code.as_str()), (422, "gate_open"));
-    assert_eq!(detail["cards"][0]["card"], 4);
+    assert_eq!(detail["cards"][0]["ref"], "demo/D1");
 
     let decide = json!({"to": "done", "note": "use the plain store", "force": true,
                         "ifVersion": {"workflow": 1}});
@@ -305,7 +308,7 @@ async fn todo_and_ask_items_join_the_event_and_an_unchanged_write_stores_only_a_
 
     let same = json!({"note": "waiting", "ifVersion": {"workflow": 2}});
     let out = applied(send(&app, &reg, "w2", OWNER, "A1", same).await);
-    assert_eq!(out["versions"], json!({}));
+    assert_eq!(out["versions"]["workflow"], 2);
     assert_eq!(count(&app, "SELECT count(*) FROM event").await, 1);
     assert_eq!(count(&app, "SELECT count(*) FROM write_receipt").await, 2);
 }
@@ -342,4 +345,92 @@ async fn malformed_bodies_and_missing_versions_are_refused() {
     };
     let out = status::write(&app, &reg, &raw).await.unwrap();
     assert!(matches!(out, Outcome::Rejected(Rejection::Logic(ref r)) if r.code == "field_invalid"));
+}
+
+#[tokio::test]
+async fn a_replayed_claim_write_returns_the_same_claim() {
+    let (app, reg) = seeded().await;
+    let body = json!({"to": "doing", "ifVersion": {"workflow": 1}});
+    let first = applied(send(&app, &reg, "w1", SESSION, "A1", body.clone()).await);
+    let again = send(&app, &reg, "w1", SESSION, "A1", body).await;
+    let Outcome::Replayed(receipt) = again else {
+        panic!("not replayed: {again:?}");
+    };
+    assert_eq!(receipt.response, first);
+    assert_eq!(count(&app, "SELECT count(*) FROM event").await, 1);
+}
+
+#[tokio::test]
+async fn the_event_records_every_version_after_the_write_and_the_flags() {
+    let (app, reg) = seeded().await;
+    let body = json!({"to": "review", "pr": 3, "force": true, "ifVersion": {"workflow": 1}});
+    let out = applied(send(&app, &reg, "w1", OWNER, "A1", body).await);
+    let row = sqlx::query("SELECT versions, flags FROM event")
+        .fetch_one(app.store().pool())
+        .await
+        .unwrap();
+    let versions: Value = serde_json::from_str(&row.get::<String, _>(0)).unwrap();
+    let flags: Value = serde_json::from_str(&row.get::<String, _>(1)).unwrap();
+    assert_eq!(versions, out["versions"]);
+    assert_eq!(versions["plan"], 1);
+    assert_eq!(versions["workflow"], 2);
+    assert_eq!(flags, json!({"force": true}));
+}
+
+#[tokio::test]
+async fn a_session_may_not_force() {
+    let (app, reg) = seeded().await;
+    let body = json!({"to": "doing", "force": true, "ifVersion": {"workflow": 1}});
+    let (status, code, _) = refused(send(&app, &reg, "w1", SESSION, "A1", body).await);
+    assert_eq!((status, code.as_str()), (403, "out_of_scope"));
+}
+
+#[tokio::test]
+async fn a_decision_without_a_note_is_refused() {
+    let (app, reg) = seeded().await;
+    let body = json!({"to": "done", "force": true, "ifVersion": {"workflow": 1}});
+    let (status, code, _) = refused(send(&app, &reg, "w1", OWNER, "D1", body).await);
+    assert_eq!((status, code.as_str()), (422, "decision_empty"));
+    assert_eq!(count(&app, "SELECT count(*) FROM decision").await, 0);
+}
+
+#[tokio::test]
+async fn a_decision_done_again_after_reopening_supersedes_and_the_gate_follows_it() {
+    let (app, reg) = seeded().await;
+    let done = |note: &str, v: i64| json!({"to": "done", "note": note, "force": true, "ifVersion": {"workflow": v}});
+    let reopen = |v: i64| json!({"to": "todo", "force": true, "ifVersion": {"workflow": v}});
+    applied(send(&app, &reg, "w1", OWNER, "D1", done("first", 1)).await);
+    applied(send(&app, &reg, "w2", OWNER, "D1", reopen(2)).await);
+    let review = json!({"to": "review", "pr": 9, "force": true, "ifVersion": {"workflow": 1}});
+    applied(send(&app, &reg, "w3", OWNER, "A3", review).await);
+    let merge = json!({"to": "merged", "ifVersion": {"workflow": 2}});
+    let (_, code, _) = refused(send(&app, &reg, "w4", OWNER, "A3", merge.clone()).await);
+    assert_eq!(code, "gate_open");
+
+    applied(send(&app, &reg, "w5", OWNER, "D1", done("second", 3)).await);
+    let rows: Vec<(i64, Option<i64>)> =
+        sqlx::query("SELECT ord, superseded_by FROM decision ORDER BY id")
+            .fetch_all(app.store().pool())
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect();
+    assert_eq!(rows, [(1, Some(2)), (2, None)]);
+    applied(send(&app, &reg, "w6", OWNER, "A3", merge).await);
+}
+
+#[tokio::test]
+async fn version_refusals_carry_their_keys_and_the_current_versions() {
+    let (app, reg) = seeded().await;
+    let missing = json!({"to": "doing"});
+    let (_, _, detail) = refused(send(&app, &reg, "w1", OWNER, "A1", missing).await);
+    assert_eq!(detail["keys"], json!(["workflow"]));
+    let stale = json!({"to": "doing", "ifVersion": {"workflow": 5}});
+    let (_, _, detail) = refused(send(&app, &reg, "w2", OWNER, "A1", stale).await);
+    assert_eq!(
+        detail["mismatches"],
+        json!([{"key": "workflow", "expected": 5, "actual": 1}])
+    );
+    assert_eq!(detail["versions"]["workflow"], 1);
 }

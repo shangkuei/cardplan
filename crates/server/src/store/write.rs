@@ -120,8 +120,6 @@ pub struct Base {
     pub auth: Auth,
     /// The route's card, for single-card writes.
     pub card: Option<CardHead>,
-    /// The workflow of the route card's plan.
-    pub workflow: Option<WorkflowRows>,
     /// Schema rows of the project and of the card's plan.
     pub schemas: Vec<SchemaRow>,
 }
@@ -143,6 +141,10 @@ pub struct ReadPlan {
     pub plans: Vec<i64>,
     /// Whether to load the schema rows of the plans of every loaded card too.
     pub card_plans: bool,
+    /// Whether to load the workflow of the route card's plan.
+    pub workflow: bool,
+    /// Whether to check which loaded cards hold a valid decision.
+    pub decisions: bool,
     /// Tokens to load, in any project; unknown ids are left out.
     pub tokens: Vec<i64>,
     /// Project and plan slugs to resolve to ids, in any project.
@@ -220,8 +222,10 @@ pub struct Snapshot {
     pub edges: Vec<Edge>,
     /// Edges into the cards of [`ReadPlan::incoming`].
     pub incoming: Vec<Edge>,
-    /// The loaded cards (base and planned) that hold a decision that is neither
-    /// superseded nor reopened, sorted.
+    /// The workflow of the route card's plan, when asked for.
+    pub workflow: Option<WorkflowRows>,
+    /// When asked for, the loaded cards (base and planned) that hold a decision that is
+    /// neither superseded nor reopened, sorted.
     pub decided: Vec<i64>,
     /// Tokens from the read plan.
     pub tokens: Vec<TokenRow>,
@@ -308,7 +312,8 @@ pub enum Change {
         /// Body.
         body: String,
     },
-    /// Mark a card's current decision as reopened and bump the plan's version.
+    /// Mark a card's current decision as reopened and, when there was one, bump the
+    /// plan's version.
     ReopenDecisions {
         /// Card.
         card: i64,

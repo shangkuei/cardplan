@@ -103,14 +103,9 @@ async fn run(
         Some(project) => schemas(&mut tx, project, card.as_ref().map(|c| c.plan_id)).await?,
         None => Vec::new(),
     };
-    let workflow = match &card {
-        Some(card) => Some(workflow(&mut tx, card.plan_id).await?),
-        None => None,
-    };
     let base = Base {
         auth,
         card,
-        workflow,
         schemas: base_schemas,
     };
     let mut plan = logic.plan_reads(&base, request);
@@ -158,13 +153,21 @@ async fn run(
         plans.sort_unstable();
         plans.dedup();
     }
+    let workflow = match (&base.card, plan.workflow) {
+        (Some(card), true) => Some(workflow(&mut tx, card.plan_id).await?),
+        _ => None,
+    };
     let mut decided = Vec::new();
-    for id in base
-        .card
-        .iter()
-        .map(|c| c.id)
-        .chain(cards.iter().map(|c| c.id))
-    {
+    let decision_cards = match plan.decisions {
+        true => base
+            .card
+            .iter()
+            .map(|c| c.id)
+            .chain(cards.iter().map(|c| c.id))
+            .collect(),
+        false => Vec::new(),
+    };
+    for id in decision_cards {
         let valid: bool = q!("valid_decision")
             .bind(id)
             .fetch_one(&mut *tx)
@@ -224,6 +227,7 @@ async fn run(
         schemas: plan_schemas,
         edges,
         incoming,
+        workflow,
         decided,
         tokens,
         targets,
@@ -735,12 +739,15 @@ async fn write(
             }
             Change::ReopenDecisions { card } => {
                 in_project(card_project(tx, *card).await?, &format!("card {card}"))?;
-                q!("reopen_decisions")
+                let reopened = q!("reopen_decisions")
                     .bind(card)
                     .bind(&auth.now)
                     .execute(&mut *tx)
-                    .await?;
-                bump_plan(tx, *card, &auth.now).await?;
+                    .await?
+                    .rows_affected();
+                if reopened > 0 {
+                    bump_plan(tx, *card, &auth.now).await?;
+                }
             }
             Change::Inbox {
                 event,

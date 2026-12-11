@@ -7,9 +7,10 @@ use crate::store::{
     Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
 };
 use cardplan_core::card::Card;
+use cardplan_core::error::{Error, FieldReason};
 use cardplan_core::module::{
-    self, Effect, InboxKind, LinkEnd, LinkGraph, LinkKind, LinkedCard, ReadSpec, Registry,
-    TypeConfig,
+    self, DECISION_ON_DONE, Effect, InboxKind, LinkEnd, LinkGraph, LinkKind, LinkedCard, ReadSpec,
+    Registry, TypeConfig,
 };
 use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
 use cardplan_core::status::{
@@ -17,15 +18,11 @@ use cardplan_core::status::{
 };
 use cardplan_core::workflow::{StateClass, StateDef, TransitionDef, Workflow, WorkflowDef};
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-/// The behaviour that makes a card record a decision when done.
-const DECISION_ON_DONE: &str = "decision_on_done";
-
 /// Runs a status or note write on the route's card: body `{to?, note?, pr?, todo?, ask?,
-/// ifVersion, claimId?, force?, ignoreGates?}`. Answers `{versions}` with the versions the
-/// write bumped, plus the claim id when it issued one.
+/// ifVersion, claimId?, force?, ignoreGates?}`. Answers `{versions}` with the card's
+/// versions after the write, plus the claim id when it issued one.
 pub async fn write<S: WriteStore>(
     app: &App<S>,
     registry: &Registry,
@@ -207,8 +204,11 @@ fn data_schemas(
         .collect()
 }
 
-fn workflow_of(base: &Base) -> Result<Workflow, String> {
-    let rows = base.workflow.as_ref().ok_or("no workflow for the card")?;
+fn workflow_of(snapshot: &Snapshot) -> Result<Workflow, String> {
+    let rows = snapshot
+        .workflow
+        .as_ref()
+        .ok_or("no workflow for the card")?;
     let mut states = Vec::new();
     let mut initial = None;
     for s in &rows.states {
@@ -273,23 +273,89 @@ fn edge_of(e: &Edge) -> Result<module::Edge, String> {
     })
 }
 
-fn cards_detail(cards: &[LinkedCard]) -> Value {
-    let cards: Vec<Value> = cards
-        .iter()
-        .map(|c| json!({"card": c.card, "state": c.state, "kind": c.kind.as_str()}))
-        .collect();
-    json!({ "cards": cards })
+/// Card ids as `project/CODE` references, from the loaded cards.
+struct Refs<'a> {
+    project: &'a str,
+    cards: &'a [CardHead],
 }
 
-fn refusal(error: StatusError) -> Reject {
+impl Refs<'_> {
+    fn of(&self, id: i64) -> Value {
+        match self.cards.iter().find(|c| c.id == id) {
+            Some(card) => Value::from(format!("{}/{}", self.project, card.code)),
+            None => Value::Null,
+        }
+    }
+
+    fn cards(&self, cards: &[LinkedCard]) -> Value {
+        cards
+            .iter()
+            .map(|c| json!({"ref": self.of(c.card), "state": c.state, "kind": c.kind.as_str()}))
+            .collect()
+    }
+}
+
+fn reason_of(reason: &FieldReason) -> Value {
+    match reason {
+        FieldReason::NotAnObject => json!({"reason": "not_an_object"}),
+        FieldReason::NotAnArray => json!({"reason": "not_an_array"}),
+        FieldReason::Unknown => json!({"reason": "unknown"}),
+        FieldReason::VersionNotWritable => json!({"reason": "version_not_writable"}),
+        FieldReason::ServerManaged => json!({"reason": "server_managed"}),
+        FieldReason::Required => json!({"reason": "required"}),
+        FieldReason::WrongType { expected } => {
+            json!({"reason": "wrong_type", "expected": expected.to_string()})
+        }
+        FieldReason::NotInEnum => json!({"reason": "not_in_enum"}),
+        FieldReason::TooLong { max } => json!({"reason": "too_long", "max": max}),
+        FieldReason::TooManyItems { max } => json!({"reason": "too_many_items", "max": max}),
+    }
+}
+
+fn error_detail(error: &Error, current: &BTreeMap<String, u64>) -> Value {
+    match error {
+        Error::FieldInvalid(errors) => {
+            let errors: Vec<Value> = errors
+                .iter()
+                .map(|e| {
+                    let mut d = reason_of(&e.reason);
+                    d["path"] = Value::from(e.path.as_str());
+                    d
+                })
+                .collect();
+            json!({ "errors": errors })
+        }
+        Error::SchemaIncompatible(found) => {
+            let paths: Vec<&str> = found.iter().map(|i| i.path.as_str()).collect();
+            json!({ "paths": paths })
+        }
+        Error::IfVersionMissing(keys) | Error::IfVersionUnknown(keys) => json!({ "keys": keys }),
+        Error::VersionConflict(found) => {
+            let mismatches: Vec<Value> = found
+                .iter()
+                .map(|m| json!({"key": m.key, "expected": m.expected, "actual": m.actual}))
+                .collect();
+            json!({ "mismatches": mismatches, "versions": current })
+        }
+    }
+}
+
+fn refusal(error: StatusError, refs: &Refs, current: &BTreeMap<String, u64>) -> Reject {
     let detail = match &error {
-        StatusError::NotReady { cards } | StatusError::GateOpen { cards } => cards_detail(cards),
+        StatusError::NotReady { cards } | StatusError::GateOpen { cards } => {
+            json!({ "cards": refs.cards(cards) })
+        }
         StatusError::BadTransition { from, to } => json!({"from": from, "to": to}),
-        StatusError::Invalid(e) => json!({ "message": e.to_string() }),
+        StatusError::Invalid(e) => error_detail(e, current),
         StatusError::Rejected(r) => {
-            let mut d = cards_detail(&r.cards);
+            let mut d = json!({ "cards": refs.cards(&r.cards) });
             if let Some(text) = &r.detail {
-                d["message"] = Value::from(text.as_str());
+                let key = if r.code == "field_invalid" {
+                    "path"
+                } else {
+                    "message"
+                };
+                d[key] = Value::from(text.as_str());
             }
             d
         }
@@ -302,6 +368,9 @@ fn refusal(error: StatusError) -> Reject {
         detail,
     }
 }
+
+/// The core read specs this write fills from its snapshot.
+const FILLED: [ReadSpec; 2] = [ReadSpec::LinkTargets, ReadSpec::LinkSources];
 
 struct StatusLogic<'a> {
     registry: &'a Registry,
@@ -331,8 +400,12 @@ impl StatusLogic<'_> {
         };
         let head = base.card.as_ref().ok_or("a status write needs a card")?;
         let card = card_of(head)?;
+        let reads = status::plan_reads(self.registry, Some(&card), &body.request);
+        if let Some(spec) = reads.specs.iter().find(|s| !FILLED.contains(s)) {
+            return Err(format!("the status write cannot fill {spec:?}"));
+        }
         let rows: Vec<&SchemaRow> = base.schemas.iter().chain(&snapshot.schemas).collect();
-        let workflow = workflow_of(base)?;
+        let workflow = workflow_of(snapshot)?;
         let types = types_of(&rows, head.plan_id)?;
         let applied: Vec<String> = types
             .get(&head.type_name)
@@ -355,7 +428,7 @@ impl StatusLogic<'_> {
                 .collect::<Result<_, _>>()?,
         };
         let claims = ClaimKeys {
-            presented: body.claim_id.as_deref().map(|c| hex(&Sha256::digest(c))),
+            presented: body.claim_id.as_deref().map(|c| hex(&claim_hash(c))),
             issue_id: self.issue_id.clone(),
             issue_hash: self.issue_hash.clone(),
         };
@@ -372,7 +445,16 @@ impl StatusLogic<'_> {
         };
         let decided = match status::decide(self.registry, &input, &body.request) {
             Ok(decided) => decided,
-            Err(e) => return Ok(Err(refusal(e))),
+            Err(e) => {
+                let project = request.route.project.as_deref().unwrap_or_default();
+                let mut known = snapshot.cards.clone();
+                known.push(head.clone());
+                let refs = Refs {
+                    project,
+                    cards: &known,
+                };
+                return Ok(Err(refusal(e, &refs, &card.versions())));
+            }
         };
         let indexed = indexed_paths(&schemas);
         Ok(Ok(self.changes(head, &card, decided, indexed)?))
@@ -386,7 +468,8 @@ impl StatusLogic<'_> {
         indexed: Vec<String>,
     ) -> Result<Decision, String> {
         let versions: Map<String, Value> = decided
-            .versions
+            .card
+            .versions()
             .iter()
             .map(|(k, v)| (k.clone(), Value::from(*v)))
             .collect();
@@ -416,7 +499,11 @@ impl StatusLogic<'_> {
             flags.insert("ignoreGates".into(), Value::Bool(true));
             flags.insert(
                 "skipped".into(),
-                cards_detail(&event.skipped_gates)["cards"].clone(),
+                event
+                    .skipped_gates
+                    .iter()
+                    .map(|c| json!({"card": c.card, "state": c.state, "kind": c.kind.as_str()}))
+                    .collect(),
             );
         }
         changes.push(Change::Event(EventRow {
@@ -502,6 +589,8 @@ impl WriteLogic for StatusLogic<'_> {
             cards: reads.cards,
             incoming: if sources { vec![head.id] } else { vec![] },
             card_plans: true,
+            workflow: true,
+            decisions: true,
             ..ReadPlan::default()
         }
     }
