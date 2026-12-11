@@ -434,3 +434,43 @@ async fn version_refusals_carry_their_keys_and_the_current_versions() {
     );
     assert_eq!(detail["versions"]["workflow"], 1);
 }
+
+#[tokio::test]
+async fn a_plan_bound_session_sees_cards_of_other_plans_only_as_hidden() {
+    let (app, reg) = seeded().await;
+    let doing = json!({"to": "doing", "ifVersion": {"workflow": 1}});
+    let out = applied(send(&app, &reg, "w1", SESSION, "A3", doing).await);
+    let claim = out["claimId"].as_str().unwrap().to_owned();
+    let review = json!({"to": "review", "pr": 9, "claimId": claim, "ifVersion": {"workflow": 2}});
+    applied(send(&app, &reg, "w2", SESSION, "A3", review).await);
+    let merge = json!({"to": "merged", "claimId": claim, "ifVersion": {"workflow": 3}});
+    let (_, code, detail) = refused(send(&app, &reg, "w3", SESSION, "A3", merge).await);
+    assert_eq!(code, "gate_open");
+    assert_eq!(detail["cards"], json!([{"hidden": true, "kind": "finish"}]));
+}
+
+#[tokio::test]
+async fn a_failed_insert_rolls_back_the_card_and_the_event() {
+    let (app, reg) = seeded().await;
+    sqlx::query(
+        "CREATE TRIGGER fail BEFORE INSERT ON inbox_item BEGIN SELECT RAISE(ABORT, 'no'); END",
+    )
+    .execute(app.store().pool())
+    .await
+    .unwrap();
+    let body = json!({"to": "doing", "todo": ["x"], "ifVersion": {"workflow": 1}});
+    let out = status::write(&app, &reg, &request("w1", OWNER, "A1", body)).await;
+    assert!(out.is_err(), "{out:?}");
+    assert_eq!(card(&app, "A1").await["workflow"]["state"], "todo");
+    assert_eq!(count(&app, "SELECT count(*) FROM event").await, 0);
+    assert_eq!(count(&app, "SELECT count(*) FROM write_receipt").await, 0);
+}
+
+#[tokio::test]
+async fn field_paths_escape_their_keys() {
+    let (app, reg) = seeded().await;
+    let body = json!({"to": "doing", "ifVersion": {"a/b~c": "x"}});
+    let (_, code, detail) = refused(send(&app, &reg, "w1", OWNER, "A1", body).await);
+    assert_eq!(code, "field_invalid");
+    assert_eq!(detail["path"], "/ifVersion/a~1b~0c");
+}

@@ -51,6 +51,11 @@ fn field_invalid(path: &str) -> Reject {
     }
 }
 
+/// `key` as one JSON pointer segment.
+fn segment(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
+}
+
 /// Parses the body. Unknown keys and wrong types are `field_invalid` at their path.
 fn parse(body: &[u8]) -> Result<Body, Reject> {
     let value: Value = serde_json::from_slice(body).map_err(|_| field_invalid(""))?;
@@ -59,7 +64,7 @@ fn parse(body: &[u8]) -> Result<Body, Reject> {
         match obj.get(key) {
             None => Ok(None),
             Some(Value::String(s)) => Ok(Some(s.clone())),
-            Some(_) => Err(field_invalid(&format!("/{key}"))),
+            Some(_) => Err(field_invalid(&format!("/{}", segment(key)))),
         }
     };
     let texts = |key: &str| -> Result<Vec<String>, Reject> {
@@ -74,14 +79,14 @@ fn parse(body: &[u8]) -> Result<Body, Reject> {
                         .ok_or_else(|| field_invalid(&format!("/{key}/{i}")))
                 })
                 .collect(),
-            Some(_) => Err(field_invalid(&format!("/{key}"))),
+            Some(_) => Err(field_invalid(&format!("/{}", segment(key)))),
         }
     };
     let flag = |key: &str| -> Result<bool, Reject> {
         match obj.get(key) {
             None => Ok(false),
             Some(Value::Bool(b)) => Ok(*b),
-            Some(_) => Err(field_invalid(&format!("/{key}"))),
+            Some(_) => Err(field_invalid(&format!("/{}", segment(key)))),
         }
     };
     for key in obj.keys() {
@@ -97,7 +102,7 @@ fn parse(body: &[u8]) -> Result<Body, Reject> {
             "ignoreGates",
         ];
         if !known.contains(&key.as_str()) {
-            return Err(field_invalid(&format!("/{key}")));
+            return Err(field_invalid(&format!("/{}", segment(key))));
         }
     }
     let pr = match obj.get("pr") {
@@ -112,7 +117,7 @@ fn parse(body: &[u8]) -> Result<Body, Reject> {
             for (key, v) in map {
                 let v = v
                     .as_u64()
-                    .ok_or_else(|| field_invalid(&format!("/ifVersion/{key}")))?;
+                    .ok_or_else(|| field_invalid(&format!("/ifVersion/{}", segment(key))))?;
                 if_version.insert(key.clone(), v);
             }
         }
@@ -213,8 +218,11 @@ fn workflow_of(snapshot: &Snapshot) -> Result<Workflow, String> {
     let mut initial = None;
     for s in &rows.states {
         let class = StateClass::parse(&s.class).ok_or_else(|| format!("class {}", s.class))?;
-        if s.initial {
-            initial = Some(s.key.clone());
+        if s.initial && initial.replace(s.key.clone()).is_some() {
+            return Err(format!(
+                "workflow {} has more than one initial state",
+                rows.name
+            ));
         }
         states.push(StateDef {
             key: s.key.clone(),
@@ -273,24 +281,35 @@ fn edge_of(e: &Edge) -> Result<module::Edge, String> {
     })
 }
 
-/// Card ids as `project/CODE` references, from the loaded cards.
+/// Card ids as `project/CODE` references, from the loaded cards. Cards in plans the
+/// caller cannot read show only that they are hidden and how they are linked.
 struct Refs<'a> {
     project: &'a str,
     cards: &'a [CardHead],
+    plans: Option<&'a [i64]>,
 }
 
 impl Refs<'_> {
-    fn of(&self, id: i64) -> Value {
-        match self.cards.iter().find(|c| c.id == id) {
-            Some(card) => Value::from(format!("{}/{}", self.project, card.code)),
-            None => Value::Null,
-        }
-    }
-
-    fn cards(&self, cards: &[LinkedCard]) -> Value {
+    fn cards(&self, cards: &[LinkedCard]) -> Result<Value, String> {
         cards
             .iter()
-            .map(|c| json!({"ref": self.of(c.card), "state": c.state, "kind": c.kind.as_str()}))
+            .map(|c| {
+                let head =
+                    self.cards.iter().find(|h| h.id == c.card).ok_or_else(|| {
+                        format!("refusal names card {} that is not loaded", c.card)
+                    })?;
+                let kind = c.kind.as_str();
+                Ok(match self.plans {
+                    Some(plans) if !plans.contains(&head.plan_id) => {
+                        json!({"hidden": true, "kind": kind})
+                    }
+                    _ => json!({
+                        "ref": format!("{}/{}", self.project, head.code),
+                        "state": c.state,
+                        "kind": kind,
+                    }),
+                })
+            })
             .collect()
     }
 }
@@ -323,7 +342,8 @@ fn error_detail(error: &Error, current: &BTreeMap<String, u64>) -> Value {
                     d
                 })
                 .collect();
-            json!({ "errors": errors })
+            let first = errors.first().map(|e| e["path"].clone());
+            json!({ "path": first, "errors": errors })
         }
         Error::SchemaIncompatible(found) => {
             let paths: Vec<&str> = found.iter().map(|i| i.path.as_str()).collect();
@@ -340,33 +360,35 @@ fn error_detail(error: &Error, current: &BTreeMap<String, u64>) -> Value {
     }
 }
 
-fn refusal(error: StatusError, refs: &Refs, current: &BTreeMap<String, u64>) -> Reject {
+fn refusal(
+    error: StatusError,
+    refs: &Refs,
+    current: &BTreeMap<String, u64>,
+) -> Result<Reject, String> {
     let detail = match &error {
         StatusError::NotReady { cards } | StatusError::GateOpen { cards } => {
-            json!({ "cards": refs.cards(cards) })
+            json!({ "cards": refs.cards(cards)? })
         }
         StatusError::BadTransition { from, to } => json!({"from": from, "to": to}),
         StatusError::Invalid(e) => error_detail(e, current),
+        StatusError::Rejected(r) if r.code == "field_invalid" => {
+            json!({ "path": r.detail.as_deref().unwrap_or_default() })
+        }
         StatusError::Rejected(r) => {
-            let mut d = json!({ "cards": refs.cards(&r.cards) });
+            let mut d = json!({ "cards": refs.cards(&r.cards)? });
             if let Some(text) = &r.detail {
-                let key = if r.code == "field_invalid" {
-                    "path"
-                } else {
-                    "message"
-                };
-                d[key] = Value::from(text.as_str());
+                d["message"] = Value::from(text.as_str());
             }
             d
         }
-        StatusError::Bug(message) => return bug(message.as_str()),
+        StatusError::Bug(message) => return Ok(bug(message.as_str())),
         _ => Value::Null,
     };
-    Reject {
+    Ok(Reject {
         status: error.status(),
         code: error.code().into(),
         detail,
-    }
+    })
 }
 
 /// The core read specs this write fills from its snapshot.
@@ -452,8 +474,9 @@ impl StatusLogic<'_> {
                 let refs = Refs {
                     project,
                     cards: &known,
+                    plans: base.auth.plans.as_deref(),
                 };
-                return Ok(Err(refusal(e, &refs, &card.versions())));
+                return Ok(Err(refusal(e, &refs, &card.versions())?));
             }
         };
         let indexed = indexed_paths(&schemas);
@@ -577,6 +600,8 @@ fn indexed_paths(schemas: &[DataSchema]) -> Vec<String> {
 
 impl WriteLogic for StatusLogic<'_> {
     fn plan_reads(&self, base: &Base, request: &WriteRequest) -> ReadPlan {
+        // A body that does not parse reads nothing: decide parses it again first and
+        // refuses it before it needs any of the reads.
         let (Some(head), Ok(body)) = (base.card.as_ref(), parse(&request.body)) else {
             return ReadPlan::default();
         };
