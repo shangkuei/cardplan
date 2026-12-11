@@ -46,6 +46,7 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
             get(projects::plans::<S>).post(projects::add_plan::<S>),
         )
         .route("/api/v1/schemas/{project}", get(schemas::of_project::<S>))
+        // One segment after the project names a plan on GET and a schema on PUT.
         .route(
             "/api/v1/schemas/{project}/{name}",
             get(schemas::of_plan::<S>).put(schemas::put_project::<S>),

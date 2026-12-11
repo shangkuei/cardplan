@@ -225,7 +225,9 @@ pub struct Snapshot {
     pub base: Base,
     /// Card heads from the read plan.
     pub cards: Vec<CardHead>,
-    /// Schema rows of the plans in the read plan.
+    /// Schema rows of the plans in the read plan. With [`ReadPlan::project_plans`] it holds
+    /// every row of the project instead, project layer included, so a logic that asks for
+    /// it reads these rows alone rather than chaining them after [`Base::schemas`].
     pub schemas: Vec<SchemaRow>,
     /// Edges reachable from the plan's start cards.
     pub edges: Vec<Edge>,

@@ -14,6 +14,8 @@ use cardplan_core::schema::{
     check_project_change, check_schema_name, check_type_roles, merge,
 };
 use serde_json::{Map, Value, json};
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 /// The name the type settings are stored under.
 pub const TYPE: &str = "type";
@@ -83,7 +85,10 @@ fn merged(rows: &[&SchemaRow], plan: Option<i64>) -> Result<Vec<Value>, String> 
         .filter_map(|name| builtin_schema(name))
         .map(|s| json!({"name": s.name, "kind": "builtin", "definition": module_json(s)}))
         .collect();
-    if rows.iter().any(|r| r.name == TYPE) {
+    if rows
+        .iter()
+        .any(|r| r.name == TYPE && (r.plan_id.is_none() || r.plan_id == plan))
+    {
         let types = types_of(rows, plan)?;
         out.push(json!({"name": TYPE, "kind": "config", "definition": config_json(&types)}));
     }
@@ -453,30 +458,39 @@ impl PutLogic {
             body: body.definition.clone(),
             version,
         }];
+        // The indexed paths depend only on the plan and the type, so each pair is worked
+        // out once; `None` marks a pair the schema does not apply to or whose paths stay.
+        let indexed = |rows: &[&SchemaRow], plan: i64, ty: &str| {
+            let types = types_of(rows, Some(plan))?;
+            let Some(def) = types.get(ty).filter(|d| d.schemas.contains(&self.name)) else {
+                return Ok::<_, String>(None);
+            };
+            Ok(Some(indexed_paths(&data_schemas(
+                rows,
+                Some(plan),
+                &def.schemas,
+            )?)))
+        };
+        let mut moved: HashMap<(i64, &str), Option<Vec<String>>> = HashMap::new();
         for head in &snapshot.cards {
             if plan_id.is_some_and(|p| p != head.plan_id) {
                 continue;
             }
-            let indexed = |rows: &[&SchemaRow]| -> Result<Option<Vec<String>>, String> {
-                let types = types_of(rows, Some(head.plan_id))?;
-                let Some(def) = types.get(&head.type_name) else {
-                    return Ok(None);
+            let key = (head.plan_id, head.type_name.as_str());
+            if let Entry::Vacant(slot) = moved.entry(key) {
+                let paths = match (
+                    indexed(&before, key.0, key.1)?,
+                    indexed(&after, key.0, key.1)?,
+                ) {
+                    (Some(old), Some(new)) if old != new => Some(new),
+                    _ => None,
                 };
-                if !def.schemas.contains(&self.name) {
-                    return Ok(None);
-                }
-                Ok(Some(indexed_paths(&data_schemas(
-                    rows,
-                    Some(head.plan_id),
-                    &def.schemas,
-                )?)))
-            };
-            if let (Some(old), Some(new)) = (indexed(&before)?, indexed(&after)?)
-                && old != new
-            {
+                slot.insert(paths);
+            }
+            if let Some(Some(paths)) = moved.get(&key) {
                 changes.push(Change::Reindex {
                     id: head.id,
-                    indexed: new,
+                    indexed: paths.clone(),
                 });
             }
         }

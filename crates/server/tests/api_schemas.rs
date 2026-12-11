@@ -266,6 +266,32 @@ async fn versions_are_checked() {
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(err["code"], "version_conflict");
     assert_eq!(err["detail"]["mismatches"][0]["actual"], 1);
+    // The version is checked before an unchanged definition is answered.
+    let (status, err) = s
+        .put(
+            "/api/v1/schemas/demo/extra",
+            &s.owner,
+            "w3",
+            json!({"definition": extra(json!({"model": {"type": "string"}})), "ifVersion": 0}),
+        )
+        .await;
+    assert_eq!(
+        (status, &err["code"]),
+        (StatusCode::CONFLICT, &json!("version_conflict"))
+    );
+    let (status, err) = s
+        .send(
+            "PUT",
+            "/api/v1/schemas/demo/extra",
+            Some(&s.owner),
+            None,
+            Some(json!({"definition": def, "ifVersion": 1})),
+        )
+        .await;
+    assert_eq!(
+        (status, &err["code"]),
+        (StatusCode::BAD_REQUEST, &json!("write_id_missing"))
+    );
     assert!(s.events().await.is_empty());
 }
 
@@ -381,6 +407,55 @@ async fn adding_and_removing_x_indexed_rewrites_the_index() {
 }
 
 #[tokio::test]
+async fn an_index_stays_while_any_layer_marks_it() {
+    let s = server().await;
+    sqlx::query(
+        r#"UPDATE card SET fields = json_set(fields, '$.extra', json('{"_v": 1, "model": "m2"}'))
+           WHERE id = 2"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let marked = json!({"properties": {"model": {"x-indexed": true}}});
+    let (status, err) = s
+        .put(
+            "/api/v1/schemas/demo/p1/extra",
+            &s.owner,
+            "w1",
+            json!({"definition": marked, "ifVersion": 0}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{err}");
+    assert_eq!(s.index(1).await, [("extra.model".into(), "m1".into())]);
+    assert!(s.index(2).await.is_empty());
+
+    let indexed = extra(json!({"model": {"type": "string", "x-indexed": true}}));
+    let (status, _) = s
+        .put(
+            "/api/v1/schemas/demo/extra",
+            &s.owner,
+            "w2",
+            json!({"definition": indexed, "ifVersion": 1}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(s.index(2).await, [("extra.model".into(), "m2".into())]);
+
+    let plain = extra(json!({"model": {"type": "string"}}));
+    let (status, _) = s
+        .put(
+            "/api/v1/schemas/demo/extra",
+            &s.owner,
+            "w3",
+            json!({"definition": plain, "ifVersion": 2}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(s.index(1).await, [("extra.model".into(), "m1".into())]);
+    assert!(s.index(2).await.is_empty());
+}
+
+#[tokio::test]
 async fn a_role_may_appear_once_per_type() {
     let s = server().await;
     sqlx::query(
@@ -471,6 +546,53 @@ async fn listings_merge_the_layers_and_follow_the_read_scope() {
     }
     let (status, _) = s.get("/api/v1/schemas/demo?raw=2", &s.owner).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (status, raw) = s.get("/api/v1/schemas/demo/p1?raw=1", SESSION).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        raw["schemas"],
+        json!([{"name": "extra", "kind": "data", "version": 1,
+                "definition": {"properties": {"model": {"enum": ["m1"]}}}}])
+    );
+    let (status, _) = s.get("/api/v1/schemas/demo/p2?raw=1", SESSION).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // A session bound to the whole project learns nothing about plans that do not exist.
+    for sql in [
+        "INSERT INTO token (id, actor, hash, scope, created_at) VALUES (10, 'all', ?, 'session', 't')",
+        "INSERT INTO token_scope (token_id, project_id, plan_id) VALUES (10, 1, NULL)",
+    ] {
+        sqlx::query(sql)
+            .bind(token::hash("cps_whole-project"))
+            .execute(s.store.pool())
+            .await
+            .unwrap();
+    }
+    let (status, err) = s
+        .get("/api/v1/schemas/demo/nope", "cps_whole-project")
+        .await;
+    assert_eq!(
+        (status, &err["code"]),
+        (StatusCode::FORBIDDEN, &json!("out_of_scope"))
+    );
+    let (status, _) = s.get("/api/v1/schemas/demo/p2", "cps_whole-project").await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn type_settings_are_listed_only_where_they_apply() {
+    let s = server().await;
+    sqlx::query("UPDATE schema_def SET plan_id = 2 WHERE name = 'type'")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let (_, p1) = s.get("/api/v1/schemas/demo/p1", &s.owner).await;
+    assert!(!names(&p1).contains(&("type".into(), "config".into())));
+    let (_, project) = s.get("/api/v1/schemas/demo", &s.owner).await;
+    assert!(!names(&project).contains(&("type".into(), "config".into())));
+    let (status, p2) = s.get("/api/v1/schemas/demo/p2", &s.owner).await;
+    assert_eq!(status, StatusCode::OK, "{p2}");
+    assert!(names(&p2).contains(&("type".into(), "config".into())));
 }
 
 #[tokio::test]

@@ -206,6 +206,7 @@ async fn run(
             project_plans.push((row.try_get(0)?, row.try_get(1)?));
         }
         plan_schemas = schema_rows(q!("schemas_of_project").bind(project), &mut tx).await?;
+        // These rows already cover every plan the other fields asked for.
         plans.clear();
     }
     if let Some(project) = project {
