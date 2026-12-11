@@ -354,3 +354,51 @@ fn golden_html_plan_cards() {
         "種子參考文字 A。\n- 種子項目。"
     );
 }
+
+#[test]
+fn a_blank_title_en_falls_back_to_the_card_title() {
+    let s = with_title_en();
+    let mut card = Card::new(1, "K1", "卡片一");
+    card.write_data_schema("extra", &json!({"english": "  ", "instruction": "{TITLE}"}))
+        .unwrap();
+    assert_eq!(
+        compose(&card, &[&s], None, &places()),
+        "Item K1: 卡片一\n\n卡片一"
+    );
+}
+
+#[test]
+fn leading_blank_lines_are_dropped_from_each_part() {
+    let s = without_title_en();
+    let mut card = Card::new(1, "K1", "卡片一");
+    card.write_data_schema("plain", &json!({"instruction": "\n\r\n  Do it."}))
+        .unwrap();
+    assert_eq!(
+        compose(&card, &[&s], Some("\nShared."), &places()),
+        "Shared.\n\n  Do it."
+    );
+}
+
+#[test]
+fn step_two_leaves_already_claimed_to_the_failure_list() {
+    for text in [CODE_PROGRESS, OP_PROGRESS] {
+        let step_two = text
+            .split("  2. ")
+            .nth(1)
+            .and_then(|s| s.split("  3. ").next())
+            .unwrap();
+        assert!(step_two.contains("not_ready"), "{step_two}");
+        assert!(!step_two.contains("already_claimed, stop"), "{step_two}");
+        assert!(
+            !step_two.contains("not_ready or already_claimed"),
+            "{step_two}"
+        );
+    }
+}
+
+#[test]
+fn no_command_carries_a_placeholder_todo() {
+    for text in [CODE_PROGRESS, OP_PROGRESS] {
+        assert!(!text.contains("--todo \"…\""), "{text}");
+    }
+}

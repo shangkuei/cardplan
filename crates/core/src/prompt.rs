@@ -62,12 +62,13 @@ pub struct Placeholders<'a> {
 /// The opening prompt for `card`: the shared text its type selects, then
 /// `Item <CODE>: <English title>` when a schema in `schemas` declares a
 /// `title_en` role, then the `prompt` role's value, joined by blank lines,
-/// with placeholders substituted. Trailing whitespace is trimmed from each
-/// part and blank parts are left out. `schemas` are the data schemas the card's
-/// type applies, already checked with `check_type_roles`.
+/// with placeholders substituted. Leading blank lines and trailing
+/// whitespace are trimmed from each part, and blank parts are left out.
+/// `schemas` are the data schemas the card's type applies, already checked
+/// with `check_type_roles`.
 ///
 /// The English title falls back to the card title when the `title_en` value
-/// is empty; `{TITLE}` takes the same value. Placeholders are replaced in the
+/// is blank; `{TITLE}` takes the same value. Placeholders are replaced in the
 /// preamble and the prompt, in one pass, so text that a placeholder or the
 /// item line brings in is never substituted again.
 pub fn compose(
@@ -82,7 +83,9 @@ pub fn compose(
         .iter()
         .flat_map(|s| s.fields.values())
         .any(|f| f.role == Some(Role::TitleEn));
-    let title = role_text(Role::TitleEn).unwrap_or(&card.title);
+    let title = role_text(Role::TitleEn)
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or(&card.title);
 
     let fill = |text: &str| substitute(text, &card.code, title, places);
     let item = has_title_en.then(|| format!("Item {}: {}", card.code, title));
@@ -90,7 +93,7 @@ pub fn compose(
     let parts: Vec<&str> = parts
         .iter()
         .flatten()
-        .map(|p| p.trim_end())
+        .map(|p| p.trim_end().trim_start_matches(['\n', '\r']))
         .filter(|p| !p.is_empty())
         .collect();
     parts.join("\n\n")
@@ -174,15 +177,17 @@ in this environment). Only touch card {REF}. In order:
   1. Run cardplan prime {REF} --json, then ask me every \"ask first\" item with
      AskUserQuestion before changing anything.
   2. Claim the card: cardplan status {REF} doing --json, and keep the returned claim_id.
-     If it is refused as not_ready or already_claimed, stop and tell me.
+     If it is refused as not_ready, stop and tell me; for already_claimed,
+     see below.
   3. Right after you open the PR:
      cardplan status {REF} review --pr N --note \"PR #N\"
      If it is refused as pr_required, run it again with the right --pr N.
   4. Only after I explicitly say to merge and the squash commit is read back
      from main:
-     cardplan status {REF} {DONE_STATE} --note \"已合併 PR #N\" --todo \"…\"
-     one --todo per thing left for me and one --ask per question I still
-     need to answer (each lands in my inbox); none if nothing is.
+     cardplan status {REF} {DONE_STATE} --note \"已合併 PR #N\"
+     adding one --todo \"<thing left for me>\" per thing left for me and one
+     --ask \"<question>\" per question I still need to answer (each lands in
+     my inbox); none if nothing is.
 Never merge the PR yourself unless I say so.
 ",
     on_failure!()
@@ -197,7 +202,8 @@ in this environment). Only touch card {REF}. This card has no PR. In order:
   1. Run cardplan prime {REF} --json, then ask me every \"ask first\" item with
      AskUserQuestion before changing anything.
   2. Claim the card: cardplan status {REF} doing --json, and keep the returned claim_id.
-     If it is refused as not_ready or already_claimed, stop and tell me.
+     If it is refused as not_ready, stop and tell me; for already_claimed,
+     see below.
   3. Op card: prepare the steps. Do the ones you can do here; anything that needs
      my accounts, my devices or other people, write down as steps for me and wait
      for me to report back. Decide card: lay out the options and ask me with
