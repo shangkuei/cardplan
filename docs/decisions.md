@@ -13,14 +13,14 @@ Behaviour the owner has settled, written as how the code behaves. How reviews us
 
 ## Tokens
 
-- A session token bound to single plans reads only those plans; a token bound to the whole project reads every plan in it. Read routes must filter by the caller's read scope.
+- A session token bound to single plans reads only those plans; a token bound to the whole project reads every plan in it. The read scope a caller's token resolves to (`read_scope`) is what read routes filter by.
 - Replaying a token issue write returns the stored receipt (the token id and its metadata), never the secret. Recovering from a lost response is the CLI's job, not the server's.
-- Token actor names may use letters and digits of any script, spaces and printable ASCII, 1 to 64 characters after trimming spaces. Control, format, separator and blank-looking characters are refused.
+- Token actor names may use letters and numbers of any script (with the vowel signs some scripts need), spaces and printable ASCII, 1 to 64 characters after trimming spaces. Control, format and separator characters, other marks, and blank-looking characters are refused.
 
 ## Data schemas
 
 - `enum` applies to scalar fields only, and `maxLength` to string fields only.
-- The only compatible schema changes are new optional fields, new enum values, and adding or removing `x-indexed` or `x-role`. Anything else, including loosening a limit or changing `title` or `description`, is refused.
+- The only compatible schema changes are new optional fields, new enum values, and adding, removing or changing `x-indexed` or `x-role`. Anything else, including loosening a limit or changing `title` or `description`, is refused.
 - Field names may not be reserved names.
 - Only the project layer sets a schema's `title` and `description`.
 
