@@ -35,6 +35,7 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 - Editing a card's content answers 500 `internal` when one of its link targets, or a card with a link to it, has a state with no class in its plan's workflow or type settings that do not parse, as status writes and adding a card do. Cards further along the link graph never cause it.
 - A card may be merged into a card that is itself merged: merges can chain, and only a loop of merges is refused.
 - Merging a card into a card whose plan is archived answers 422 `plan_archived`, like any write to that plan's cards.
+- A merge refused because its target card is archived answers 422 `card_archived` with a message only; `detail.cards` is empty.
 
 ## Data schemas
 
