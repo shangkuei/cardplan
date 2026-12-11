@@ -240,34 +240,41 @@ pub async fn card<S: ReadStore>(
     // Bad stored data on this card or a source leaves it out of `blocks`, logged.
     let incoming: Vec<_> = edges
         .iter()
-        .filter_map(|e| edge_of(e).map_err(|m| bad_card(&head, &m)).ok())
+        .filter_map(|e| {
+            edge_of(e)
+                .map_err(|m| eprintln!("cardplan-server: link from card {} skipped: {m}", e.from))
+                .ok()
+        })
         .collect();
     let sources: Vec<LinkEnd> = edges
         .iter()
         .filter_map(|e| others.get(&e.from))
         .filter_map(|h| end_of(h, &rows, &[]).map_err(|m| bad_card(h, &m)).ok())
         .collect();
+    // `null` when this card's own stored data leaves what it blocks unknown.
     let blocked = match end_of(&head, &rows, &decided) {
-        Ok(this) => blocks(&this, &incoming, &sources),
+        Ok(this) => Some(blocks(&this, &incoming, &sources)),
         Err(m) => {
             bad_card(&head, &m);
-            vec![]
+            None
         }
     };
-    let blocks: Vec<Value> = blocked
-        .iter()
-        .filter_map(|b| {
-            let from = others.get(&b.card)?;
-            let hidden = readable
-                .as_ref()
-                .is_some_and(|p| !p.contains(&from.plan_id));
-            Some(if hidden {
-                json!({"hidden": true, "kind": b.kind.as_str()})
-            } else {
-                json!({"ref": format!("{project}/{}", from.code), "kind": b.kind.as_str()})
+    let blocks = blocked.map(|blocked| {
+        blocked
+            .iter()
+            .filter_map(|b| {
+                let from = others.get(&b.card)?;
+                let hidden = readable
+                    .as_ref()
+                    .is_some_and(|p| !p.contains(&from.plan_id));
+                Some(if hidden {
+                    json!({"hidden": true, "kind": b.kind.as_str()})
+                } else {
+                    json!({"ref": format!("{project}/{}", from.code), "kind": b.kind.as_str()})
+                })
             })
-        })
-        .collect();
+            .collect::<Vec<Value>>()
+    });
     let behaviours = match types_of(&rows, Some(head.plan_id)) {
         Ok(types) => types
             .get(&head.type_name)
@@ -283,7 +290,7 @@ pub async fn card<S: ReadStore>(
         m.remove("readiness");
         m.remove("waits_on");
     }
-    out["blocks"] = Value::from(blocks);
+    out["blocks"] = json!(blocks);
     out["behaviours"] = json!(behaviours);
     Ok(Ok(out))
 }
@@ -326,8 +333,13 @@ async fn index_value<S: ReadStore>(
     if !listed {
         return not_indexed();
     }
-    let merged =
-        data_schemas(rows, Some(plan), &[schema.to_owned()]).map_err(StoreError::Internal)?;
+    let merged = match data_schemas(rows, Some(plan), &[schema.to_owned()]) {
+        Ok(merged) => merged,
+        Err(m) => {
+            eprintln!("cardplan-server: schema {schema} of plan {plan} does not merge: {m}");
+            return not_indexed();
+        }
+    };
     let Some(def) = merged
         .first()
         .and_then(|s| s.fields.get(field))
