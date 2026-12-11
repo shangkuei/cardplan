@@ -224,12 +224,32 @@ async fn one_card_shows_what_it_blocks_and_its_behaviours() {
     assert_eq!(card["behaviours"], json!(["pr_on_review"]));
     let (status, card) = s.get("/api/v1/cards/demo/A2", &s.owner).await;
     assert_eq!(status, StatusCode::OK, "{card}");
+    // A4 links to A2 through a finish link but is archived, so it blocks nothing.
+    assert_eq!(card["blocks"], json!([]));
+    assert!(card["fields"]["workflow"].get("claim_hash").is_none());
+    assert_eq!(card["waits_on"], json!(["A1"]));
+    sqlx::query(
+        r#"UPDATE card SET fields = json_remove(fields, '$.lifecycle.archived_at')
+           WHERE code = 'A4'"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (_, card) = s.get("/api/v1/cards/demo/A2", &s.owner).await;
     assert_eq!(
         card["blocks"],
         json!([{"ref": "demo/A4", "kind": "finish"}])
     );
-    assert!(card["fields"]["workflow"].get("claim_hash").is_none());
-    assert_eq!(card["waits_on"], json!(["A1"]));
+    // Once A1 is done nothing waits on it through a start link.
+    sqlx::query(
+        r#"UPDATE card SET fields = json_set(fields, '$.workflow.state', 'merged')
+           WHERE code = 'A1'"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (_, card) = s.get("/api/v1/cards/demo/A1", &s.owner).await;
+    assert_eq!(card["blocks"], json!([]));
     let (status, card) = s.get("/api/v1/cards/demo/O1", &s.owner).await;
     assert_eq!(status, StatusCode::OK, "{card}");
     assert_eq!(card["behaviours"], json!([]));
@@ -285,4 +305,33 @@ async fn cards_outside_a_sessions_plans_are_hidden() {
     );
     let (_, card) = s.get("/api/v1/cards/demo/A2", &s.owner).await;
     assert_eq!(card["waits_on"], json!(["A1", "B1"]));
+    // A filter naming a card outside the session's plans matches nothing.
+    let (_, list) = s
+        .get("/api/v1/plans/demo/p1/cards?f.links.start=B1", &s.owner)
+        .await;
+    assert_eq!(codes(&list), vec!["A2"]);
+    let (status, list) = s
+        .get("/api/v1/plans/demo/p1/cards?f.links.start=B1", SESSION)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(list["cards"], json!([]));
+}
+
+#[tokio::test]
+async fn references_to_no_card_show_as_null() {
+    let s = cards().await;
+    sqlx::query(
+        r#"UPDATE card SET fields = json_set(fields, '$.lifecycle.merged_into', 99,
+             '$.links.items', json('[{"to": 99, "kind": "start"}]')) WHERE code = 'A3'"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (status, card) = s.get("/api/v1/cards/demo/A3", &s.owner).await;
+    assert_eq!(status, StatusCode::OK, "{card}");
+    assert_eq!(card["fields"]["lifecycle"]["merged_into"], Value::Null);
+    assert_eq!(
+        card["fields"]["links"]["items"],
+        json!([{"to": null, "kind": "start"}])
+    );
 }

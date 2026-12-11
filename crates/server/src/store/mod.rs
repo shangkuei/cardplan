@@ -159,11 +159,15 @@ pub trait ReadStore: Send + Sync {
         type_name: Option<&str>,
         index: &[(String, String)],
     ) -> impl Future<Output = Result<Vec<CardHead>, StoreError>> + Send;
-    /// The cards with these ids, by id; ids with no card are left out.
+    /// The cards of the project `project` with these ids, by id; ids with no card in it
+    /// are left out.
     fn cards_by_ids(
         &self,
+        project: i64,
         ids: &[i64],
     ) -> impl Future<Output = Result<Vec<CardHead>, StoreError>> + Send;
+    /// Whether the card `card` has a decision that is neither superseded nor reopened.
+    fn valid_decision(&self, card: i64) -> impl Future<Output = Result<bool, StoreError>> + Send;
     /// Link edges reachable from `from`, within its project.
     fn reachable(&self, from: i64) -> impl Future<Output = Result<Vec<Edge>, StoreError>> + Send;
     /// Link edges into `to` from cards of its project, by source id and kind.

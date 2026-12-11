@@ -281,7 +281,11 @@ fn workflow_of(snapshot: &Snapshot) -> Result<Workflow, String> {
 }
 
 /// A loaded card as a link end, with its own plan's type settings.
-fn end_of(head: &CardHead, rows: &[&SchemaRow], decided: &[i64]) -> Result<LinkEnd, String> {
+pub(super) fn end_of(
+    head: &CardHead,
+    rows: &[&SchemaRow],
+    decided: &[i64],
+) -> Result<LinkEnd, String> {
     let class = head
         .class
         .as_deref()
@@ -306,7 +310,7 @@ fn end_of(head: &CardHead, rows: &[&SchemaRow], decided: &[i64]) -> Result<LinkE
     })
 }
 
-fn edge_of(e: &Edge) -> Result<module::Edge, String> {
+pub(super) fn edge_of(e: &Edge) -> Result<module::Edge, String> {
     Ok(module::Edge {
         from: e.from,
         to: e.to,

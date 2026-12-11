@@ -304,14 +304,28 @@ impl ReadStore for SqliteStore {
         rows.iter().map(head).collect()
     }
 
-    async fn cards_by_ids(&self, ids: &[i64]) -> Result<Vec<CardHead>, StoreError> {
+    async fn cards_by_ids(&self, project: i64, ids: &[i64]) -> Result<Vec<CardHead>, StoreError> {
+        if ids.is_empty() {
+            return Ok(vec![]);
+        }
         let ids = serde_json::to_string(ids).map_err(internal)?;
         let rows = q!("cards_by_ids")
             .bind(ids)
+            .bind(project)
             .fetch_all(&self.pool)
             .await
             .map_err(db)?;
         rows.iter().map(head).collect()
+    }
+
+    async fn valid_decision(&self, card: i64) -> Result<bool, StoreError> {
+        q!("valid_decision")
+            .bind(card)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db)?
+            .try_get(0)
+            .map_err(db)
     }
 
     async fn incoming(&self, to: i64) -> Result<Vec<Edge>, StoreError> {
