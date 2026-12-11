@@ -7,6 +7,7 @@ use crate::store::{
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 
 /// Every secret starts with this.
 pub const PREFIX: &str = "cpt_";
@@ -29,7 +30,7 @@ fn new_secret() -> Result<String, StoreError> {
     let mut secret = String::with_capacity(PREFIX.len() + 64);
     secret.push_str(PREFIX);
     for b in bytes {
-        secret.push_str(&format!("{b:02x}"));
+        let _ = write!(secret, "{b:02x}");
     }
     Ok(secret)
 }
@@ -55,7 +56,10 @@ impl std::fmt::Debug for Issued {
 /// The actor name, trimmed, when it is usable.
 pub fn actor_name(actor: &str) -> Option<&str> {
     let actor = actor.trim();
-    (!actor.is_empty() && actor.chars().count() <= MAX_ACTOR_CHARS).then_some(actor)
+    let usable = !actor.is_empty()
+        && actor.chars().count() <= MAX_ACTOR_CHARS
+        && !actor.chars().any(char::is_control);
+    usable.then_some(actor)
 }
 
 /// Creates an owner token directly in the store, without an event. Each call adds one,
@@ -418,6 +422,9 @@ impl WriteLogic for TokenLogic {
                 Ok(decision(changes, 200, json!({"id": id, "plans": plans})))
             }
             Op::Revoke { id } => {
+                if !request.body.is_empty() {
+                    body(request, &[])?;
+                }
                 let token = snapshot
                     .tokens
                     .iter()

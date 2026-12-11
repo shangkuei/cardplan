@@ -114,7 +114,13 @@ async fn bootstrap_gives_an_owner_token_shown_once() {
     assert_ne!(again.token, secret);
     assert_ne!(again.id, owner.token_id);
     assert!(!format!("{again:?}").contains(&again.token));
-    for bad in ["", "  ", &"x".repeat(token::MAX_ACTOR_CHARS + 1)] {
+    for bad in [
+        "",
+        "  ",
+        "a\nb",
+        "a\u{1b}[0m",
+        &"x".repeat(token::MAX_ACTOR_CHARS + 1),
+    ] {
         assert!(token::bootstrap(&store, bad).await.is_err());
     }
     let actors: Vec<String> = sqlx::query("SELECT actor FROM token ORDER BY id")
@@ -608,6 +614,16 @@ async fn revoke_is_immediate_and_idempotent() {
         .await
         .unwrap();
     rejected_with(out, 404, "not_found");
+    let out = token::revoke(&store, &req(&owner, "w5", json!({"plans": ["demo/*"]})), id)
+        .await
+        .unwrap();
+    assert_eq!(rejected_with(out, 422, "field_invalid")["path"], "/plans");
+    let mut empty = req(&owner, "w6", json!({}));
+    empty.body.clear();
+    assert!(matches!(
+        token::revoke(&store, &empty, id).await.unwrap(),
+        Outcome::Applied { status: 200, .. }
+    ));
 }
 
 #[tokio::test]
