@@ -78,6 +78,41 @@ pub struct SchemaRow {
     pub version: i64,
 }
 
+/// A workflow state as stored, in display order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StateRow {
+    /// State key.
+    pub key: String,
+    /// UI label.
+    pub label: String,
+    /// `open`, `active`, `done` or `parked`.
+    pub class: String,
+    /// Whether new cards start here.
+    pub initial: bool,
+}
+
+/// A workflow transition as stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransitionRow {
+    /// From state.
+    pub from: String,
+    /// To state.
+    pub to: String,
+    /// Whether a session may take it.
+    pub session_ok: bool,
+}
+
+/// The workflow of a plan as stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkflowRows {
+    /// Workflow name.
+    pub name: String,
+    /// States in display order.
+    pub states: Vec<StateRow>,
+    /// Transitions.
+    pub transitions: Vec<TransitionRow>,
+}
+
 /// What the store reads before asking the logic for its read plan.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Base {
@@ -99,8 +134,17 @@ pub struct ReadPlan {
     /// Cards whose reachable link subgraph to load; ids outside the route's project are
     /// left out.
     pub reachable_from: Vec<i64>,
+    /// Cards whose incoming start and finish edges to load, with the heads of their
+    /// sources; ids outside the route's project are left out.
+    pub incoming: Vec<i64>,
     /// Plans of the route's project whose schema rows to load as well.
     pub plans: Vec<i64>,
+    /// Whether to load the schema rows of the plans of every loaded card too.
+    pub card_plans: bool,
+    /// Whether to load the workflow of the route card's plan.
+    pub workflow: bool,
+    /// Whether to check which loaded cards hold a valid decision.
+    pub decisions: bool,
     /// Tokens to load, in any project; unknown ids are left out.
     pub tokens: Vec<i64>,
     /// Project and plan slugs to resolve to ids, in any project.
@@ -176,6 +220,13 @@ pub struct Snapshot {
     pub schemas: Vec<SchemaRow>,
     /// Edges reachable from the plan's start cards.
     pub edges: Vec<Edge>,
+    /// Edges into the cards of [`ReadPlan::incoming`].
+    pub incoming: Vec<Edge>,
+    /// The workflow of the route card's plan, when asked for.
+    pub workflow: Option<WorkflowRows>,
+    /// When asked for, the loaded cards (base and planned) that hold a decision that is
+    /// neither superseded nor reopened, sorted.
+    pub decided: Vec<i64>,
     /// Tokens from the read plan.
     pub tokens: Vec<TokenRow>,
     /// Targets from the read plan, in its order.
@@ -250,6 +301,22 @@ pub enum Change {
     RevokeToken {
         /// Token id.
         id: i64,
+    },
+    /// Record a decision for a card: the next order in its plan, decided at the write's
+    /// time; it supersedes the card's current decision and bumps the plan's version.
+    RecordDecision {
+        /// Card.
+        card: i64,
+        /// Title.
+        title: String,
+        /// Body.
+        body: String,
+    },
+    /// Mark a card's current decision as reopened and, when there was one, bump the
+    /// plan's version.
+    ReopenDecisions {
+        /// Card.
+        card: i64,
     },
     /// Add an inbox item to the n-th event of this write.
     Inbox {

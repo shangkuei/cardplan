@@ -216,6 +216,9 @@ pub struct Snapshot<'a> {
     pub links: Option<&'a LinkGraph>,
 }
 
+/// The most characters a workflow note, and each `todo` or `ask` item, may hold.
+pub const NOTE_MAX_LENGTH: u64 = 200;
+
 /// A refused write: the module that refused it and the API error code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reject {

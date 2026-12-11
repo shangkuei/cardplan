@@ -2,9 +2,9 @@
 
 use super::sqlite::{Tokens, db, head, reachable, token_rows, write_index};
 use super::{
-    Auth, Base, CardHead, CardRef, Change, Constraint, Decision, Identity, Outcome, Receipt,
-    Rejection, Resolved, SchemaRow, Scope, Snapshot, SqliteStore, StoreError, WriteLogic,
-    WriteRequest, WriteStore,
+    Auth, Base, CardHead, CardRef, Change, Constraint, Decision, Edge, Identity, Outcome, Receipt,
+    Rejection, Resolved, SchemaRow, Scope, Snapshot, SqliteStore, StateRow, StoreError,
+    TransitionRow, WorkflowRows, WriteLogic, WriteRequest, WriteStore,
 };
 use serde_json::{Map, Value};
 use sqlx::sqlite::SqliteRow;
@@ -112,6 +112,7 @@ async fn run(
     for ids in [
         &mut plan.cards,
         &mut plan.reachable_from,
+        &mut plan.incoming,
         &mut plan.plans,
         &mut plan.tokens,
     ] {
@@ -127,9 +128,60 @@ async fn run(
             cards.push(card);
         }
     }
+    let mut incoming = Vec::new();
+    for to in &plan.incoming {
+        if let Some(card) = card_head(&mut tx, *to).await?
+            && Some(card.project_id) == project
+        {
+            incoming.extend(edges_into(&mut tx, *to).await?);
+        }
+    }
+    incoming.sort();
+    incoming.dedup();
+    for edge in &incoming {
+        if !cards.iter().any(|c| c.id == edge.from)
+            && let Some(card) = card_head(&mut tx, edge.from).await?
+            && Some(card.project_id) == project
+        {
+            cards.push(card);
+        }
+    }
+    cards.sort_by_key(|c| c.id);
+    let mut plans = plan.plans.clone();
+    if plan.card_plans {
+        plans.extend(cards.iter().map(|c| c.plan_id));
+        plans.sort_unstable();
+        plans.dedup();
+    }
+    let workflow = match (&base.card, plan.workflow) {
+        (Some(card), true) => Some(workflow(&mut tx, card.plan_id).await?),
+        _ => None,
+    };
+    let mut decided = Vec::new();
+    let decision_cards = match plan.decisions {
+        true => base
+            .card
+            .iter()
+            .map(|c| c.id)
+            .chain(cards.iter().map(|c| c.id))
+            .collect(),
+        false => Vec::new(),
+    };
+    for id in decision_cards {
+        let valid: bool = q!("valid_decision")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?
+            .try_get(0)?;
+        if valid {
+            decided.push(id);
+        }
+    }
+    decided.sort_unstable();
+    decided.dedup();
     let mut plan_schemas = Vec::new();
     if let Some(project) = project {
-        for plan_id in &plan.plans {
+        for plan_id in &plans {
             let rows = schemas(&mut tx, project, Some(*plan_id)).await?;
             plan_schemas.extend(rows.into_iter().filter(|s| s.plan_id.is_some()));
         }
@@ -174,6 +226,9 @@ async fn run(
         cards,
         schemas: plan_schemas,
         edges,
+        incoming,
+        workflow,
+        decided,
         tokens,
         targets,
         next_token_id,
@@ -326,6 +381,60 @@ fn replay(row: &SqliteRow, request: &WriteRequest) -> Result<Outcome, Failure> {
     }))
 }
 
+async fn workflow(tx: &mut SqliteConnection, plan: i64) -> Result<WorkflowRows, Failure> {
+    let states = q!("workflow_states").bind(plan).fetch_all(&mut *tx).await?;
+    let name: String = states
+        .first()
+        .ok_or_else(|| internal(format!("plan {plan} has no workflow states")))?
+        .try_get(0)?;
+    let states = states
+        .iter()
+        .map(|r| {
+            Ok(StateRow {
+                key: r.try_get(1)?,
+                label: r.try_get(2)?,
+                class: r.try_get(3)?,
+                initial: r.try_get(4)?,
+            })
+        })
+        .collect::<Result<_, sqlx::Error>>()?;
+    let transitions = q!("workflow_transitions")
+        .bind(plan)
+        .fetch_all(&mut *tx)
+        .await?
+        .iter()
+        .map(|r| {
+            Ok(TransitionRow {
+                from: r.try_get(0)?,
+                to: r.try_get(1)?,
+                session_ok: r.try_get(2)?,
+            })
+        })
+        .collect::<Result<_, sqlx::Error>>()?;
+    Ok(WorkflowRows {
+        name,
+        states,
+        transitions,
+    })
+}
+
+async fn edges_into(tx: &mut SqliteConnection, to: i64) -> Result<Vec<Edge>, Failure> {
+    q!("incoming")
+        .bind(to)
+        .fetch_all(&mut *tx)
+        .await?
+        .iter()
+        .map(|r| {
+            Ok(Edge {
+                from: r.try_get(0)?,
+                to: r.try_get(1)?,
+                kind: r.try_get(2)?,
+            })
+        })
+        .collect::<Result<_, sqlx::Error>>()
+        .map_err(Failure::from)
+}
+
 async fn card_head(tx: &mut SqliteConnection, id: i64) -> Result<Option<CardHead>, Failure> {
     let row = q!("card_head").bind(id).fetch_optional(&mut *tx).await?;
     Ok(row.as_ref().map(head).transpose()?)
@@ -416,6 +525,29 @@ fn stamp(
 async fn card_project(tx: &mut SqliteConnection, id: i64) -> Result<Option<i64>, Failure> {
     let row = q!("card_project").bind(id).fetch_optional(&mut *tx).await?;
     Ok(row.map(|r| r.try_get(0)).transpose()?)
+}
+
+/// Bumps the version of each plan once.
+async fn bump_plans(
+    tx: &mut SqliteConnection,
+    mut plans: Vec<i64>,
+    now: &str,
+) -> Result<(), Failure> {
+    plans.sort_unstable();
+    plans.dedup();
+    for plan in plans {
+        q!("bump_plan")
+            .bind(plan)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+    }
+    Ok(())
+}
+
+/// The `plan_id` column of each row.
+fn plan_ids(rows: &[SqliteRow]) -> Result<Vec<i64>, Failure> {
+    rows.iter().map(|r| Ok(r.try_get(0)?)).collect()
 }
 
 fn json(v: &Option<Value>) -> Option<String> {
@@ -601,6 +733,34 @@ async fn write(
                 if done.rows_affected() != 1 {
                     return Err(internal(format!("token {id} not revocable")));
                 }
+            }
+            Change::RecordDecision { card, title, body } => {
+                in_project(card_project(tx, *card).await?, &format!("card {card}"))?;
+                let row = q!("insert_decision")
+                    .bind(card)
+                    .bind(title)
+                    .bind(body)
+                    .bind(&auth.now)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                let id: i64 = row.try_get(0)?;
+                let mut plans = vec![row.try_get(1)?];
+                let superseded = q!("supersede_decisions")
+                    .bind(card)
+                    .bind(id)
+                    .fetch_all(&mut *tx)
+                    .await?;
+                plans.extend(plan_ids(&superseded)?);
+                bump_plans(tx, plans, &auth.now).await?;
+            }
+            Change::ReopenDecisions { card } => {
+                in_project(card_project(tx, *card).await?, &format!("card {card}"))?;
+                let reopened = q!("reopen_decisions")
+                    .bind(card)
+                    .bind(&auth.now)
+                    .fetch_all(&mut *tx)
+                    .await?;
+                bump_plans(tx, plan_ids(&reopened)?, &auth.now).await?;
             }
             Change::Inbox {
                 event,

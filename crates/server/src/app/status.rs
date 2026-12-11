@@ -1,0 +1,676 @@
+//! Status and note writes: the core decision run inside the store's transaction.
+
+use super::secret::{claim_hash, hex};
+use super::write::App;
+use crate::store::{
+    Base, CardHead, Change, Decision, Edge, EventRow, Outcome, ReadPlan, Reject, SchemaRow, Scope,
+    Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
+};
+use cardplan_core::card::Card;
+use cardplan_core::error::{Error, FieldReason};
+use cardplan_core::module::{
+    self, DECISION_ON_DONE, Effect, InboxKind, LinkEnd, LinkGraph, LinkKind, LinkedCard,
+    NOTE_MAX_LENGTH, ReadSpec, Registry, TypeConfig,
+};
+use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
+use cardplan_core::status::{
+    self, Auth, Caller, ClaimKeys, StatusDecision, StatusError, StatusInput, StatusRequest,
+};
+use cardplan_core::workflow::{StateClass, StateDef, TransitionDef, Workflow, WorkflowDef};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+
+/// Runs a status or note write on the route's card: body `{to?, note?, pr?, todo?, ask?,
+/// ifVersion, claimId?, force?, ignoreGates?}`. Answers `{versions}` with the card's
+/// versions after the write, plus the claim id when it issued one.
+pub async fn write<S: WriteStore>(
+    app: &App<S>,
+    registry: &Registry,
+    request: &WriteRequest,
+) -> Result<Outcome, StoreError> {
+    let issue_id = app.secret().claim_id(&request.write_id);
+    let logic = StatusLogic {
+        registry,
+        issue_hash: hex(&claim_hash(&issue_id)),
+        issue_id,
+    };
+    app.write(request, &logic).await
+}
+
+/// A request body as sent.
+struct Body {
+    request: StatusRequest,
+    claim_id: Option<String>,
+}
+
+/// `field_invalid` at `path`, in the shape of the core's field errors: `{path, errors}`.
+fn refused_at(path: &str, mut error: Value) -> Reject {
+    error["path"] = Value::from(path);
+    Reject {
+        status: 422,
+        code: "field_invalid".into(),
+        detail: json!({ "path": path, "errors": [error] }),
+    }
+}
+
+/// `field_invalid` at `path` for a value of the wrong shape.
+fn field_invalid(path: &str) -> Reject {
+    refused_at(path, json!({ "reason": "invalid" }))
+}
+
+/// `field_invalid` at `path` with the core's reason for it.
+fn field_refused(path: &str, reason: &FieldReason) -> Reject {
+    refused_at(path, reason_of(reason))
+}
+
+/// `key` as one JSON pointer segment.
+fn segment(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
+}
+
+/// Parses the body. Unknown keys and wrong types are `field_invalid` at their path.
+fn parse(body: &[u8]) -> Result<Body, Reject> {
+    let value: Value = serde_json::from_slice(body).map_err(|_| field_invalid(""))?;
+    let obj = value.as_object().ok_or_else(|| field_invalid(""))?;
+    let text = |key: &str| -> Result<Option<String>, Reject> {
+        match obj.get(key) {
+            None => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s.clone())),
+            Some(_) => Err(field_invalid(&format!("/{}", segment(key)))),
+        }
+    };
+    let texts = |key: &str| -> Result<Vec<String>, Reject> {
+        match obj.get(key) {
+            None => Ok(vec![]),
+            Some(Value::Array(items)) => items
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    let path = format!("/{}/{i}", segment(key));
+                    let text = v.as_str().ok_or_else(|| field_invalid(&path))?;
+                    if text.trim().is_empty() {
+                        return Err(field_refused(&path, &FieldReason::Required));
+                    }
+                    if text.chars().count() as u64 > NOTE_MAX_LENGTH {
+                        let max = NOTE_MAX_LENGTH;
+                        return Err(field_refused(&path, &FieldReason::TooLong { max }));
+                    }
+                    Ok(text.to_owned())
+                })
+                .collect(),
+            Some(_) => Err(field_invalid(&format!("/{}", segment(key)))),
+        }
+    };
+    let flag = |key: &str| -> Result<bool, Reject> {
+        match obj.get(key) {
+            None => Ok(false),
+            Some(Value::Bool(b)) => Ok(*b),
+            Some(_) => Err(field_invalid(&format!("/{}", segment(key)))),
+        }
+    };
+    for key in obj.keys() {
+        let known = [
+            "to",
+            "note",
+            "pr",
+            "todo",
+            "ask",
+            "ifVersion",
+            "claimId",
+            "force",
+            "ignoreGates",
+        ];
+        if !known.contains(&key.as_str()) {
+            return Err(field_refused(
+                &format!("/{}", segment(key)),
+                &FieldReason::Unknown,
+            ));
+        }
+    }
+    let pr = match obj.get("pr") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(v) => Some(Some(
+            v.as_i64()
+                .filter(|n| *n >= 1)
+                .ok_or_else(|| field_invalid("/pr"))?,
+        )),
+    };
+    let mut if_version = BTreeMap::new();
+    match obj.get("ifVersion") {
+        None => {}
+        Some(Value::Object(map)) => {
+            for (key, v) in map {
+                let v = v
+                    .as_u64()
+                    .ok_or_else(|| field_invalid(&format!("/ifVersion/{}", segment(key))))?;
+                if_version.insert(key.clone(), v);
+            }
+        }
+        Some(_) => return Err(field_invalid("/ifVersion")),
+    }
+    Ok(Body {
+        request: StatusRequest {
+            to: text("to")?,
+            note: text("note")?,
+            pr,
+            todo: texts("todo")?,
+            ask: texts("ask")?,
+            if_version,
+            force: flag("force")?,
+            ignore_gates: flag("ignoreGates")?,
+        },
+        claim_id: text("claimId")?,
+    })
+}
+
+/// A store card head as a core card.
+fn card_of(head: &CardHead) -> Result<Card, String> {
+    let fields = head
+        .fields
+        .as_object()
+        .ok_or_else(|| format!("card {} fields are not an object", head.id))?;
+    let title_v = u64::try_from(head.title_v).map_err(|e| e.to_string())?;
+    Ok(Card {
+        id: head.id,
+        code: head.code.clone(),
+        title: head.title.clone(),
+        title_v,
+        fields: fields.clone(),
+    })
+}
+
+fn bug(message: impl Into<String>) -> Reject {
+    Reject {
+        status: 500,
+        code: "internal".into(),
+        detail: json!({ "message": message.into() }),
+    }
+}
+
+/// The effective type settings of `plan`: the project layer with the plan's own.
+fn types_of(rows: &[&SchemaRow], plan: i64) -> Result<TypeConfig, String> {
+    let project = match rows
+        .iter()
+        .find(|r| r.name == "type" && r.plan_id.is_none())
+    {
+        Some(row) => TypeConfig::parse(&row.body, &[]).map_err(|e| e.to_string())?,
+        None => TypeConfig::default(),
+    };
+    match rows
+        .iter()
+        .find(|r| r.name == "type" && r.plan_id == Some(plan))
+    {
+        None => Ok(project),
+        Some(row) => {
+            let outer = project.type_names();
+            let layer = TypeConfig::parse(&row.body, &outer).map_err(|e| e.to_string())?;
+            project
+                .with_plan(&plan.to_string(), &layer)
+                .map_err(|e| e.to_string())
+        }
+    }
+}
+
+/// The merged data schemas `names` in `plan`.
+fn data_schemas(
+    rows: &[&SchemaRow],
+    plan: i64,
+    names: &[String],
+) -> Result<Vec<DataSchema>, String> {
+    names
+        .iter()
+        .map(|name| {
+            let layer = |plan_id: Option<i64>, kind: Layer| {
+                rows.iter()
+                    .find(|r| r.name == *name && r.plan_id == plan_id)
+                    .map(|r| SchemaDef::parse(&r.body, kind, &[]))
+                    .transpose()
+                    .map_err(|e| e.to_string())
+            };
+            let project = layer(None, Layer::Project)?;
+            let plan = layer(Some(plan), Layer::Plan)?;
+            merge(name, project.as_ref(), plan.as_ref()).map_err(|e| e.to_string())
+        })
+        .collect()
+}
+
+fn workflow_of(snapshot: &Snapshot) -> Result<Workflow, String> {
+    let rows = snapshot
+        .workflow
+        .as_ref()
+        .ok_or("no workflow for the card")?;
+    let mut states = Vec::new();
+    let mut initial = None;
+    for s in &rows.states {
+        let class = StateClass::parse(&s.class).ok_or_else(|| format!("class {}", s.class))?;
+        if s.initial && initial.replace(s.key.clone()).is_some() {
+            return Err(format!(
+                "workflow {} has more than one initial state",
+                rows.name
+            ));
+        }
+        states.push(StateDef {
+            key: s.key.clone(),
+            label: s.label.clone(),
+            class,
+        });
+    }
+    Workflow::new(WorkflowDef {
+        name: rows.name.clone(),
+        states,
+        initial: initial.ok_or("the workflow has no initial state")?,
+        transitions: rows
+            .transitions
+            .iter()
+            .map(|t| TransitionDef {
+                from: t.from.clone(),
+                to: t.to.clone(),
+                session_ok: t.session_ok,
+            })
+            .collect(),
+    })
+    .map_err(|e| e.to_string())
+}
+
+/// A loaded card as a link end, with its own plan's type settings.
+fn end_of(head: &CardHead, rows: &[&SchemaRow], decided: &[i64]) -> Result<LinkEnd, String> {
+    let class = head
+        .class
+        .as_deref()
+        .and_then(StateClass::parse)
+        .ok_or_else(|| format!("card {} has no state class", head.id))?;
+    let types = types_of(rows, head.plan_id)?;
+    let def = types.get(&head.type_name);
+    let records = def.is_some_and(|d| d.behaviours.iter().any(|b| b == DECISION_ON_DONE));
+    let merged = head
+        .fields
+        .pointer("/lifecycle/merged_into")
+        .is_some_and(|v| !v.is_null());
+    Ok(LinkEnd {
+        id: head.id,
+        state: head.state.clone(),
+        class,
+        archived: head.archived,
+        merged,
+        type_name: Some(head.type_name.clone()),
+        finish_targets: def.and_then(|d| d.finish_targets.clone()),
+        valid_decision: records.then(|| decided.contains(&head.id)),
+    })
+}
+
+fn edge_of(e: &Edge) -> Result<module::Edge, String> {
+    Ok(module::Edge {
+        from: e.from,
+        to: e.to,
+        kind: LinkKind::parse(&e.kind).ok_or_else(|| format!("link kind {}", e.kind))?,
+    })
+}
+
+/// Card ids as `project/CODE` references, from the loaded cards. Cards in plans the
+/// caller cannot read show only that they are hidden and how they are linked.
+struct Refs<'a> {
+    project: &'a str,
+    cards: &'a [CardHead],
+    plans: Option<&'a [i64]>,
+}
+
+impl Refs<'_> {
+    fn cards(&self, cards: &[LinkedCard]) -> Result<Value, String> {
+        cards
+            .iter()
+            .map(|c| {
+                let head =
+                    self.cards.iter().find(|h| h.id == c.card).ok_or_else(|| {
+                        format!("refusal names card {} that is not loaded", c.card)
+                    })?;
+                let kind = c.kind.as_str();
+                Ok(match self.plans {
+                    Some(plans) if !plans.contains(&head.plan_id) => {
+                        json!({"hidden": true, "kind": kind})
+                    }
+                    _ => json!({
+                        "ref": format!("{}/{}", self.project, head.code),
+                        "state": c.state,
+                        "kind": kind,
+                    }),
+                })
+            })
+            .collect()
+    }
+}
+
+fn reason_of(reason: &FieldReason) -> Value {
+    match reason {
+        FieldReason::NotAnObject => json!({"reason": "not_an_object"}),
+        FieldReason::NotAnArray => json!({"reason": "not_an_array"}),
+        FieldReason::Unknown => json!({"reason": "unknown"}),
+        FieldReason::VersionNotWritable => json!({"reason": "version_not_writable"}),
+        FieldReason::ServerManaged => json!({"reason": "server_managed"}),
+        FieldReason::Required => json!({"reason": "required"}),
+        FieldReason::WrongType { expected } => {
+            json!({"reason": "wrong_type", "expected": expected.to_string()})
+        }
+        FieldReason::NotInEnum => json!({"reason": "not_in_enum"}),
+        FieldReason::TooLong { max } => json!({"reason": "too_long", "max": max}),
+        FieldReason::TooManyItems { max } => json!({"reason": "too_many_items", "max": max}),
+    }
+}
+
+fn error_detail(error: &Error, current: &BTreeMap<String, u64>) -> Value {
+    match error {
+        Error::FieldInvalid(errors) => {
+            let errors: Vec<Value> = errors
+                .iter()
+                .map(|e| {
+                    let mut d = reason_of(&e.reason);
+                    d["path"] = Value::from(e.path.as_str());
+                    d
+                })
+                .collect();
+            let first = errors
+                .first()
+                .map_or(Value::from(""), |e| e["path"].clone());
+            json!({ "path": first, "errors": errors })
+        }
+        Error::SchemaIncompatible(found) => {
+            let paths: Vec<&str> = found.iter().map(|i| i.path.as_str()).collect();
+            json!({ "paths": paths })
+        }
+        Error::IfVersionMissing(keys) | Error::IfVersionUnknown(keys) => json!({ "keys": keys }),
+        Error::VersionConflict(found) => {
+            let mismatches: Vec<Value> = found
+                .iter()
+                .map(|m| json!({"key": m.key, "expected": m.expected, "actual": m.actual}))
+                .collect();
+            json!({ "mismatches": mismatches, "versions": current })
+        }
+    }
+}
+
+fn refusal(
+    error: StatusError,
+    refs: &Refs,
+    current: &BTreeMap<String, u64>,
+) -> Result<Reject, String> {
+    let detail = match &error {
+        StatusError::NotReady { cards } | StatusError::GateOpen { cards } => {
+            json!({ "cards": refs.cards(cards)? })
+        }
+        StatusError::BadTransition { from, to } => json!({"from": from, "to": to}),
+        StatusError::Invalid(e) => error_detail(e, current),
+        StatusError::Rejected(r) if r.code == "field_invalid" => {
+            field_invalid(r.detail.as_deref().unwrap_or_default()).detail
+        }
+        StatusError::Rejected(r) => {
+            let mut d = json!({ "cards": refs.cards(&r.cards)? });
+            if let Some(text) = &r.detail {
+                d["message"] = Value::from(text.as_str());
+            }
+            d
+        }
+        StatusError::Bug(message) => return Ok(bug(message.as_str())),
+        _ => Value::Null,
+    };
+    Ok(Reject {
+        status: error.status(),
+        code: error.code().into(),
+        detail,
+    })
+}
+
+/// The core read specs this write fills from its snapshot.
+const FILLED: [ReadSpec; 2] = [ReadSpec::LinkTargets, ReadSpec::LinkSources];
+
+struct StatusLogic<'a> {
+    registry: &'a Registry,
+    issue_id: String,
+    issue_hash: String,
+}
+
+impl StatusLogic<'_> {
+    fn decide_inner(
+        &self,
+        snapshot: &Snapshot,
+        request: &WriteRequest,
+    ) -> Result<Result<Decision, Reject>, String> {
+        let base = &snapshot.base;
+        let Some(head) = base.card.as_ref() else {
+            // As the store answers a missing card: a plan-bound session cannot tell it
+            // from one outside its plans.
+            let (status, code) = match base.auth.plans {
+                Some(_) => (403, "out_of_scope"),
+                None => (404, "not_found"),
+            };
+            return Ok(Err(Reject {
+                status,
+                code: code.into(),
+                detail: Value::Null,
+            }));
+        };
+        let body = match parse(&request.body) {
+            Ok(body) => body,
+            Err(reject) => return Ok(Err(reject)),
+        };
+        // The store authorized the token and the project before the snapshot was read.
+        let auth = Auth {
+            caller: match base.auth.scope {
+                Scope::Session => Caller::Session,
+                Scope::Owner | Scope::Web => Caller::Owner,
+            },
+            token_valid: true,
+            project_in_scope: true,
+            plans: base.auth.plans.clone(),
+        };
+        let card = card_of(head)?;
+        let reads = status::plan_reads(self.registry, Some(&card), &body.request);
+        if let Some(spec) = reads.specs.iter().find(|s| !FILLED.contains(s)) {
+            return Err(format!("the status write cannot fill {spec:?}"));
+        }
+        let rows: Vec<&SchemaRow> = base.schemas.iter().chain(&snapshot.schemas).collect();
+        let workflow = workflow_of(snapshot)?;
+        let types = types_of(&rows, head.plan_id)?;
+        let applied: Vec<String> = types
+            .get(&head.type_name)
+            .map(|d| d.schemas.clone())
+            .unwrap_or_default();
+        let schemas = data_schemas(&rows, head.plan_id, &applied)?;
+        let data: Vec<&DataSchema> = schemas.iter().collect();
+        let ends = snapshot
+            .cards
+            .iter()
+            .map(|c| end_of(c, &rows, &snapshot.decided))
+            .collect::<Result<_, _>>()?;
+        let links = LinkGraph {
+            ends,
+            reachable: vec![],
+            incoming: snapshot
+                .incoming
+                .iter()
+                .map(edge_of)
+                .collect::<Result<_, _>>()?,
+        };
+        let claims = ClaimKeys {
+            presented: body.claim_id.as_deref().map(|c| hex(&claim_hash(c))),
+            issue_id: self.issue_id.clone(),
+            issue_hash: self.issue_hash.clone(),
+        };
+        let input = StatusInput {
+            auth: &auth,
+            card: Some(&card),
+            workflow: &workflow,
+            types: &types,
+            links: &links,
+            plan: None,
+            data: &data,
+            claims: &claims,
+            now: &base.auth.now,
+        };
+        let decided = match status::decide(self.registry, &input, &body.request) {
+            Ok(decided) => decided,
+            Err(e) => {
+                let project = request.route.project.as_deref().unwrap_or_default();
+                let mut known = snapshot.cards.clone();
+                known.push(head.clone());
+                let refs = Refs {
+                    project,
+                    cards: &known,
+                    plans: base.auth.plans.as_deref(),
+                };
+                return Ok(Err(refusal(e, &refs, &card.versions())?));
+            }
+        };
+        // Module index paths come from the core's rows; the store reads their values
+        // from the fields like the schema paths.
+        let mut indexed = indexed_paths(&schemas);
+        indexed.extend(decided.index_rows.iter().map(|r| r.path.clone()));
+        indexed.sort();
+        indexed.dedup();
+        Ok(Ok(self.changes(head, &card, decided, indexed)?))
+    }
+
+    fn changes(
+        &self,
+        head: &CardHead,
+        card: &Card,
+        decided: StatusDecision,
+        indexed: Vec<String>,
+    ) -> Result<Decision, String> {
+        let versions: Map<String, Value> = decided
+            .card
+            .versions()
+            .iter()
+            .map(|(k, v)| (k.clone(), Value::from(*v)))
+            .collect();
+        let response = json!({ "versions": versions });
+        let Some(event) = decided.event else {
+            if decided.claim_hash.is_some() {
+                return Err("the core issued a claim without an event".into());
+            }
+            return Ok(Decision {
+                changes: vec![],
+                status: 200,
+                response,
+                claim_hash: None,
+            });
+        };
+        let mut changes = Vec::new();
+        if decided.card != *card {
+            changes.push(Change::UpdateCard {
+                id: head.id,
+                title: None,
+                fields: Value::Object(decided.card.fields.clone()),
+                indexed,
+            });
+        }
+        let mut flags = Map::new();
+        if event.force {
+            flags.insert("force".into(), Value::Bool(true));
+        }
+        if event.ignore_gates {
+            flags.insert("ignoreGates".into(), Value::Bool(true));
+            flags.insert(
+                "skipped".into(),
+                event
+                    .skipped_gates
+                    .iter()
+                    .map(|c| json!({"card": c.card, "state": c.state, "kind": c.kind.as_str()}))
+                    .collect(),
+            );
+        }
+        changes.push(Change::Event(EventRow {
+            seq: 0,
+            kind: "status".into(),
+            project_id: Some(head.project_id),
+            plan_id: Some(head.plan_id),
+            card: Some(crate::store::CardRef::Id(head.id)),
+            versions: Some(Value::Object(versions)),
+            flags: (!flags.is_empty()).then_some(Value::Object(flags)),
+            from_state: Some(event.from_state),
+            to_state: Some(event.to_state),
+            note: event.note,
+            pr_number: event.pr,
+            payload: None,
+        }));
+        let mut seq = 0;
+        for effect in decided.effects {
+            match effect {
+                Effect::RecordDecision { title, body } => changes.push(Change::RecordDecision {
+                    card: head.id,
+                    title,
+                    body,
+                }),
+                Effect::ReopenDecisions => changes.push(Change::ReopenDecisions { card: head.id }),
+                Effect::AddInbox { kind, text } => {
+                    changes.push(Change::Inbox {
+                        event: 0,
+                        card: crate::store::CardRef::Id(head.id),
+                        seq,
+                        kind: match kind {
+                            InboxKind::Todo => "todo",
+                            InboxKind::Ask => "ask",
+                        }
+                        .into(),
+                        text,
+                    });
+                    seq += 1;
+                }
+                Effect::SetOwnFields(_) => return Err("an unapplied field effect".into()),
+            }
+        }
+        let claim_hash = match decided.claim_hash {
+            None => None,
+            Some(issued) if issued == self.issue_hash => Some(claim_hash(&self.issue_id)),
+            Some(_) => return Err("the core issued another claim".into()),
+        };
+        Ok(Decision {
+            changes,
+            status: 200,
+            response,
+            claim_hash,
+        })
+    }
+}
+
+/// The x-indexed data field paths of the merged schemas, as `schema.field`.
+fn indexed_paths(schemas: &[DataSchema]) -> Vec<String> {
+    let mut paths: Vec<String> = schemas
+        .iter()
+        .flat_map(|s| {
+            s.fields
+                .iter()
+                .filter(|(_, f)| f.indexed)
+                .map(move |(name, _)| format!("{}.{name}", s.name))
+        })
+        .collect();
+    paths.sort();
+    paths
+}
+
+impl WriteLogic for StatusLogic<'_> {
+    fn plan_reads(&self, base: &Base, request: &WriteRequest) -> ReadPlan {
+        // A body that does not parse reads nothing: decide parses it again first and
+        // refuses it before it needs any of the reads.
+        let (Some(head), Ok(body)) = (base.card.as_ref(), parse(&request.body)) else {
+            return ReadPlan::default();
+        };
+        let Ok(card) = card_of(head) else {
+            return ReadPlan::default();
+        };
+        let reads = status::plan_reads(self.registry, Some(&card), &body.request);
+        let sources = reads.specs.contains(&ReadSpec::LinkSources);
+        ReadPlan {
+            cards: reads.cards,
+            incoming: if sources { vec![head.id] } else { vec![] },
+            card_plans: true,
+            workflow: true,
+            decisions: true,
+            ..ReadPlan::default()
+        }
+    }
+
+    fn decide(&self, snapshot: &Snapshot, request: &WriteRequest) -> Result<Decision, Reject> {
+        self.decide_inner(snapshot, request)
+            .unwrap_or_else(|m| Err(bug(m)))
+    }
+}
