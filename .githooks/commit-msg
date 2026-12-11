@@ -4,55 +4,42 @@
 Usage: commit-msg <message-file>            (git hook)
        commit-msg --pr-title <title-file>   (CI, on the PR title)
 
-The PR title becomes the squash commit's subject on main, so it gets no
-exemptions; local commits may also be merges, reverts, fixups and squashes.
+The PR title becomes the squash commit's subject on main, so CI checks it with
+no exemptions; that check is the one that decides what lands on main. On branch
+commits the hook is a local guard: it checks the message's first non-blank line
+as written, lets git's own merge, revert, reapply, fixup, squash and amend
+subjects through, and doesn't model git's cleanup modes. A comment line typed
+above the subject is read as the subject, so put the subject first; closing the
+editor on the bare template is refused here, and the commit is aborted either way.
 """
-import os
 import re
-import subprocess
 import sys
 
 TYPES = "feat|fix|docs|chore|refactor|test|perf|build|ci|style|revert"
+GIT_SUBJECTS = r"(Merge|Revert|Reapply) |(fixup|squash|amend)! "
 
 if len(sys.argv) not in (2, 3) or (sys.argv[1] == "--pr-title") != (len(sys.argv) == 3):
     sys.exit("usage: commit-msg [--pr-title] <file>")
 pr_title = sys.argv[1] == "--pr-title"
-text = open(sys.argv[-1], encoding="utf-8", errors="replace").read()
+lines = open(sys.argv[-1], encoding="utf-8", errors="replace").read().splitlines()
 
-def git_config(pattern):
-    """The last value git reads for keys matching pattern (later config wins), or ""."""
-    res = subprocess.run(["git", "config", "--get-regexp", pattern], capture_output=True, text=True)
-    values = [line.split(" ", 1)[1] for line in res.stdout.splitlines() if " " in line]
-    return values[-1].strip() if values else ""
-
-
-comment = "#"
-# Git drops comment lines only when an editor ran (it sets GIT_EDITOR=: for -m
-# and -F) and the cleanup mode strips them; otherwise a leading `#` line is the subject.
-strips_comments = False
-if not pr_title:
-    value = git_config(r"^core\.comment(char|string)$")
-    if value not in ("", "auto"):
-        comment = value
-    strips_comments = os.environ.get("GIT_EDITOR") != ":" and git_config(r"^commit\.cleanup$") not in ("whitespace", "verbatim")
-
-lines = text.splitlines()
-# `git commit -v` appends the diff below a scissors line; git drops it later.
+# `git commit -v` appends the staged diff below a scissors line; git drops it.
 for i, line in enumerate(lines):
-    if line.startswith(comment) and line.endswith(" >8 ------------------------"):
+    if line.endswith(" >8 ------------------------"):
         lines = lines[:i]
         break
 
-# Checked before comment lines are dropped: `git commit -m` keeps them.
+# `git commit -m` keeps comment lines, so check every line above the scissors.
 if re.search(r"https?://\S*claude\.ai|claude\.ai/|^\s*Claude-Session:", "\n".join(lines), re.IGNORECASE | re.MULTILINE):
     sys.exit("Commit messages and PR titles carry no claude.ai links or Claude-Session trailers (AGENTS.md).")
 
-subject = next((l.rstrip() for l in lines if l.strip() and not (strips_comments and l.startswith(comment))), "")
-if not pr_title and not subject:
-    sys.exit(0)  # an empty message: git aborts the commit itself
-GIT_SUBJECTS = r"(Merge (branch|branches|remote-tracking branch(es)?|tag|commit|pull request) |Revert \"|Reapply \"|(fixup|squash|amend)! )"
-if not pr_title and re.match(GIT_SUBJECTS, subject):
-    sys.exit(0)
+written = [line.rstrip() for line in lines if line.strip()]
+subject = written[0] if written else ""
+if not pr_title:
+    if not subject:
+        sys.exit(0)  # an empty message: git aborts the commit itself
+    if re.match(GIT_SUBJECTS, subject):
+        sys.exit(0)
 if not re.match(rf"^({TYPES})(\([\w./,-]+\))?!?: \S", subject):
     sys.exit(
         "The subject must follow `type(scope)!: description`, as in `fix(core): refuse an empty title` "
