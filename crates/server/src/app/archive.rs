@@ -119,9 +119,13 @@ impl ArchiveLogic<'_> {
             .map(|d| d.schemas.clone())
             .unwrap_or_default();
         let schemas = data_schemas(&rows, Some(head.plan_id), &applied)?;
-        // The cards a link check looks at: the targets and the sources of incoming links.
-        let mut ends_of: Vec<i64> = links_of(&card).iter().map(|l| l.to).collect();
-        ends_of.extend(snapshot.incoming.iter().map(|e| e.from));
+        // The cards a link check looks at: archiving checks the sources of incoming
+        // links, unarchiving the card's own targets.
+        let ends_of: Vec<i64> = if self.archived {
+            snapshot.incoming.iter().map(|e| e.from).collect()
+        } else {
+            links_of(&card).iter().map(|l| l.to).collect()
+        };
         let links = LinkGraph {
             ends: snapshot
                 .cards
@@ -234,7 +238,7 @@ impl ArchiveLogic<'_> {
 }
 
 impl WriteLogic for ArchiveLogic<'_> {
-    fn plan_reads(&self, base: &Base, _request: &WriteRequest) -> ReadPlan {
+    fn plan_reads(&self, base: &Base, request: &WriteRequest) -> ReadPlan {
         // A session, or a write into an archived plan, is refused whatever it sends.
         let Some(head) = base.card.as_ref() else {
             return ReadPlan::default();
@@ -242,12 +246,22 @@ impl WriteLogic for ArchiveLogic<'_> {
         if base.auth.scope == Scope::Session || base.plan_archived {
             return ReadPlan::default();
         }
+        // A malformed body is refused before anything is read.
+        if parse(&request.body).is_err() {
+            return ReadPlan::default();
+        }
         let Ok(card) = card_of(head) else {
             return ReadPlan::default();
         };
+        // Archiving checks who still depends on the card; unarchiving checks its targets.
+        let (cards, incoming) = if self.archived {
+            (vec![], vec![head.id])
+        } else {
+            (links_of(&card).iter().map(|l| l.to).collect(), vec![])
+        };
         ReadPlan {
-            cards: links_of(&card).iter().map(|l| l.to).collect(),
-            incoming: vec![head.id],
+            cards,
+            incoming,
             card_plans: true,
             workflow: true,
             plan_settings: true,

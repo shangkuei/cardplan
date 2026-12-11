@@ -657,8 +657,10 @@ pub struct ArchiveInput<'a> {
 pub struct ArchiveRequest {
     /// `true` archives the card, `false` unarchives it.
     pub archived: bool,
+    /// The client's `ifVersion`; `lifecycle` must be named.
     pub if_version: BTreeMap<String, u64>,
-    /// The owner's force: an active card archives only with it, and any claim is cleared.
+    /// The owner's force: an active, unmerged card archives only with it, and its claim
+    /// is cleared.
     pub force: bool,
 }
 
@@ -701,9 +703,9 @@ pub fn archive(
         .state
         .and_then(|s| input.workflow.class_of(&s))
         == Some(StateClass::Active);
-    // A merged card holds no claim.
-    let claimed = active && merge_of(card).is_none();
-    let forced = request.archived && claimed;
+    // A merged card is not worked on: it needs no force and keeps its state.
+    let releasable = active && merge_of(card).is_none();
+    let forced = request.archived && releasable;
     if forced && !request.force {
         return Err(ContentError::Rejected(Reject::new(
             "lifecycle",
@@ -719,11 +721,10 @@ pub fn archive(
         .ok_or_else(|| ContentError::Bug("lifecycle is not a built-in schema".into()))?
         .write(&mut draft, &serde_json::json!({ "archived_at": at }), true)
         .map_err(|e| ContentError::Bug(format!("lifecycle cannot be written: {e:?}")))?;
-    if request.archived && claimed {
-        release(card, &mut draft, None)?;
-    } else if !request.archived && claimed {
-        // A merged card stays as it is; unmerging it is what returns it to the start.
-        release(card, &mut draft, Some(input.workflow.initial()))?;
+    if releasable {
+        // Archiving clears the claim; unarchiving also returns the card to the start.
+        let initial = (!request.archived).then(|| input.workflow.initial());
+        release(card, &mut draft, initial)?;
     }
     let snap = Snapshot {
         card,

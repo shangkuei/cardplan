@@ -55,6 +55,8 @@ async fn the_owner_archives_and_unarchives() {
         "{card}"
     );
     assert_eq!(s.payloads().await.pop().unwrap(), json!({"op": "archive"}));
+    // A card that is not active archives without force and keeps its state.
+    assert_eq!(last_event(&s).await, (None, None, None));
     // The index keeps the card's data paths.
     assert!(
         s.index(1)
@@ -104,6 +106,12 @@ async fn bad_requests_are_refused() {
     );
     let (status, _) = post(&s, &archive, SESSION, "b4", v(1)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+    // A session is refused before its body is read.
+    let (status, answer) = post(&s, &archive, SESSION, "b6", json!({"nope": 1})).await;
+    assert_eq!(
+        (status, answer["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("out_of_scope"))
+    );
     let (status, _) = s
         .send("POST", &archive, Some(&s.owner), None, Some(v(1)))
         .await;
@@ -215,4 +223,26 @@ async fn sessions_and_unknown_keys_are_refused_first() {
         .unwrap();
     let (status, _) = post(&s, &format!("{A1}/archive"), SESSION, "k3", v(1)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_merged_active_card_needs_no_force_and_keeps_its_state() {
+    let s = setup().await;
+    sqlx::query(
+        r#"UPDATE card SET fields = json_set(fields,
+             '$.workflow', json('{"_v": 3, "state": "doing"}'),
+             '$.lifecycle', json('{"_v": 1, "merged_into": 6}'))
+           WHERE id = 1"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (status, answer) = post(&s, &format!("{A1}/archive"), &s.owner, "m1", v(1)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(last_event(&s).await, (None, None, None));
+    let (status, answer) = post(&s, &format!("{A1}/unarchive"), &s.owner, "m2", v(2)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (_, card) = s.get(A1, &s.owner).await;
+    assert_eq!(card["fields"]["workflow"]["state"], "doing");
+    assert_eq!(last_event(&s).await, (None, None, None));
 }
