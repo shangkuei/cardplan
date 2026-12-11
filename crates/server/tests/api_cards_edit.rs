@@ -423,3 +423,29 @@ async fn bad_data_on_a_card_further_along_does_not_fail_a_links_edit() {
     let (status, answer) = patch(&s, A1, &s.owner, "b", body).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
 }
+
+#[tokio::test]
+async fn a_null_title_is_refused_and_a_reorder_writes_no_links_payload() {
+    let s = setup().await;
+    let (status, answer) = patch(
+        &s,
+        A1,
+        &s.owner,
+        "n",
+        json!({"title": null, "ifVersion": {"title": 1}}),
+    )
+    .await;
+    assert_eq!(
+        (status, answer["detail"]["path"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("/title"))
+    );
+
+    let links = |items: Value, v: u64| json!({"fields": {"links": {"items": items}}, "ifVersion": {"links": v}});
+    let both = json!([{"to": "A2", "kind": "start"}, {"to": "B1", "kind": "start"}]);
+    let (status, answer) = patch(&s, A1, &s.owner, "r1", links(both, 1)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let swapped = json!([{"to": "B1", "kind": "start"}, {"to": "A2", "kind": "start"}]);
+    let (status, answer) = patch(&s, A1, &s.owner, "r2", links(swapped, 2)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(s.payloads().await.pop().unwrap(), json!({"op": "edit"}));
+}
