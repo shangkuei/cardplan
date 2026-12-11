@@ -333,3 +333,87 @@ async fn an_archived_plan_takes_no_edits() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
     assert_eq!(answer["code"], "plan_archived");
 }
+
+#[tokio::test]
+async fn a_session_in_an_archived_plan_is_refused_as_a_session() {
+    let s = setup().await;
+    sqlx::query("UPDATE plan SET status = 'archived' WHERE id = 1")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let body = json!({"title": "T", "ifVersion": {"title": 1}});
+    let (status, answer) = patch(&s, A1, SESSION, "a", body).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+}
+
+#[tokio::test]
+async fn the_event_names_only_the_changed_keys() {
+    let s = setup().await;
+    let body = json!({"fields": {"extra": {"model": "m2"}, "plan": {"lane": null}},
+                      "ifVersion": {"extra": 1, "plan": 1}});
+    let (status, answer) = patch(&s, A1, &s.owner, "e", body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let versions: String =
+        sqlx::query_scalar("SELECT versions FROM event ORDER BY id DESC LIMIT 1")
+            .fetch_one(s.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&versions).unwrap(),
+        json!({"extra": 2})
+    );
+}
+
+#[tokio::test]
+async fn a_card_with_a_decision_keeps_its_type() {
+    let s = setup().await;
+    sqlx::query(
+        "INSERT INTO decision (plan_id, ord, title, body, card_id) VALUES (1, 1, 'D', 'b', 6)",
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let body = json!({"fields": {"type": {"name": "code"}}, "ifVersion": {"type": 1}});
+    let (status, answer) = patch(&s, "/api/v1/cards/demo/A2", &s.owner, "d", body).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(answer["code"], "type_locked");
+}
+
+#[tokio::test]
+async fn a_type_change_keeps_finish_links_into_the_card_valid() {
+    let s = setup().await;
+    sqlx::query(
+        r#"UPDATE schema_def SET body = '{"types": {"code": {"schemas": ["extra"], "finish_targets": ["op"]},
+             "op": {"schemas": []}, "noted": {"schemas": ["note"]}}}' WHERE name = 'type'"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let body = json!({"fields": {"links": {"items": [{"to": "A2", "kind": "finish"}]}},
+                      "ifVersion": {"links": 1}});
+    let (status, answer) = patch(&s, A1, &s.owner, "f1", body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let body = json!({"fields": {"type": {"name": "noted"}, "note": {"text": "t"}},
+                      "ifVersion": {"type": 1, "note": 0}});
+    let (status, answer) = patch(&s, "/api/v1/cards/demo/A2", &s.owner, "f2", body).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(answer["code"], "link_target_invalid");
+}
+
+#[tokio::test]
+async fn bad_data_on_a_card_further_along_does_not_fail_a_links_edit() {
+    let s = setup().await;
+    // A2 starts B1, and B1 sits in a state the workflow does not know.
+    for sql in [
+        r#"UPDATE card SET fields = json_set(fields, '$.links.items', json('[{"to": 2, "kind": "start"}]'))
+           WHERE id = 6"#,
+        "INSERT INTO card_index (card_id, path, value) VALUES (6, 'links.start', '2')",
+        "UPDATE card SET fields = json_set(fields, '$.workflow.state', 'nope') WHERE id = 2",
+    ] {
+        sqlx::query(sql).execute(s.store.pool()).await.unwrap();
+    }
+    let body = json!({"fields": {"links": {"items": [{"to": "A2", "kind": "start"}]}},
+                      "ifVersion": {"links": 1}});
+    let (status, answer) = patch(&s, A1, &s.owner, "b", body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+}

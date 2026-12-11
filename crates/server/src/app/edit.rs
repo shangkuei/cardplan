@@ -153,11 +153,28 @@ impl EditLogic<'_> {
         names.sort();
         names.dedup();
         let schemas = data_schemas(&rows, Some(head.plan_id), &names)?;
+        // Only the cards a link check looks at: the old and new targets and the sources of
+        // incoming links. Cards further along are loaded to name a cycle, nothing more.
+        let mut ends_of: Vec<i64> = links_of(&card).iter().map(|l| l.to).collect();
+        ends_of.extend(snapshot.incoming.iter().map(|e| e.from));
+        if let Some(items) = body
+            .fields
+            .get("links")
+            .and_then(|l| l.get("items"))
+            .and_then(Value::as_array)
+        {
+            ends_of.extend(
+                items
+                    .iter()
+                    .filter_map(|i| i.get("to"))
+                    .filter_map(Value::as_i64),
+            );
+        }
         let links = LinkGraph {
             ends: snapshot
                 .cards
                 .iter()
-                .filter(|c| c.id != head.id)
+                .filter(|c| c.id != head.id && ends_of.contains(&c.id))
                 .map(|c| end_of(c, &rows, &snapshot.decided))
                 .collect::<Result<_, _>>()?,
             reachable: snapshot
@@ -231,13 +248,12 @@ impl EditLogic<'_> {
             .transpose()?;
         let mut payload = json!({ "op": "edit" });
         let (old, new) = (links_of(&card), links_of(&decided.card));
-        if old != new {
-            let item =
-                |l: &cardplan_core::module::Link| json!({"to": l.to, "kind": l.kind.as_str()});
-            payload["links"] = json!({
-                "added": new.iter().filter(|l| !old.contains(l)).map(item).collect::<Vec<_>>(),
-                "removed": old.iter().filter(|l| !new.contains(l)).map(item).collect::<Vec<_>>(),
-            });
+        let item = |l: &cardplan_core::module::Link| json!({"to": l.to, "kind": l.kind.as_str()});
+        let added: Vec<Value> = new.iter().filter(|l| !old.contains(l)).map(item).collect();
+        let removed: Vec<Value> = old.iter().filter(|l| !new.contains(l)).map(item).collect();
+        // A write that only reorders the links adds and removes nothing.
+        if !added.is_empty() || !removed.is_empty() {
+            payload["links"] = json!({ "added": added, "removed": removed });
         }
         let versions: Map<String, Value> = decided
             .versions
@@ -293,7 +309,8 @@ impl WriteLogic for EditLogic<'_> {
                 .into_iter()
                 .map(|(_, c)| c)
                 .collect(),
-            codes_reachable: true,
+            // The cycle path is only needed when links are written.
+            codes_reachable: body.fields.get("links").is_some(),
             incoming: vec![head.id],
             card_plans: true,
             workflow: true,

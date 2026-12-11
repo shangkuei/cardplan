@@ -115,7 +115,8 @@ impl Card {
 
     /// Checks a write's `ifVersion` against this card. `applied` names the
     /// schemas the card's effective type applies after the write; `changed`
-    /// is every key the write changes. Keys known but unchanged are ignored.
+    /// is every key the write names, whether or not its value changes, and
+    /// each is compared. Known keys the write does not name are ignored.
     pub fn check_if_version(
         &self,
         applied: &[&str],
