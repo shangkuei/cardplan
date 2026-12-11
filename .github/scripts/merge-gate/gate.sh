@@ -2,11 +2,12 @@
 # Sets the codex-review and merge-hold commit statuses on a pull request's
 # current head, from the Codex reviews and labels on that pull request.
 #
-# Needs: GH_TOKEN, GITHUB_REPOSITORY, PR_NUMBER.
+# Needs: GH_TOKEN, GITHUB_REPOSITORY, and PR_NUMBER or HEAD_SHA (the open pull
+# request with that head is looked up; workflow_run gives no number for forks).
 # DRY_RUN=1 prints the statuses instead of posting them.
 set -euo pipefail
 
-: "${GITHUB_REPOSITORY:?}" "${PR_NUMBER:?}"
+: "${GITHUB_REPOSITORY:?}"
 dir=$(cd "$(dirname "$0")" && pwd)
 repo=$GITHUB_REPOSITORY
 work=$(mktemp -d)
@@ -24,6 +25,15 @@ fetch_all() {
     page=$((page + 1))
   done
 }
+
+if [[ -z ${PR_NUMBER:-} ]]; then
+  : "${HEAD_SHA:?PR_NUMBER or HEAD_SHA is required}"
+  PR_NUMBER=$(gh api -X GET search/issues -f q="repo:$repo is:pr is:open $HEAD_SHA" --jq '.items[0].number // empty')
+  if [[ -z $PR_NUMBER ]]; then
+    echo "No open pull request has head $HEAD_SHA; nothing to do."
+    exit 0
+  fi
+fi
 
 gh api "repos/$repo/pulls/$PR_NUMBER" >"$work/pr.json"
 if [[ $(jq -r .state "$work/pr.json") != open ]]; then

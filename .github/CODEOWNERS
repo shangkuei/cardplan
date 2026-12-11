@@ -8,6 +8,8 @@
 /rust-toolchain.toml    @adavis10006
 /migrations/            @adavis10006
 /deploy/                @adavis10006
+/fixtures/              @adavis10006
+/.gitignore             @adavis10006
 /AGENTS.md              @adavis10006
 /CLAUDE.md              @adavis10006
 *.md                    @adavis10006

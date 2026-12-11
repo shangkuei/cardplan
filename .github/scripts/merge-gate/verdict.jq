@@ -8,19 +8,22 @@ def codex: "chatgpt-codex-connector[bot]";
 def hold_label: "no-auto-merge";
 
 .head as $head
-| ($head[0:7]) as $short
+| ($head[0:10]) as $short
 
 # The commit a Codex receipt or review names, when it is a prefix of the head.
 | def on_head:
-    [(.body // "") | capture("\\*\\*Reviewed commit:\\*\\* `(?<sha>[0-9a-f]{7,40})`") | .sha]
+    [(.body // "") | capture("\\*\\*Reviewed commit:\\*\\* `(?<sha>[0-9a-f]{10,40})`") | .sha]
     | any(. as $sha | $head | startswith($sha));
   def clean: (.body // "") | test("Didn['’]t find any major issues");
 
   # Clean receipts may come as comments or reviews. Findings come as reviews and
   # inline comments; any other Codex comment (an error, a usage limit) is no review.
   ([.comments[], .reviews[]] | map(select(.user.login == codex and on_head and clean))) as $receipts
-| ([.review_comments[] | select(.user.login == codex and .original_commit_id == $head)]) as $inline
-| ([.reviews[] | select(.user.login == codex and (.commit_id == $head or on_head) and (clean | not))]) as $findings
+  # A Codex reply in an existing thread (an inline reply, or the empty-bodied
+  # review GitHub creates for it) is conversation, not a finding.
+| ([.review_comments[] | select(.user.login == codex and .original_commit_id == $head and .in_reply_to_id == null)]) as $inline
+| ([.reviews[] | select(.user.login == codex and (.commit_id == $head or on_head)
+     and ((.body // "") != "") and (clean | not))]) as $findings
 
 | {
     codex:
