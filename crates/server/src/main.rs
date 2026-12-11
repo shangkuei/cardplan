@@ -122,7 +122,7 @@ async fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             let app = Arc::new(App::new(store, secret));
             let listener = tokio::net::TcpListener::bind(&listen).await?;
             let stop = shutdown()?;
-            let (stopping_tx, stopping_rx) = tokio::sync::oneshot::channel();
+            let (stopping_tx, mut stopping_rx) = tokio::sync::oneshot::channel();
             eprintln!(
                 "cardplan-server ready on {} with {}",
                 listener.local_addr()?,
@@ -134,23 +134,25 @@ async fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 })
                 .into_future();
             tokio::pin!(serve);
-            // Biased: a signal that arrived is seen even when serving ended in the same poll.
-            let stopping = tokio::select! {
+            let (stopping, served) = tokio::select! {
                 biased;
-                stopping = stopping_rx => stopping.ok(),
-                served = &mut serve => {
-                    served?;
-                    None
-                }
+                stopping = &mut stopping_rx => (stopping.ok(), None),
+                // A signal sent in the same poll that ended serving is still seen.
+                served = &mut serve => (stopping_rx.try_recv().ok(), Some(served)),
             };
-            if stopping.is_some() {
+            let served = match served {
+                Some(served) => Some(served),
                 // Open connections get a while to finish; the rest are dropped.
-                if tokio::time::timeout(DRAIN_TIMEOUT, &mut serve)
-                    .await
-                    .is_err()
-                {
-                    eprintln!("cardplan-server: dropped connections still open at shutdown");
-                }
+                None => match tokio::time::timeout(DRAIN_TIMEOUT, &mut serve).await {
+                    Ok(served) => Some(served),
+                    Err(_) => {
+                        eprintln!("cardplan-server: dropped connections still open at shutdown");
+                        None
+                    }
+                },
+            };
+            if let Some(served) = served {
+                served?;
             }
             // A failed signal handler stops the server too, but is not a clean stop.
             if let Some(Err(e)) = stopping {

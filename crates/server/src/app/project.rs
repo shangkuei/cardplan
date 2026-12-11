@@ -47,22 +47,34 @@ fn valid_repo(repo: &str) -> bool {
 
 /// Format characters that change how the text around them shows or hide text:
 /// directional marks and overrides, zero-width spaces, soft hyphens, line and paragraph
-/// separators, invisible operators, annotations, tags and the byte order mark. The zero
-/// width joiner and non-joiner stay allowed: scripts and emoji sequences need them.
+/// separators, invisible operators, annotations, the language tag and the byte order mark.
+/// The zero width joiner and non-joiner and the emoji tag characters stay allowed:
+/// scripts and emoji sequences need them.
 fn invisible(c: char) -> bool {
     matches!(c,
-        '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
-        | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
-        | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+        '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{180e}' | '\u{200b}' | '\u{200e}'
+        | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+        | '\u{fff9}'..='\u{fffb}' | '\u{e0001}')
 }
 
-/// Text of 1 to [`MAX_TITLE_CHARS`] characters after trimming, without control
-/// characters or [`invisible`] ones.
+/// Letters that show as blank: the Hangul fillers and the blank Braille pattern.
+fn blank(c: char) -> bool {
+    matches!(
+        c,
+        '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}'
+    )
+}
+
+/// Text of at most [`MAX_TITLE_CHARS`] characters after trimming, without control
+/// characters or [`invisible`] ones, holding at least one letter, digit or ASCII symbol
+/// that is not [`blank`].
 fn valid_title(text: &str) -> bool {
     let trimmed = text.trim();
-    !trimmed.is_empty()
-        && trimmed.chars().count() <= MAX_TITLE_CHARS
+    trimmed.chars().count() <= MAX_TITLE_CHARS
         && !trimmed.chars().any(|c| c.is_control() || invisible(c))
+        && trimmed
+            .chars()
+            .any(|c| (c.is_alphanumeric() || c.is_ascii_graphic()) && !blank(c))
 }
 
 /// The projects `caller` may read.
