@@ -241,6 +241,7 @@ impl EditLogic<'_> {
                 Some(MergeTarget {
                     id,
                     archived: head.archived,
+                    plan_archived: snapshot.merge_plan_archived,
                 })
             }),
             merge_chain: &snapshot.merge_chain,

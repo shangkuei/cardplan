@@ -164,6 +164,7 @@ async fn run(
         }
     }
     let mut merge_chain = Vec::new();
+    let mut merge_plan_archived = false;
     if let (Some(project), Some(code)) = (project, &plan.merge_code) {
         let id: Option<i64> = q!("card_id_by_code")
             .bind(project)
@@ -177,6 +178,13 @@ async fn run(
                 && let Some(card) = card_head(&mut tx, id).await?
             {
                 cards.push(card);
+            }
+            if let Some(target) = cards.iter().find(|c| c.id == id) {
+                merge_plan_archived = q!("plan_archived")
+                    .bind(target.plan_id)
+                    .fetch_one(&mut *tx)
+                    .await?
+                    .try_get(0)?;
             }
             for row in q!("merge_chain").bind(id).fetch_all(&mut *tx).await? {
                 merge_chain.push((row.try_get(0)?, row.try_get(1)?));
@@ -358,6 +366,7 @@ async fn run(
         edges,
         decision_history,
         merge_chain,
+        merge_plan_archived,
         incoming,
         workflow,
         lanes,

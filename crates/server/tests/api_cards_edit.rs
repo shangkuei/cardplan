@@ -588,3 +588,18 @@ async fn a_merge_target_with_bad_data_takes_the_merge() {
     let (status, answer) = patch(&s, A1, &s.owner, "b", merge(json!("B1"), 1)).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
 }
+
+#[tokio::test]
+async fn a_merge_into_an_archived_plan_is_refused() {
+    let s = setup().await;
+    sqlx::query("UPDATE plan SET status = 'archived' WHERE id = 2")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let (status, answer) = patch(&s, A1, &s.owner, "p", merge(json!("B1"), 1)).await;
+    assert_eq!(
+        (status, answer["code"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("plan_archived")),
+        "{answer}"
+    );
+}

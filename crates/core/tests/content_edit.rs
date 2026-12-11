@@ -71,6 +71,8 @@ struct World {
     history: bool,
     force: bool,
     merge_chain: Vec<(i64, i64)>,
+    /// Cards whose plan is archived.
+    archived_plans: Vec<i64>,
 }
 
 impl World {
@@ -106,6 +108,7 @@ impl World {
             history: false,
             force: false,
             merge_chain: vec![],
+            archived_plans: vec![],
         }
     }
 
@@ -128,6 +131,7 @@ impl World {
             .map(|e| MergeTarget {
                 id: e.id,
                 archived: e.archived,
+                plan_archived: self.archived_plans.contains(&e.id),
             });
         let request = EditRequest {
             title: title.map(Into::into),
@@ -725,4 +729,14 @@ fn a_merged_active_card_moves_without_force_and_the_same_target_is_no_change() {
         .unwrap();
     assert!(!d.versions.contains_key("workflow"), "{:?}", d.versions);
     assert_eq!(d.card.fields["workflow"]["_v"], json!(5));
+}
+
+#[test]
+fn a_card_in_an_archived_plan_takes_no_merge() {
+    let mut world = World::new();
+    world.archived_plans = vec![7];
+    assert_eq!(
+        world.refused(merge_to(json!(7)), json!({"lifecycle": 1})).0,
+        "plan_archived"
+    );
 }

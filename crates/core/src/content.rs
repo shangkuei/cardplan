@@ -282,6 +282,8 @@ pub struct EditInput<'a> {
 pub struct MergeTarget {
     pub id: i64,
     pub archived: bool,
+    /// Whether the target's plan is archived.
+    pub plan_archived: bool,
 }
 
 /// Refused keys of an edit: the server writes these.
@@ -578,6 +580,12 @@ fn check_merge(
                 .is_some_and(|d| d.behaviours.iter().any(|b| b == DECISION_ON_DONE));
             if records {
                 return Err(invalid());
+            }
+            if target.plan_archived {
+                return Err(ContentError::Rejected(Reject::new(
+                    "lifecycle",
+                    "plan_archived",
+                )));
             }
             if target.archived {
                 return Err(ContentError::Rejected(

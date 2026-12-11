@@ -255,6 +255,8 @@ pub struct Snapshot {
     pub decision_history: bool,
     /// Stored merges `(card, merged into)` followed from [`ReadPlan::merge_code`].
     pub merge_chain: Vec<(i64, i64)>,
+    /// Whether the plan of the [`ReadPlan::merge_code`] card is archived.
+    pub merge_plan_archived: bool,
     /// Edges into the cards of [`ReadPlan::incoming`].
     pub incoming: Vec<Edge>,
     /// The workflow of the route card's plan (or the route's plan), when asked for.
