@@ -1,0 +1,351 @@
+//! Write path types and the write store trait.
+
+use super::{CardHead, Edge, StoreError};
+use serde_json::Value;
+use std::future::Future;
+
+/// Who sends a write.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Identity {
+    /// The token the request carried; `None` for web writes.
+    pub token_id: Option<i64>,
+    /// The channel: `cli`, `web`, `api`, `mcp`, `github` or `import`.
+    pub via: String,
+    /// Display name recorded on events.
+    pub actor: String,
+}
+
+/// What a write targets, as named by its route.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Route {
+    /// Project slug; `None` for global writes such as token management.
+    pub project: Option<String>,
+    /// Card code inside the project, for single-card writes.
+    pub card: Option<String>,
+}
+
+/// A write as the store receives it: route and raw body, decoded by the logic only when
+/// no receipt matches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WriteRequest {
+    /// Client-chosen id (the Idempotency-Key header).
+    pub write_id: String,
+    /// The authenticated caller.
+    pub identity: Identity,
+    /// The route target.
+    pub route: Route,
+    /// SHA-256 of method, path with query and raw body.
+    pub request_hash: Vec<u8>,
+    /// The raw body.
+    pub body: Vec<u8>,
+}
+
+/// How far the caller reaches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// An owner token.
+    Owner,
+    /// A session token bound to projects or plans.
+    Session,
+    /// A web write (no token, owner identity).
+    Web,
+}
+
+/// The authorization result, read after the write lock was taken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Auth {
+    /// Caller scope.
+    pub scope: Scope,
+    /// The route's project, when it names one.
+    pub project_id: Option<i64>,
+    /// For a session token, the plans of that project it is bound to; `None` when it
+    /// reaches the whole project (and for owners and web writes).
+    pub plans: Option<Vec<i64>>,
+    /// Server time of this write, UTC with milliseconds.
+    pub now: String,
+}
+
+/// One stored schema definition.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SchemaRow {
+    /// Schema name (`type` holds the type settings).
+    pub name: String,
+    /// `None` at project level.
+    pub plan_id: Option<i64>,
+    /// The definition.
+    pub body: Value,
+    /// Its version.
+    pub version: i64,
+}
+
+/// What the store reads before asking the logic for its read plan.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Base {
+    /// Authorization result.
+    pub auth: Auth,
+    /// The route's card, for single-card writes.
+    pub card: Option<CardHead>,
+    /// Schema rows of the project and of the card's plan.
+    pub schemas: Vec<SchemaRow>,
+}
+
+/// Extra reads the logic asks for. The store limits them to the route's project; a
+/// session's plan scope ([`Auth::plans`]) is the logic's to apply.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReadPlan {
+    /// Card heads to load; ids that do not exist in the route's project are left out.
+    pub cards: Vec<i64>,
+    /// Cards whose reachable link subgraph to load; ids outside the route's project are
+    /// left out.
+    pub reachable_from: Vec<i64>,
+    /// Plans of the route's project whose schema rows to load as well.
+    pub plans: Vec<i64>,
+}
+
+/// Everything the logic decides on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Snapshot {
+    /// The base reads.
+    pub base: Base,
+    /// Card heads from the read plan.
+    pub cards: Vec<CardHead>,
+    /// Schema rows of the plans in the read plan.
+    pub schemas: Vec<SchemaRow>,
+    /// Edges reachable from the plan's start cards.
+    pub edges: Vec<Edge>,
+}
+
+/// A card named by a change: stored, or inserted earlier in the same write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardRef {
+    /// An existing card id.
+    Id(i64),
+    /// The n-th card inserted by this write, from 0.
+    New(usize),
+}
+
+/// One business change, written as SQL by the store.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Change {
+    /// Insert a card. `indexed` lists the x-indexed data field paths for its type. The
+    /// store fills `audit` (imports keep the times and authors they carry). The card must
+    /// belong to the route's project.
+    InsertCard {
+        /// Code.
+        code: String,
+        /// Title.
+        title: String,
+        /// All fields.
+        fields: Value,
+        /// x-indexed data field paths.
+        indexed: Vec<String>,
+    },
+    /// Replace a card's fields, and its title when given (with the new title version).
+    /// The store fills `audit.updated_*` as for inserts (an import keeps carried values
+    /// that differ from the stored ones) and keeps the stored `audit.created_*`.
+    UpdateCard {
+        /// Card id.
+        id: i64,
+        /// New title and title version.
+        title: Option<(String, i64)>,
+        /// All fields.
+        fields: Value,
+        /// x-indexed data field paths.
+        indexed: Vec<String>,
+    },
+    /// Append an event.
+    Event(EventRow),
+    /// Add an inbox item to the n-th event of this write.
+    Inbox {
+        /// Index of the event among this write's events.
+        event: usize,
+        /// Card.
+        card: CardRef,
+        /// Order within the event.
+        seq: i64,
+        /// `todo` or `ask`.
+        kind: String,
+        /// Text.
+        text: String,
+    },
+}
+
+/// A domain event; ids, write id, identity and time are filled by the store.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EventRow {
+    /// Order within the write.
+    pub seq: i64,
+    /// Event kind.
+    pub kind: String,
+    /// Project.
+    pub project_id: Option<i64>,
+    /// Plan.
+    pub plan_id: Option<i64>,
+    /// Card.
+    pub card: Option<CardRef>,
+    /// Schema versions after the write.
+    pub versions: Option<Value>,
+    /// Flags.
+    pub flags: Option<Value>,
+    /// Previous state.
+    pub from_state: Option<String>,
+    /// New state.
+    pub to_state: Option<String>,
+    /// Note.
+    pub note: Option<String>,
+    /// Pull request number.
+    pub pr_number: Option<i64>,
+    /// Structured detail.
+    pub payload: Option<Value>,
+}
+
+/// An accepted decision: the changes and the response to store in the receipt.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Decision {
+    /// Changes in order.
+    pub changes: Vec<Change>,
+    /// Success status, 200..=299.
+    pub status: u16,
+    /// Response body.
+    pub response: Value,
+    /// Hash of a newly issued claim.
+    pub claim_hash: Option<Vec<u8>>,
+}
+
+/// A refusal by the logic.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reject {
+    /// HTTP status.
+    pub status: u16,
+    /// Error code.
+    pub code: String,
+    /// Detail.
+    pub detail: Value,
+}
+
+/// The core decision functions the store calls inside its transaction. Pure: no I/O.
+pub trait WriteLogic: Send + Sync {
+    /// Which extra data to read, from the base reads and the request.
+    fn plan_reads(&self, base: &Base, request: &WriteRequest) -> ReadPlan;
+    /// Decide the changes, or refuse.
+    fn decide(&self, snapshot: &Snapshot, request: &WriteRequest) -> Result<Decision, Reject>;
+}
+
+/// A stored receipt, returned on replay.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Receipt {
+    /// Original status.
+    pub status: u16,
+    /// Original response.
+    pub response: Value,
+    /// Hash of the claim issued by the original write.
+    pub claim_hash: Option<Vec<u8>>,
+}
+
+/// A unique key a write ran into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Constraint {
+    /// Project slug.
+    ProjectSlugTaken,
+    /// Plan slug in a project.
+    PlanSlugTaken,
+    /// Card code in a project.
+    CardCodeTaken,
+    /// Milestone code in a plan.
+    MilestoneCodeTaken,
+    /// Decision order in a plan.
+    DecisionOrdTaken,
+    /// Finding order in a plan.
+    FindingOrdTaken,
+    /// Reserved number.
+    ReservationTaken,
+    /// Token binding.
+    TokenScopeTaken,
+    /// Milestone dependency.
+    MilestoneDepExists,
+    /// Schema name.
+    SchemaNameTaken,
+}
+
+impl Constraint {
+    /// The error code sent to clients.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::ProjectSlugTaken => "project_slug_taken",
+            Self::PlanSlugTaken => "plan_slug_taken",
+            Self::CardCodeTaken => "card_code_taken",
+            Self::MilestoneCodeTaken => "milestone_code_taken",
+            Self::DecisionOrdTaken => "decision_ord_taken",
+            Self::FindingOrdTaken => "finding_ord_taken",
+            Self::ReservationTaken => "reservation_taken",
+            Self::TokenScopeTaken => "token_scope_taken",
+            Self::MilestoneDepExists => "milestone_dep_exists",
+            Self::SchemaNameTaken => "schema_name_taken",
+        }
+    }
+}
+
+/// Why a write was refused without changing anything.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Rejection {
+    /// 401: token revoked, expired or unknown.
+    TokenInvalid,
+    /// 403: outside the token's scope.
+    OutOfScope,
+    /// 404: the project or card does not exist.
+    NotFound,
+    /// 422: the write id was used by another identity or request.
+    WriteIdReused,
+    /// 409: a unique key.
+    Conflict(Constraint),
+    /// Refused by the logic.
+    Logic(Reject),
+}
+
+/// The result of one write attempt.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outcome {
+    /// Committed.
+    Applied {
+        /// Status stored in the receipt.
+        status: u16,
+        /// Response stored in the receipt.
+        response: Value,
+    },
+    /// A matching receipt existed; nothing was written.
+    Replayed(Receipt),
+    /// Refused; nothing was written.
+    Rejected(Rejection),
+    /// The store could not apply the write safely; call again. SQLite never returns it.
+    Retry,
+}
+
+/// The single entry point for business writes.
+pub trait WriteStore: Send + Sync {
+    /// Runs one write in one transaction: authorize, look up the receipt, read, decide,
+    /// write, store the receipt, commit.
+    fn execute(
+        &self,
+        request: &WriteRequest,
+        logic: &dyn WriteLogic,
+    ) -> impl Future<Output = Result<Outcome, StoreError>> + Send;
+}
+
+/// Attempts per write before answering busy.
+pub const MAX_ATTEMPTS: usize = 3;
+
+/// Calls `execute` again on [`Outcome::Retry`], at most [`MAX_ATTEMPTS`] times in all,
+/// then answers [`StoreError::Busy`].
+pub async fn execute_with_retry<S: WriteStore>(
+    store: &S,
+    request: &WriteRequest,
+    logic: &dyn WriteLogic,
+) -> Result<Outcome, StoreError> {
+    for _ in 0..MAX_ATTEMPTS {
+        match store.execute(request, logic).await? {
+            Outcome::Retry => continue,
+            other => return Ok(other),
+        }
+    }
+    Err(StoreError::Busy)
+}

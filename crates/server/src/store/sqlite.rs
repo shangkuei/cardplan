@@ -10,20 +10,10 @@ use sqlx::{Row, SqliteConnection};
 use std::path::Path;
 use std::time::Duration;
 
-macro_rules! q {
-    ($name:literal) => {
-        sqlx::query(include_str!(concat!(
-            "../../../../queries/sqlite/",
-            $name,
-            ".sql"
-        )))
-    };
-}
-
 /// A store backed by one SQLite file.
 #[derive(Clone, Debug)]
 pub struct SqliteStore {
-    pool: SqlitePool,
+    pub(super) pool: SqlitePool,
 }
 
 impl SqliteStore {
@@ -52,7 +42,7 @@ impl SqliteStore {
 }
 
 /// Maps a driver error: lock waits that ran out are busy, the rest internal.
-fn db(e: sqlx::Error) -> StoreError {
+pub(super) fn db(e: sqlx::Error) -> StoreError {
     if matches!(e, sqlx::Error::PoolTimedOut) {
         return StoreError::Busy;
     }
@@ -70,7 +60,7 @@ fn internal(e: impl std::fmt::Display) -> StoreError {
     StoreError::Internal(e.to_string())
 }
 
-fn head(row: &SqliteRow) -> Result<CardHead, StoreError> {
+pub(super) fn head(row: &SqliteRow) -> Result<CardHead, StoreError> {
     let fields: String = row.try_get(4).map_err(db)?;
     Ok(CardHead {
         id: row.try_get(0).map_err(db)?,
@@ -88,7 +78,7 @@ fn head(row: &SqliteRow) -> Result<CardHead, StoreError> {
 }
 
 /// Replaces a card's rows in the derived index with those computed from its fields.
-pub(crate) async fn write_index(
+pub(super) async fn write_index(
     conn: &mut SqliteConnection,
     card_id: i64,
     fields: &Value,
@@ -112,7 +102,7 @@ pub(crate) async fn write_index(
 }
 
 /// Link edges reachable from `from` through the derived index, within its project.
-pub(crate) async fn reachable(
+pub(super) async fn reachable(
     conn: &mut SqliteConnection,
     from: i64,
 ) -> Result<Vec<Edge>, StoreError> {
