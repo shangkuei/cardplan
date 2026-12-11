@@ -1,12 +1,13 @@
 name: Merge gate relay
 
-# Review events run workflows from the pull request's own branch, so this
-# workflow does nothing but signal that a review changed. Merge gate picks the
+# Review events run workflows from the pull request's own branch, so the copy
+# of this file that runs may be the pull request's; it only signals that a
+# review changed and decides nothing. Merge gate picks the
 # signal up through workflow_run, which runs from the default branch.
 
 on:
   pull_request_review:
-    types: [submitted, edited, dismissed]
+    types: [submitted, edited]
   pull_request_review_comment:
     types: [created, edited, deleted]
 

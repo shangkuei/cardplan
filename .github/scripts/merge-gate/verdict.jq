@@ -16,14 +16,14 @@ def hold_label: "no-auto-merge";
     | any(. as $sha | $head | startswith($sha));
   def clean: (.body // "") | test("Didn['’]t find any major issues");
 
-  # Clean receipts may come as comments or reviews. Findings come as reviews and
-  # inline comments; any other Codex comment (an error, a usage limit) is no review.
+  # Clean receipts may come as comments or reviews. Findings are inline comments,
+  # or a review that names the head without the clean phrase; any other Codex
+  # reply (an error, a usage limit) is no review.
   ([.comments[], .reviews[]] | map(select(.user.login == codex and on_head and clean))) as $receipts
   # A Codex reply in an existing thread (an inline reply, or the empty-bodied
   # review GitHub creates for it) is conversation, not a finding.
 | ([.review_comments[] | select(.user.login == codex and .original_commit_id == $head and .in_reply_to_id == null)]) as $inline
-| ([.reviews[] | select(.user.login == codex and (.commit_id == $head or on_head)
-     and ((.body // "") != "") and (clean | not))]) as $findings
+| ([.reviews[] | select(.user.login == codex and on_head and (clean | not))]) as $findings
 
 | {
     codex:

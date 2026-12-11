@@ -3,13 +3,14 @@ name: Merge gate
 # Sets two commit statuses on each pull request head:
 #   codex-review  success only when Codex found no major issues on that head
 #   merge-hold    failure while the pull request carries the no-auto-merge label
-# Every trigger runs this file and the script from the default branch, so a
-# pull request cannot change the rules that judge it, and no pull request code
-# is checked out. Codex comments arrive as issue_comment; Codex reviews arrive
+# Every trigger runs this file from main and the script from the default
+# branch, so a pull request cannot change the rules that judge it, and no pull
+# request code is checked out. Codex comments arrive as issue_comment; Codex reviews arrive
 # through Merge gate relay.
 
 on:
   pull_request_target:
+    branches: [main]
     types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
   issue_comment:
     types: [created, edited, deleted]
@@ -23,10 +24,6 @@ permissions:
   pull-requests: read
   statuses: write
 
-concurrency:
-  group: merge-gate-${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha }}
-  cancel-in-progress: true
-
 jobs:
   gate:
     name: merge gate
@@ -34,6 +31,12 @@ jobs:
     if: >-
       github.event_name != 'issue_comment' ||
       (github.event.issue.pull_request && github.event.comment.user.login == 'chatgpt-codex-connector[bot]')
+    # One run at a time for the repository; a newer run replaces a queued one.
+    # Each run reads live state, so the last run always posts current statuses.
+    # Job level, so runs skipped by the filter above never join the queue.
+    concurrency:
+      group: merge-gate
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

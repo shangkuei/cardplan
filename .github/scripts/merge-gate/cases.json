@@ -258,7 +258,7 @@
     }
   },
   {
-    "name": "a Codex review on the head without a reviewed-commit line fails",
+    "name": "a Codex review on the head that names no commit waits",
     "input": {
       "head": "c1e6cbdb4f58eb7127b3e57892e173b57717e7d7",
       "labels": [],
@@ -270,13 +270,13 @@
           },
           "commit_id": "c1e6cbdb4f58eb7127b3e57892e173b57717e7d7",
           "state": "COMMENTED",
-          "body": "Here are some automated review suggestions for this pull request."
+          "body": "You have reached your Codex usage limits for code reviews."
         }
       ],
       "review_comments": []
     },
     "expect": {
-      "codex": "failure",
+      "codex": "pending",
       "hold": "success"
     }
   },
