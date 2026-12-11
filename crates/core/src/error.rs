@@ -58,6 +58,8 @@ pub struct FieldError {
 pub enum FieldReason {
     /// A schema value that is not a JSON object.
     NotAnObject,
+    /// A value that must be a JSON array, such as `links.items`.
+    NotAnArray,
     /// A key the schema does not declare.
     Unknown,
     /// The request carries `_v`, which only the server writes.

@@ -1,4 +1,5 @@
 mod builtin;
+mod links;
 mod registry;
 mod run;
 mod schema;
@@ -9,9 +10,12 @@ use serde_json::Value;
 use crate::card::Card;
 use crate::workflow::Workflow;
 
+pub use links::{
+    Blocked, Edge, Link, LinkEnd, LinkGraph, LinkKind, LinkedCard, blocks, gates_open, links_of,
+};
 pub use registry::{BUILTIN_ORDER, Registry, RegistryError};
 pub use run::{Decided, HookError};
-pub use schema::{ModuleField, ModuleSchema, builtin_schema, write_builtin};
+pub use schema::{ModuleField, ModuleSchema, ModuleType, builtin_schema, write_builtin};
 pub use type_config::{Preamble, TypeConfig, TypeDef};
 
 /// The behaviour that requires a PR before a card enters `review`.
@@ -110,6 +114,22 @@ pub enum ReadSpec {
     PlanSettings,
     /// The plan's current decisions.
     PlanDecisions,
+    /// The cards the card links to, before and after the write.
+    LinkTargets,
+    /// The edges reachable from the targets of the card's links.
+    LinkReachable,
+    /// The edges that point at the card, with their source cards.
+    LinkSources,
+}
+
+impl ReadSpec {
+    /// Whether the read lands in [`Snapshot::links`].
+    pub fn is_link_graph(self) -> bool {
+        matches!(
+            self,
+            ReadSpec::LinkTargets | ReadSpec::LinkReachable | ReadSpec::LinkSources
+        )
+    }
 }
 
 /// The kind of write.
@@ -192,6 +212,8 @@ pub struct Snapshot<'a> {
     pub types: &'a TypeConfig,
     /// Present when a module asked for [`ReadSpec::PlanSettings`].
     pub plan: Option<&'a PlanSettings>,
+    /// Present when a module asked for a link read.
+    pub links: Option<&'a LinkGraph>,
 }
 
 /// A refused write: the module that refused it and the API error code.
@@ -200,6 +222,10 @@ pub struct Reject {
     pub module: &'static str,
     pub code: &'static str,
     pub detail: Option<String>,
+    /// The cards the refusal names, such as the sources of `still_depended`.
+    pub cards: Vec<LinkedCard>,
+    /// For `link_cycle`, the way round, starting and ending at the card.
+    pub path: Vec<i64>,
 }
 
 impl Reject {
@@ -208,11 +234,23 @@ impl Reject {
             module,
             code,
             detail: None,
+            cards: vec![],
+            path: vec![],
         }
     }
 
     pub fn with_detail(mut self, detail: impl Into<String>) -> Reject {
         self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn with_cards(mut self, cards: Vec<LinkedCard>) -> Reject {
+        self.cards = cards;
+        self
+    }
+
+    pub fn with_path(mut self, path: Vec<i64>) -> Reject {
+        self.path = path;
         self
     }
 }
