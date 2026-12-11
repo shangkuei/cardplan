@@ -377,3 +377,46 @@ async fn a_done_decision_card_blocks_until_its_decision_is_valid() {
     let (_, card) = s.get("/api/v1/cards/demo/O1", &s.owner).await;
     assert_eq!(card["blocks"], json!([]));
 }
+
+#[tokio::test]
+async fn a_card_with_bad_stored_data_does_not_fail_the_others() {
+    let s = cards().await;
+    // B1 (another plan) waits on A1 but its state is in no workflow.
+    for sql in [
+        r#"UPDATE card SET fields = json_set(fields, '$.workflow.state', 'legacy',
+             '$.links.items', json('[{"to": 1, "kind": "start"}]')) WHERE code = 'B1'"#,
+    ] {
+        sqlx::query(sql).execute(s.store.pool()).await.unwrap();
+    }
+    let indexed = |_: &cardplan_server::store::CardHead| vec![];
+    s.store.rebuild_index(&indexed).await.unwrap();
+    let (status, card) = s.get("/api/v1/cards/demo/A1", &s.owner).await;
+    assert_eq!(status, StatusCode::OK, "{card}");
+    assert_eq!(card["blocks"], json!([{"ref": "demo/A2", "kind": "start"}]));
+    let (status, list) = s.get("/api/v1/plans/demo/p2/cards", &s.owner).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(list["cards"][0]["readiness"], Value::Null);
+
+    // Now A1 itself: it and A2, which waits on it, have no readiness; the rest list.
+    sqlx::query(
+        r#"UPDATE card SET fields = json_set(fields, '$.workflow.state', 'legacy')
+           WHERE code = 'A1'"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (status, list) = s.get("/api/v1/plans/demo/p1/cards", &s.owner).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(codes(&list), vec!["A1", "A2", "A3", "A4", "O1"]);
+    assert_eq!(list["cards"][0]["readiness"], Value::Null);
+    assert_eq!(list["cards"][1]["readiness"], Value::Null);
+    assert_eq!(list["cards"][1]["waits_on"], json!([]));
+    assert_eq!(list["cards"][2]["readiness"], "closed");
+    let (_, list) = s
+        .get("/api/v1/plans/demo/p1/cards?readiness=ready", &s.owner)
+        .await;
+    assert_eq!(codes(&list), vec!["O1"]);
+    let (status, card) = s.get("/api/v1/cards/demo/A1", &s.owner).await;
+    assert_eq!(status, StatusCode::OK, "{card}");
+    assert_eq!(card["blocks"], json!([]));
+}

@@ -176,13 +176,16 @@ pub async fn plan_cards<S: ReadStore>(
     let others = targets(store, &heads).await?;
     let mut cards = Vec::new();
     for head in &heads {
-        let (ready, card) =
-            card_json(head, &others, readable.as_deref()).map_err(StoreError::Internal)?;
-        if filters
-            .readiness
-            .as_deref()
-            .is_none_or(|r| r == ready.as_str())
-        {
+        // One card with bad stored data does not take the listing down with it.
+        let (ready, card) = match card_json(head, &others, readable.as_deref()) {
+            Ok(found) => found,
+            Err(e) => {
+                bad_card(head, &e);
+                continue;
+            }
+        };
+        let wanted = filters.readiness.as_deref();
+        if wanted.is_none_or(|r| ready.as_ref().is_some_and(|ready| r == ready.as_str())) {
             cards.push(card);
         }
     }
@@ -234,19 +237,24 @@ pub async fn card<S: ReadStore>(
         true => vec![head.id],
         false => vec![],
     };
-    let this = end_of(&head, &rows, &decided).map_err(StoreError::Internal)?;
-    let incoming = edges
+    // Bad stored data on this card or a source leaves it out of `blocks`, logged.
+    let incoming: Vec<_> = edges
         .iter()
-        .map(edge_of)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(StoreError::Internal)?;
-    let sources = edges
+        .filter_map(|e| edge_of(e).map_err(|m| bad_card(&head, &m)).ok())
+        .collect();
+    let sources: Vec<LinkEnd> = edges
         .iter()
         .filter_map(|e| others.get(&e.from))
-        .map(|h| end_of(h, &rows, &[]))
-        .collect::<Result<Vec<LinkEnd>, _>>()
-        .map_err(StoreError::Internal)?;
-    let blocks: Vec<Value> = blocks(&this, &incoming, &sources)
+        .filter_map(|h| end_of(h, &rows, &[]).map_err(|m| bad_card(h, &m)).ok())
+        .collect();
+    let blocked = match end_of(&head, &rows, &decided) {
+        Ok(this) => blocks(&this, &incoming, &sources),
+        Err(m) => {
+            bad_card(&head, &m);
+            vec![]
+        }
+    };
+    let blocks: Vec<Value> = blocked
         .iter()
         .filter_map(|b| {
             let from = others.get(&b.card)?;
@@ -260,11 +268,16 @@ pub async fn card<S: ReadStore>(
             })
         })
         .collect();
-    let behaviours = types_of(&rows, Some(head.plan_id))
-        .map_err(StoreError::Internal)?
-        .get(&head.type_name)
-        .map(|d| d.behaviours.clone())
-        .unwrap_or_default();
+    let behaviours = match types_of(&rows, Some(head.plan_id)) {
+        Ok(types) => types
+            .get(&head.type_name)
+            .map(|d| d.behaviours.clone())
+            .unwrap_or_default(),
+        Err(m) => {
+            bad_card(&head, &m);
+            vec![]
+        }
+    };
     // Readiness belongs to listings; a single read shows the card itself.
     if let Value::Object(m) = &mut out {
         m.remove("readiness");
@@ -395,6 +408,14 @@ fn merged(head: &CardHead) -> bool {
         .is_some_and(|v| !v.is_null())
 }
 
+/// Logs stored data that a read had to leave out.
+fn bad_card(head: &CardHead, reason: &str) {
+    eprintln!(
+        "cardplan-server: card {} read without part of its data: {reason}",
+        head.id
+    );
+}
+
 fn class(head: &CardHead) -> Result<StateClass, String> {
     head.class
         .as_deref()
@@ -409,7 +430,7 @@ fn card_json(
     head: &CardHead,
     others: &HashMap<i64, CardHead>,
     readable: Option<&[i64]>,
-) -> Result<(Readiness, Value), String> {
+) -> Result<(Option<Readiness>, Value), String> {
     let target = |v: &Value| ref_id(v).and_then(|id| others.get(&id));
     let hidden = |t: &CardHead| readable.is_some_and(|p| !p.contains(&t.plan_id));
     let code = |v: &Value| match target(v) {
@@ -471,7 +492,7 @@ fn card_json(
         .filter(|item| item.get("kind").and_then(Value::as_str) == Some("start"))
         .filter_map(|item| target(item.get("to")?))
         .collect();
-    let start: Vec<LinkTarget> = starts
+    let start = starts
         .iter()
         .map(|t| {
             Ok(LinkTarget {
@@ -481,17 +502,22 @@ fn card_json(
                 valid_decision: None,
             })
         })
-        .collect::<Result<_, String>>()?;
-    let ready = readiness(
-        CardStatus {
-            class: class(head)?,
-            merged: merged(head),
-        },
-        &start,
-    );
+        .collect::<Result<Vec<LinkTarget>, String>>();
+    // A card whose own state or a start target's state has no class has no readiness.
+    let ready = start.and_then(|start| {
+        Ok(readiness(
+            CardStatus {
+                class: class(head)?,
+                merged: merged(head),
+            },
+            &start,
+        ))
+    });
+    let ready = ready.map_err(|m| bad_card(head, &m)).ok();
     let mut seen = BTreeSet::new();
     let waits_on: Vec<Value> = ready
-        .waits_on()
+        .as_ref()
+        .map_or(&[][..], Readiness::waits_on)
         .iter()
         .filter(|c| seen.insert(c.as_str()))
         .filter_map(|c| starts.iter().find(|t| t.code == *c))
@@ -509,7 +535,7 @@ fn card_json(
         "title": head.title,
         "fields": fields,
         "versions": card.versions(),
-        "readiness": ready.as_str(),
+        "readiness": ready.as_ref().map(Readiness::as_str),
         "waits_on": waits_on,
     });
     Ok((ready, out))
