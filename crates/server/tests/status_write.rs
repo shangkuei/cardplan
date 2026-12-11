@@ -474,3 +474,17 @@ async fn field_paths_escape_their_keys() {
     assert_eq!(code, "field_invalid");
     assert_eq!(detail["path"], "/ifVersion/a~1b~0c");
 }
+
+#[tokio::test]
+async fn a_recorded_decision_takes_the_time_of_its_event() {
+    let (app, reg) = seeded().await;
+    let body = json!({"to": "done", "note": "n", "force": true, "ifVersion": {"workflow": 1}});
+    applied(send(&app, &reg, "w1", OWNER, "D1", body).await);
+    let row = sqlx::query("SELECT d.decided_at, e.at FROM decision d, event e")
+        .fetch_one(app.store().pool())
+        .await
+        .unwrap();
+    let (decided, at): (String, String) = (row.get(0), row.get(1));
+    assert_eq!(decided, at);
+    assert!(at.ends_with('Z') && at.len() == "2026-12-11T06:06:04.123Z".len());
+}
