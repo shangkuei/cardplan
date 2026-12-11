@@ -1034,3 +1034,13 @@ fn a_read_the_snapshot_cannot_hold_is_an_implementation_error() {
         Err(StatusError::Bug(_))
     ));
 }
+
+#[test]
+fn a_stored_state_outside_the_workflow_is_an_implementation_error() {
+    for world in [
+        World::new(card("plain", "qa")),
+        World::new(card("plain", "qa")).owner(),
+    ] {
+        assert!(matches!(world.run(&to("todo")), Err(StatusError::Bug(_))));
+    }
+}

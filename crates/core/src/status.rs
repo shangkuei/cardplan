@@ -257,6 +257,11 @@ pub fn decide(
     let from_class = workflow.class_of(&from);
     let to_class = workflow.class_of(&target);
 
+    if from_class.is_none() {
+        return Err(StatusError::Bug(format!(
+            "stored state {from:?} is not in the workflow"
+        )));
+    }
     if session {
         check_claim(card, input.claims, &from, &target, from_class, to_class)?;
     }
@@ -551,7 +556,8 @@ fn marked(card: &Card, field: &str) -> bool {
 
 fn target_of(end: &LinkEnd) -> LinkTarget {
     LinkTarget {
-        code: end.id.to_string(),
+        // Only the class and marks matter here; codes are the API layer's.
+        code: String::new(),
         class: end.class,
         merged: end.merged,
         valid_decision: end.valid_decision,
