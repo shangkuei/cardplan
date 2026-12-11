@@ -136,15 +136,16 @@ impl<S: WriteStore> App<S> {
                     claim_hash,
                     events,
                 } => {
-                    if claim_hash.is_some() {
-                        insert_claim(&mut response, &claim_id)?;
-                    }
+                    // Published first: the write is committed whatever follows.
                     if !events.is_empty() {
                         // No subscriber is not an error.
                         let _ = self.committed.send(Committed {
                             write_id: request.write_id.clone(),
                             events: events.clone(),
                         });
+                    }
+                    if claim_hash.is_some() {
+                        insert_claim(&mut response, &claim_id)?;
                     }
                     Outcome::Applied {
                         status,
@@ -193,6 +194,7 @@ impl WriteLogic for Guard<'_> {
             _ if decision.response.get(CLAIM_KEY).is_some() => "the response holds a claim id",
             Some(hash) if *hash != self.claim_hash => "the claim was not derived for this write",
             Some(_) if !decision.response.is_object() => "a claim needs an object response",
+            Some(_) if decision.changes.is_empty() => "a claim needs a change",
             _ => return Ok(decision),
         };
         // The store turns a non-error status into an internal error and rolls back.

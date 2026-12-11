@@ -323,7 +323,8 @@ pub struct Reject {
 pub trait WriteLogic: Send + Sync {
     /// Which extra data to read, from the base reads and the request.
     fn plan_reads(&self, base: &Base, request: &WriteRequest) -> ReadPlan;
-    /// Decide the changes, or refuse.
+    /// Decide the changes, or refuse. A refusal must carry a 4xx status; any other status
+    /// is a bug the store answers with an internal error, writing nothing.
     fn decide(&self, snapshot: &Snapshot, request: &WriteRequest) -> Result<Decision, Reject>;
 }
 
@@ -364,7 +365,8 @@ pub enum Constraint {
 }
 
 impl Constraint {
-    /// The error code sent to clients.
+    /// The constraint name a conflict carries in its detail; the error code itself is
+    /// `conflict`.
     pub fn code(self) -> &'static str {
         match self {
             Self::ProjectSlugTaken => "project_slug_taken",
@@ -450,7 +452,8 @@ pub enum Outcome {
     Retry,
 }
 
-/// The single entry point for business writes.
+/// The store side of business writes. Callers go through the app's write path, which
+/// adds claim checks and publishing.
 pub trait WriteStore: Send + Sync {
     /// Runs one write in one transaction: authorize, look up the receipt, read, decide,
     /// write, store the receipt, commit.

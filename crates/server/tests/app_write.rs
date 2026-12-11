@@ -403,7 +403,7 @@ async fn a_claim_the_secret_did_not_derive_is_internal_and_rolled_back() {
 }
 
 #[tokio::test]
-async fn a_response_that_holds_or_cannot_carry_a_claim_is_internal_and_rolled_back() {
+async fn a_misplaced_claim_is_internal_and_rolled_back() {
     let (store, _) = seeded().await;
     let app = App::new(store.clone(), secret("s1"));
     let derived = {
@@ -418,10 +418,19 @@ async fn a_response_that_holds_or_cannot_carry_a_claim_is_internal_and_rolled_ba
             d.response["claimId"] = json!("leak");
             d
         }),
-        Box::new(move |s, r| {
-            let mut d = Move::with(derived.clone()).decide(s, r).unwrap();
-            d.response = json!([]);
-            d
+        Box::new({
+            let derived = derived.clone();
+            move |s, r| {
+                let mut d = Move::with(derived.clone()).decide(s, r).unwrap();
+                d.response = json!([]);
+                d
+            }
+        }),
+        Box::new(move |_, r| Decision {
+            changes: vec![],
+            status: 200,
+            response: json!({}),
+            claim_hash: Some(derived(&r.write_id)),
         }),
     ];
     for (n, case) in cases.into_iter().enumerate() {
