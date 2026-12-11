@@ -10,11 +10,14 @@ use sqlx::Row;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-/// Covers opening a connection on a loaded runner as well as the lock waits the busy tests
-/// run out on purpose.
+/// The lock wait for setup and ordinary tests: long enough for a dropped transaction's
+/// rollback to land on a loaded runner.
 const TIMEOUT: Duration = Duration::from_secs(1);
+
+/// The lock wait the busy tests run out on purpose.
+const LOCK_WAIT: Duration = Duration::from_millis(100);
 
 fn temp_db() -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);
@@ -598,8 +601,8 @@ async fn revoked_token_cannot_replay() {
 async fn a_held_write_lock_answers_busy() {
     let path = temp_db();
     let store = store_at(&path).await;
-    let other = SqliteStore::open(&path, TIMEOUT).await.unwrap();
-    let mut held = other.pool().begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let waiting = SqliteStore::open(&path, LOCK_WAIT).await.unwrap();
+    let mut held = store.pool().begin_with("BEGIN IMMEDIATE").await.unwrap();
     sqlx::query("INSERT INTO app_meta VALUES ('k', 'v')")
         .execute(&mut *held)
         .await
@@ -607,8 +610,11 @@ async fn a_held_write_lock_answers_busy() {
     let logic = Logic::new(|_| ok(vec![]));
     let mut req = request("w1", Some(1), None);
     req.route.project = None;
-    let out = store.execute(&req, &logic).await;
+    let started = Instant::now();
+    let out = waiting.execute(&req, &logic).await;
     assert!(matches!(out, Err(StoreError::Busy)), "{out:?}");
+    // The lock wait ran out, not the pool wait, which is at least five seconds.
+    assert!(started.elapsed() < LOCK_WAIT * 20);
     // The lock is taken before any read, so the logic never ran.
     assert_eq!(logic.calls(), 0);
     held.rollback().await.unwrap();
