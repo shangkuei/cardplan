@@ -53,9 +53,10 @@ impl std::fmt::Debug for Issued {
     }
 }
 
-/// Whether `c` may appear in an actor name: printable ASCII, a space, or a letter or
-/// digit of any script. Marks, format, control and separator characters, and the
-/// Hangul fillers that look blank, are refused, so a name shows as what it is.
+/// Whether `c` may appear in an actor name: printable ASCII, a space, or an alphabetic
+/// or numeric character of any script (which includes the vowel signs some scripts
+/// need). Format, control and separator characters, other marks, and the Hangul fillers
+/// that look blank are refused.
 fn actor_char(c: char) -> bool {
     c == ' '
         || c.is_ascii_graphic()
