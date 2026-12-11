@@ -85,6 +85,7 @@ pub async fn add_plan<S: Store>(
         let route = Route {
             project: project::plan_route(&raw),
             card: None,
+            plan: None,
         };
         // A body naming no project routes nowhere; the logic still answers in order
         // (scope, then body).

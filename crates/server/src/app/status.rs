@@ -44,7 +44,7 @@ struct Body {
 }
 
 /// `field_invalid` at `path`, in the shape of the core's field errors: `{path, errors}`.
-fn refused_at(path: &str, mut error: Value) -> Reject {
+pub(super) fn refused_at(path: &str, mut error: Value) -> Reject {
     error["path"] = Value::from(path);
     Reject {
         status: 422,
@@ -54,17 +54,17 @@ fn refused_at(path: &str, mut error: Value) -> Reject {
 }
 
 /// `field_invalid` at `path` for a value of the wrong shape.
-fn field_invalid(path: &str) -> Reject {
+pub(super) fn field_invalid(path: &str) -> Reject {
     refused_at(path, json!({ "reason": "invalid" }))
 }
 
 /// `field_invalid` at `path` with the core's reason for it.
-fn field_refused(path: &str, reason: &FieldReason) -> Reject {
+pub(super) fn field_refused(path: &str, reason: &FieldReason) -> Reject {
     refused_at(path, reason_of(reason))
 }
 
 /// `key` as one JSON pointer segment.
-fn segment(key: &str) -> String {
+pub(super) fn segment(key: &str) -> String {
     key.replace('~', "~0").replace('/', "~1")
 }
 
@@ -180,7 +180,7 @@ pub(super) fn card_of(head: &CardHead) -> Result<Card, String> {
     })
 }
 
-fn bug(message: impl Into<String>) -> Reject {
+pub(super) fn bug(message: impl Into<String>) -> Reject {
     Reject {
         status: 500,
         code: "internal".into(),
@@ -242,7 +242,7 @@ pub(super) fn data_schemas(
         .collect()
 }
 
-fn workflow_of(snapshot: &Snapshot) -> Result<Workflow, String> {
+pub(super) fn workflow_of(snapshot: &Snapshot) -> Result<Workflow, String> {
     let rows = snapshot
         .workflow
         .as_ref()
@@ -320,14 +320,14 @@ pub(super) fn edge_of(e: &Edge) -> Result<module::Edge, String> {
 
 /// Card ids as `project/CODE` references, from the loaded cards. Cards in plans the
 /// caller cannot read show only that they are hidden and how they are linked.
-struct Refs<'a> {
-    project: &'a str,
-    cards: &'a [CardHead],
-    plans: Option<&'a [i64]>,
+pub(super) struct Refs<'a> {
+    pub(super) project: &'a str,
+    pub(super) cards: &'a [CardHead],
+    pub(super) plans: Option<&'a [i64]>,
 }
 
 impl Refs<'_> {
-    fn cards(&self, cards: &[LinkedCard]) -> Result<Value, String> {
+    pub(super) fn cards(&self, cards: &[LinkedCard]) -> Result<Value, String> {
         cards
             .iter()
             .map(|c| {
@@ -368,7 +368,7 @@ fn reason_of(reason: &FieldReason) -> Value {
     }
 }
 
-fn error_detail(error: &Error, current: &BTreeMap<String, u64>) -> Value {
+pub(super) fn error_detail(error: &Error, current: &BTreeMap<String, u64>) -> Value {
     match error {
         Error::FieldInvalid(errors) => {
             let errors: Vec<Value> = errors
@@ -463,6 +463,21 @@ impl StatusLogic<'_> {
             Ok(body) => body,
             Err(reject) => return Ok(Err(reject)),
         };
+        // An archived plan takes no card writes. Scope comes first: the store checked the
+        // token, the project and the card's plan; a session may not force or skip gates.
+        if base.plan_archived {
+            let session = base.auth.scope == Scope::Session;
+            let forced = body.request.force || body.request.ignore_gates;
+            return Ok(Err(if session && forced {
+                Reject {
+                    status: 403,
+                    code: "out_of_scope".into(),
+                    detail: Value::Null,
+                }
+            } else {
+                plan_archived()
+            }));
+        }
         // The store authorized the token and the project before the snapshot was read.
         let auth = Auth {
             caller: match base.auth.scope {
@@ -643,6 +658,15 @@ impl StatusLogic<'_> {
     }
 }
 
+/// 422 `plan_archived`: the plan takes no card writes.
+pub(super) fn plan_archived() -> Reject {
+    Reject {
+        status: 422,
+        code: "plan_archived".into(),
+        detail: Value::Null,
+    }
+}
+
 /// The x-indexed data field paths of the merged schemas, as `schema.field`.
 pub(super) fn indexed_paths(schemas: &[DataSchema]) -> Vec<String> {
     let mut paths: Vec<String> = schemas
@@ -668,6 +692,9 @@ impl WriteLogic for StatusLogic<'_> {
         let Ok(card) = card_of(head) else {
             return ReadPlan::default();
         };
+        if base.plan_archived {
+            return ReadPlan::default();
+        }
         let reads = status::plan_reads(self.registry, Some(&card), &body.request);
         let sources = reads.specs.contains(&ReadSpec::LinkSources);
         ReadPlan {

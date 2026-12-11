@@ -123,7 +123,7 @@ fn in_word(prev: Option<char>, next: Option<char>) -> bool {
 /// whole emoji tag sequence (the black flag, one to [`MAX_TAGS`] sequence tags, then the
 /// cancel tag); and at least one [`visible`] character other than the blank Braille
 /// pattern.
-fn valid_title(text: &str) -> bool {
+pub(super) fn valid_title(text: &str) -> bool {
     let chars: Vec<char> = text.trim().chars().take(MAX_TITLE_CHARS + 1).collect();
     if chars.len() > MAX_TITLE_CHARS {
         return false;

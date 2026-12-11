@@ -13,7 +13,7 @@ use serde_json::json;
 use std::sync::LazyLock;
 
 /// No plugins are registered yet: the built-in modules provide every behaviour.
-static REGISTRY: LazyLock<Result<Registry, String>> =
+pub(super) static REGISTRY: LazyLock<Result<Registry, String>> =
     LazyLock::new(|| Registry::new(vec![], &[]).map_err(|e| format!("registry: {e:?}")));
 
 type Params = Result<Query<Vec<(String, String)>>, QueryRejection>;
@@ -83,6 +83,7 @@ async fn writing<S: Store>(
         let route = Route {
             project: Some(project),
             card: None,
+            plan: None,
         };
         let request = write_request(&caller, route, &method, &uri, &headers, &raw)?;
         let registry = REGISTRY

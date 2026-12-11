@@ -1,6 +1,7 @@
 //! cardplan core library.
 
 pub mod card;
+pub mod content;
 pub mod error;
 pub mod module;
 pub mod prompt;
