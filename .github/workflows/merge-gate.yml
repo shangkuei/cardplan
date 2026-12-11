@@ -1,0 +1,49 @@
+name: Merge gate
+
+# Sets two commit statuses on each pull request head:
+#   codex-review  success only when Codex found no major issues on that head
+#   merge-hold    failure while the pull request carries the no-auto-merge label
+# The script always comes from the default branch, so a pull request cannot
+# change the rules that judge it.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+  pull_request_review_comment:
+    types: [created, edited, deleted]
+  issue_comment:
+    types: [created, edited, deleted]
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+  statuses: write
+
+concurrency:
+  group: merge-gate-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: merge gate
+    if: github.event_name != 'issue_comment' || github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Set statuses
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+        run: |
+          script=.github/scripts/merge-gate/gate.sh
+          if [[ ! -x $script ]]; then
+            echo "::notice::$script is not on the default branch yet; skipping."
+            exit 0
+          fi
+          "$script"

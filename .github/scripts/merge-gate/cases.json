@@ -1,0 +1,94 @@
+[
+  {
+    "name": "no Codex activity waits",
+    "input": {"head": "c1e6cbdb4f58eb7127b3e57892e173b57717e7d7", "labels": [], "comments": [], "reviews": [], "review_comments": []},
+    "expect": {"codex": "pending", "hold": "success"}
+  },
+  {
+    "name": "clean receipt on the head passes",
+    "input": {"head": "c1e6cbdb4f58eb7127b3e57892e173b57717e7d7", "labels": [],
+      "comments": [{"user": {"login": "chatgpt-codex-connector[bot]"}, "body": "<!-- codex-review-receipt:v1 -->\n\nCodex Review: Didn't find any major issues. Swish!\n\n**Reviewed commit:** `c1e6cbdb4f`\n"}],
+      "reviews": [], "review_comments": []},
+    "expect": {"codex": "success", "hold": "success"}
+  },
+  {
+    "name": "clean receipt with a typographic apostrophe passes",
+    "input": {"head": "c1e6cbdb4f58eb7127b3e57892e173b57717e7d7", "labels": [],
+      "comments": [{"user": {"login": "chatgpt-codex-connector[bot]"}, "body": "Codex Review: Didn’t find any major issues.\n\n**Reviewed commit:** `c1e6cbdb4f`"}],
+      "reviews": [], "review_comments": []},
+    "expect": {"codex": "success", "hold": "success"}
+  },
+  {
+    "name": "clean receipt on an older commit waits",
+    "input": {"head": "c1e6cbdb4f58eb7127b3e57892e173b57717e7d7", "labels": [],
+      "comments": [{"user": {"login": "chatgpt-codex-connector[bot]"}, "body": "Codex Review: Didn't find any major issues.\n\n**Reviewed commit:** `915c87b4b9`"}],
+      "reviews": [], "review_comments": []},
+    "expect": {"codex": "pending", "hold": "success"}
+  },
+  {
+    "name": "clean receipt from anyone but Codex is ignored",
+    "input": {"head": "c1e6cbdb4f58eb7127b3e57892e173b57717e7d7", "labels": [],
+      "comments": [{"user": {"login": "someone"}, "body": "Codex Review: Didn't find any major issues.\n\n**Reviewed commit:** `c1e6cbdb4f`"}],
+      "reviews": [], "review_comments": []},
+    "expect": {"codex": "pending", "hold": "success"}
+  },
+  {
+    "name": "a reviewed commit shorter than 7 characters is ignored",
+    "input": {"head": "c1e6cbdb4f58eb7127b3e57892e173b57717e7d7", "labels": [],
+      "comments": [{"user": {"login": "chatgpt-codex-connector[bot]"}, "body": "Codex Review: Didn't find any major issues.\n\n**Reviewed commit:** `c1e6`"}],
+      "reviews": [], "review_comments": []},
+    "expect": {"codex": "pending", "hold": "success"}
+  },
+  {
+    "name": "summary comment alone does not count as a review",
+    "input": {"head": "c1e6cbdb4f58eb7127b3e57892e173b57717e7d7", "labels": [],
+      "comments": [{"user": {"login": "chatgpt-codex-connector[bot]"}, "body": "<!-- codex-pull-request-review-summary -->\n| Code Review | Completed | `c1e6cbd` | Manual request |"}],
+      "reviews": [], "review_comments": []},
+    "expect": {"codex": "pending", "hold": "success"}
+  },
+  {
+    "name": "a usage-limit reply waits",
+    "input": {"head": "c1e6cbdb4f58eb7127b3e57892e173b57717e7d7", "labels": [],
+      "comments": [{"user": {"login": "chatgpt-codex-connector[bot]"}, "body": "You have reached your Codex usage limits for code reviews."}],
+      "reviews": [], "review_comments": []},
+    "expect": {"codex": "pending", "hold": "success"}
+  },
+  {
+    "name": "an inline Codex comment on the head fails even with a clean receipt",
+    "input": {"head": "c1e6cbdb4f58eb7127b3e57892e173b57717e7d7", "labels": [],
+      "comments": [{"user": {"login": "chatgpt-codex-connector[bot]"}, "body": "Codex Review: Didn't find any major issues.\n\n**Reviewed commit:** `c1e6cbdb4f`"}],
+      "reviews": [],
+      "review_comments": [{"user": {"login": "chatgpt-codex-connector[bot]"}, "commit_id": "c1e6cbdb4f58eb7127b3e57892e173b57717e7d7", "original_commit_id": "c1e6cbdb4f58eb7127b3e57892e173b57717e7d7", "body": "**P2** Off by one"}]},
+    "expect": {"codex": "failure", "hold": "success"}
+  },
+  {
+    "name": "a Codex review with findings on the head fails",
+    "input": {"head": "c1e6cbdb4f58eb7127b3e57892e173b57717e7d7", "labels": [], "comments": [],
+      "reviews": [{"user": {"login": "chatgpt-codex-connector[bot]"}, "commit_id": "c1e6cbdb4f58eb7127b3e57892e173b57717e7d7", "state": "COMMENTED", "body": "### Codex Review\n\nHere are some automated review suggestions for this pull request.\n\n**Reviewed commit:** `c1e6cbdb4f`"}],
+      "review_comments": []},
+    "expect": {"codex": "failure", "hold": "success"}
+  },
+  {
+    "name": "findings on an older commit do not block a clean head",
+    "input": {"head": "c1e6cbdb4f58eb7127b3e57892e173b57717e7d7", "labels": [],
+      "comments": [{"user": {"login": "chatgpt-codex-connector[bot]"}, "body": "Codex Review: Didn't find any major issues.\n\n**Reviewed commit:** `c1e6cbdb4f`"}],
+      "reviews": [{"user": {"login": "chatgpt-codex-connector[bot]"}, "commit_id": "915c87b4b99c23cf06339ea5fa23e1210c988de1", "state": "COMMENTED", "body": "### Codex Review\n\n**Reviewed commit:** `915c87b4b9`"}],
+      "review_comments": [{"user": {"login": "chatgpt-codex-connector[bot]"}, "commit_id": "c1e6cbdb4f58eb7127b3e57892e173b57717e7d7", "original_commit_id": "915c87b4b99c23cf06339ea5fa23e1210c988de1", "body": "**P1** Bug"}]},
+    "expect": {"codex": "success", "hold": "success"}
+  },
+  {
+    "name": "an inline comment from someone else does not block",
+    "input": {"head": "c1e6cbdb4f58eb7127b3e57892e173b57717e7d7", "labels": [],
+      "comments": [{"user": {"login": "chatgpt-codex-connector[bot]"}, "body": "Codex Review: Didn't find any major issues.\n\n**Reviewed commit:** `c1e6cbdb4f`"}],
+      "reviews": [],
+      "review_comments": [{"user": {"login": "someone"}, "commit_id": "c1e6cbdb4f58eb7127b3e57892e173b57717e7d7", "original_commit_id": "c1e6cbdb4f58eb7127b3e57892e173b57717e7d7", "body": "nit"}]},
+    "expect": {"codex": "success", "hold": "success"}
+  },
+  {
+    "name": "the no-auto-merge label holds the merge",
+    "input": {"head": "c1e6cbdb4f58eb7127b3e57892e173b57717e7d7", "labels": ["enhancement", "no-auto-merge"],
+      "comments": [{"user": {"login": "chatgpt-codex-connector[bot]"}, "body": "Codex Review: Didn't find any major issues.\n\n**Reviewed commit:** `c1e6cbdb4f`"}],
+      "reviews": [], "review_comments": []},
+    "expect": {"codex": "success", "hold": "failure"}
+  }
+]
