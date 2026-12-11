@@ -98,11 +98,30 @@ impl Caller {
         }
     }
 
-    /// Whether it may read the project: owners read all, sessions every plan of each
-    /// project they hold a binding in, even a binding to a single plan.
-    pub fn can_read(&self, project: &str) -> bool {
-        self.scope == Scope::Owner || self.targets.iter().any(|t| t.project == project)
+    /// What it may read in `project`: everything for owners and whole-project bindings,
+    /// only the bound plans for a session bound to single plans, `None` when nothing.
+    pub fn read_scope(&self, project: &str) -> Option<ReadScope> {
+        if self.scope == Scope::Owner {
+            return Some(ReadScope::All);
+        }
+        let mut plans = Vec::new();
+        for target in self.targets.iter().filter(|t| t.project == project) {
+            match &target.plan {
+                None => return Some(ReadScope::All),
+                Some(plan) => plans.push(plan.clone()),
+            }
+        }
+        (!plans.is_empty()).then_some(ReadScope::Plans(plans))
     }
+}
+
+/// The part of a project a caller may read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReadScope {
+    /// Every plan.
+    All,
+    /// Only these plan slugs.
+    Plans(Vec<String>),
 }
 
 /// The caller holding `secret`, when the token is usable now.

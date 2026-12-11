@@ -1,4 +1,4 @@
-use cardplan_server::app::token::{self, Caller};
+use cardplan_server::app::token::{self, Caller, ReadScope};
 use cardplan_server::store::{
     AdminStore, Change, Constraint, Decision, Outcome, ReadPlan, Rejection, Route, Scope, Snapshot,
     SqliteStore, Target, WriteLogic, WriteRequest, WriteStore,
@@ -169,7 +169,12 @@ async fn owner_issues_a_session_token_and_replay_hides_the_secret() {
         caller.targets,
         [target("demo", Some("p1")), target("other", None)]
     );
-    assert!(caller.can_read("demo") && caller.can_read("other"));
+    assert_eq!(
+        caller.read_scope("demo"),
+        Some(ReadScope::Plans(vec!["p1".into()]))
+    );
+    assert_eq!(caller.read_scope("other"), Some(ReadScope::All));
+    assert_eq!(caller.read_scope("third"), None);
 
     let rows = token::list(&store, &owner).await.unwrap().unwrap();
     let row = rows.iter().find(|r| r.id == id).unwrap();
@@ -428,7 +433,7 @@ async fn owner_tokens_can_be_issued_without_bindings() {
         (caller.scope, caller.actor.as_str()),
         (Scope::Owner, "laptop")
     );
-    assert!(caller.can_read("demo"));
+    assert_eq!(caller.read_scope("demo"), Some(ReadScope::All));
 }
 
 #[tokio::test]
@@ -489,6 +494,10 @@ async fn bind_adds_scopes_to_a_live_session_token() {
             target("demo", Some("p2")),
             target("other", None)
         ]
+    );
+    assert_eq!(
+        caller.read_scope("demo"),
+        Some(ReadScope::Plans(vec!["p1".into(), "p2".into()]))
     );
 
     let revoked = issue_session(&store, &owner, "w3", &["demo/p1"]).await;
