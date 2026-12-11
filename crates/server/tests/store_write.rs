@@ -657,8 +657,13 @@ async fn imports_keep_their_audit_and_plans_in_the_read_plan_load_schemas() {
     req.identity.via = "import".into();
     store.execute(&req, &logic).await.unwrap();
     let a = store.card("demo", "A1").await.unwrap().unwrap();
-    assert_eq!(a.fields["audit"]["updated_at"], "2026-12-10T08:00:00.000Z");
-    assert_eq!(a.fields["audit"]["created_by"], "owner");
+    let audit = &a.fields["audit"];
+    assert_eq!(audit["updated_at"], "2026-12-10T08:00:00.000Z");
+    assert_eq!(audit["created_at"], "2026-12-10T08:00:00.000Z");
+    assert_eq!(
+        (&audit["created_by"], &audit["updated_by"]),
+        (&Value::Null, &Value::Null)
+    );
     let snap = logic.seen.lock().unwrap()[0].clone();
     let base: Vec<_> = snap.base.schemas.iter().map(|s| s.plan_id).collect();
     let extra: Vec<_> = snap.schemas.iter().map(|s| s.plan_id).collect();
@@ -702,10 +707,6 @@ async fn planned_reads_leave_out_missing_and_foreign_cards() {
 #[tokio::test]
 async fn writes_outside_the_route_project_are_internal_errors() {
     let store = seeded().await;
-    let mut f = fields(1, "todo", json!([]));
-    f["plan"]["project_id"] = json!(2);
-    let mut other = request("w1", Some(1), None);
-    other.route.project = Some("other".into());
     sqlx::query(
         "INSERT INTO plan (id, project_id, slug, title, workflow_id, created_at, updated_at)
            VALUES (9, 2, 'p9', 'P9', 2, 't', 't')",
@@ -713,12 +714,54 @@ async fn writes_outside_the_route_project_are_internal_errors() {
     .execute(store.pool())
     .await
     .unwrap();
-    f["plan"]["plan_id"] = json!(9);
-    let changes = vec![insert("X", f)];
-    let logic = Logic::new(move |_| ok(changes.clone()));
-    let out = store.execute(&request("w1", Some(1), None), &logic).await;
-    assert!(matches!(out, Err(StoreError::Internal(_))), "{out:?}");
-    assert_eq!(count(&store, "card").await, 0);
+    let mut foreign = fields(9, "todo", json!([]));
+    foreign["plan"]["project_id"] = json!(2);
+    sqlx::query("INSERT INTO card (id, code, title, fields) VALUES (7, 'F', 'F', ?1)")
+        .bind(foreign.to_string())
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let event = |card| {
+        Change::Event(EventRow {
+            kind: "content".into(),
+            card: Some(card),
+            ..EventRow::default()
+        })
+    };
+    let cases = vec![
+        // Insert into another project.
+        vec![insert("X", foreign.clone())],
+        // Pull a card of another project into this one.
+        vec![Change::UpdateCard {
+            id: 7,
+            title: None,
+            fields: fields(1, "todo", json!([])),
+            indexed: vec![],
+        }],
+        // Events and inbox items on a card of another project.
+        vec![event(CardRef::Id(7))],
+        vec![event(CardRef::Id(99))],
+        vec![Change::Event(EventRow {
+            kind: "plan".into(),
+            project_id: Some(2),
+            ..EventRow::default()
+        })],
+    ];
+    for (n, changes) in cases.into_iter().enumerate() {
+        let logic = Logic::new(move |_| ok(changes.clone()));
+        let out = store
+            .execute(&request(&format!("w{n}"), Some(1), None), &logic)
+            .await;
+        assert!(matches!(out, Err(StoreError::Internal(_))), "{n}: {out:?}");
+    }
+    let f: String = sqlx::query("SELECT fields FROM card WHERE id = 7")
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(serde_json::from_str::<Value>(&f).unwrap(), foreign);
+    assert_eq!(count(&store, "card").await, 1);
+    assert_eq!(count(&store, "event").await, 0);
     assert_eq!(count(&store, "write_receipt").await, 0);
 }
 
@@ -765,4 +808,18 @@ async fn malformed_token_expiry_is_an_invalid_token() {
         .await
         .unwrap();
     assert_eq!(out, Outcome::Rejected(Rejection::TokenInvalid));
+}
+
+#[tokio::test]
+async fn a_rejection_without_an_error_status_is_internal() {
+    let store = seeded().await;
+    let logic = Logic::new(|_| {
+        Err(Reject {
+            status: 200,
+            code: "odd".into(),
+            detail: json!({}),
+        })
+    });
+    let out = store.execute(&request("w1", Some(1), None), &logic).await;
+    assert!(matches!(out, Err(StoreError::Internal(_))), "{out:?}");
 }

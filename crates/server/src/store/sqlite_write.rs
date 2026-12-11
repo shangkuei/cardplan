@@ -108,7 +108,11 @@ async fn run(
         card,
         schemas: base_schemas,
     };
-    let plan = logic.plan_reads(&base, request);
+    let mut plan = logic.plan_reads(&base, request);
+    for ids in [&mut plan.cards, &mut plan.reachable_from, &mut plan.plans] {
+        ids.sort_unstable();
+        ids.dedup();
+    }
     let project = base.auth.project_id;
     let mut cards = Vec::with_capacity(plan.cards.len());
     for id in &plan.cards {
@@ -143,7 +147,10 @@ async fn run(
     };
     let decision = match logic.decide(&snapshot, request) {
         Ok(decision) => decision,
-        Err(reject) => return Ok(Outcome::Rejected(Rejection::Logic(reject))),
+        Err(reject) if reject.status >= 400 => {
+            return Ok(Outcome::Rejected(Rejection::Logic(reject)));
+        }
+        Err(_) => return Err(internal("rejection status is not an error")),
     };
     if !(200..=299).contains(&decision.status) {
         return Err(internal("decision status is not 2xx"));
@@ -299,9 +306,10 @@ async fn schemas(
         .collect()
 }
 
-/// Fills the audit group from the server clock and the caller. `stored` is the card's
-/// current audit on updates: its `created_*` are kept, and an import keeps a carried
-/// `updated_*` only when it differs from the stored one.
+/// Fills the audit group from the server clock and the caller, by pairs (`*_at` with
+/// `*_by`). `stored` is the card's current audit on updates: its `created_*` pair is
+/// kept. An import keeps a carried pair whose time is text and, for `updated_*`, differs
+/// from the stored one.
 fn stamp(
     fields: &Value,
     stored: Option<&Value>,
@@ -317,26 +325,46 @@ fn stamp(
         _ => Map::new(),
     };
     let import = identity.via == "import";
-    let mut audit = Map::new();
-    let pick = |key: &str, now: &str| -> Value {
-        let given = carried.get(key).filter(|v| !v.is_null());
-        let old = stored.and_then(|s| s.get(key)).filter(|v| !v.is_null());
-        match (key.starts_with("created_"), stored.is_some()) {
-            (true, true) => old.cloned().unwrap_or_else(|| Value::from(now)),
-            _ if import && given.is_some() && given != old => given.cloned().unwrap_or_default(),
-            _ => Value::from(now),
-        }
+    let server = (
+        Value::from(auth.now.as_str()),
+        Value::from(identity.actor.as_str()),
+    );
+    let pair = |from: &Map<String, Value>, at: &str, by: &str| {
+        let time = from.get(at).filter(|v| v.is_string())?;
+        Some((time.clone(), from.get(by).cloned().unwrap_or(Value::Null)))
     };
-    for (key, value) in [
-        ("created_at", auth.now.as_str()),
-        ("created_by", identity.actor.as_str()),
-        ("updated_at", auth.now.as_str()),
-        ("updated_by", identity.actor.as_str()),
+    let stored_map = stored.and_then(Value::as_object);
+    let created = match stored_map {
+        Some(old) => pair(old, "created_at", "created_by"),
+        // An imported card without a creation pair was created when last updated.
+        None if import => pair(&carried, "created_at", "created_by")
+            .or_else(|| pair(&carried, "updated_at", "updated_by")),
+        None => None,
+    };
+    let old_updated = stored_map.and_then(|old| old.get("updated_at"));
+    let updated = pair(&carried, "updated_at", "updated_by")
+        .filter(|(at, _)| import && Some(at) != old_updated);
+    let mut audit = Map::new();
+    for ((at, by), (time, actor)) in [
+        (
+            ("created_at", "created_by"),
+            created.unwrap_or_else(|| server.clone()),
+        ),
+        (
+            ("updated_at", "updated_by"),
+            updated.unwrap_or_else(|| server.clone()),
+        ),
     ] {
-        audit.insert(key.to_owned(), pick(key, value));
+        audit.insert(at.to_owned(), time);
+        audit.insert(by.to_owned(), actor);
     }
     obj.insert("audit".to_owned(), Value::Object(audit));
     Ok(fields)
+}
+
+async fn card_project(tx: &mut SqliteConnection, id: i64) -> Result<Option<i64>, Failure> {
+    let row = q!("card_project").bind(id).fetch_optional(&mut *tx).await?;
+    Ok(row.map(|r| r.try_get(0)).transpose()?)
 }
 
 fn json(v: &Option<Value>) -> Option<String> {
@@ -362,8 +390,8 @@ async fn write(
                 .ok_or_else(|| internal(format!("no new card {n}"))),
         }
     };
-    let in_project = |project: i64, id: i64| -> Result<(), Failure> {
-        if Some(project) == auth.project_id {
+    let in_project = |project: Option<i64>, id: i64| -> Result<(), Failure> {
+        if project.is_some() && project == auth.project_id {
             Ok(())
         } else {
             Err(internal(format!("card {id} is outside the project")))
@@ -385,7 +413,7 @@ async fn write(
                     .fetch_one(&mut *tx)
                     .await?;
                 let id: i64 = row.try_get(0)?;
-                in_project(row.try_get(1)?, id)?;
+                in_project(Some(row.try_get(1)?), id)?;
                 write_index(tx, id, fields, indexed).await?;
                 new_cards.push(id);
             }
@@ -395,13 +423,13 @@ async fn write(
                 fields,
                 indexed,
             } => {
-                let stored: Option<String> = q!("card_audit")
+                let row = q!("card_audit")
                     .bind(id)
                     .fetch_optional(&mut *tx)
                     .await?
-                    .map(|r| r.try_get(0))
-                    .transpose()?
-                    .flatten();
+                    .ok_or_else(|| internal(format!("card {id} not found")))?;
+                in_project(Some(row.try_get(0)?), *id)?;
+                let stored: Option<String> = row.try_get(1)?;
                 let stored = stored
                     .map(|s| serde_json::from_str::<Value>(&s))
                     .transpose()
@@ -416,11 +444,17 @@ async fn write(
                     .fetch_optional(&mut *tx)
                     .await?
                     .ok_or_else(|| internal(format!("card {id} not updated")))?;
-                in_project(row.try_get(0)?, *id)?;
+                in_project(Some(row.try_get(0)?), *id)?;
                 write_index(tx, *id, fields, indexed).await?;
             }
             Change::Event(e) => {
                 let card = e.card.map(|r| resolve(r, &new_cards)).transpose()?;
+                if e.project_id.is_some() && e.project_id != auth.project_id {
+                    return Err(internal("event outside the project"));
+                }
+                if let Some(id) = card {
+                    in_project(card_project(tx, id).await?, id)?;
+                }
                 let id: i64 = q!("insert_event")
                     .bind(&request.write_id)
                     .bind(e.seq)
@@ -455,8 +489,10 @@ async fn write(
                     .get(*event)
                     .copied()
                     .ok_or_else(|| internal(format!("no event {event}")))?;
+                let card = resolve(*card, &new_cards)?;
+                in_project(card_project(tx, card).await?, card)?;
                 q!("insert_inbox")
-                    .bind(resolve(*card, &new_cards)?)
+                    .bind(card)
                     .bind(event_id)
                     .bind(seq)
                     .bind(kind)
