@@ -44,10 +44,16 @@ fn parse(args: &[String]) -> Result<Command, String> {
     let db = PathBuf::from(db.ok_or("--db is required")?);
     Ok(match command {
         "migrate" => Command::Migrate { db },
-        _ => Command::Bootstrap {
-            db,
-            actor: actor.unwrap_or_else(|| "owner".into()),
-        },
+        _ => {
+            let actor = actor.unwrap_or_else(|| "owner".into());
+            let actor = token::actor_name(&actor).ok_or_else(|| {
+                format!("--actor must be 1 to {} characters", token::MAX_ACTOR_CHARS)
+            })?;
+            Command::Bootstrap {
+                db,
+                actor: actor.to_owned(),
+            }
+        }
     })
 }
 
@@ -132,6 +138,7 @@ mod tests {
             &["migrate", "--db", "a", "--db", "b"],
             &["migrate", "--db", "a", "--actor", "me"],
             &["token", "bootstrap", "--token", "x"],
+            &["token", "bootstrap", "--db", "a", "--actor", " "],
             &["token"],
         ] {
             assert!(parse_words(bad).is_err(), "{bad:?}");

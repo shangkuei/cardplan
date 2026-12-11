@@ -33,6 +33,8 @@ async fn migrate_then_bootstrap_prints_a_working_owner_token_once() {
         .unwrap();
     let caller = token::authenticate(&store, secret).await.unwrap().unwrap();
     assert_eq!((caller.scope, caller.actor.as_str()), (Scope::Owner, "me"));
+    store.pool().close().await;
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

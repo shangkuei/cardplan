@@ -53,13 +53,13 @@ impl std::fmt::Debug for Issued {
 }
 
 /// The actor name, trimmed, when it is usable.
-fn actor_name(actor: &str) -> Option<&str> {
+pub fn actor_name(actor: &str) -> Option<&str> {
     let actor = actor.trim();
     (!actor.is_empty() && actor.chars().count() <= MAX_ACTOR_CHARS).then_some(actor)
 }
 
-/// Creates an owner token directly in the store: the first one, or a new one when every
-/// owner token is lost or revoked.
+/// Creates an owner token directly in the store, without an event. Each call adds one,
+/// whatever owner tokens exist, so it also recovers from lost or revoked owner tokens.
 pub async fn bootstrap<S: AdminStore>(store: &S, actor: &str) -> Result<Issued, StoreError> {
     let actor = actor_name(actor).ok_or_else(|| {
         StoreError::Internal(format!(
@@ -202,12 +202,20 @@ fn reject(status: u16, code: &str) -> Reject {
     }
 }
 
-fn body(request: &WriteRequest) -> Result<Map<String, Value>, Reject> {
-    match serde_json::from_slice(&request.body) {
-        Ok(Value::Object(m)) => Ok(m),
-        _ => Err(invalid("", "expected a JSON object")),
+/// The body as an object holding no keys but `allowed`.
+fn body(request: &WriteRequest, allowed: &[&str]) -> Result<Map<String, Value>, Reject> {
+    let Ok(Value::Object(m)) = serde_json::from_slice(&request.body) else {
+        return Err(invalid("", "expected a JSON object"));
+    };
+    if let Some(key) = m.keys().find(|k| !allowed.contains(&k.as_str())) {
+        let path = format!("/{}", key.replace('~', "~0").replace('/', "~1"));
+        return Err(invalid(&path, "unknown field"));
     }
+    Ok(m)
 }
+
+const ISSUE_FIELDS: &[&str] = &["actor", "scope", "plans", "ttl_seconds"];
+const BIND_FIELDS: &[&str] = &["plans"];
 
 /// `project/*` or `project/plan`.
 fn parse_target(value: &Value) -> Option<Target> {
@@ -292,7 +300,7 @@ struct IssueBody {
 }
 
 fn issue_body(request: &WriteRequest) -> Result<IssueBody, Reject> {
-    let body = body(request)?;
+    let body = body(request, ISSUE_FIELDS)?;
     let actor = body
         .get("actor")
         .and_then(Value::as_str)
@@ -335,7 +343,7 @@ impl WriteLogic for TokenLogic {
             },
             Op::Bind { id } => ReadPlan {
                 tokens: vec![*id],
-                targets: body(request)
+                targets: body(request, BIND_FIELDS)
                     .and_then(|b| targets(&b, true))
                     .unwrap_or_default(),
                 ..ReadPlan::default()
@@ -402,7 +410,7 @@ impl WriteLogic for TokenLogic {
                 if token.scope != "session" {
                     return Err(invalid("/plans", "an owner token has no bindings"));
                 }
-                let asked = targets(&body(request)?, true)?;
+                let asked = targets(&body(request, BIND_FIELDS)?, true)?;
                 let ids = resolve(snapshot, &asked)?;
                 let plans = names(&asked);
                 let mut changes: Vec<Change> = binds(*id, &ids).collect();

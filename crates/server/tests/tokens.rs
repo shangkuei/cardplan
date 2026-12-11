@@ -308,6 +308,14 @@ async fn issue_validates_its_body() {
         (json!([]), ""),
         (json!({"scope": "session", "plans": ["demo/*"]}), "/actor"),
         (
+            json!({"actor": "a", "scope": "session", "plans": ["demo/*"], "ttl": 60}),
+            "/ttl",
+        ),
+        (
+            json!({"actor": "a", "scope": "session", "plans": ["demo/*"], "a/b": 1}),
+            "/a~1b",
+        ),
+        (
             json!({"actor": " ", "scope": "session", "plans": ["demo/*"]}),
             "/actor",
         ),
@@ -512,6 +520,13 @@ async fn bind_adds_scopes_to_a_live_session_token() {
             422,
             "field_invalid",
             Some("/plans"),
+        ),
+        (
+            id,
+            json!({"plans": ["demo/p2"], "x": 1}),
+            422,
+            "field_invalid",
+            Some("/x"),
         ),
         (
             id,
