@@ -9,6 +9,7 @@ use super::{
 use serde_json::{Map, Value};
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection};
+use std::collections::HashSet;
 
 /// Failure classes inside a write, before they become outcomes or store errors.
 #[derive(Debug)]
@@ -149,13 +150,14 @@ async fn run(
     if plan.project_cards
         && let Some(project) = project
     {
+        let known: HashSet<i64> = cards.iter().map(|c| c.id).collect();
         for row in q!("cards_of_project")
             .bind(project)
             .fetch_all(&mut *tx)
             .await?
         {
             let card = head(&row)?;
-            if !cards.iter().any(|c| c.id == card.id) {
+            if !known.contains(&card.id) {
                 cards.push(card);
             }
         }

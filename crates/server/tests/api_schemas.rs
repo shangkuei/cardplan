@@ -430,13 +430,14 @@ async fn a_plan_extension_must_fit_the_cards_it_applies_to() {
 #[tokio::test]
 async fn a_schema_listed_before_it_is_defined_can_be_written() {
     let s = server().await;
-    sqlx::query(
+    for sql in [
         r#"UPDATE schema_def SET body = '{"types": {"code": {"schemas": ["extra", "later"]}}}'
            WHERE name = 'type'"#,
-    )
-    .execute(s.store.pool())
-    .await
-    .unwrap();
+        r#"UPDATE card SET fields = json_set(fields, '$.later', json('{"_v": 1, "n": "v"}'))
+           WHERE id = 1"#,
+    ] {
+        sqlx::query(sql).execute(s.store.pool()).await.unwrap();
+    }
     let indexed = extra(json!({"model": {"type": "string", "x-indexed": true}}));
     let (status, err) = s
         .put(
@@ -448,7 +449,7 @@ async fn a_schema_listed_before_it_is_defined_can_be_written() {
         .await;
     assert_eq!(status, StatusCode::OK, "{err}");
     assert_eq!(s.index(1).await, [("extra.model".into(), "m1".into())]);
-    // The new schema applies at once to the cards of types that list it.
+    // The new schema applies at once to the cards of types that list it: B1 has no value.
     let (status, err) = s
         .put(
             "/api/v1/schemas/demo/later",
@@ -461,20 +462,51 @@ async fn a_schema_listed_before_it_is_defined_can_be_written() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
     assert_eq!(
         err["detail"]["issues"],
-        json!([
-            {"reason": "cards_do_not_conform", "detail": ["A1"], "path": "", "plan": "p1"},
-            {"reason": "cards_do_not_conform", "detail": ["B1"], "path": "", "plan": "p2"},
-        ])
+        json!([{"reason": "cards_do_not_conform", "detail": ["B1"], "path": "", "plan": "p2"}])
     );
+    // Its indexed fields are backfilled for those cards.
     let (status, err) = s
         .put(
             "/api/v1/schemas/demo/later",
             &s.owner,
             "w3",
-            json!({"definition": extra(json!({"n": {"type": "string"}})), "ifVersion": 0}),
+            json!({"definition": extra(json!({"n": {"type": "string", "x-indexed": true}})),
+                   "ifVersion": 0}),
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{err}");
+    assert_eq!(
+        s.index(1).await,
+        [
+            ("extra.model".into(), "m1".into()),
+            ("later.n".into(), "v".into())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_role_is_checked_against_a_plans_own_types() {
+    let s = server().await;
+    for sql in [
+        r#"INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at) VALUES
+             (1, NULL, 'more', '{"properties": {"m": {"type": "string", "x-role": "model"}}}', 1, 't'),
+             (1, 2, 'type', '{"types": {"pt": {"schemas": ["extra", "more"]}}}', 1, 't')"#,
+    ] {
+        sqlx::query(sql).execute(s.store.pool()).await.unwrap();
+    }
+    let (status, err) = s
+        .put(
+            "/api/v1/schemas/demo/extra",
+            &s.owner,
+            "w1",
+            json!({"definition": extra(json!({"model": {"type": "string", "x-role": "model"}})),
+                   "ifVersion": 1}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    let issue = &err["detail"]["issues"][0];
+    assert_eq!(issue["reason"], "duplicate_role", "{err}");
+    assert_eq!(issue["plan"], "p2", "{err}");
 }
 
 #[tokio::test]

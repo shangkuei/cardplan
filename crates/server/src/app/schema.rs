@@ -463,18 +463,26 @@ impl PutLogic {
         // A new project layer applies at once to the cards whose types already list it.
         if plan_id.is_none() && current == 0 {
             let mut failing: Vec<(i64, Vec<String>)> = Vec::new();
+            // Per plan: the types that list the schema, and the schema as merged there.
+            let mut per_plan: HashMap<i64, (Vec<String>, DataSchema)> = HashMap::new();
             for head in &snapshot.cards {
-                let types = types_of(&after, Some(head.plan_id))?;
-                if !types
-                    .get(&head.type_name)
-                    .is_some_and(|t| t.schemas.contains(&self.name))
-                {
+                if let Entry::Vacant(slot) = per_plan.entry(head.plan_id) {
+                    let types = types_of(&after, Some(head.plan_id))?;
+                    let listing = types
+                        .iter()
+                        .filter(|(_, t)| t.schemas.contains(&self.name))
+                        .map(|(name, _)| name.to_string())
+                        .collect();
+                    let mut merged =
+                        data_schemas(&after, Some(head.plan_id), std::slice::from_ref(&self.name))?;
+                    slot.insert((listing, merged.remove(0)));
+                }
+                let (listing, merged) = &per_plan[&head.plan_id];
+                if !listing.contains(&head.type_name) {
                     continue;
                 }
-                let merged =
-                    data_schemas(&after, Some(head.plan_id), std::slice::from_ref(&self.name))?;
                 let card = card_of(head)?;
-                if merged[0].validate_value(card.live(&self.name), "").is_err() {
+                if merged.validate_value(card.live(&self.name), "").is_err() {
                     match failing.iter_mut().find(|(p, _)| *p == head.plan_id) {
                         Some((_, codes)) => codes.push(head.code.clone()),
                         None => failing.push((head.plan_id, vec![head.code.clone()])),
