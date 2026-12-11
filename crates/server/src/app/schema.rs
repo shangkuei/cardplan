@@ -1,4 +1,5 @@
-//! Schemas: listing what a project or plan uses, and writing a data schema layer.
+//! Schemas: listing what a project or plan uses, and writing a data schema layer or
+//! the type settings of a layer.
 
 use super::status::{card_of, data_schemas, indexed_paths, types_of};
 use super::token::{Caller, ReadScope};
@@ -203,8 +204,9 @@ pub fn config_json(types: &TypeConfig) -> Value {
 /// Writes one data schema layer of the route's project: body `{definition, ifVersion}`,
 /// where `ifVersion` is the layer's current version (0 when it does not exist yet). Only
 /// compatible changes are accepted; adding or removing `x-indexed` rewrites the index
-/// of the cards it applies to in the same write. Owners only. Answers `{name, plan,
-/// version}`, 201 when the layer is new.
+/// of the cards it applies to in the same write. The name `type` writes the layer's type
+/// settings instead, under the type rules (see `types`). Owners only. Answers `{name,
+/// plan, version}`, 201 when the layer is new.
 pub async fn put<S: WriteStore>(
     app: &App<S>,
     registry: &Registry,
@@ -556,23 +558,34 @@ impl PutLogic<'_> {
             body: body.definition.clone(),
             version,
         }];
-        changes.extend(reindex(&snapshot.cards, plan_id, &before, &after)?);
+        changes.extend(reindex(
+            &snapshot.cards,
+            plan_id,
+            Some(&self.name),
+            &before,
+            &after,
+        )?);
         Ok(Ok(self.applied(snapshot, plan_id, current, changes)))
     }
 }
 
 /// A reindex of every card, of `plan` or of all plans, whose indexed paths differ
-/// between the `before` and `after` schema rows. The paths depend only on the plan and
-/// the type, so each pair is worked out once.
+/// between the `before` and `after` schema rows; with `schema`, only cards of types that
+/// apply it. The paths depend only on the plan and the type, so each pair is worked out
+/// once.
 pub(super) fn reindex(
     cards: &[CardHead],
     plan: Option<i64>,
+    schema: Option<&str>,
     before: &[&SchemaRow],
     after: &[&SchemaRow],
 ) -> Result<Vec<Change>, String> {
     let indexed = |rows: &[&SchemaRow], plan: i64, ty: &str| {
         let types = types_of(rows, Some(plan))?;
-        let Some(def) = types.get(ty) else {
+        let Some(def) = types
+            .get(ty)
+            .filter(|d| schema.is_none_or(|s| d.schemas.iter().any(|n| n == s)))
+        else {
             return Ok::<_, String>(vec![]);
         };
         Ok(indexed_paths(&data_schemas(

@@ -177,20 +177,28 @@ impl TypeConfig {
 
     /// Checks a change of one layer of type settings from these to `new`. A type
     /// that has cards stays, keeps its behaviours, and keeps every schema it
-    /// applies; a schema it adds may not have required fields (`has_required`).
-    /// A changed `finish_targets` must still hold every existing finish link out
-    /// of the type. Issues name `plan`.
+    /// applies; a schema it adds may not have required fields where its cards are
+    /// (`has_required(type, schema)`). A changed `finish_targets` must still hold
+    /// every existing finish link out of the type. A type with cards that these
+    /// settings lack counts as defined empty. Issues name `plan`.
     pub fn check_change(
         &self,
         new: &TypeConfig,
         plan: Option<&str>,
         used: &TypeUse,
-        has_required: &dyn Fn(&str) -> bool,
+        has_required: &dyn Fn(&str, &str) -> bool,
     ) -> Result<(), Error> {
         let mut issues = Vec::new();
-        for (name, old) in &self.types {
+        let empty = TypeDef::default();
+        let names: BTreeSet<&String> = self
+            .types
+            .keys()
+            .chain(new.types.keys().filter(|n| used.in_use.contains(n)))
+            .collect();
+        for name in names {
+            let old = self.types.get(name).unwrap_or(&empty);
             let at = format!("/types/{}", token(name));
-            let in_use = used.in_use.iter().any(|t| t == name);
+            let in_use = used.in_use.contains(name);
             let Some(def) = new.types.get(name) else {
                 if in_use {
                     issues.push(issue(&at, IncompatibleReason::TypeInUse));
@@ -211,7 +219,7 @@ impl TypeConfig {
                     ));
                 }
                 for (i, schema) in def.schemas.iter().enumerate() {
-                    if !old.schemas.contains(schema) && has_required(schema) {
+                    if !old.schemas.contains(schema) && has_required(name, schema) {
                         issues.push(issue(
                             &format!("{at}/schemas/{i}"),
                             IncompatibleReason::RequiredAdded,
@@ -234,6 +242,30 @@ impl TypeConfig {
                     issues.push(issue(
                         &format!("{at}/finish_targets"),
                         IncompatibleReason::LinksDoNotConform(failing),
+                    ));
+                }
+            }
+        }
+        if issues.is_empty() {
+            Ok(())
+        } else {
+            Err(incompatible(plan, issues))
+        }
+    }
+
+    /// Checks that every behaviour this layer turns on is `known`. Issues name `plan`.
+    pub fn check_behaviours(
+        &self,
+        plan: Option<&str>,
+        known: &dyn Fn(&str) -> bool,
+    ) -> Result<(), Error> {
+        let mut issues = Vec::new();
+        for (name, def) in &self.types {
+            for (i, behaviour) in def.behaviours.iter().enumerate() {
+                if !known(behaviour) {
+                    issues.push(issue(
+                        &format!("/types/{}/behaviours/{i}", token(name)),
+                        IncompatibleReason::UnknownBehaviour(behaviour.clone()),
                     ));
                 }
             }

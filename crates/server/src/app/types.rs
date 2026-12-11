@@ -3,10 +3,12 @@
 use super::schema::{TYPE, defined, refused, reindex, with_plan};
 use super::status::{data_schemas, types_of};
 use crate::store::{Change, Reject, SchemaRow, Snapshot};
-use cardplan_core::error::{Error, Incompatibility, IncompatibleReason};
+use cardplan_core::error::Error;
 use cardplan_core::module::{FinishLink, Registry, TypeConfig, TypeUse};
-use cardplan_core::schema::{DataSchema, Layer, SchemaDef, check_type_roles};
+use cardplan_core::schema::{DataSchema, check_type_roles};
 use serde_json::Value;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap};
 
 /// The changes that write `definition` as the type settings of `plan` (the project
 /// layer for `None`), or the refusal. `version` is the new version.
@@ -41,24 +43,8 @@ pub(super) fn decide(
     if let Err(e) = new.check_schemas(named.as_deref(), &data, &[]) {
         return refuse(e);
     }
-    if let Err(errors) = registry.check_type_config(&new) {
-        let issues = errors
-            .into_iter()
-            .filter_map(|e| match e {
-                cardplan_core::module::RegistryError::UnknownBehaviour {
-                    type_name,
-                    behaviour,
-                } => Some(Incompatibility {
-                    plan: named.clone(),
-                    path: format!("/types/{type_name}/behaviours"),
-                    reason: IncompatibleReason::UnknownBehaviour(behaviour),
-                }),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        if !issues.is_empty() {
-            return refuse(Error::SchemaIncompatible(issues));
-        }
+    if let Err(e) = new.check_behaviours(named.as_deref(), &|b| registry.provider(b).is_some()) {
+        return refuse(e);
     }
 
     // The schema rows as they will be.
@@ -114,11 +100,18 @@ pub(super) fn decide(
         .iter()
         .filter(|c| plan.is_none_or(|p| c.plan_id == p))
         .collect();
+    let types_by_id: HashMap<i64, &str> = snapshot
+        .cards
+        .iter()
+        .map(|c| (c.id, c.type_name.as_str()))
+        .collect();
+    let mut in_use: BTreeSet<&str> = BTreeSet::new();
+    // The plans where each type has cards, for the required-field check.
+    let mut card_plans: BTreeSet<(&str, i64)> = BTreeSet::new();
     let mut used = TypeUse::default();
     for head in &cards {
-        if !used.in_use.contains(&head.type_name) {
-            used.in_use.push(head.type_name.clone());
-        }
+        in_use.insert(&head.type_name);
+        card_plans.insert((&head.type_name, head.plan_id));
         let items = head
             .fields
             .pointer("/links/items")
@@ -128,27 +121,33 @@ pub(super) fn decide(
                 continue;
             }
             let to = item.get("to").and_then(Value::as_i64);
-            if let Some(target) = snapshot.cards.iter().find(|c| Some(c.id) == to) {
+            if let Some(to_type) = to.and_then(|id| types_by_id.get(&id)) {
                 used.finish_links.push(FinishLink {
                     from: head.code.clone(),
                     from_type: head.type_name.clone(),
-                    to_type: target.type_name.clone(),
+                    to_type: (*to_type).to_owned(),
                 });
             }
         }
     }
-    let has_required = |name: &str| {
-        rows.iter()
-            .filter(|r| r.name == name)
-            .filter_map(|r| {
-                let layer = if r.plan_id.is_some() {
-                    Layer::Plan
-                } else {
-                    Layer::Project
-                };
-                SchemaDef::parse(&r.body, layer, &[]).ok()
-            })
-            .any(|def| !def.required.is_empty())
+    used.in_use = in_use.iter().map(|t| (*t).to_owned()).collect();
+    // Whether each schema the new layer lists has required fields in each plan with cards.
+    let mut required: HashMap<(i64, &str), bool> = HashMap::new();
+    for (_, def) in new.iter() {
+        for schema in &def.schemas {
+            for &(_, p) in &card_plans {
+                if let Entry::Vacant(slot) = required.entry((p, schema.as_str())) {
+                    let merged = data_schemas(&rows, Some(p), std::slice::from_ref(schema))?;
+                    slot.insert(merged.iter().any(|m| !m.required.is_empty()));
+                }
+            }
+        }
+    }
+    let has_required = |ty: &str, schema: &str| {
+        card_plans
+            .iter()
+            .filter(|(t, _)| *t == ty)
+            .any(|(_, p)| required.get(&(*p, schema)).copied().unwrap_or(false))
     };
     if let Err(e) = old.check_change(&new, named.as_deref(), &used, &has_required) {
         return refuse(e);
@@ -178,6 +177,6 @@ pub(super) fn decide(
         body: definition.clone(),
         version,
     }];
-    changes.extend(reindex(&snapshot.cards, plan, &rows, &after)?);
+    changes.extend(reindex(&snapshot.cards, plan, None, &rows, &after)?);
     Ok(Ok(changes))
 }

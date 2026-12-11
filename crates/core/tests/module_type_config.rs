@@ -387,7 +387,7 @@ fn config(json: serde_json::Value) -> TypeConfig {
     TypeConfig::parse(&json, &[]).unwrap()
 }
 
-fn no_required(_: &str) -> bool {
+fn no_required(_: &str, _: &str) -> bool {
     false
 }
 
@@ -418,7 +418,7 @@ fn types_with_cards_keep_their_rules() {
         finish_links: vec![],
     };
     let err = old
-        .check_change(&new, Some("7"), &used, &|s| s == "d")
+        .check_change(&new, Some("7"), &used, &|t, s| t == "code" && s == "d")
         .unwrap_err();
     assert_eq!(
         reasons(err.clone()),
@@ -502,6 +502,59 @@ fn finish_targets_tighten_only_when_links_conform() {
             (
                 "/types/op/finish_targets".to_owned(),
                 IncompatibleReason::LinksDoNotConform(vec!["O1".into()])
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_type_with_cards_missing_from_the_settings_counts_as_empty() {
+    let old = config(json!({"types": {}}));
+    let new = config(
+        json!({"types": {"legacy": {"schemas": ["strict"], "finish_targets": ["op"]}, "op": {}}}),
+    );
+    let used = TypeUse {
+        in_use: vec!["legacy".into()],
+        finish_links: vec![FinishLink {
+            from: "L1".into(),
+            from_type: "legacy".into(),
+            to_type: "code".into(),
+        }],
+    };
+    assert_eq!(
+        reasons(
+            old.check_change(&new, None, &used, &|_, s| s == "strict")
+                .unwrap_err()
+        ),
+        [
+            (
+                "/types/legacy/finish_targets".to_owned(),
+                IncompatibleReason::LinksDoNotConform(vec!["L1".into()])
+            ),
+            (
+                "/types/legacy/schemas/0".to_owned(),
+                IncompatibleReason::RequiredAdded
+            ),
+        ]
+    );
+}
+
+#[test]
+fn behaviours_must_be_known() {
+    let config = config(
+        json!({"types": {"b": {"behaviours": ["ok", "fly"]}, "a": {"behaviours": ["swim"]}}}),
+    );
+    let known = |b: &str| b == "ok";
+    assert_eq!(
+        reasons(config.check_behaviours(None, &known).unwrap_err()),
+        [
+            (
+                "/types/a/behaviours/0".to_owned(),
+                IncompatibleReason::UnknownBehaviour("swim".into())
+            ),
+            (
+                "/types/b/behaviours/1".to_owned(),
+                IncompatibleReason::UnknownBehaviour("fly".into())
             ),
         ]
     );

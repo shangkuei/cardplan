@@ -135,7 +135,7 @@ async fn settings_name_only_known_schemas_and_behaviours() {
         (
             json!({"code": {"schemas": ["extra"], "behaviours": ["fly"]}, "op": {}}),
             "unknown_behaviour",
-            "/types/code/behaviours",
+            "/types/code/behaviours/0",
         ),
         (
             json!({"code": {"schemas": "extra"}}),
@@ -270,4 +270,120 @@ async fn new_schemas_on_a_type_are_indexed_and_role_checked() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
     assert_eq!(err["detail"]["issues"][0]["reason"], "duplicate_role");
     assert_eq!(err["detail"]["issues"][0]["plan"], "p1");
+}
+
+#[tokio::test]
+async fn type_settings_follow_the_write_rules() {
+    let s = server().await;
+    let body = json!({"definition": {"types": seeded()}, "ifVersion": 1});
+    for uri in ["/api/v1/schemas/demo/type", "/api/v1/schemas/demo/p1/type"] {
+        let (status, _) = s.put(uri, common::SESSION, "w1", body.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
+    }
+    let (status, err) = s
+        .put(
+            "/api/v1/schemas/demo/type",
+            &s.owner,
+            "w2",
+            json!({"definition": {"types": seeded()}}),
+        )
+        .await;
+    assert_eq!(
+        (status, &err["code"]),
+        (StatusCode::BAD_REQUEST, &json!("if_version_missing"))
+    );
+    let (status, err) = s.put_types("type", "w3", seeded(), 0).await;
+    assert_eq!(
+        (status, &err["code"]),
+        (StatusCode::CONFLICT, &json!("version_conflict"))
+    );
+    let (status, same) = s.put_types("type", "w4", seeded(), 1).await;
+    assert_eq!((status, &same["version"]), (StatusCode::OK, &json!(1)));
+    assert!(s.events().await.is_empty());
+}
+
+#[tokio::test]
+async fn plan_types_with_cards_keep_their_rules() {
+    let s = server().await;
+    let (status, _) = s
+        .put_types("p1/type", "w1", json!({"pt": {"finish_targets": null}}), 0)
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    // An archived card of the plan type, linked to a `code` card.
+    s.sql(
+        r#"INSERT INTO card (id, code, title, fields) VALUES
+             (3, 'P1', 'P1', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1},
+               "type": {"_v": 1, "name": "pt"}, "workflow": {"_v": 1, "state": "todo"},
+               "lifecycle": {"_v": 1, "archived_at": "2026-12-10T08:00:00.000Z"},
+               "links": {"_v": 1, "items": [{"kind": "finish", "to": 1}]},
+               "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}')"#,
+    )
+    .await;
+    let (status, err) = s.put_types("p1/type", "w2", json!({}), 1).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    assert_eq!(
+        first_issue(&err),
+        ("type_in_use", "/types/pt", &json!("p1"))
+    );
+    let (status, err) = s
+        .put_types(
+            "p1/type",
+            "w3",
+            json!({"pt": {"finish_targets": ["op"]}}),
+            1,
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    assert_eq!(
+        first_issue(&err),
+        (
+            "links_do_not_conform",
+            "/types/pt/finish_targets",
+            &json!("p1")
+        )
+    );
+    let (status, err) = s
+        .put_types(
+            "p1/type",
+            "w4",
+            json!({"pt": {"finish_targets": ["code"]}}),
+            1,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{err}");
+}
+
+#[tokio::test]
+async fn required_fields_count_only_where_the_cards_are() {
+    let s = server().await;
+    // `loose` is optional at the project layer, required in p2's extension; `op` gets a
+    // card in p1 only.
+    s.sql(
+        r#"INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at) VALUES
+             (1, NULL, 'loose', '{"properties": {"l": {"type": "string"}}}', 1, 't'),
+             (1, 2, 'loose', '{"properties": {}, "required": ["l"]}', 1, 't')"#,
+    )
+    .await;
+    s.sql(
+        r#"INSERT INTO card (id, code, title, fields) VALUES
+             (3, 'O1', 'O1', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1},
+               "type": {"_v": 1, "name": "op"}, "workflow": {"_v": 1, "state": "todo"},
+               "lifecycle": {"_v": 1}, "links": {"_v": 1, "items": []},
+               "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}')"#,
+    )
+    .await;
+    let mut types = seeded();
+    types["op"]["schemas"] = json!(["loose"]);
+    let (status, err) = s.put_types("type", "w1", types, 1).await;
+    assert_eq!(status, StatusCode::OK, "{err}");
+    // `code` has a card in p2, where `loose` is required.
+    let mut types = seeded();
+    types["op"]["schemas"] = json!(["loose"]);
+    types["code"]["schemas"] = json!(["extra", "loose"]);
+    let (status, err) = s.put_types("type", "w2", types, 2).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    assert_eq!(
+        first_issue(&err),
+        ("required_added", "/types/code/schemas/1", &Value::Null)
+    );
 }
