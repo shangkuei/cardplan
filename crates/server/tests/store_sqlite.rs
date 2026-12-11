@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-/// Covers opening a connection on a loaded runner as well as the lock waits the busy tests
-/// run out on purpose.
-const TIMEOUT: Duration = Duration::from_secs(1);
+/// The lock wait, which the busy tests run out on purpose. Opening a connection is not
+/// bounded by it.
+const TIMEOUT: Duration = Duration::from_millis(100);
 
 fn temp_db() -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);
@@ -149,6 +149,15 @@ async fn seeded_workflows_match_the_core_builtins() {
         want.sort();
         assert_eq!(moves, want, "{}", wf.name());
     }
+}
+
+#[tokio::test]
+async fn a_short_lock_wait_does_not_bound_opening_a_connection() {
+    let path = temp_db();
+    let store = SqliteStore::open(&path, Duration::ZERO).await.unwrap();
+    assert!(!store.migrate().await.unwrap());
+    let other = SqliteStore::open(&path, Duration::ZERO).await.unwrap();
+    assert_eq!(other.card("demo", "A1").await.unwrap(), None);
 }
 
 #[tokio::test]

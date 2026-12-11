@@ -10,6 +10,10 @@ use sqlx::{Row, SqliteConnection};
 use std::path::Path;
 use std::time::Duration;
 
+/// The least time to wait for a pool connection, which may include opening one. Kept apart
+/// from the lock wait, so a short busy timeout never turns a slow open into busy.
+const MIN_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// A store backed by one SQLite file.
 #[derive(Clone, Debug)]
 pub struct SqliteStore {
@@ -18,7 +22,8 @@ pub struct SqliteStore {
 
 impl SqliteStore {
     /// Opens (creating if missing) the database at `path` with WAL, foreign keys and the
-    /// given busy timeout on every connection.
+    /// given busy timeout on every connection. Waiting for a pool connection takes the busy
+    /// timeout too, but never less than five seconds.
     pub async fn open(path: &Path, busy_timeout: Duration) -> Result<Self, StoreError> {
         let options = SqliteConnectOptions::new()
             .filename(path)
@@ -28,7 +33,7 @@ impl SqliteStore {
             .foreign_keys(true)
             .busy_timeout(busy_timeout);
         let pool = SqlitePoolOptions::new()
-            .acquire_timeout(busy_timeout)
+            .acquire_timeout(busy_timeout.max(MIN_ACQUIRE_TIMEOUT))
             .connect_with(options)
             .await
             .map_err(db)?;

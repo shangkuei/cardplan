@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// Covers opening a connection on a loaded runner as well as the lock waits the busy tests
-/// run out on purpose.
-const TIMEOUT: Duration = Duration::from_secs(1);
+/// The lock wait, which the busy tests run out on purpose. Opening a connection is not
+/// bounded by it.
+const TIMEOUT: Duration = Duration::from_millis(100);
 
 fn temp_db() -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);
