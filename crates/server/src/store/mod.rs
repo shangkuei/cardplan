@@ -3,11 +3,25 @@
 use serde_json::Value;
 use std::future::Future;
 
+macro_rules! q {
+    ($name:literal) => {
+        sqlx::query(include_str!(concat!(
+            "../../../../queries/sqlite/",
+            $name,
+            ".sql"
+        )))
+    };
+}
+
 pub mod index;
 pub mod sqlite;
+mod sqlite_write;
+pub mod write;
 
 pub use index::{IndexRow, index_rows};
 pub use sqlite::SqliteStore;
+pub use sqlite_write::constraint_of;
+pub use write::*;
 
 /// The stored columns of a card plus the derived ones.
 #[derive(Clone, Debug, PartialEq)]

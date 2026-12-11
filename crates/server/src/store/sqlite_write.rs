@@ -1,0 +1,483 @@
+//! SQLite write path.
+
+use super::sqlite::{db, head, reachable, write_index};
+use super::{
+    Auth, Base, CardHead, CardRef, Change, Constraint, Decision, Identity, Outcome, Receipt,
+    Rejection, SchemaRow, Scope, Snapshot, SqliteStore, StoreError, WriteLogic, WriteRequest,
+    WriteStore,
+};
+use serde_json::{Map, Value};
+use sqlx::sqlite::SqliteRow;
+use sqlx::{Row, SqliteConnection};
+
+/// Failure classes inside a write, before they become outcomes or store errors.
+#[derive(Debug)]
+enum Failure {
+    Conflict(Constraint),
+    Store(StoreError),
+}
+
+impl From<sqlx::Error> for Failure {
+    fn from(e: sqlx::Error) -> Self {
+        if let sqlx::Error::Database(d) = &e
+            && let Some(c) = constraint_of(d.message())
+        {
+            return Self::Conflict(c);
+        }
+        Self::Store(db(e))
+    }
+}
+
+impl From<StoreError> for Failure {
+    fn from(e: StoreError) -> Self {
+        Self::Store(e)
+    }
+}
+
+fn internal(message: impl Into<String>) -> Failure {
+    Failure::Store(StoreError::Internal(message.into()))
+}
+
+/// Maps a SQLite unique-violation message to the named constraint. Unknown keys give
+/// `None`, which the caller answers with 500.
+pub fn constraint_of(message: &str) -> Option<Constraint> {
+    let key = message.strip_prefix("UNIQUE constraint failed: ")?;
+    Some(match key {
+        "project.slug" => Constraint::ProjectSlugTaken,
+        "plan.project_id, plan.slug" => Constraint::PlanSlugTaken,
+        "card.project_id, card.code" => Constraint::CardCodeTaken,
+        "milestone.plan_id, milestone.code" => Constraint::MilestoneCodeTaken,
+        "decision.plan_id, decision.ord" => Constraint::DecisionOrdTaken,
+        "finding.plan_id, finding.ord" => Constraint::FindingOrdTaken,
+        "reservation.namespace, reservation.value_key" => Constraint::ReservationTaken,
+        "token_scope.token_id, token_scope.project_id"
+        | "token_scope.token_id, token_scope.plan_id" => Constraint::TokenScopeTaken,
+        "milestone_dep.milestone_id, milestone_dep.card_id" => Constraint::MilestoneDepExists,
+        "index 'schema_def_name'" => Constraint::SchemaNameTaken,
+        _ => return None,
+    })
+}
+
+impl WriteStore for SqliteStore {
+    async fn execute(
+        &self,
+        request: &WriteRequest,
+        logic: &dyn WriteLogic,
+    ) -> Result<Outcome, StoreError> {
+        match run(self, request, logic).await {
+            Ok(outcome) => Ok(outcome),
+            Err(Failure::Conflict(c)) => Ok(Outcome::Rejected(Rejection::Conflict(c))),
+            Err(Failure::Store(e)) => Err(e),
+        }
+    }
+}
+
+/// One write in one `BEGIN IMMEDIATE` transaction. Any early return drops the
+/// transaction, which rolls it back.
+async fn run(
+    store: &SqliteStore,
+    request: &WriteRequest,
+    logic: &dyn WriteLogic,
+) -> Result<Outcome, Failure> {
+    let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let (auth, card_id) = match authorize(&mut tx, request).await? {
+        Ok(found) => found,
+        Err(rejection) => return Ok(Outcome::Rejected(rejection)),
+    };
+    if let Some(row) = q!("receipt")
+        .bind(&request.write_id)
+        .fetch_optional(&mut *tx)
+        .await?
+    {
+        return replay(&row, request);
+    }
+    let card = match card_id {
+        Some(id) => Some(
+            card_head(&mut tx, id)
+                .await?
+                .ok_or_else(|| internal(format!("card {id} not readable")))?,
+        ),
+        None => None,
+    };
+    let base_schemas = match auth.project_id {
+        Some(project) => schemas(&mut tx, project, card.as_ref().map(|c| c.plan_id)).await?,
+        None => Vec::new(),
+    };
+    let base = Base {
+        auth,
+        card,
+        schemas: base_schemas,
+    };
+    let plan = logic.plan_reads(&base, request);
+    let project = base.auth.project_id;
+    let mut cards = Vec::with_capacity(plan.cards.len());
+    for id in &plan.cards {
+        if let Some(card) = card_head(&mut tx, *id).await?
+            && Some(card.project_id) == project
+        {
+            cards.push(card);
+        }
+    }
+    let mut plan_schemas = Vec::new();
+    if let Some(project) = project {
+        for plan_id in &plan.plans {
+            let rows = schemas(&mut tx, project, Some(*plan_id)).await?;
+            plan_schemas.extend(rows.into_iter().filter(|s| s.plan_id.is_some()));
+        }
+    }
+    let mut edges = Vec::new();
+    for from in &plan.reachable_from {
+        if let Some(card) = card_head(&mut tx, *from).await?
+            && Some(card.project_id) == project
+        {
+            edges.extend(reachable(&mut tx, *from).await?);
+        }
+    }
+    edges.sort();
+    edges.dedup();
+    let snapshot = Snapshot {
+        base,
+        cards,
+        schemas: plan_schemas,
+        edges,
+    };
+    let decision = match logic.decide(&snapshot, request) {
+        Ok(decision) => decision,
+        Err(reject) => return Ok(Outcome::Rejected(Rejection::Logic(reject))),
+    };
+    if !(200..=299).contains(&decision.status) {
+        return Err(internal("decision status is not 2xx"));
+    }
+    write(&mut tx, request, &snapshot.base.auth, &decision).await?;
+    tx.commit().await?;
+    Ok(Outcome::Applied {
+        status: decision.status,
+        response: decision.response,
+    })
+}
+
+type Authorized = Result<(Auth, Option<i64>), Rejection>;
+
+/// Token validity, project scope, then the card and its plan scope, all inside the lock.
+async fn authorize(
+    tx: &mut SqliteConnection,
+    request: &WriteRequest,
+) -> Result<Authorized, Failure> {
+    let now: String = q!("now").fetch_one(&mut *tx).await?.try_get(0)?;
+    let token = request.identity.token_id;
+    let scope = match token {
+        None if request.identity.via == "web" => Scope::Web,
+        None => return Ok(Err(Rejection::TokenInvalid)),
+        Some(id) => {
+            let Some(row) = q!("token")
+                .bind(id)
+                .bind(&now)
+                .fetch_optional(&mut *tx)
+                .await?
+            else {
+                return Ok(Err(Rejection::TokenInvalid));
+            };
+            if !row.try_get::<bool, _>(1)? {
+                return Ok(Err(Rejection::TokenInvalid));
+            }
+            match row.try_get::<String, _>(0)?.as_str() {
+                "owner" => Scope::Owner,
+                _ => Scope::Session,
+            }
+        }
+    };
+    let scope_name = if scope == Scope::Owner {
+        "owner"
+    } else {
+        "session"
+    };
+    let mut auth = Auth {
+        scope,
+        project_id: None,
+        plans: None,
+        now,
+    };
+    let Some(slug) = &request.route.project else {
+        return Ok(Ok((auth, None)));
+    };
+    let row = q!("project_scope")
+        .bind(token)
+        .bind(scope_name)
+        .bind(slug)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some(row) = row else {
+        // A session cannot tell a missing project from one out of its scope.
+        return Ok(Err(if scope == Scope::Session {
+            Rejection::OutOfScope
+        } else {
+            Rejection::NotFound
+        }));
+    };
+    if !row.try_get::<bool, _>(1)? {
+        return Ok(Err(Rejection::OutOfScope));
+    }
+    let project_id: i64 = row.try_get(0)?;
+    auth.project_id = Some(project_id);
+    if let (Scope::Session, Some(token)) = (scope, token) {
+        let plans: Vec<Option<i64>> = q!("token_plans")
+            .bind(token)
+            .bind(project_id)
+            .fetch_all(&mut *tx)
+            .await?
+            .iter()
+            .map(|r| r.try_get(0))
+            .collect::<Result<_, _>>()?;
+        if !plans.contains(&None) {
+            auth.plans = Some(plans.into_iter().flatten().collect());
+        }
+    }
+    let Some(code) = &request.route.card else {
+        return Ok(Ok((auth, None)));
+    };
+    let Some(row) = q!("card_scope")
+        .bind(token)
+        .bind(scope_name)
+        .bind(project_id)
+        .bind(code)
+        .fetch_optional(&mut *tx)
+        .await?
+    else {
+        return Ok(Err(Rejection::NotFound));
+    };
+    if !row.try_get::<bool, _>(1)? {
+        return Ok(Err(Rejection::OutOfScope));
+    }
+    Ok(Ok((auth, Some(row.try_get(0)?))))
+}
+
+/// A receipt answers only the same identity and the same request bytes.
+fn replay(row: &SqliteRow, request: &WriteRequest) -> Result<Outcome, Failure> {
+    let token: Option<i64> = row.try_get(0)?;
+    let via: String = row.try_get(1)?;
+    let hash: Vec<u8> = row.try_get(2)?;
+    let identity = &request.identity;
+    let same_identity =
+        token == identity.token_id && (token.is_some() || (via == "web" && identity.via == "web"));
+    if !same_identity || hash != request.request_hash {
+        return Ok(Outcome::Rejected(Rejection::WriteIdReused));
+    }
+    let status = u16::try_from(row.try_get::<i64, _>(3)?).map_err(|e| internal(e.to_string()))?;
+    let response: String = row.try_get(4)?;
+    Ok(Outcome::Replayed(Receipt {
+        status,
+        response: serde_json::from_str(&response).map_err(|e| internal(e.to_string()))?,
+        claim_hash: row.try_get(5)?,
+    }))
+}
+
+async fn card_head(tx: &mut SqliteConnection, id: i64) -> Result<Option<CardHead>, Failure> {
+    let row = q!("card_head").bind(id).fetch_optional(&mut *tx).await?;
+    Ok(row.as_ref().map(head).transpose()?)
+}
+
+async fn schemas(
+    tx: &mut SqliteConnection,
+    project: i64,
+    plan: Option<i64>,
+) -> Result<Vec<SchemaRow>, Failure> {
+    let rows = q!("schemas")
+        .bind(project)
+        .bind(plan)
+        .fetch_all(&mut *tx)
+        .await?;
+    rows.iter()
+        .map(|row| {
+            let body: String = row.try_get(2)?;
+            Ok(SchemaRow {
+                name: row.try_get(0)?,
+                plan_id: row.try_get(1)?,
+                body: serde_json::from_str(&body).map_err(|e| internal(e.to_string()))?,
+                version: row.try_get(3)?,
+            })
+        })
+        .collect()
+}
+
+/// Fills the audit group from the server clock and the caller. `stored` is the card's
+/// current audit on updates: its `created_*` are kept, and an import keeps a carried
+/// `updated_*` only when it differs from the stored one.
+fn stamp(
+    fields: &Value,
+    stored: Option<&Value>,
+    auth: &Auth,
+    identity: &Identity,
+) -> Result<Value, Failure> {
+    let mut fields = fields.clone();
+    let obj = fields
+        .as_object_mut()
+        .ok_or_else(|| internal("fields is not an object"))?;
+    let carried = match obj.remove("audit") {
+        Some(Value::Object(m)) => m,
+        _ => Map::new(),
+    };
+    let import = identity.via == "import";
+    let mut audit = Map::new();
+    let pick = |key: &str, now: &str| -> Value {
+        let given = carried.get(key).filter(|v| !v.is_null());
+        let old = stored.and_then(|s| s.get(key)).filter(|v| !v.is_null());
+        match (key.starts_with("created_"), stored.is_some()) {
+            (true, true) => old.cloned().unwrap_or_else(|| Value::from(now)),
+            _ if import && given.is_some() && given != old => given.cloned().unwrap_or_default(),
+            _ => Value::from(now),
+        }
+    };
+    for (key, value) in [
+        ("created_at", auth.now.as_str()),
+        ("created_by", identity.actor.as_str()),
+        ("updated_at", auth.now.as_str()),
+        ("updated_by", identity.actor.as_str()),
+    ] {
+        audit.insert(key.to_owned(), pick(key, value));
+    }
+    obj.insert("audit".to_owned(), Value::Object(audit));
+    Ok(fields)
+}
+
+fn json(v: &Option<Value>) -> Option<String> {
+    v.as_ref().map(Value::to_string)
+}
+
+/// Writes the decided changes and the receipt.
+async fn write(
+    tx: &mut SqliteConnection,
+    request: &WriteRequest,
+    auth: &Auth,
+    decision: &Decision,
+) -> Result<(), Failure> {
+    let identity = &request.identity;
+    let mut new_cards = Vec::new();
+    let mut events = Vec::new();
+    let resolve = |r: CardRef, new_cards: &[i64]| -> Result<i64, Failure> {
+        match r {
+            CardRef::Id(id) => Ok(id),
+            CardRef::New(n) => new_cards
+                .get(n)
+                .copied()
+                .ok_or_else(|| internal(format!("no new card {n}"))),
+        }
+    };
+    let in_project = |project: i64, id: i64| -> Result<(), Failure> {
+        if Some(project) == auth.project_id {
+            Ok(())
+        } else {
+            Err(internal(format!("card {id} is outside the project")))
+        }
+    };
+    for change in &decision.changes {
+        match change {
+            Change::InsertCard {
+                code,
+                title,
+                fields,
+                indexed,
+            } => {
+                let fields = &stamp(fields, None, auth, identity)?;
+                let row = q!("insert_card")
+                    .bind(code)
+                    .bind(title)
+                    .bind(fields.to_string())
+                    .fetch_one(&mut *tx)
+                    .await?;
+                let id: i64 = row.try_get(0)?;
+                in_project(row.try_get(1)?, id)?;
+                write_index(tx, id, fields, indexed).await?;
+                new_cards.push(id);
+            }
+            Change::UpdateCard {
+                id,
+                title,
+                fields,
+                indexed,
+            } => {
+                let stored: Option<String> = q!("card_audit")
+                    .bind(id)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .map(|r| r.try_get(0))
+                    .transpose()?
+                    .flatten();
+                let stored = stored
+                    .map(|s| serde_json::from_str::<Value>(&s))
+                    .transpose()
+                    .map_err(|e| internal(e.to_string()))?
+                    .unwrap_or_else(|| Value::Object(Map::new()));
+                let fields = &stamp(fields, Some(&stored), auth, identity)?;
+                let row = q!("update_card")
+                    .bind(id)
+                    .bind(title.as_ref().map(|t| &t.0))
+                    .bind(title.as_ref().map(|t| t.1))
+                    .bind(fields.to_string())
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .ok_or_else(|| internal(format!("card {id} not updated")))?;
+                in_project(row.try_get(0)?, *id)?;
+                write_index(tx, *id, fields, indexed).await?;
+            }
+            Change::Event(e) => {
+                let card = e.card.map(|r| resolve(r, &new_cards)).transpose()?;
+                let id: i64 = q!("insert_event")
+                    .bind(&request.write_id)
+                    .bind(e.seq)
+                    .bind(&e.kind)
+                    .bind(e.project_id)
+                    .bind(e.plan_id)
+                    .bind(card)
+                    .bind(json(&e.versions))
+                    .bind(json(&e.flags))
+                    .bind(&e.from_state)
+                    .bind(&e.to_state)
+                    .bind(&e.note)
+                    .bind(e.pr_number)
+                    .bind(json(&e.payload))
+                    .bind(&identity.actor)
+                    .bind(identity.token_id)
+                    .bind(&identity.via)
+                    .bind(&auth.now)
+                    .fetch_one(&mut *tx)
+                    .await?
+                    .try_get(0)?;
+                events.push(id);
+            }
+            Change::Inbox {
+                event,
+                card,
+                seq,
+                kind,
+                text,
+            } => {
+                let event_id = events
+                    .get(*event)
+                    .copied()
+                    .ok_or_else(|| internal(format!("no event {event}")))?;
+                q!("insert_inbox")
+                    .bind(resolve(*card, &new_cards)?)
+                    .bind(event_id)
+                    .bind(seq)
+                    .bind(kind)
+                    .bind(text)
+                    .bind(&auth.now)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+    }
+    q!("insert_receipt")
+        .bind(&request.write_id)
+        .bind(auth.project_id)
+        .bind(identity.token_id)
+        .bind(&identity.via)
+        .bind(&request.request_hash)
+        .bind(i64::from(decision.status))
+        .bind(decision.response.to_string())
+        .bind(&decision.claim_hash)
+        .bind(&auth.now)
+        .execute(&mut *tx)
+        .await?;
+    Ok(())
+}
