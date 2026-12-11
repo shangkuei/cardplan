@@ -7,6 +7,7 @@ Usage: commit-msg <message-file>            (git hook)
 The PR title becomes the squash commit's subject on main, so it gets no
 exemptions; local commits may also be merges, reverts, fixups and squashes.
 """
+import os
 import re
 import subprocess
 import sys
@@ -18,21 +19,24 @@ if len(sys.argv) not in (2, 3) or (sys.argv[1] == "--pr-title") != (len(sys.argv
 pr_title = sys.argv[1] == "--pr-title"
 text = open(sys.argv[-1], encoding="utf-8", errors="replace").read()
 
+def git_config(pattern):
+    """The last value git reads for keys matching pattern (later config wins), or ""."""
+    res = subprocess.run(["git", "config", "--get-regexp", pattern], capture_output=True, text=True)
+    values = [line.split(" ", 1)[1] for line in res.stdout.splitlines() if " " in line]
+    return values[-1].strip() if values else ""
+
+
 comment = "#"
+# Git drops comment lines only when an editor ran (it sets GIT_EDITOR=: for -m
+# and -F) and the cleanup mode strips them; otherwise a leading `#` line is the subject.
+strips_comments = False
 if not pr_title:
-    for key in ("core.commentString", "core.commentChar"):
-        res = subprocess.run(["git", "config", key], capture_output=True, text=True)
-        if res.returncode == 0 and res.stdout.strip() not in ("", "auto"):
-            comment = res.stdout.strip()
-            break
+    value = git_config(r"^core\.comment(char|string)$")
+    if value not in ("", "auto"):
+        comment = value
+    strips_comments = os.environ.get("GIT_EDITOR") != ":" and git_config(r"^commit\.cleanup$") not in ("whitespace", "verbatim")
 
 lines = text.splitlines()
-# Git drops comment lines only from an editor message, which carries its
-# template; `git commit -m` and `-F` keep them, so a leading `#` line is the subject.
-from_editor = any(
-    l.startswith(comment) and ("Please enter the commit message" in l or l.endswith(" >8 ------------------------"))
-    for l in lines
-)
 # `git commit -v` appends the diff below a scissors line; git drops it later.
 for i, line in enumerate(lines):
     if line.startswith(comment) and line.endswith(" >8 ------------------------"):
@@ -43,10 +47,10 @@ for i, line in enumerate(lines):
 if re.search(r"https?://\S*claude\.ai|claude\.ai/|^\s*Claude-Session:", "\n".join(lines), re.IGNORECASE | re.MULTILINE):
     sys.exit("Commit messages and PR titles carry no claude.ai links or Claude-Session trailers (AGENTS.md).")
 
-subject = next((l.rstrip() for l in lines if l.strip() and not (from_editor and l.startswith(comment))), "")
+subject = next((l.rstrip() for l in lines if l.strip() and not (strips_comments and l.startswith(comment))), "")
 if not pr_title and not subject:
     sys.exit(0)  # an empty message: git aborts the commit itself
-GIT_SUBJECTS = r"(Merge (branch|branches|remote-tracking branch|tag|commit|pull request) |Revert \"|Reapply \"|(fixup|squash|amend)! )"
+GIT_SUBJECTS = r"(Merge (branch|branches|remote-tracking branch(es)?|tag|commit|pull request) |Revert \"|Reapply \"|(fixup|squash|amend)! )"
 if not pr_title and re.match(GIT_SUBJECTS, subject):
     sys.exit(0)
 if not re.match(rf"^({TYPES})(\([\w./,-]+\))?!?: \S", subject):
