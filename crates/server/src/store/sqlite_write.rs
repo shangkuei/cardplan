@@ -1,6 +1,6 @@
 //! SQLite write path.
 
-use super::sqlite::{db, head, reachable, token_rows, write_index};
+use super::sqlite::{Tokens, db, head, reachable, token_rows, write_index};
 use super::{
     Auth, Base, CardHead, CardRef, Change, Constraint, Decision, Identity, Outcome, Receipt,
     Rejection, Resolved, SchemaRow, Scope, Snapshot, SqliteStore, StoreError, WriteLogic,
@@ -146,7 +146,7 @@ async fn run(
     edges.dedup();
     let mut tokens = Vec::with_capacity(plan.tokens.len());
     for id in &plan.tokens {
-        tokens.extend(token_rows(&mut tx, Some(*id), None).await?);
+        tokens.extend(token_rows(&mut tx, Tokens::Id(*id), &base.auth.now).await?);
     }
     let mut targets = Vec::with_capacity(plan.targets.len());
     for target in plan.targets {

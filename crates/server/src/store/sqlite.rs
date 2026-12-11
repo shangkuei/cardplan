@@ -130,18 +130,26 @@ pub(super) async fn reachable(
         .collect()
 }
 
-/// Tokens with their bindings: one by id, one by hash, or all when both are `None`.
+/// Which tokens to read.
+pub(super) enum Tokens<'a> {
+    All,
+    Id(i64),
+    Hash(&'a [u8]),
+}
+
+/// Tokens with their bindings, valid and expired as of `now` (a stored time, or `now`
+/// for the database clock).
 pub(super) async fn token_rows(
     conn: &mut SqliteConnection,
-    id: Option<i64>,
-    hash: Option<&[u8]>,
+    which: Tokens<'_>,
+    now: &str,
 ) -> Result<Vec<TokenRow>, StoreError> {
-    let rows = q!("token_rows")
-        .bind(id)
-        .bind(hash)
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(db)?;
+    let query = match which {
+        Tokens::All => q!("tokens_all").bind(now),
+        Tokens::Id(id) => q!("tokens_id").bind(now).bind(id),
+        Tokens::Hash(hash) => q!("tokens_hash").bind(now).bind(hash),
+    };
+    let rows = query.fetch_all(&mut *conn).await.map_err(db)?;
     let mut tokens = Vec::with_capacity(rows.len());
     for row in &rows {
         let id: i64 = row.try_get(0).map_err(db)?;
@@ -168,6 +176,7 @@ pub(super) async fn token_rows(
             created_at: row.try_get(5).map_err(db)?,
             targets,
             valid: row.try_get(6).map_err(db)?,
+            expired: row.try_get(7).map_err(db)?,
         });
     }
     Ok(tokens)
@@ -176,12 +185,14 @@ pub(super) async fn token_rows(
 impl ReadStore for SqliteStore {
     async fn tokens(&self) -> Result<Vec<TokenRow>, StoreError> {
         let mut conn = self.pool.begin().await.map_err(db)?;
-        token_rows(&mut conn, None, None).await
+        token_rows(&mut conn, Tokens::All, "now").await
     }
 
     async fn token_by_hash(&self, hash: &[u8]) -> Result<Option<TokenRow>, StoreError> {
         let mut conn = self.pool.begin().await.map_err(db)?;
-        Ok(token_rows(&mut conn, None, Some(hash)).await?.pop())
+        Ok(token_rows(&mut conn, Tokens::Hash(hash), "now")
+            .await?
+            .pop())
     }
 
     async fn card(&self, project: &str, code: &str) -> Result<Option<CardHead>, StoreError> {

@@ -33,7 +33,10 @@ fn parse(args: &[String]) -> Result<Command, String> {
             ("--actor", "bootstrap") => &mut actor,
             _ => return Err(format!("unknown option {flag}")),
         };
-        let value = it.next().ok_or_else(|| format!("{flag} needs a value"))?;
+        let value = it
+            .next()
+            .filter(|v| !v.starts_with("--"))
+            .ok_or_else(|| format!("{flag} needs a value"))?;
         if slot.replace(value.to_string()).is_some() {
             return Err(format!("{flag} given twice"));
         }
@@ -125,6 +128,7 @@ mod tests {
             &["serve"][..],
             &["migrate"],
             &["migrate", "--db"],
+            &["migrate", "--db", "--actor"],
             &["migrate", "--db", "a", "--db", "b"],
             &["migrate", "--db", "a", "--actor", "me"],
             &["token", "bootstrap", "--token", "x"],

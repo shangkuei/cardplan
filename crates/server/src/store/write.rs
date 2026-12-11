@@ -156,8 +156,12 @@ pub struct TokenRow {
     pub created_at: String,
     /// Bindings, sorted.
     pub targets: Vec<Target>,
-    /// Usable now: not revoked, not expired, and bound to something when a session token.
+    /// Usable: not revoked, not expired, and bound to something when a session token.
+    /// Inside a write, as of [`Auth::now`].
     pub valid: bool,
+    /// Past its expiry (a malformed expiry counts as past). Inside a write, as of
+    /// [`Auth::now`].
+    pub expired: bool,
 }
 
 /// Everything the logic decides on.

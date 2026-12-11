@@ -94,8 +94,8 @@ impl Caller {
         }
     }
 
-    /// Whether it may read the project: owners read all, sessions every project they are
-    /// bound in.
+    /// Whether it may read the project: owners read all, sessions every plan of each
+    /// project they hold a binding in, even a binding to a single plan.
     pub fn can_read(&self, project: &str) -> bool {
         self.scope == Scope::Owner || self.targets.iter().any(|t| t.project == project)
     }
@@ -396,12 +396,7 @@ impl WriteLogic for TokenLogic {
                     .iter()
                     .find(|t| t.id == *id)
                     .ok_or_else(|| reject(404, "not_found"))?;
-                // Times share one fixed format, so they compare as text.
-                let expired = token
-                    .expires_at
-                    .as_deref()
-                    .is_some_and(|at| at <= auth.now.as_str());
-                if token.revoked_at.is_some() || expired {
+                if token.revoked_at.is_some() || token.expired {
                     return Err(reject(404, "not_found"));
                 }
                 if token.scope != "session" {

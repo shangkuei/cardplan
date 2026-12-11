@@ -712,3 +712,37 @@ fn add_seconds_walks_the_calendar() {
         assert_eq!(token::add_seconds(bad, 1), None, "{bad}");
     }
 }
+
+#[tokio::test]
+async fn web_writes_manage_tokens_and_dead_owner_tokens_cannot() {
+    let (store, owner, _) = seeded().await;
+    let mut web = req(&owner, "w1", session_body(&["demo/p1"]));
+    web.identity = cardplan_server::store::Identity {
+        token_id: None,
+        via: "web".into(),
+        actor: "owner".into(),
+    };
+    let out = token::issue(&store, &web).await.unwrap();
+    assert!(
+        matches!(out, Outcome::Applied { status: 201, .. }),
+        "{out:?}"
+    );
+
+    // The owner revokes its own token; it is refused from then on, bootstrap recovers.
+    token::revoke(&store, &req(&owner, "w2", json!({})), owner.token_id)
+        .await
+        .unwrap();
+    let out = token::issue(&store, &req(&owner, "w3", session_body(&["demo/p1"])))
+        .await
+        .unwrap();
+    assert_eq!(out, Outcome::Rejected(Rejection::TokenInvalid));
+    let again = token::bootstrap(&store, "owner").await.unwrap();
+    let fresh = token::authenticate(&store, &again.token)
+        .await
+        .unwrap()
+        .unwrap();
+    let out = token::issue(&store, &req(&fresh, "w4", session_body(&["demo/p1"])))
+        .await
+        .unwrap();
+    assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
+}
