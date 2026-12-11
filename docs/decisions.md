@@ -20,6 +20,11 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 - Replaying a token issue write returns the stored receipt (the token id and its metadata), never the secret.
 - Token actor names may use letters and numbers of any script (with the vowel signs some scripts need), the ASCII space and printable ASCII, 1 to 64 characters after trimming ASCII spaces. Control and format characters, other separator characters, other marks, and the Hangul filler characters are refused.
 
+## REST API
+
+- Writes sent to the REST API with a bearer token record `via = "api"` on their events and receipts, whatever client sent them; the server does not trust a client's own claim.
+- `cardplan-server serve` takes `--listen ADDR` and refuses to start without it; there is no default address.
+
 ## Data schemas
 
 - `enum` applies to scalar fields only, and `maxLength` to string fields only.
