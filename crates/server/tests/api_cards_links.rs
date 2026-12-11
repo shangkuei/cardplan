@@ -373,6 +373,54 @@ async fn a_link_stored_twice_counts_once() {
 }
 
 #[tokio::test]
+async fn a_duplicate_stays_until_a_write_changes_the_list() {
+    let s = setup().await;
+    sqlx::query(
+        r#"UPDATE card SET fields = json_set(fields, '$.links', json('{"_v": 1, "items":
+             [{"to": 6, "kind": "start"}, {"to": 6, "kind": "start"}]}'))
+           WHERE id = 1"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    // Adding the stored link again is refused; removing a link not there is a no-op.
+    let (status, answer) = send(&s, "POST", LINKS, "u1", link("A2", "start", 1)).await;
+    assert_eq!(
+        (status, answer["detail"]["message"].as_str()),
+        (StatusCode::CONFLICT, Some("link_exists")),
+        "{answer}"
+    );
+    let (status, answer) = send(&s, "DELETE", LINKS, "u2", link("B1", "start", 1)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["versions"]["links"], 1);
+    assert!(s.payloads().await.is_empty());
+    // Removing the stored link drops every copy and names it once.
+    let (status, answer) = send(&s, "DELETE", LINKS, "u3", link("A2", "start", 1)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(items(&s, "A1").await, json!([]));
+    assert_eq!(
+        s.payloads().await.pop().unwrap(),
+        json!({"op": "remove", "links": {"added": [], "removed": [{"to": 6, "kind": "start"}]}})
+    );
+}
+
+#[tokio::test]
+async fn incoming_links_are_not_read() {
+    let s = setup().await;
+    // A2 links to A1 and has a state outside the workflow.
+    sqlx::query(
+        r#"UPDATE card SET fields = json_set(fields,
+             '$.links', json('{"_v": 1, "items": [{"to": 1, "kind": "start"}]}'),
+             '$.workflow.state', 'nope') WHERE id = 6"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (status, answer) = send(&s, "POST", LINKS, "i", link("B1", "start", 1)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+}
+
+#[tokio::test]
 async fn a_merged_card_takes_new_links() {
     let s = setup().await;
     sqlx::query(

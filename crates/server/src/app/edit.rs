@@ -488,7 +488,7 @@ impl WriteLogic for EditLogic<'_> {
                     cards: targets,
                     codes: vec![link.to],
                     codes_reachable: add,
-                    incoming: vec![head.id],
+                    // Only the card's own links change: no rule looks at incoming links.
                     card_plans: true,
                     workflow: true,
                     plan_settings: true,
@@ -532,12 +532,11 @@ impl WriteLogic for EditLogic<'_> {
 /// link that is not there leaves the list as it is. Items stored more than once are kept
 /// once.
 fn links_body(link: LinkBody, add: bool, card: &Card, snapshot: &Snapshot) -> Result<Body, Reject> {
-    let head = snapshot.base.card.as_ref();
     let to = snapshot
         .cards
         .iter()
         .find(|c| c.code == link.to)
-        .filter(|c| add || head.is_none_or(|h| h.id != c.id))
+        .filter(|c| add || c.id != card.id)
         .ok_or_else(|| field_invalid("/to"))?
         .id;
     let mut items: Vec<Value> = card
@@ -550,15 +549,25 @@ fn links_body(link: LinkBody, add: bool, card: &Card, snapshot: &Snapshot) -> Re
         item.get("to").and_then(Value::as_i64) == Some(to)
             && item.get("kind").and_then(Value::as_str) == Some(link.kind.as_str())
     };
-    // A link stored twice is one link: keep its first copy, so the duplicate check
-    // looks at the request's link only.
-    let mut seen = Vec::new();
-    items.retain(|item| {
-        let key = (item.get("to").cloned(), item.get("kind").cloned());
-        let first = !seen.contains(&key);
-        seen.push(key);
-        first
-    });
+    let present = items.iter().any(named);
+    // A write that changes the list keeps one copy of a link stored twice, so the
+    // duplicate check looks at the request's link only. Adding a link already there
+    // leaves the copies, and the check refuses it; removing one not there changes nothing.
+    if add != present {
+        let mut seen = Vec::new();
+        items.retain(|item| {
+            let key = item
+                .get("to")
+                .and_then(Value::as_i64)
+                .zip(item.get("kind").and_then(Value::as_str).map(str::to_owned));
+            let Some(key) = key else {
+                return true;
+            };
+            let first = !seen.contains(&key);
+            seen.push(key);
+            first
+        });
+    }
     if add {
         items.push(json!({ "to": to, "kind": link.kind }));
     } else {
