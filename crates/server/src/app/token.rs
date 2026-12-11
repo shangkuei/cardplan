@@ -53,22 +53,12 @@ impl std::fmt::Debug for Issued {
     }
 }
 
-/// Characters that do not show as themselves: controls, format characters such as
-/// direction overrides and zero-width marks, and line or paragraph separators.
-fn hidden(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{feff}')
-        || ('\u{200b}'..='\u{200f}').contains(&c)
-        || ('\u{2028}'..='\u{202e}').contains(&c)
-        || ('\u{2060}'..='\u{206f}').contains(&c)
-        || ('\u{fff9}'..='\u{fffb}').contains(&c)
-}
-
 /// The actor name, trimmed, when it is usable.
 pub fn actor_name(actor: &str) -> Option<&str> {
     let actor = actor.trim();
-    let usable =
-        !actor.is_empty() && actor.chars().count() <= MAX_ACTOR_CHARS && !actor.chars().any(hidden);
+    let usable = !actor.is_empty()
+        && actor.chars().count() <= MAX_ACTOR_CHARS
+        && actor.chars().all(|c| c == ' ' || c.is_ascii_graphic());
     usable.then_some(actor)
 }
 
@@ -77,7 +67,7 @@ pub fn actor_name(actor: &str) -> Option<&str> {
 pub async fn bootstrap<S: AdminStore>(store: &S, actor: &str) -> Result<Issued, StoreError> {
     let actor = actor_name(actor).ok_or_else(|| {
         StoreError::Internal(format!(
-            "the actor must be 1 to {MAX_ACTOR_CHARS} visible characters"
+            "the actor must be 1 to {MAX_ACTOR_CHARS} printable ASCII characters"
         ))
     })?;
     let token = new_secret()?;
@@ -495,7 +485,8 @@ pub fn add_seconds(from: &str, seconds: i64) -> Option<String> {
     if !(1..=12).contains(&mo) || d < 1 || d > days_in_month(y, mo) || h > 23 || mi > 59 || s > 59 {
         return None;
     }
-    let total = days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + s + seconds;
+    let total =
+        (days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + s).checked_add(seconds)?;
     let (days, rem) = (total.div_euclid(86_400), total.rem_euclid(86_400));
     let (y, mo, d) = civil_from_days(days);
     if !(0..=9999).contains(&y) {

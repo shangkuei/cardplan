@@ -89,8 +89,9 @@ pub struct Base {
     pub schemas: Vec<SchemaRow>,
 }
 
-/// Extra reads the logic asks for. The store limits them to the route's project; a
-/// session's plan scope ([`Auth::plans`]) is the logic's to apply.
+/// Extra reads the logic asks for. The store limits cards, reachable edges and plans to
+/// the route's project; tokens and targets are read in any project. A session's plan
+/// scope ([`Auth::plans`]) is the logic's to apply.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReadPlan {
     /// Card heads to load; ids that do not exist in the route's project are left out.

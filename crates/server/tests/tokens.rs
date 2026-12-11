@@ -122,6 +122,9 @@ async fn bootstrap_gives_an_owner_token_shown_once() {
         "ci\u{202e}x",
         "a\u{200b}b",
         "a\u{2028}b",
+        "a\u{e0041}b",
+        "own\u{fe0f}er",
+        "名字",
         &"x".repeat(token::MAX_ACTOR_CHARS + 1),
     ] {
         assert!(token::bootstrap(&store, bad).await.is_err());
@@ -751,6 +754,10 @@ fn add_seconds_walks_the_calendar() {
             "{from}"
         );
     }
+    assert_eq!(
+        token::add_seconds("2026-01-01T00:00:00.000Z", i64::MAX),
+        None
+    );
     for bad in [
         "",
         "2026-12-11",
