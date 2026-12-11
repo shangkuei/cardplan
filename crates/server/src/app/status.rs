@@ -327,7 +327,8 @@ pub(super) struct Refs<'a> {
 }
 
 impl Refs<'_> {
-    /// Card ids as references, in order, as for [`Refs::cards`].
+    /// Card ids as bare `project/CODE` strings, in order; a card in a plan the caller
+    /// cannot read is `{hidden: true}`.
     pub(super) fn path(&self, ids: &[i64]) -> Result<Value, String> {
         ids.iter()
             .map(|id| {

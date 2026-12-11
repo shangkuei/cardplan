@@ -195,6 +195,50 @@ async fn bad_edits_are_refused_at_their_path() {
         assert_eq!(answer["code"], code, "{body}: {answer}");
         assert_eq!(answer["detail"]["path"], path, "{body}: {answer}");
     }
+    for (fields, if_version, code, path) in [
+        (
+            json!({"plan": null}),
+            v("plan"),
+            "field_invalid",
+            "/fields/plan",
+        ),
+        (
+            json!({"plan": {"project_id": 2}}),
+            v("plan"),
+            "field_invalid",
+            "/fields/plan/project_id",
+        ),
+        (
+            json!({"links": {"items": [{"to": "A1", "kind": "start"}]}}),
+            v("links"),
+            "field_invalid",
+            "/fields/links/items/0/to",
+        ),
+    ] {
+        let body = json!({"fields": fields, "ifVersion": if_version});
+        let (status, answer) = patch(&s, A1, &s.owner, "b2", body.clone()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {answer}");
+        assert_eq!(
+            (answer["code"].as_str(), answer["detail"]["path"].as_str()),
+            (Some(code), Some(path)),
+            "{body}"
+        );
+    }
+    let twice = json!({"fields": {"links": {"items": [{"to": "A2", "kind": "start"}, {"to": "A2", "kind": "start"}]}},
+                       "ifVersion": {"links": 1}});
+    let (status, answer) = patch(&s, A1, &s.owner, "d", twice).await;
+    assert_eq!(
+        (status, answer["code"].as_str()),
+        (StatusCode::CONFLICT, Some("conflict")),
+        "{answer}"
+    );
+    let unknown = json!({"title": "T", "ifVersion": {"title": 1, "nope": 1}});
+    let (status, answer) = patch(&s, A1, &s.owner, "u", unknown).await;
+    assert_eq!(
+        (status, answer["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("if_version_unknown")),
+        "{answer}"
+    );
     let (status, answer) = patch(
         &s,
         A1,
@@ -229,6 +273,19 @@ async fn link_rules_name_the_cards_by_code() {
     assert_eq!(
         answer["detail"]["path"],
         json!(["demo/A1", "demo/A2", "demo/A1"])
+    );
+
+    // A longer way round names every card on it: A2 -> B1 -> A1.
+    let to = |code: &str, v: u64| json!({"fields": {"links": {"items": [{"to": code, "kind": "start"}]}}, "ifVersion": {"links": v}});
+    let (status, answer) = patch(&s, "/api/v1/cards/demo/A2", &s.owner, "l4", to("B1", 2)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (status, answer) = patch(&s, "/api/v1/cards/demo/B1", &s.owner, "l5", to("A1", 1)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (status, answer) = patch(&s, A1, &s.owner, "l6", links("A2")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(
+        answer["detail"]["path"],
+        json!(["demo/A1", "demo/A2", "demo/B1", "demo/A1"])
     );
 }
 

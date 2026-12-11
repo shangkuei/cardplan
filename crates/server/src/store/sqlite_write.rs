@@ -163,6 +163,29 @@ async fn run(
             }
         }
     }
+    plan.reachable_from.sort_unstable();
+    plan.reachable_from.dedup();
+    let mut edges = Vec::new();
+    for from in &plan.reachable_from {
+        if let Some(card) = card_head(&mut tx, *from).await?
+            && Some(card.project_id) == project
+        {
+            edges.extend(reachable(&mut tx, *from).await?);
+        }
+    }
+    edges.sort();
+    edges.dedup();
+    // The cards on those edges, so a refusal can name every card of a cycle.
+    if plan.codes_reachable {
+        for id in edges.iter().flat_map(|e| [e.from, e.to]) {
+            if !cards.iter().any(|c: &CardHead| c.id == id)
+                && let Some(card) = card_head(&mut tx, id).await?
+                && Some(card.project_id) == project
+            {
+                cards.push(card);
+            }
+        }
+    }
     let mut incoming = Vec::new();
     for to in &plan.incoming {
         if let Some(card) = card_head(&mut tx, *to).await?
@@ -270,18 +293,6 @@ async fn run(
             .try_get(0)?,
         _ => false,
     };
-    plan.reachable_from.sort_unstable();
-    plan.reachable_from.dedup();
-    let mut edges = Vec::new();
-    for from in &plan.reachable_from {
-        if let Some(card) = card_head(&mut tx, *from).await?
-            && Some(card.project_id) == project
-        {
-            edges.extend(reachable(&mut tx, *from).await?);
-        }
-    }
-    edges.sort();
-    edges.dedup();
     let mut tokens = Vec::with_capacity(plan.tokens.len());
     for id in &plan.tokens {
         tokens.extend(token_rows(&mut tx, Tokens::Id(*id), &base.auth.now).await?);

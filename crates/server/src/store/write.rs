@@ -142,7 +142,7 @@ pub struct ReadPlan {
     /// left out.
     pub codes: Vec<String>,
     /// Whether to load the reachable link subgraph of the cards of [`ReadPlan::codes`]
-    /// too, as for [`ReadPlan::reachable_from`].
+    /// too, as for [`ReadPlan::reachable_from`], and the heads of the cards on it.
     pub codes_reachable: bool,
     /// Whether to check if the route card ever recorded a decision.
     pub decision_history: bool,

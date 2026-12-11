@@ -314,8 +314,9 @@ pub fn edit(
             continue;
         }
         let path = format!("/fields/{}", token(name));
-        // Clearing what the old type applied is how a type change drops it.
-        let clears = value.is_null() && old_applied.contains(&name.as_str());
+        // Clearing data the card holds is how a type change drops it.
+        let clears =
+            no_value(value) && (old_applied.contains(&name.as_str()) || card.live(name).is_some());
         if !new_applied.contains(&name.as_str()) && !clears {
             return Err(invalid(path, FieldReason::Unknown));
         }
@@ -342,7 +343,7 @@ pub fn edit(
                 .map_err(ContentError::Invalid)?;
         }
     }
-    for (name, value) in &request.fields {
+    for (name, value) in request.fields.iter().filter(|_| known_type) {
         if builtin_schema(name).is_some() {
             continue;
         }
@@ -351,7 +352,7 @@ pub fn edit(
             schema
                 .validate_request(value, &path)
                 .map_err(ContentError::Invalid)?;
-        } else if !value.is_null() {
+        } else if !no_value(value) {
             return Err(ContentError::Bug(format!(
                 "schema {name} is applied but not given"
             )));
@@ -385,12 +386,12 @@ pub fn edit(
     }
 
     let type_changed = CardHead::of(&draft).type_name != old_type;
-    if type_changed {
+    // An unknown new type is the type module's to refuse.
+    if type_changed && known_type {
         check_type_change(input, card, &draft)?;
         // What the new type no longer applies must be cleared in the same request.
         if let Some(name) = old_applied
             .iter()
-            .filter(|_| known_type)
             .find(|n| !new_applied.contains(n) && draft.live(n).is_some())
         {
             return Err(invalid(
@@ -478,4 +479,12 @@ fn check_type_change(input: &EditInput<'_>, card: &Card, draft: &Card) -> Result
         return Err(locked());
     }
     Ok(())
+}
+
+/// `null`, `{}` or an object of only `null`s: a data schema value that clears.
+fn no_value(value: &Value) -> bool {
+    value.is_null()
+        || value
+            .as_object()
+            .is_some_and(|o| o.values().all(Value::is_null))
 }

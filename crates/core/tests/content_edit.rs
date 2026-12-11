@@ -349,6 +349,30 @@ fn a_type_change_must_drop_the_old_data_and_fit_the_new_type() {
         ),
         ("field_invalid", Some("/fields/type/name".into()))
     );
+    // `{}` clears as `null` does.
+    let d = world
+        .run(
+            None,
+            json!({"type": {"name": "plain"}, "extra": {}}),
+            json!({"type": 1, "extra": 2}),
+        )
+        .unwrap();
+    assert_eq!(d.card.fields["extra"], json!({"_v": 3}));
+    // An unknown type is what is wrong, whatever data comes with it and whatever the
+    // card's state.
+    let mut world = World::new();
+    world.card.fields["workflow"] = json!({"_v": 2, "state": "doing"});
+    assert_eq!(
+        world.refused(json!({"type": {"name": "nope"}}), json!({"type": 1})),
+        ("field_invalid", Some("/fields/type/name".into()))
+    );
+    assert_eq!(
+        world.refused(
+            json!({"type": {"name": "nope"}, "note": {"text": "t"}}),
+            json!({"type": 1, "note": 0})
+        ),
+        ("field_invalid", Some("/fields/type/name".into()))
+    );
 }
 
 #[test]
