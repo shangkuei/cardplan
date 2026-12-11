@@ -125,14 +125,15 @@ pub(super) fn decide(
             if item.get("kind").and_then(Value::as_str) != Some("finish") {
                 continue;
             }
-            // A target that is not a card of the project fits no finish targets.
+            // Like the link checks, a target that is no card of the project is skipped.
             let to = item.get("to").and_then(Value::as_i64);
-            let to_type = to.and_then(|id| types_by_id.get(&id)).copied();
-            used.finish_links.push(FinishLink {
-                from: head.code.clone(),
-                from_type: head.type_name.clone(),
-                to_type: to_type.unwrap_or_default().to_owned(),
-            });
+            if let Some(to_type) = to.and_then(|id| types_by_id.get(&id)) {
+                used.finish_links.push(FinishLink {
+                    from: head.code.clone(),
+                    from_type: head.type_name.clone(),
+                    to_type: (*to_type).to_owned(),
+                });
+            }
         }
     }
     used.in_use = in_use.iter().map(|t| (*t).to_owned()).collect();

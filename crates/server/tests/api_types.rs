@@ -517,3 +517,43 @@ async fn more_refusals_name_their_scope() {
         .await;
     assert_eq!(status, StatusCode::OK, "{err}");
 }
+
+#[tokio::test]
+async fn a_project_type_write_reindexes_each_plan_by_its_own_layers() {
+    let s = server().await;
+    // `tagged.t` is indexed only by p2's extension; both cards hold a value.
+    for sql in [
+        r#"INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at) VALUES
+             (1, NULL, 'tagged', '{"properties": {"t": {"type": "string"}}}', 1, 't'),
+             (1, 2, 'tagged', '{"properties": {"t": {"x-indexed": true}}}', 1, 't')"#,
+        r#"UPDATE card SET fields = json_set(fields, '$.tagged', json('{"_v": 1, "t": "v"}'))"#,
+    ] {
+        s.sql(sql).await;
+    }
+    let mut types = seeded();
+    types["code"]["schemas"] = json!(["extra", "tagged"]);
+    let (status, err) = s.put_types("type", "w1", types, 1).await;
+    assert_eq!(status, StatusCode::OK, "{err}");
+    assert!(s.index(1).await.is_empty());
+    assert_eq!(s.index(2).await, [("tagged.t".into(), "v".into())]);
+}
+
+#[tokio::test]
+async fn unchanged_schema_lists_keep_the_roles_they_had() {
+    let s = server().await;
+    // Stored data already gives `code` two `model` roles; a preamble change still passes.
+    for sql in [
+        r#"INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at) VALUES
+             (1, NULL, 'other', '{"properties": {"o": {"type": "string", "x-role": "model"}}}', 1, 't')"#,
+        r#"UPDATE schema_def SET body = '{"properties": {"model": {"type": "string", "x-role": "model"}}}'
+           WHERE name = 'extra'"#,
+        r#"UPDATE schema_def SET body = '{"types": {"code": {"schemas": ["extra", "other"]}, "op": {"schemas": []}}}'
+           WHERE name = 'type'"#,
+    ] {
+        s.sql(sql).await;
+    }
+    let types = json!({"code": {"schemas": ["extra", "other"], "preamble": "preamble"},
+                       "op": {"schemas": []}});
+    let (status, err) = s.put_types("type", "w1", types, 1).await;
+    assert_eq!(status, StatusCode::OK, "{err}");
+}

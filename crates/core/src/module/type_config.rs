@@ -179,8 +179,9 @@ impl TypeConfig {
     /// that has cards stays, keeps its behaviours, and keeps every schema it
     /// applies; a schema it adds may not have required fields where its cards are
     /// (`has_required(type, schema)`). A changed `finish_targets` must still hold
-    /// every existing finish link out of the type that the old targets held. A type with cards that these
-    /// settings lack counts as defined empty. Issues name `plan`.
+    /// every existing finish link out of the type that the old targets held. A
+    /// type with cards that these settings lack counts as defined empty. Issues
+    /// name `plan`.
     pub fn check_change(
         &self,
         new: &TypeConfig,
