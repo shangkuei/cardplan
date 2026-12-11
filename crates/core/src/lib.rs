@@ -6,6 +6,7 @@ pub mod module;
 pub mod prompt;
 pub mod readiness;
 pub mod schema;
+pub mod status;
 pub mod workflow;
 
 /// The crate version, so clients and the server can report what they were built with.
