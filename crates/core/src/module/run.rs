@@ -1,0 +1,291 @@
+use serde_json::Value;
+
+use super::schema::same_fields;
+use super::{
+    CardChange, CardHead, CardModule, DECISION_ON_DONE, Effect, IndexRow, Operation, Registry,
+    Reject, Snapshot,
+};
+use crate::card::Card;
+use crate::error::Error;
+use crate::schema::DataSchema;
+use crate::workflow::StateClass;
+
+/// The outcome of the hooks: the card to commit, the effects the store
+/// applies besides the card, and the card's index rows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Decided {
+    pub card: Card,
+    /// Decisions and inbox items; own-field changes are already in `card`.
+    pub effects: Vec<Effect>,
+    pub index_rows: Vec<IndexRow>,
+}
+
+/// Why the hooks did not produce a card.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HookError {
+    /// A module or the gates refused the write.
+    Reject(Reject),
+    /// A data schema refused the final card.
+    Invalid(Error),
+    /// A module broke the module rules: an implementation error (500).
+    Bug(String),
+}
+
+/// Fields `on_change` may not touch, because the checks already ran on them.
+const CHECKED: &[(&str, &[&str])] = &[
+    (
+        "workflow",
+        &["state", "note", "pr", "claim_hash", "claimed_at"],
+    ),
+    ("type", &["name"]),
+    ("plan", &["project_id", "plan_id"]),
+    ("links", &["items"]),
+    ("lifecycle", &["archived_at", "merged_into"]),
+];
+
+impl From<Reject> for HookError {
+    fn from(reject: Reject) -> HookError {
+        HookError::Reject(reject)
+    }
+}
+
+impl Registry {
+    /// Runs the module hooks for one write, after the fixed core checks:
+    /// each module's `check`, then `gates` (readiness and gates), then each
+    /// module's `on_change`, then their own-field changes on `draft`, then
+    /// `validate` by every module and data schema on the final draft, then
+    /// the index rows. The first refusal in that order wins.
+    pub fn run(
+        &self,
+        snap: &Snapshot<'_>,
+        change: &CardChange,
+        mut draft: Card,
+        data: &[&DataSchema],
+        gates: impl FnOnce() -> Result<(), Reject>,
+    ) -> Result<Decided, HookError> {
+        let on: Vec<String> = change
+            .new
+            .type_name
+            .as_deref()
+            .and_then(|t| snap.types.get(t))
+            .map(|d| d.behaviours.clone())
+            .unwrap_or_default();
+
+        for module in self.modules() {
+            module.check(snap, change, &self.active(module, &on))?;
+        }
+        gates()?;
+
+        let mut asked = Vec::new();
+        for module in self.modules() {
+            let active = self.active(module, &on);
+            for effect in module.on_change(snap, change, &active)? {
+                asked.push((module, active.contains(&DECISION_ON_DONE), effect));
+            }
+        }
+        let before = draft.clone();
+        let effects = apply(snap, change, &mut draft, asked)?;
+        for (schema, fields) in CHECKED {
+            if !same_fields(
+                before.fields.get(*schema),
+                draft.fields.get(*schema),
+                fields,
+            ) {
+                return Err(HookError::Bug(format!(
+                    "on_change changed checked fields of {schema}"
+                )));
+            }
+        }
+
+        for module in self.modules() {
+            module.validate(snap, &draft)?;
+        }
+        for schema in data {
+            let path = format!("/fields/{}", schema.name);
+            schema
+                .validate_value(draft.live(&schema.name), &path)
+                .map_err(HookError::Invalid)?;
+        }
+
+        let mut index_rows = Vec::new();
+        for module in self.modules() {
+            let Some(value) = module.schema().and_then(|s| draft.live(s.name)) else {
+                continue;
+            };
+            for row in module.index_rows(value) {
+                if !module.index_paths().contains(&row.path.as_str()) {
+                    return Err(HookError::Bug(format!(
+                        "{} wrote undeclared index path {}",
+                        module.name(),
+                        row.path
+                    )));
+                }
+                index_rows.push(row);
+            }
+        }
+        for schema in data {
+            index_rows.extend(data_rows(schema, draft.live(&schema.name)));
+        }
+        Ok(Decided {
+            card: draft,
+            effects,
+            index_rows,
+        })
+    }
+}
+
+/// Applies own-field changes to `draft` and returns the other effects,
+/// refusing any a module has no right to.
+fn apply(
+    snap: &Snapshot<'_>,
+    change: &CardChange,
+    draft: &mut Card,
+    asked: Vec<(&dyn CardModule, bool, Effect)>,
+) -> Result<Vec<Effect>, HookError> {
+    let done = |head: &CardHead| {
+        head.state
+            .as_deref()
+            .and_then(|s| snap.workflow.class_of(s))
+            == Some(StateClass::Done)
+    };
+    let (was_done, is_done) = (done(&change.old), done(&change.new));
+    let mut decided = false;
+    let mut out = Vec::new();
+    for (module, decides, effect) in asked {
+        let name = module.name();
+        match &effect {
+            Effect::SetOwnFields(value) => {
+                let schema = module
+                    .schema()
+                    .ok_or_else(|| HookError::Bug(format!("{name} has no fields to set")))?;
+                schema
+                    .write(draft, value, true)
+                    .map_err(|e| HookError::Bug(format!("{name} set invalid fields: {e}")))?;
+                continue;
+            }
+            Effect::RecordDecision { .. } | Effect::ReopenDecisions => {
+                let fits = match effect {
+                    Effect::RecordDecision { .. } => !was_done && is_done,
+                    _ => was_done && !is_done,
+                };
+                if !decides || !fits || decided {
+                    return Err(HookError::Bug(format!(
+                        "{name} returned a decision it may not"
+                    )));
+                }
+                decided = true;
+            }
+            Effect::AddInbox { .. } => {
+                if change.op != Operation::Status {
+                    return Err(HookError::Bug(format!(
+                        "{name} added an inbox item outside a status write"
+                    )));
+                }
+            }
+        }
+        out.push(effect);
+    }
+    Ok(out)
+}
+
+/// Rows for the fields a data schema marks `x-indexed`: one per value.
+fn data_rows(schema: &DataSchema, value: Option<&Value>) -> Vec<IndexRow> {
+    let Some(value) = value else { return vec![] };
+    let mut out = Vec::new();
+    for (name, _) in schema.fields.iter().filter(|(_, f)| f.indexed) {
+        let path = format!("{}.{name}", schema.name);
+        let values = match value.get(name) {
+            Some(Value::Array(items)) => items.clone(),
+            Some(Value::Null) | None => vec![],
+            Some(v) => vec![v.clone()],
+        };
+        out.extend(values.into_iter().map(|value| IndexRow {
+            path: path.clone(),
+            value,
+        }));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::module::schema::{PLAN, WORKFLOW};
+    use crate::module::{ModuleSchema, Source, TypeConfig};
+    use crate::workflow::Workflow;
+
+    /// A module in a built-in's place that sets fields in `on_change`.
+    struct Setter(&'static str, &'static ModuleSchema, Value);
+
+    impl CardModule for Setter {
+        fn name(&self) -> &'static str {
+            self.0
+        }
+        fn schema(&self) -> Option<&ModuleSchema> {
+            Some(self.1)
+        }
+        fn on_change(
+            &self,
+            _: &Snapshot<'_>,
+            _: &CardChange,
+            _: &[&str],
+        ) -> Result<Vec<Effect>, Reject> {
+            Ok(vec![Effect::SetOwnFields(self.2.clone())])
+        }
+    }
+
+    fn run(module: Setter) -> Result<Decided, HookError> {
+        let registry = Registry::from_modules(vec![Box::new(module)]);
+        let mut card = Card::new(1, "C1", "t");
+        card.fields
+            .insert("workflow".into(), json!({"_v": 1, "state": "todo"}));
+        card.fields.insert(
+            "plan".into(),
+            json!({"_v": 1, "project_id": 1, "plan_id": 1}),
+        );
+        let workflow = Workflow::deferrable();
+        let types = TypeConfig::default();
+        let snap = Snapshot {
+            card: &card,
+            workflow: &workflow,
+            types: &types,
+            plan: None,
+        };
+        let change = CardChange {
+            op: Operation::Content,
+            source: Source::Normal,
+            force: false,
+            pr_in_request: false,
+            old: CardHead::of(&card),
+            new: CardHead::of(&card),
+        };
+        registry.run(&snap, &change, card.clone(), &[], || Ok(()))
+    }
+
+    #[test]
+    fn on_change_cannot_touch_checked_fields() {
+        for value in [
+            json!({"note": "x"}),
+            json!({"state": "doing"}),
+            json!({"claim_hash": "h"}),
+        ] {
+            assert!(matches!(
+                run(Setter("workflow", &WORKFLOW, value)),
+                Err(HookError::Bug(_))
+            ));
+        }
+        assert!(matches!(
+            run(Setter("plan", &PLAN, json!({"plan_id": 2}))),
+            Err(HookError::Bug(_))
+        ));
+    }
+
+    #[test]
+    fn on_change_may_set_unchecked_own_fields() {
+        let decided = run(Setter("plan", &PLAN, json!({"order": 2.5}))).unwrap();
+        assert_eq!(decided.card.fields["plan"]["order"], json!(2.5));
+        assert_eq!(decided.card.fields["plan"]["_v"], json!(2));
+    }
+}

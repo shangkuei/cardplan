@@ -2,6 +2,7 @@
 
 pub mod card;
 pub mod error;
+pub mod module;
 pub mod readiness;
 pub mod schema;
 pub mod workflow;

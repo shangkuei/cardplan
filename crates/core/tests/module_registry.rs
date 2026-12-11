@@ -1,0 +1,212 @@
+use cardplan_core::module::{
+    BUILTIN_ORDER, CardModule, DECISION_ON_DONE, PR_ON_REVIEW, Registry, RegistryError, TypeConfig,
+};
+use serde_json::json;
+
+struct Plugin {
+    name: &'static str,
+    behaviours: &'static [&'static str],
+    index_paths: &'static [&'static str],
+}
+
+impl CardModule for Plugin {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn behaviours(&self) -> &'static [&'static str] {
+        self.behaviours
+    }
+    fn index_paths(&self) -> &'static [&'static str] {
+        self.index_paths
+    }
+}
+
+fn plugin(name: &'static str) -> Box<dyn CardModule> {
+    Box::new(Plugin {
+        name,
+        behaviours: &[],
+        index_paths: &[],
+    })
+}
+
+#[test]
+fn builtins_come_first_in_fixed_order_then_plugins_by_name() {
+    let registry = Registry::new(vec![plugin("zeta"), plugin("alpha")], &[]).unwrap();
+    let names: Vec<_> = registry.modules().map(|m| m.name()).collect();
+    let mut expected: Vec<&str> = BUILTIN_ORDER
+        .iter()
+        .copied()
+        // The links module is not built in yet; its slot stays in the order.
+        .filter(|n| *n != "links")
+        .collect();
+    expected.extend(["alpha", "zeta"]);
+    assert_eq!(names, expected);
+    assert_eq!(
+        BUILTIN_ORDER,
+        [
+            "plan",
+            "type",
+            "workflow",
+            "lifecycle",
+            "links",
+            "audit",
+            "decision"
+        ]
+    );
+}
+
+#[test]
+fn refuses_duplicate_plugin_names() {
+    let err = Registry::new(vec![plugin("extra"), plugin("extra")], &[])
+        .err()
+        .expect("refused");
+    assert_eq!(err, [RegistryError::DuplicateName("extra".into())]);
+}
+
+#[test]
+fn refuses_plugins_named_like_builtins_or_reserved_keys() {
+    let err = Registry::new(
+        vec![
+            plugin("workflow"),
+            plugin("links"),
+            plugin("title"),
+            plugin("_v"),
+            plugin("Bad"),
+        ],
+        &[],
+    )
+    .err()
+    .expect("refused");
+    assert_eq!(
+        err,
+        [
+            RegistryError::BadName("Bad".into()),
+            RegistryError::BadName("_v".into()),
+            RegistryError::ReservedName("links".into()),
+            RegistryError::ReservedName("title".into()),
+            RegistryError::ReservedName("workflow".into()),
+        ]
+    );
+}
+
+#[test]
+fn refuses_a_plugin_named_like_a_data_schema() {
+    let err = Registry::new(vec![plugin("invoice")], &["invoice", "other"])
+        .err()
+        .expect("refused");
+    assert_eq!(err, [RegistryError::SchemaNameClash("invoice".into())]);
+}
+
+#[test]
+fn refuses_duplicate_behaviours() {
+    let err = Registry::new(
+        vec![
+            Box::new(Plugin {
+                name: "one",
+                behaviours: &["shout", PR_ON_REVIEW],
+                index_paths: &[],
+            }),
+            Box::new(Plugin {
+                name: "two",
+                behaviours: &["shout"],
+                index_paths: &[],
+            }),
+        ],
+        &[],
+    )
+    .err()
+    .expect("refused");
+    assert_eq!(
+        err,
+        [
+            RegistryError::DuplicateBehaviour(PR_ON_REVIEW.into()),
+            RegistryError::DuplicateBehaviour("shout".into()),
+        ]
+    );
+}
+
+#[test]
+fn refuses_index_paths_outside_the_plugin_namespace() {
+    let err = Registry::new(
+        vec![Box::new(Plugin {
+            name: "extra",
+            behaviours: &[],
+            index_paths: &["extra.ok", "plan.lane", "extra"],
+        })],
+        &[],
+    )
+    .err()
+    .expect("refused");
+    assert_eq!(
+        err,
+        [
+            RegistryError::IndexPathOutsideNamespace {
+                module: "extra".into(),
+                path: "plan.lane".into()
+            },
+            RegistryError::IndexPathOutsideNamespace {
+                module: "extra".into(),
+                path: "extra".into()
+            },
+        ]
+    );
+}
+
+#[test]
+fn builtin_behaviours_are_registered() {
+    let registry = Registry::new(vec![], &[]).unwrap();
+    assert_eq!(registry.provider(PR_ON_REVIEW), Some("workflow"));
+    assert_eq!(registry.provider(DECISION_ON_DONE), Some("decision"));
+    assert_eq!(registry.provider("nope"), None);
+}
+
+#[test]
+fn type_config_must_use_registered_behaviours() {
+    let registry = Registry::new(vec![], &[]).unwrap();
+    let ok = TypeConfig::parse(
+        &json!({"types": {"code": {"behaviours": ["pr_on_review"]},
+                          "decide": {"behaviours": ["decision_on_done"]}}}),
+        &[],
+    )
+    .unwrap();
+    registry.check_type_config(&ok).unwrap();
+
+    let missing = TypeConfig::parse(
+        &json!({"types": {"code": {"behaviours": ["pr_on_review", "shout"]}}}),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        registry.check_type_config(&missing).unwrap_err(),
+        [RegistryError::UnknownBehaviour {
+            type_name: "code".into(),
+            behaviour: "shout".into()
+        }]
+    );
+}
+
+#[test]
+fn passes_each_module_only_its_own_active_behaviours() {
+    let registry = Registry::new(
+        vec![Box::new(Plugin {
+            name: "extra",
+            behaviours: &["shout"],
+            index_paths: &[],
+        })],
+        &[],
+    )
+    .unwrap();
+    let on = vec![
+        PR_ON_REVIEW.to_owned(),
+        "shout".to_owned(),
+        DECISION_ON_DONE.to_owned(),
+    ];
+    let active = |name: &str| {
+        let module = registry.modules().find(|m| m.name() == name).unwrap();
+        registry.active(module, &on)
+    };
+    assert_eq!(active("workflow"), [PR_ON_REVIEW]);
+    assert_eq!(active("decision"), [DECISION_ON_DONE]);
+    assert_eq!(active("extra"), ["shout"]);
+    assert!(active("plan").is_empty());
+}

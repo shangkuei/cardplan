@@ -62,6 +62,8 @@ pub enum FieldReason {
     Unknown,
     /// The request carries `_v`, which only the server writes.
     VersionNotWritable,
+    /// A field only the server writes, such as a card's plan or archive time.
+    ServerManaged,
     /// A required field has no value.
     Required,
     WrongType {
@@ -131,6 +133,10 @@ pub enum IncompatibleReason {
     /// A change outside the allowed list (new optional fields, new enum
     /// values, `x-indexed`, `x-role`); names the keyword.
     ChangeNotAllowed(String),
+    /// A type setting names a type that does not exist.
+    UnknownType(String),
+    /// A plan layer adds a type the project layer already has.
+    TypeExists,
     /// Existing cards do not satisfy the definition; lists their codes.
     CardsDoNotConform(Vec<String>),
 }

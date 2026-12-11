@@ -8,6 +8,7 @@ use std::fmt;
 pub use compat::{
     check_compatible_change, check_initial_extension, check_plan_change, check_project_change,
 };
+pub(crate) use def::token;
 pub use def::{FieldDef, Layer, SchemaDef, check_field_name, check_schema_name};
 pub use merge::{DataSchema, Field, check_type_roles, merge};
 
