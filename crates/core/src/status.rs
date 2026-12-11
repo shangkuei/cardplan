@@ -17,6 +17,9 @@ use crate::workflow::{Actor, Move, StateClass, TransitionError, Workflow};
 
 /// The `ifVersion` key of a status write.
 const WORKFLOW_KEY: &str = "workflow";
+/// Marks the readiness and gate refusals this module makes, apart from any
+/// module's refusal with the same code.
+const READINESS: &str = "core:readiness";
 
 /// Who sends the write. Web writes act as the owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,7 +77,8 @@ pub struct StatusReads {
     /// The extra reads the modules ask for.
     pub specs: Vec<ReadSpec>,
     /// The cards to load into [`LinkGraph::ends`]: the targets of the card's
-    /// links, sorted and without repeats.
+    /// links, sorted and without repeats. When `specs` holds
+    /// [`ReadSpec::LinkSources`], the sources of the incoming edges join them.
     pub cards: Vec<i64>,
 }
 
@@ -308,13 +312,18 @@ pub fn decide(
         vec![]
     };
 
-    let asks_plan = registry
-        .reads(Operation::Status, &CardHead::of(&draft))
-        .contains(&ReadSpec::PlanSettings);
-    if asks_plan && input.plan.is_none() {
-        return Err(StatusError::Bug(
-            "the snapshot lacks the plan settings a module asked for".into(),
-        ));
+    for spec in registry.reads(Operation::Status, &CardHead::of(&draft)) {
+        let present = match spec {
+            ReadSpec::PlanSettings => input.plan.is_some(),
+            // The snapshot has no place for these yet.
+            ReadSpec::PlanDecisions => false,
+            _ => true,
+        };
+        if !present {
+            return Err(StatusError::Bug(format!(
+                "the snapshot lacks the {spec:?} read a module asked for"
+            )));
+        }
     }
     let change = CardChange {
         op: Operation::Status,
@@ -349,10 +358,10 @@ pub fn decide(
                 .filter(|(_, t)| !t.is_closed())
                 .map(|(e, _)| linked(e, LinkKind::Start))
                 .collect();
-            return Err(Reject::new("workflow", "not_ready").with_cards(cards));
+            return Err(Reject::new(READINESS, "not_ready").with_cards(cards));
         }
         if !request.ignore_gates && !open_gates.is_empty() {
-            return Err(Reject::new("links", "gate_open").with_cards(open_gates.clone()));
+            return Err(Reject::new(READINESS, "gate_open").with_cards(open_gates.clone()));
         }
         Ok(())
     };
@@ -360,8 +369,8 @@ pub fn decide(
         .run(&snap, &change, draft, input.data, readiness_and_gates)
         .map_err(|e| match e {
             HookError::Reject(r) => match r.code {
-                "not_ready" => StatusError::NotReady { cards: r.cards },
-                "gate_open" => StatusError::GateOpen { cards: r.cards },
+                "not_ready" if r.module == READINESS => StatusError::NotReady { cards: r.cards },
+                "gate_open" if r.module == READINESS => StatusError::GateOpen { cards: r.cards },
                 _ => StatusError::Rejected(r),
             },
             HookError::Invalid(e) => StatusError::Invalid(e),

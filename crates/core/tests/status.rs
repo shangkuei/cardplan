@@ -398,6 +398,60 @@ fn the_owner_claims_when_entering_the_active_class() {
     assert_eq!(d.claim_id.as_deref(), Some("claim-new"));
 }
 
+#[test]
+fn a_session_gets_field_invalid_for_an_unknown_target_on_an_unclaimed_card() {
+    let world = World::new(card("plain", "todo"));
+    assert_eq!(world.code(&to("shipped")), "field_invalid");
+}
+
+#[test]
+fn a_session_may_not_finish_an_unclaimed_card_even_when_the_table_allows_it() {
+    let mut def = Workflow::deferrable().to_def();
+    def.transitions
+        .push(cardplan_core::workflow::TransitionDef {
+            from: "todo".into(),
+            to: "done".into(),
+            session_ok: true,
+        });
+    let mut world = World::new(card("plain", "todo"));
+    world.workflow = Workflow::new(def).unwrap();
+    assert_eq!(world.code(&to("done")), "bad_transition");
+    let owner = World {
+        workflow: world.workflow.clone(),
+        ..World::new(card("plain", "todo")).owner()
+    };
+    owner.run(&to("done")).unwrap();
+}
+
+/// A plugin that refuses with codes the core also uses.
+struct Refuser(&'static str);
+
+impl CardModule for Refuser {
+    fn name(&self) -> &'static str {
+        "refuser"
+    }
+    fn check(
+        &self,
+        _: &cardplan_core::module::Snapshot<'_>,
+        _: &cardplan_core::module::CardChange,
+        _: &[&str],
+    ) -> Result<(), cardplan_core::module::Reject> {
+        Err(cardplan_core::module::Reject::new("refuser", self.0))
+    }
+}
+
+#[test]
+fn a_module_refusal_keeps_its_module_even_with_a_core_code() {
+    let world = World::new(claimed("plain", "doing"));
+    for code in ["not_ready", "gate_open"] {
+        let registry = Registry::new(vec![Box::new(Refuser(code))], &[]).unwrap();
+        match world.run_in(&registry, None, &to("review")) {
+            Err(StatusError::Rejected(r)) => assert_eq!(r.module, "refuser"),
+            other => panic!("expected the plugin's refusal, got {other:?}"),
+        }
+    }
+}
+
 // --- ifVersion ---
 
 #[test]
@@ -938,8 +992,8 @@ fn index_rows_cover_the_data_schemas_of_the_card() {
     }));
 }
 
-/// A plugin that reads the plan settings on status writes.
-struct PlanReader;
+/// A plugin that reads `spec` on status writes.
+struct PlanReader(ReadSpec);
 
 impl CardModule for PlanReader {
     fn name(&self) -> &'static str {
@@ -947,7 +1001,7 @@ impl CardModule for PlanReader {
     }
     fn reads(&self, op: Operation, _card: &CardHead) -> Vec<ReadSpec> {
         if op == Operation::Status {
-            vec![ReadSpec::PlanSettings]
+            vec![self.0]
         } else {
             vec![]
         }
@@ -956,7 +1010,7 @@ impl CardModule for PlanReader {
 
 #[test]
 fn plan_settings_a_module_asks_for_must_be_in_the_snapshot() {
-    let registry = Registry::new(vec![Box::new(PlanReader)], &[]).unwrap();
+    let registry = Registry::new(vec![Box::new(PlanReader(ReadSpec::PlanSettings))], &[]).unwrap();
     let world = World::new(claimed("plain", "doing"));
     let reads = plan_reads(&registry, world.card.as_ref(), &to("review"));
     assert!(reads.specs.contains(&ReadSpec::PlanSettings));
@@ -968,4 +1022,15 @@ fn plan_settings_a_module_asks_for_must_be_in_the_snapshot() {
     world
         .run_in(&registry, Some(&settings), &to("review"))
         .unwrap();
+}
+
+#[test]
+fn a_read_the_snapshot_cannot_hold_is_an_implementation_error() {
+    let registry = Registry::new(vec![Box::new(PlanReader(ReadSpec::PlanDecisions))], &[]).unwrap();
+    let world = World::new(claimed("plain", "doing"));
+    let settings = PlanSettings::default();
+    assert!(matches!(
+        world.run_in(&registry, Some(&settings), &to("review")),
+        Err(StatusError::Bug(_))
+    ));
 }
