@@ -30,7 +30,7 @@ if [[ -z ${PR_NUMBER:-} ]]; then
   : "${HEAD_SHA:?PR_NUMBER or HEAD_SHA is required}"
   fetch_all "repos/$repo/pulls" "$work/open.json"
   PR_NUMBER=$(jq -r --arg sha "$HEAD_SHA" \
-    '[.[] | select(.head.sha == $sha)][0].number // empty' "$work/open.json")
+    '[.[] | select(.head.sha == $sha and .base.ref == .base.repo.default_branch)][0].number // empty' "$work/open.json")
   if [[ -z $PR_NUMBER ]]; then
     echo "No open pull request has head $HEAD_SHA; nothing to do."
     exit 0
@@ -40,6 +40,12 @@ fi
 gh api "repos/$repo/pulls/$PR_NUMBER" >"$work/pr.json"
 if [[ $(jq -r .state "$work/pr.json") != open ]]; then
   echo "Pull request #$PR_NUMBER is not open; nothing to do."
+  exit 0
+fi
+# Statuses belong to the commit, so only pull requests into the default branch
+# may set them; another pull request with the same head must not overwrite them.
+if [[ $(jq -r .base.ref "$work/pr.json") != "$(jq -r .base.repo.default_branch "$work/pr.json")" ]]; then
+  echo "Pull request #$PR_NUMBER does not target the default branch; nothing to do."
   exit 0
 fi
 head=$(jq -r .head.sha "$work/pr.json")

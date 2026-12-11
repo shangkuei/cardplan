@@ -428,6 +428,57 @@
     }
   },
   {
+    "name": "a findings review after a clean receipt on the same head fails",
+    "input": {
+      "head": "c1e6cbdb4f58eb7127b3e57892e173b57717e7d7",
+      "labels": [],
+      "comments": [
+        {
+          "user": {
+            "login": "chatgpt-codex-connector[bot]"
+          },
+          "body": "Codex Review: Didn't find any major issues.\n\n**Reviewed commit:** `c1e6cbdb4f`"
+        }
+      ],
+      "reviews": [
+        {
+          "user": {
+            "login": "chatgpt-codex-connector[bot]"
+          },
+          "commit_id": "c1e6cbdb4f58eb7127b3e57892e173b57717e7d7",
+          "state": "COMMENTED",
+          "body": "### Codex Review\n\nHere are some automated review suggestions for this pull request.\n\n**Reviewed commit:** `c1e6cbdb4f`"
+        }
+      ],
+      "review_comments": []
+    },
+    "expect": {
+      "codex": "failure",
+      "hold": "success"
+    }
+  },
+  {
+    "name": "a receipt naming the full head passes",
+    "input": {
+      "head": "c1e6cbdb4f58eb7127b3e57892e173b57717e7d7",
+      "labels": [],
+      "comments": [
+        {
+          "user": {
+            "login": "chatgpt-codex-connector[bot]"
+          },
+          "body": "Codex Review: Didn't find any major issues.\n\n**Reviewed commit:** `c1e6cbdb4f58eb7127b3e57892e173b57717e7d7`"
+        }
+      ],
+      "reviews": [],
+      "review_comments": []
+    },
+    "expect": {
+      "codex": "success",
+      "hold": "success"
+    }
+  },
+  {
     "name": "the hold label works as the first label",
     "input": {
       "head": "c1e6cbdb4f58eb7127b3e57892e173b57717e7d7",
