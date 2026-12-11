@@ -452,8 +452,8 @@ pub fn edit(
     let change = CardChange {
         op,
         source: Source::Normal,
-        // Force only means something to a merge.
-        force: request.force && op == Operation::Merge,
+        // Force only means something when it let an active card merge.
+        force: forced && op == Operation::Merge,
         pr_in_request: false,
         old: CardHead::of(card),
         new: CardHead::of(&draft),
