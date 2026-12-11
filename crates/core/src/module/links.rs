@@ -209,8 +209,10 @@ impl CardModule for Links {
         match op {
             Operation::Create | Operation::Links => vec![LinkTargets, LinkReachable],
             Operation::Content => vec![LinkTargets, LinkReachable, LinkSources],
-            Operation::ChangeType | Operation::Unmerge => vec![LinkTargets, LinkSources],
-            Operation::Status | Operation::Unarchive => vec![LinkTargets],
+            Operation::ChangeType | Operation::Unmerge | Operation::Status => {
+                vec![LinkTargets, LinkSources]
+            }
+            Operation::Unarchive => vec![LinkTargets],
             Operation::Archive => vec![LinkSources],
             Operation::Merge => vec![],
         }
@@ -411,10 +413,10 @@ fn find_cycle(me: i64, targets: &[i64], reachable: &[Edge]) -> Option<Vec<i64>> 
     None
 }
 
-/// The marks of a card that the archive rules look at.
+/// The marks of a card that the archive rules look at. A state outside the
+/// workflow counts as unfinished.
 struct Status {
     done: bool,
-    known: bool,
     archived: bool,
     merged: bool,
 }
@@ -429,18 +431,17 @@ impl Status {
         };
         Status {
             done: class == Some(StateClass::Done),
-            known: class.is_some(),
             archived: set("archived_at"),
             merged: set("merged_into"),
         }
     }
 
     fn visible_unfinished(&self) -> bool {
-        self.known && !self.archived && !self.merged && !self.done
+        !self.archived && !self.merged && !self.done
     }
 
     /// Archived and not closed.
     fn dormant(&self) -> bool {
-        self.known && self.archived && !self.merged && !self.done
+        self.archived && !self.merged && !self.done
     }
 }

@@ -182,7 +182,7 @@ impl ModuleSchema {
             }
         }
         if !errors.is_empty() {
-            errors.sort_by(|a, b| a.path.cmp(&b.path));
+            errors.sort_by(|a, b| path_order(&a.path, &b.path));
             return Err(invalid(errors));
         }
         let missing: Vec<FieldError> = self
@@ -216,7 +216,6 @@ impl ModuleField {
     fn check(&self, value: &Value, at: &str) -> Vec<(String, FieldReason)> {
         let ty = match self.ty {
             ModuleType::Plain(ty) => ty,
-            ModuleType::LinkItems if value.is_null() && self.nullable => return vec![],
             ModuleType::LinkItems => return check_link_items(value, at),
         };
         self.check_plain(ty, value)
@@ -283,6 +282,12 @@ fn check_link_items(value: &Value, at: &str) -> Vec<(String, FieldReason)> {
         }
     }
     out
+}
+
+/// Orders JSON pointers segment by segment, array indices as numbers.
+fn path_order(a: &str, b: &str) -> std::cmp::Ordering {
+    let key = |s: &str| -> (Option<u64>, String) { (s.parse().ok(), s.to_owned()) };
+    a.split('/').map(key).cmp(b.split('/').map(key))
 }
 
 fn scalar_fits(ty: ScalarType, value: &Value) -> bool {

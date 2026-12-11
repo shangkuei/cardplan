@@ -635,7 +635,10 @@ fn the_links_module_asks_for_the_graph_it_checks() {
             ReadSpec::LinkSources
         ]
     );
-    assert_eq!(reads(Operation::Status), [ReadSpec::LinkTargets]);
+    assert_eq!(
+        reads(Operation::Status),
+        [ReadSpec::LinkTargets, ReadSpec::LinkSources]
+    );
     assert_eq!(reads(Operation::Unarchive), [ReadSpec::LinkTargets]);
     assert_eq!(
         reads(Operation::Unmerge),
@@ -862,4 +865,55 @@ fn repeating_a_stored_link_is_a_conflict() {
         Some(&g),
     ));
     assert_eq!(reject.detail.as_deref(), Some("link_exists"));
+}
+
+#[test]
+fn reopening_an_archived_card_that_others_wait_on_is_refused() {
+    let g = graph(
+        vec![end(7, "plain", "todo")],
+        vec![],
+        vec![edge(7, 1, Start)],
+    );
+    let old = archived(card("plain", "done", &[]));
+    let reject = rejected(run(
+        Operation::Status,
+        &old,
+        archived(card("plain", "todo", &[])),
+        Some(&g),
+    ));
+    assert_eq!(reject.code, "still_depended");
+}
+
+#[test]
+fn a_state_outside_the_workflow_counts_as_unfinished() {
+    let g = graph(
+        vec![end(7, "plain", "todo")],
+        vec![],
+        vec![edge(7, 1, Start)],
+    );
+    let old = card("plain", "gone", &[]);
+    let reject = rejected(run(
+        Operation::Archive,
+        &old,
+        archived(card("plain", "gone", &[])),
+        Some(&g),
+    ));
+    assert_eq!(reject.code, "still_depended");
+}
+
+#[test]
+fn item_errors_come_in_item_order() {
+    let schema = builtin_schema("links").unwrap();
+    let mut card = Card::new(1, "C1", "Card");
+    let mut items: Vec<Value> = (0..11)
+        .map(|i| json!({"to": i + 2, "kind": "start"}))
+        .collect();
+    items[2] = json!({"to": "x", "kind": "start"});
+    items[10] = json!({"to": "y", "kind": "start"});
+    let err = write_builtin(&mut card, schema, &json!({ "items": items })).unwrap_err();
+    let paths: Vec<String> = field_errors(err).into_iter().map(|(p, _)| p).collect();
+    assert_eq!(
+        paths,
+        ["/fields/links/items/2/to", "/fields/links/items/10/to"]
+    );
 }

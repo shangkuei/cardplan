@@ -397,7 +397,7 @@ fn modules_ask_for_bounded_reads() {
     let head = CardHead::of(&card("decide", "review", None, None));
     assert_eq!(
         registry.reads(Operation::Status, &head),
-        [ReadSpec::LinkTargets]
+        [ReadSpec::LinkTargets, ReadSpec::LinkSources]
     );
     assert_eq!(
         registry.reads(Operation::Content, &head)[0],
