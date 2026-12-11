@@ -37,6 +37,7 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 ## Type settings
 
 - A type settings write is checked against today's rules as a whole, so stored type settings that no longer pass them (an unknown behaviour, a schema with no project layer on a type in use, a layer that does not parse) cannot be rewritten through the API; admin tooling repairs them.
+- When a type that has cards gains a schema, each of its cards (archived and merged included) is checked against that schema as merged in the card's plan; the write is refused, naming the cards, only when some hold values that don't fit.
 - A type that has cards may not move from a plan layer to the project layer: the project and plan layers never define the same type name.
 
 ## Storage
