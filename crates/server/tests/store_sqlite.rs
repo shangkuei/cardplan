@@ -7,11 +7,14 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-/// The lock wait, which the busy tests run out on purpose. Opening a connection is not
-/// bounded by it.
-const TIMEOUT: Duration = Duration::from_millis(100);
+/// The lock wait for setup and ordinary tests: long enough for a dropped transaction's
+/// rollback to land on a loaded runner.
+const TIMEOUT: Duration = Duration::from_secs(1);
+
+/// The lock wait the busy tests run out on purpose.
+const LOCK_WAIT: Duration = Duration::from_millis(100);
 
 fn temp_db() -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);
@@ -155,8 +158,7 @@ async fn seeded_workflows_match_the_core_builtins() {
 #[tokio::test]
 async fn a_short_lock_wait_does_not_bound_opening_a_connection() {
     let path = temp_db();
-    let store = SqliteStore::open(&path, Duration::ZERO).await.unwrap();
-    assert!(!store.migrate().await.unwrap());
+    store_at(&path).await;
     let other = SqliteStore::open(&path, Duration::ZERO).await.unwrap();
     assert_eq!(other.card("demo", "A1").await.unwrap(), None);
 }
@@ -354,19 +356,19 @@ async fn bootstrap_creates_an_owner_token() {
 async fn a_held_write_lock_answers_busy() {
     let path = temp_db();
     let store = store_at(&path).await;
-    let other = SqliteStore::open(&path, TIMEOUT).await.unwrap();
-    let mut held = other.pool().begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let waiting = SqliteStore::open(&path, LOCK_WAIT).await.unwrap();
+    let mut held = store.pool().begin_with("BEGIN IMMEDIATE").await.unwrap();
     sqlx::query("INSERT INTO app_meta VALUES ('k', 'v')")
         .execute(&mut *held)
         .await
         .unwrap();
-    let started = std::time::Instant::now();
-    let out = store.rebuild_index(&indexed).await;
+    let started = Instant::now();
+    let out = waiting.rebuild_index(&indexed).await;
     assert!(matches!(out, Err(StoreError::Busy)), "{out:?}");
     // The lock wait, not the pool wait, ran out.
     assert!(started.elapsed() < MIN_ACQUIRE_TIMEOUT / 2);
     held.rollback().await.unwrap();
-    store.rebuild_index(&indexed).await.unwrap();
+    waiting.rebuild_index(&indexed).await.unwrap();
 }
 
 #[tokio::test]
@@ -380,14 +382,16 @@ async fn a_migration_waiting_on_the_lock_answers_busy() {
          DELETE FROM _sqlx_migrations WHERE version = 2;",
     )
     .await;
-    let other = SqliteStore::open(&path, TIMEOUT).await.unwrap();
-    let mut held = other.pool().begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let waiting = SqliteStore::open(&path, LOCK_WAIT).await.unwrap();
+    let mut held = store.pool().begin_with("BEGIN IMMEDIATE").await.unwrap();
     sqlx::query("INSERT INTO app_meta VALUES ('k', 'v')")
         .execute(&mut *held)
         .await
         .unwrap();
-    let out = store.migrate().await;
+    let started = Instant::now();
+    let out = waiting.migrate().await;
     assert!(matches!(out, Err(StoreError::Busy)), "{out:?}");
+    assert!(started.elapsed() < MIN_ACQUIRE_TIMEOUT / 2);
     held.rollback().await.unwrap();
-    assert!(!store.migrate().await.unwrap());
+    assert!(!waiting.migrate().await.unwrap());
 }
