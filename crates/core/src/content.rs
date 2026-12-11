@@ -305,11 +305,17 @@ pub fn edit(
             .unwrap_or_default()
     };
     let (old_applied, new_applied) = (applies(&old_type), applies(&new_type));
-    // With an unknown new type the type module refuses the card: data is not looked at.
-    let known_type = new_type
-        .as_deref()
-        .is_some_and(|t| input.types.get(t).is_some());
-    for (name, value) in request.fields.iter().filter(|_| known_type) {
+    // An unknown new type is what is wrong, whatever else the write sends or misses.
+    if new_type != old_type
+        && !new_type
+            .as_deref()
+            .is_some_and(|t| input.types.get(t).is_some())
+    {
+        return Err(ContentError::Rejected(
+            Reject::new("type", "field_invalid").with_detail("/fields/type/name"),
+        ));
+    }
+    for (name, value) in &request.fields {
         if builtin_schema(name).is_some() {
             continue;
         }
@@ -343,7 +349,7 @@ pub fn edit(
                 .map_err(ContentError::Invalid)?;
         }
     }
-    for (name, value) in request.fields.iter().filter(|_| known_type) {
+    for (name, value) in &request.fields {
         if builtin_schema(name).is_some() {
             continue;
         }
@@ -387,7 +393,7 @@ pub fn edit(
 
     let type_changed = CardHead::of(&draft).type_name != old_type;
     // An unknown new type is the type module's to refuse.
-    if type_changed && known_type {
+    if type_changed {
         check_type_change(input, card, &draft)?;
         // What the new type no longer applies must be cleared in the same request.
         if let Some(name) = old_applied

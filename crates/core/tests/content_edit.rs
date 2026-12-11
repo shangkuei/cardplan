@@ -373,6 +373,21 @@ fn a_type_change_must_drop_the_old_data_and_fit_the_new_type() {
         ),
         ("field_invalid", Some("/fields/type/name".into()))
     );
+    // Even with ifVersion short of what the write names.
+    assert_eq!(
+        world.refused(
+            json!({"type": {"name": "nope"}, "note": {"text": "t"}}),
+            json!({"type": 1})
+        ),
+        ("field_invalid", Some("/fields/type/name".into()))
+    );
+    // A card whose stored type is gone takes no data rather than dropping it unsaid.
+    let mut world = World::new();
+    world.card.fields["type"] = json!({"_v": 1, "name": "gone"});
+    assert_eq!(
+        world.refused(json!({"extra": {"model": "m2"}}), json!({"extra": 1})),
+        ("field_invalid", Some("/fields/extra".into()))
+    );
 }
 
 #[test]
