@@ -15,14 +15,15 @@ async fn cards() -> Server {
     for sql in [
         r#"UPDATE schema_def SET body = '{"properties": {"model": {"type": "string", "x-indexed": true},
              "n": {"type": "number", "x-indexed": true}, "k": {"type": "integer", "x-indexed": true},
-             "flag": {"type": "boolean", "x-indexed": true}, "other": {"type": "string"}}}'
+             "flag": {"type": "boolean", "x-indexed": true},
+             "tags": {"type": "array", "items": {"type": "string"}, "x-indexed": true}, "other": {"type": "string"}}}'
            WHERE name = 'extra'"#,
         r#"INSERT INTO card (id, code, title, fields) VALUES
              (3, 'A2', 'A2', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1, "lane": "l1"},
                "type": {"_v": 1, "name": "code"},
                "workflow": {"_v": 2, "state": "todo", "claim_hash": "h", "claimed_at": "2026-12-10T08:00:00.000Z"},
                "lifecycle": {"_v": 1}, "links": {"_v": 2, "items": [{"to": 1, "kind": "start"}]},
-               "extra": {"_v": 3, "model": "m2", "n": 1, "k": 2, "flag": true},
+               "extra": {"_v": 3, "model": "m2", "n": 1, "k": 2, "flag": true, "tags": ["a", "b"]},
                "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}'),
              (4, 'A3', 'A3', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1},
                "type": {"_v": 1, "name": "code"}, "workflow": {"_v": 1, "state": "todo"},
@@ -47,6 +48,7 @@ async fn cards() -> Server {
                 "extra.model".to_owned(),
                 "extra.n".to_owned(),
                 "extra.flag".to_owned(),
+                "extra.tags".to_owned(),
             ]
         } else {
             vec![]
@@ -84,7 +86,7 @@ async fn a_plan_lists_its_cards_as_clients_see_them() {
                 "workflow": {"state": "todo", "claimed": true, "claimed_at": "2026-12-10T08:00:00.000Z"},
                 "lifecycle": {},
                 "links": {"items": [{"to": "A1", "kind": "start"}]},
-                "extra": {"model": "m2", "n": 1, "k": 2, "flag": true},
+                "extra": {"model": "m2", "n": 1, "k": 2, "flag": true, "tags": ["a", "b"]},
                 "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}
             },
             "versions": {"title": 1, "plan": 1, "type": 1, "workflow": 2, "lifecycle": 1,
@@ -125,6 +127,8 @@ async fn filters_narrow_the_listing() {
         ("f.extra.k=2", vec!["A2"]),
         ("f.extra.flag=true", vec!["A2"]),
         ("f.extra.flag=false", vec![]),
+        ("f.extra.tags=b", vec!["A2"]),
+        ("f.extra.tags=c", vec![]),
         ("f.extra.model=m2&state=todo&f.links.start=A1", vec!["A2"]),
         ("f.extra.model=m2&state=doing", vec![]),
         // A code that names no card matches nothing.
@@ -342,4 +346,34 @@ async fn references_to_no_card_show_as_null() {
         card["fields"]["links"]["items"],
         json!([{"to": null, "kind": "start"}])
     );
+}
+
+#[tokio::test]
+async fn a_done_decision_card_blocks_until_its_decision_is_valid() {
+    let s = cards().await;
+    for sql in [
+        r#"UPDATE schema_def SET body = '{"types": {"code": {"schemas": ["extra"]},
+             "op": {"schemas": [], "behaviours": ["decision_on_done"]}}}' WHERE name = 'type'"#,
+        r#"UPDATE card SET fields = json_set(fields, '$.workflow.state', 'merged') WHERE code = 'O1'"#,
+        r#"UPDATE card SET fields = json_set(fields, '$.links.items',
+             json('[{"to": 1, "kind": "start"}, {"to": 6, "kind": "finish"}]')) WHERE code = 'A2'"#,
+    ] {
+        sqlx::query(sql).execute(s.store.pool()).await.unwrap();
+    }
+    let indexed = |_: &cardplan_server::store::CardHead| vec![];
+    s.store.rebuild_index(&indexed).await.unwrap();
+    let (status, card) = s.get("/api/v1/cards/demo/O1", &s.owner).await;
+    assert_eq!(status, StatusCode::OK, "{card}");
+    assert_eq!(
+        card["blocks"],
+        json!([{"ref": "demo/A2", "kind": "finish"}])
+    );
+    sqlx::query(
+        "INSERT INTO decision (plan_id, ord, title, body, card_id) VALUES (1, 1, 't', 'b', 6)",
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (_, card) = s.get("/api/v1/cards/demo/O1", &s.owner).await;
+    assert_eq!(card["blocks"], json!([]));
 }
