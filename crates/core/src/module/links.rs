@@ -139,18 +139,21 @@ pub fn links_of(card: &Card) -> Vec<Link> {
 }
 
 fn items_of(value: Option<&Value>) -> Vec<Link> {
-    let Some(items) = value.and_then(|v| v.get("items")).and_then(Value::as_array) else {
-        return vec![];
-    };
-    items
-        .iter()
-        .filter_map(|item| {
-            Some(Link {
-                to: item.get("to")?.as_i64()?,
-                kind: LinkKind::parse(item.get("kind")?.as_str()?)?,
-            })
-        })
-        .collect()
+    raw_items(value).iter().filter_map(parse_item).collect()
+}
+
+fn raw_items(value: Option<&Value>) -> &[Value] {
+    value
+        .and_then(|v| v.get("items"))
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+fn parse_item(item: &Value) -> Option<Link> {
+    Some(Link {
+        to: item.get("to")?.as_i64()?,
+        kind: LinkKind::parse(item.get("kind")?.as_str()?)?,
+    })
 }
 
 /// The finish links that are not satisfied yet, in link order. Targets not in
@@ -217,6 +220,14 @@ impl CardModule for Links {
         }
     }
     fn validate(&self, snap: &Snapshot<'_>, card: &Card) -> Result<(), Reject> {
+        // Every write path goes through the schema; a draft built some other
+        // way must not slip items past the rules below.
+        if let Some(i) = raw_items(card.live("links"))
+            .iter()
+            .position(|item| parse_item(item).is_none())
+        {
+            return Err(reject("field_invalid").with_detail(format!("/fields/links/items/{i}")));
+        }
         match snap.links {
             Some(graph) => check(snap, graph, card),
             // The registry refuses a missing graph for every operation that
@@ -225,13 +236,17 @@ impl CardModule for Links {
         }
     }
     fn index_rows(&self, value: &Value) -> Vec<IndexRow> {
-        items_of(Some(value))
-            .into_iter()
-            .map(|l| IndexRow {
+        let mut rows: Vec<IndexRow> = Vec::new();
+        for l in items_of(Some(value)) {
+            let row = IndexRow {
                 path: format!("links.{}", l.kind.as_str()),
                 value: Value::from(l.to),
-            })
-            .collect()
+            };
+            if !rows.contains(&row) {
+                rows.push(row);
+            }
+        }
+        rows
     }
 }
 

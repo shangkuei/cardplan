@@ -949,3 +949,37 @@ fn a_merged_card_can_be_archived_while_others_link_to_it() {
     new.fields["lifecycle"]["merged_into"] = json!(4);
     run(Operation::Archive, &old, new, Some(&g)).unwrap();
 }
+
+#[test]
+fn repeated_stored_links_give_one_index_row() {
+    let stored = card("plain", "todo", &[(2, Start), (2, Start)]);
+    let g = graph(vec![end(2, "plain", "todo")], vec![], vec![]);
+    let decided = run(
+        Operation::Status,
+        &stored,
+        card("plain", "doing", &[(2, Start), (2, Start)]),
+        Some(&g),
+    )
+    .unwrap();
+    assert_eq!(
+        decided.index_rows,
+        [IndexRow {
+            path: "links.start".into(),
+            value: json!(2)
+        }]
+    );
+}
+
+#[test]
+fn a_draft_with_items_that_do_not_parse_is_invalid() {
+    let old = card("plain", "todo", &[]);
+    let mut new = card("plain", "todo", &[]);
+    new.fields.insert(
+        "links".into(),
+        json!({"_v": 1, "items": [{"to": "7", "kind": "start"}]}),
+    );
+    let g = graph(vec![], vec![], vec![]);
+    let reject = rejected(run(Operation::Links, &old, new, Some(&g)));
+    assert_eq!(reject.code, "field_invalid");
+    assert_eq!(reject.detail.as_deref(), Some("/fields/links/items/0"));
+}
