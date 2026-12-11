@@ -34,13 +34,7 @@ pub fn index_rows(fields: &Value, indexed: &[String]) -> Vec<IndexRow> {
         push(path, at(fields, path));
     }
     // Card references are integer ids; anything else is not indexed.
-    let card_id = |v: &Value| match (v.as_i64(), v.as_f64()) {
-        (Some(i), _) => Value::from(i),
-        (None, Some(f)) if f.fract() == 0.0 && f.abs() < 9.007_199_254_740_992e15 => {
-            Value::from(f as i64)
-        }
-        _ => Value::Null,
-    };
+    let card_id = |v: &Value| card_ref(v).map_or(Value::Null, Value::from);
     push(
         "lifecycle.merged_into",
         &card_id(at(fields, "lifecycle.merged_into")),
@@ -87,6 +81,16 @@ pub fn normalize(v: &Value) -> Option<String> {
         }),
         _ => None,
     }
+}
+
+/// A card id stored in fields: an integer, or a number with no fraction that an `f64`
+/// holds exactly. Reads and the index use this one rule.
+pub fn card_ref(v: &Value) -> Option<i64> {
+    v.as_i64().or_else(|| {
+        v.as_f64()
+            .filter(|f| f.fract() == 0.0 && f.abs() < 9.007_199_254_740_992e15)
+            .map(|f| f as i64)
+    })
 }
 
 #[cfg(test)]
