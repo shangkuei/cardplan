@@ -1178,3 +1178,42 @@ async fn workflow_and_decisions_load_only_when_asked() {
     assert!(snap.workflow.is_none());
     assert!(snap.decided.is_empty());
 }
+
+#[tokio::test]
+async fn a_decision_kept_under_an_earlier_plan_bumps_that_plan_when_reopened() {
+    let store = seeded().await;
+    create(&store, "w1", vec![("A1", fields(1, "todo", json!([])))]).await;
+    let record = Logic::new(|_| {
+        ok(vec![Change::RecordDecision {
+            card: 1,
+            title: "T".into(),
+            body: "b".into(),
+        }])
+    });
+    store
+        .execute(&request("w2", Some(1), Some("A1")), &record)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE card SET fields = json_set(fields, '$.plan.plan_id', 2) WHERE id = 1")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let versions = || async {
+        sqlx::query("SELECT version FROM plan ORDER BY id")
+            .fetch_all(store.pool())
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get::<i64, _>(0))
+            .collect::<Vec<_>>()
+    };
+    let before = versions().await;
+    let reopen = Logic::new(|_| ok(vec![Change::ReopenDecisions { card: 1 }]));
+    store
+        .execute(&request("w3", Some(1), Some("A1")), &reopen)
+        .await
+        .unwrap();
+    let mut expected = before.clone();
+    expected[0] += 1;
+    assert_eq!(versions().await, expected);
+}

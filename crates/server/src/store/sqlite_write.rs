@@ -527,13 +527,27 @@ async fn card_project(tx: &mut SqliteConnection, id: i64) -> Result<Option<i64>,
     Ok(row.map(|r| r.try_get(0)).transpose()?)
 }
 
-async fn bump_plan(tx: &mut SqliteConnection, card: i64, now: &str) -> Result<(), Failure> {
-    q!("bump_plan")
-        .bind(card)
-        .bind(now)
-        .execute(&mut *tx)
-        .await?;
+/// Bumps the version of each plan once.
+async fn bump_plans(
+    tx: &mut SqliteConnection,
+    mut plans: Vec<i64>,
+    now: &str,
+) -> Result<(), Failure> {
+    plans.sort_unstable();
+    plans.dedup();
+    for plan in plans {
+        q!("bump_plan")
+            .bind(plan)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+    }
     Ok(())
+}
+
+/// The `plan_id` column of each row.
+fn plan_ids(rows: &[SqliteRow]) -> Result<Vec<i64>, Failure> {
+    rows.iter().map(|r| Ok(r.try_get(0)?)).collect()
 }
 
 fn json(v: &Option<Value>) -> Option<String> {
@@ -722,32 +736,31 @@ async fn write(
             }
             Change::RecordDecision { card, title, body } => {
                 in_project(card_project(tx, *card).await?, &format!("card {card}"))?;
-                let id: i64 = q!("insert_decision")
+                let row = q!("insert_decision")
                     .bind(card)
                     .bind(title)
                     .bind(body)
                     .bind(&auth.now)
                     .fetch_one(&mut *tx)
-                    .await?
-                    .try_get(0)?;
-                q!("supersede_decisions")
+                    .await?;
+                let id: i64 = row.try_get(0)?;
+                let mut plans = vec![row.try_get(1)?];
+                let superseded = q!("supersede_decisions")
                     .bind(card)
                     .bind(id)
-                    .execute(&mut *tx)
+                    .fetch_all(&mut *tx)
                     .await?;
-                bump_plan(tx, *card, &auth.now).await?;
+                plans.extend(plan_ids(&superseded)?);
+                bump_plans(tx, plans, &auth.now).await?;
             }
             Change::ReopenDecisions { card } => {
                 in_project(card_project(tx, *card).await?, &format!("card {card}"))?;
                 let reopened = q!("reopen_decisions")
                     .bind(card)
                     .bind(&auth.now)
-                    .execute(&mut *tx)
-                    .await?
-                    .rows_affected();
-                if reopened > 0 {
-                    bump_plan(tx, *card, &auth.now).await?;
-                }
+                    .fetch_all(&mut *tx)
+                    .await?;
+                bump_plans(tx, plan_ids(&reopened)?, &auth.now).await?;
             }
             Change::Inbox {
                 event,

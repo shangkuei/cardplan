@@ -76,7 +76,7 @@ fn parse(body: &[u8]) -> Result<Body, Reject> {
                 .map(|(i, v)| {
                     v.as_str()
                         .map(str::to_owned)
-                        .ok_or_else(|| field_invalid(&format!("/{key}/{i}")))
+                        .ok_or_else(|| field_invalid(&format!("/{}/{i}", segment(key))))
                 })
                 .collect(),
             Some(_) => Err(field_invalid(&format!("/{}", segment(key)))),
@@ -342,7 +342,9 @@ fn error_detail(error: &Error, current: &BTreeMap<String, u64>) -> Value {
                     d
                 })
                 .collect();
-            let first = errors.first().map(|e| e["path"].clone());
+            let first = errors
+                .first()
+                .map_or(Value::from(""), |e| e["path"].clone());
             json!({ "path": first, "errors": errors })
         }
         Error::SchemaIncompatible(found) => {
@@ -420,7 +422,13 @@ impl StatusLogic<'_> {
             project_in_scope: true,
             plans: base.auth.plans.clone(),
         };
-        let head = base.card.as_ref().ok_or("a status write needs a card")?;
+        let Some(head) = base.card.as_ref() else {
+            return Ok(Err(Reject {
+                status: 404,
+                code: "not_found".into(),
+                detail: Value::Null,
+            }));
+        };
         let card = card_of(head)?;
         let reads = status::plan_reads(self.registry, Some(&card), &body.request);
         if let Some(spec) = reads.specs.iter().find(|s| !FILLED.contains(s)) {
@@ -479,7 +487,12 @@ impl StatusLogic<'_> {
                 return Ok(Err(refusal(e, &refs, &card.versions())?));
             }
         };
-        let indexed = indexed_paths(&schemas);
+        // Module index paths come from the core's rows; the store reads their values
+        // from the fields like the schema paths.
+        let mut indexed = indexed_paths(&schemas);
+        indexed.extend(decided.index_rows.iter().map(|r| r.path.clone()));
+        indexed.sort();
+        indexed.dedup();
         Ok(Ok(self.changes(head, &card, decided, indexed)?))
     }
 
