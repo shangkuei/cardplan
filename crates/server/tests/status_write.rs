@@ -488,3 +488,39 @@ async fn a_recorded_decision_takes_the_time_of_its_event() {
     assert_eq!(decided, at);
     assert!(at.ends_with('Z') && at.len() == "2026-12-11T06:06:04.123Z".len());
 }
+
+#[tokio::test]
+async fn todo_and_ask_items_must_hold_text_no_longer_than_a_note() {
+    let (app, reg) = seeded().await;
+    let long = "字".repeat(cardplan_core::module::NOTE_MAX_LENGTH as usize + 1);
+    for (body, path) in [
+        (
+            json!({"todo": [""], "ifVersion": {"workflow": 1}}),
+            "/todo/0",
+        ),
+        (
+            json!({"ask": ["ok", "  "], "ifVersion": {"workflow": 1}}),
+            "/ask/1",
+        ),
+        (
+            json!({"todo": [long], "ifVersion": {"workflow": 1}}),
+            "/todo/0",
+        ),
+    ] {
+        let (status, code, detail) = refused(send(&app, &reg, "w1", OWNER, "A1", body).await);
+        assert_eq!((status, code.as_str()), (422, "field_invalid"));
+        assert_eq!(detail["path"], path);
+    }
+    let fits = "字".repeat(cardplan_core::module::NOTE_MAX_LENGTH as usize);
+    applied(
+        send(
+            &app,
+            &reg,
+            "w2",
+            OWNER,
+            "A1",
+            json!({"todo": [fits], "ifVersion": {"workflow": 1}}),
+        )
+        .await,
+    );
+}

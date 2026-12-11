@@ -76,7 +76,7 @@ pub(super) static WORKFLOW: ModuleSchema = ModuleSchema {
     fields: &[
         field("state", Str, false, false),
         ModuleField {
-            max_length: Some(200),
+            max_length: Some(super::NOTE_MAX_LENGTH),
             ..field("note", Str, true, false)
         },
         field("pr", Integer, true, false),

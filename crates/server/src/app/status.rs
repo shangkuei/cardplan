@@ -9,8 +9,8 @@ use crate::store::{
 use cardplan_core::card::Card;
 use cardplan_core::error::{Error, FieldReason};
 use cardplan_core::module::{
-    self, DECISION_ON_DONE, Effect, InboxKind, LinkEnd, LinkGraph, LinkKind, LinkedCard, ReadSpec,
-    Registry, TypeConfig,
+    self, DECISION_ON_DONE, Effect, InboxKind, LinkEnd, LinkGraph, LinkKind, LinkedCard,
+    NOTE_MAX_LENGTH, ReadSpec, Registry, TypeConfig,
 };
 use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
 use cardplan_core::status::{
@@ -75,6 +75,9 @@ fn parse(body: &[u8]) -> Result<Body, Reject> {
                 .enumerate()
                 .map(|(i, v)| {
                     v.as_str()
+                        .filter(|s| {
+                            !s.trim().is_empty() && s.chars().count() as u64 <= NOTE_MAX_LENGTH
+                        })
                         .map(str::to_owned)
                         .ok_or_else(|| field_invalid(&format!("/{}/{i}", segment(key))))
                 })
