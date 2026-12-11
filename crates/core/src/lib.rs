@@ -1,6 +1,8 @@
 //! cardplan core library.
 
+pub mod error;
 pub mod readiness;
+pub mod schema;
 pub mod workflow;
 
 /// The crate version, so clients and the server can report what they were built with.

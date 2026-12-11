@@ -13,6 +13,7 @@ repository = "https://github.com/shangkuei/cardplan"
 [workspace.dependencies]
 cardplan-core = { path = "crates/core" }
 clap = { version = "4", features = ["derive"] }
+serde_json = "1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
