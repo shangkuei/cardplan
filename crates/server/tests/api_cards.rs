@@ -165,6 +165,7 @@ async fn only_indexed_paths_filter() {
         ("f.extra.n=abc", "?f.extra.n"),
         ("f.extra.k=2.5", "?f.extra.k"),
         ("f.extra.flag=yes", "?f.extra.flag"),
+        ("f.extra.n=%201", "?f.extra.n"),
         // Every filter is checked, even after one that can match nothing.
         ("f.links.start=ZZ9&f.extra.n=abc", "?f.extra.n"),
         ("readiness=soon", "?readiness"),
@@ -346,6 +347,30 @@ async fn references_to_no_card_show_as_null() {
         card["fields"]["links"]["items"],
         json!([{"to": null, "kind": "start"}])
     );
+    // A start link to no card leaves readiness unknown.
+    let (_, list) = s.get("/api/v1/plans/demo/p1/cards", &s.owner).await;
+    assert_eq!(list["cards"][2]["code"], "A3");
+    assert_eq!(list["cards"][2]["readiness"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_filter_on_a_schema_that_does_not_merge_is_not_indexed() {
+    let s = cards().await;
+    sqlx::query(
+        r#"INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at)
+             VALUES (1, 1, 'extra', '{"properties": 5}', 1, 't')"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (status, err) = s
+        .get("/api/v1/plans/demo/p1/cards?f.extra.model=m2", &s.owner)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+    assert_eq!(err["code"], "field_not_indexed");
+    assert_eq!(err["detail"]["path"], "extra.model");
+    let (status, list) = s.get("/api/v1/plans/demo/p1/cards", &s.owner).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
 }
 
 #[tokio::test]

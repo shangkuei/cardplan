@@ -351,6 +351,12 @@ async fn index_value<S: ReadStore>(
         FieldType::Scalar(t) | FieldType::Array(t) => t,
     };
     let at = format!("?f.{path}");
+    if raw.trim() != raw {
+        return Ok(Err(invalid(
+            &at,
+            &format!("expected a value of type {}", def.ty),
+        )));
+    }
     let value = match scalar {
         ScalarType::String => Some(raw.to_owned()),
         ScalarType::Boolean => matches!(raw, "true" | "false").then(|| raw.to_owned()),
@@ -495,6 +501,8 @@ fn card_json(
             fields.insert(name.clone(), value);
         }
     }
+    // A start link to no card of the project leaves readiness unknown.
+    let mut unresolved = None;
     let starts: Vec<&CardHead> = head
         .fields
         .pointer("/links/items")
@@ -502,7 +510,16 @@ fn card_json(
         .into_iter()
         .flatten()
         .filter(|item| item.get("kind").and_then(Value::as_str) == Some("start"))
-        .filter_map(|item| target(item.get("to")?))
+        .filter_map(|item| {
+            let to = item.get("to")?;
+            let found = target(to);
+            if found.is_none() {
+                unresolved = Some(format!(
+                    "start link to {to}, which is no card of the project"
+                ));
+            }
+            found
+        })
         .collect();
     let start = starts
         .iter()
@@ -516,6 +533,10 @@ fn card_json(
         })
         .collect::<Result<Vec<LinkTarget>, String>>();
     // A card whose own state or a start target's state has no class has no readiness.
+    let start = match unresolved {
+        Some(m) => Err(m),
+        None => start,
+    };
     let ready = start.and_then(|start| {
         Ok(readiness(
             CardStatus {
