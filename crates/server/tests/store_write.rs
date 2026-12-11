@@ -1038,3 +1038,107 @@ async fn a_failing_event_inbox_or_receipt_insert_rolls_the_whole_write_back() {
         }
     }
 }
+
+#[tokio::test]
+async fn incoming_edges_bring_their_sources_with_the_workflow_plans_and_decisions() {
+    let store = seeded().await;
+    create(
+        &store,
+        "w1",
+        vec![
+            ("A1", fields(1, "todo", json!([]))),
+            ("A2", fields(2, "todo", json!([{"to": 1, "kind": "start"}]))),
+            (
+                "A3",
+                fields(1, "todo", json!([{"to": 1, "kind": "finish"}])),
+            ),
+        ],
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO decision (plan_id, ord, title, body, card_id) VALUES (2, 1, 't', 'b', 2)",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let mut logic = Logic::new(|_| ok(vec![]));
+    logic.reads = ReadPlan {
+        incoming: vec![1, 999],
+        card_plans: true,
+        ..ReadPlan::default()
+    };
+    store
+        .execute(&request("w2", Some(1), Some("A1")), &logic)
+        .await
+        .unwrap();
+    let snap = logic.seen.lock().unwrap()[0].clone();
+    let edge = |from, kind: &str| Edge {
+        from,
+        to: 1,
+        kind: kind.into(),
+    };
+    assert_eq!(snap.incoming, vec![edge(2, "start"), edge(3, "finish")]);
+    let ids: Vec<i64> = snap.cards.iter().map(|c| c.id).collect();
+    assert_eq!(ids, [2, 3]);
+    assert_eq!(snap.decided, [2]);
+    // Card A2 lives in plan 2, so its plan's rows come along.
+    assert!(snap.schemas.iter().any(|s| s.plan_id == Some(2)));
+    let workflow = snap.base.workflow.unwrap();
+    assert_eq!(workflow.name, "deferrable");
+    assert!(workflow.states.iter().any(|s| s.key == "todo" && s.initial));
+    assert!(
+        workflow
+            .transitions
+            .iter()
+            .any(|t| t.from == "todo" && t.to == "deferred")
+    );
+}
+
+#[tokio::test]
+async fn recorded_decisions_supersede_the_last_and_reopening_marks_the_current_one() {
+    let store = seeded().await;
+    create(&store, "w1", vec![("A1", fields(1, "todo", json!([])))]).await;
+    let record = |body: &'static str| {
+        Logic::new(move |_| {
+            ok(vec![Change::RecordDecision {
+                card: 1,
+                title: "T".into(),
+                body: body.into(),
+            }])
+        })
+    };
+    for (id, body) in [("w2", "first"), ("w3", "second")] {
+        store
+            .execute(&request(id, Some(1), Some("A1")), &record(body))
+            .await
+            .unwrap();
+    }
+    let rows: Vec<(i64, i64, Option<i64>)> =
+        sqlx::query("SELECT id, ord, superseded_by FROM decision ORDER BY id")
+            .fetch_all(store.pool())
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (r.get(0), r.get(1), r.get(2)))
+            .collect();
+    assert_eq!(rows, [(1, 1, Some(2)), (2, 2, None)]);
+    let reopen = Logic::new(|_| ok(vec![Change::ReopenDecisions { card: 1 }]));
+    store
+        .execute(&request("w4", Some(1), Some("A1")), &reopen)
+        .await
+        .unwrap();
+    let reopened: Vec<i64> = sqlx::query("SELECT id FROM decision WHERE reopened_at IS NOT NULL")
+        .fetch_all(store.pool())
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(reopened, [2]);
+    let version: i64 = sqlx::query("SELECT version FROM plan WHERE id = 1")
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(version, 4);
+}
