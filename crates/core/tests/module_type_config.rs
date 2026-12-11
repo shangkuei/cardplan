@@ -379,5 +379,6 @@ fn schema_issues_of_the_project_layer_name_no_plan() {
     let Error::SchemaIncompatible(list) = config.check_schemas(None, &[], &[]).unwrap_err() else {
         panic!("expected schema_incompatible");
     };
+    assert_eq!(list.len(), 1);
     assert_eq!(list[0].plan, None);
 }

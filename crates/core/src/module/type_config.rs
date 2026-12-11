@@ -87,7 +87,8 @@ impl TypeConfig {
 
     /// The effective settings of a plan: these project types plus the
     /// plan layer's own. Refuses, naming the plan, a type both layers define
-    /// and a plan type's finish target that the merged types lack.
+    /// and a plan type's finish target that the merged types lack. It does
+    /// not check `schemas`; run [`TypeConfig::check_schemas`] on each layer.
     pub fn with_plan(&self, plan: &str, layer: &TypeConfig) -> Result<TypeConfig, Error> {
         let mut types = self.types.clone();
         let mut issues = Vec::new();
@@ -125,6 +126,8 @@ impl TypeConfig {
     /// Checks every `schemas` entry of this layer: the name rule, reserved
     /// and plugin names, and that `defined` holds the data schema. For a plan
     /// layer, pass its plan, and as `defined` the project's data schemas.
+    /// Run it on one layer, not on settings from [`TypeConfig::with_plan`],
+    /// or project issues would name the plan.
     pub fn check_schemas(
         &self,
         plan: Option<&str>,
