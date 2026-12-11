@@ -408,11 +408,19 @@ impl StatusLogic<'_> {
         snapshot: &Snapshot,
         request: &WriteRequest,
     ) -> Result<Result<Decision, Reject>, String> {
+        let base = &snapshot.base;
+        let Some(head) = base.card.as_ref() else {
+            return Ok(Err(Reject {
+                status: 404,
+                code: "not_found".into(),
+                detail: Value::Null,
+            }));
+        };
         let body = match parse(&request.body) {
             Ok(body) => body,
             Err(reject) => return Ok(Err(reject)),
         };
-        let base = &snapshot.base;
+        // The store authorized the token and the project before the snapshot was read.
         let auth = Auth {
             caller: match base.auth.scope {
                 Scope::Session => Caller::Session,
@@ -421,13 +429,6 @@ impl StatusLogic<'_> {
             token_valid: true,
             project_in_scope: true,
             plans: base.auth.plans.clone(),
-        };
-        let Some(head) = base.card.as_ref() else {
-            return Ok(Err(Reject {
-                status: 404,
-                code: "not_found".into(),
-                detail: Value::Null,
-            }));
         };
         let card = card_of(head)?;
         let reads = status::plan_reads(self.registry, Some(&card), &body.request);
