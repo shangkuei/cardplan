@@ -144,6 +144,8 @@ impl<S: WriteStore> App<S> {
                             events: events.clone(),
                         });
                     }
+                    // The guard refused claims on non-object responses before the
+                    // commit, so this cannot fail here.
                     if claim_hash.is_some() {
                         insert_claim(&mut response, &claim_id)?;
                     }

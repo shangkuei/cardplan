@@ -78,18 +78,23 @@ fn existing(db: &Path) -> Result<(), StoreError> {
     }
 }
 
-/// Resolves on Ctrl-C or, on Unix, SIGTERM.
-async fn shutdown() -> std::io::Result<()> {
+/// A future that resolves on Ctrl-C or, on Unix, SIGTERM. The handlers are installed
+/// before it returns, so a signal sent right after is caught.
+fn shutdown() -> std::io::Result<impl std::future::Future<Output = std::io::Result<()>>> {
     #[cfg(unix)]
-    {
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-        tokio::select! {
-            r = tokio::signal::ctrl_c() => r,
-            _ = term.recv() => Ok(()),
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let ctrl_c = tokio::signal::ctrl_c();
+    Ok(async move {
+        #[cfg(unix)]
+        {
+            tokio::select! {
+                r = ctrl_c => r,
+                _ = term.recv() => Ok(()),
+            }
         }
-    }
-    #[cfg(not(unix))]
-    tokio::signal::ctrl_c().await
+        #[cfg(not(unix))]
+        ctrl_c.await
+    })
 }
 
 async fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
@@ -102,11 +107,12 @@ async fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             let store = SqliteStore::open(&db, BUSY_TIMEOUT).await?;
             let _app = App::new(store, secret);
             // The HTTP listener is added with the API.
+            let stop = shutdown()?;
             eprintln!(
                 "cardplan-server ready on {} (no listener yet)",
                 db.display()
             );
-            shutdown().await?;
+            stop.await?;
         }
         Command::Migrate { db } => {
             let store = SqliteStore::open(&db, BUSY_TIMEOUT).await?;
