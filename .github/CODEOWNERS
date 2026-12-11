@@ -2,7 +2,7 @@
 # go through the admin bypass; this line alone does not make a path owned.
 *                       @adavis10006
 
-# Paths that always need the owner, whatever the policy becomes.
+# Owned paths (AGENTS.md › Reviewing): a PR touching one always needs the owner.
 /.github/               @adavis10006
 /scripts/               @adavis10006
 /Cargo.toml             @adavis10006
