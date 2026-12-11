@@ -1,9 +1,10 @@
 //! `/api/v1/projects` and `/api/v1/plans`.
 
-use super::{ApiError, Shared, Store, caller, json_response, write_request, written};
+use super::{ApiError, Shared, Store, body, caller, json_response, query, write_request, written};
 use crate::app::project;
 use crate::store::Route;
 use axum::body::Bytes;
+use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::{IntoResponse, Response};
@@ -27,32 +28,33 @@ pub async fn add<S: Store>(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    body: Bytes,
+    raw: Result<Bytes, BytesRejection>,
 ) -> Response {
     let run = async {
         let caller = caller(app.store(), &headers).await?;
-        let request = write_request(&caller, Route::default(), &method, &uri, &headers, &body)?;
+        let raw = body(raw)?;
+        let request = write_request(&caller, Route::default(), &method, &uri, &headers, &raw)?;
         Ok::<_, ApiError>(written(project::add_project(&app, &request).await))
     };
     run.await.unwrap_or_else(IntoResponse::into_response)
 }
 
-/// `GET /api/v1/plans[?project=SLUG]`: the plans the caller may read.
+/// `GET /api/v1/plans[?project=SLUG]`: the plans the caller may read. A project the
+/// caller cannot reach is `not_found` for owners and `out_of_scope` for sessions.
 pub async fn plans<S: Store>(
     State(app): State<Shared<S>>,
-    Query(query): Query<BTreeMap<String, String>>,
+    raw: Result<Query<BTreeMap<String, String>>, QueryRejection>,
     headers: HeaderMap,
 ) -> Response {
     let run = async {
-        if let Some(key) = query.keys().find(|k| *k != "project") {
-            return Err(ApiError::new(400, "field_invalid")
-                .with_detail(json!({"path": format!("?{key}"), "reason": "unknown parameter"})));
-        }
         let caller = caller(app.store(), &headers).await?;
+        let query = query(raw, &["project"])?;
         let project = query.get("project").map(String::as_str);
-        let rows = project::plans(app.store(), &caller, project).await?;
+        let rows = project::plans(app.store(), &caller, project)
+            .await?
+            .map_err(ApiError::from)?;
         let list: Vec<Value> = rows.iter().map(project::plan_json).collect();
-        Ok(json_response(200, &json!({ "plans": list })))
+        Ok::<_, ApiError>(json_response(200, &json!({ "plans": list })))
     };
     run.await.unwrap_or_else(IntoResponse::into_response)
 }
@@ -63,17 +65,18 @@ pub async fn add_plan<S: Store>(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    body: Bytes,
+    raw: Result<Bytes, BytesRejection>,
 ) -> Response {
     let run = async {
         let caller = caller(app.store(), &headers).await?;
+        let raw = body(raw)?;
         let route = Route {
-            project: project::plan_route(&body),
+            project: project::plan_route(&raw),
             card: None,
         };
         // A body naming no project routes nowhere; the logic still answers in order
         // (scope, then body).
-        let request = write_request(&caller, route, &method, &uri, &headers, &body)?;
+        let request = write_request(&caller, route, &method, &uri, &headers, &raw)?;
         Ok::<_, ApiError>(written(project::add_plan(&app, &request).await))
     };
     run.await.unwrap_or_else(IntoResponse::into_response)

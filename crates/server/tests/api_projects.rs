@@ -115,6 +115,16 @@ impl Server {
             .await
     }
 
+    async fn payloads(&self) -> Vec<Value> {
+        sqlx::query("SELECT payload FROM event ORDER BY id")
+            .fetch_all(self.store.pool())
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| serde_json::from_str(&r.get::<String, _>(0)).unwrap())
+            .collect()
+    }
+
     async fn events(&self) -> Vec<(String, Option<i64>, Option<i64>)> {
         sqlx::query("SELECT kind, project_id, plan_id FROM event ORDER BY id")
             .fetch_all(self.store.pool())
@@ -167,15 +177,22 @@ async fn an_owner_adds_a_project_once_per_write_id() {
         .post("/api/v1/projects", &s.owner, "w1", body.clone())
         .await;
     assert_eq!(status, StatusCode::CREATED);
+    let created = first["created_at"].as_str().unwrap().to_owned();
+    assert!(created.ends_with('Z') && created.len() == 24, "{created}");
     assert_eq!(
         first,
-        json!({"slug": "new-one", "name": "new-one", "repo": "someone/demo"})
+        json!({"slug": "new-one", "name": "new-one", "repo": "someone/demo",
+               "created_at": created})
     );
     let (status, again) = s
         .post("/api/v1/projects", &s.owner, "w1", body.clone())
         .await;
-    assert_eq!((status, again), (StatusCode::CREATED, first));
+    assert_eq!((status, &again), (StatusCode::CREATED, &first));
     assert_eq!(s.events().await, [("project".into(), Some(3), None)]);
+    assert_eq!(
+        s.payloads().await,
+        [json!({"op": "add", "slug": "new-one", "name": "new-one", "repo": "someone/demo"})]
+    );
 
     let (status, err) = s
         .post("/api/v1/projects", &s.owner, "w1", json!({"slug": "else"}))
@@ -190,7 +207,7 @@ async fn an_owner_adds_a_project_once_per_write_id() {
 
     let (_, list) = s.get("/api/v1/projects", &s.owner).await;
     assert_eq!(slugs(&list, "projects"), ["demo", "new-one", "other"]);
-    assert_eq!(list["projects"][1]["repo"], "someone/demo");
+    assert_eq!(list["projects"][1], first);
 }
 
 #[tokio::test]
@@ -253,17 +270,24 @@ async fn an_owner_adds_a_plan_with_a_builtin_workflow() {
     let s = server().await;
     let body =
         json!({"project": "demo", "slug": "p3", "title": " Third ", "workflow": "deferrable"});
-    let (status, plan) = s.post("/api/v1/plans", &s.owner, "w1", body).await;
+    let (status, plan) = s.post("/api/v1/plans", &s.owner, "w1", body.clone()).await;
     assert_eq!(status, StatusCode::CREATED);
+    let now = plan["created_at"].clone();
     assert_eq!(
         plan,
         json!({"project": "demo", "slug": "p3", "title": "Third", "workflow": "deferrable",
-               "status": "active", "version": 1})
+               "status": "active", "version": 1, "created_at": now, "updated_at": now})
     );
+    let (status, again) = s.post("/api/v1/plans", &s.owner, "w1", body).await;
+    assert_eq!((status, &again), (StatusCode::CREATED, &plan));
     assert_eq!(s.events().await, [("plan".into(), Some(1), Some(4))]);
+    assert_eq!(
+        s.payloads().await,
+        [json!({"op": "add", "slug": "p3", "title": "Third", "workflow": "deferrable"})]
+    );
     let (_, list) = s.get("/api/v1/plans?project=demo", &s.owner).await;
     assert_eq!(slugs(&list, "plans"), ["demo/p1", "demo/p2", "demo/p3"]);
-    assert_eq!(list["plans"][2]["workflow"], "deferrable");
+    assert_eq!(list["plans"][2], plan);
 
     let dup = json!({"project": "demo", "slug": "p3", "title": "T", "workflow": "merge"});
     let (status, err) = s.post("/api/v1/plans", &s.owner, "w2", dup).await;
@@ -320,11 +344,110 @@ async fn listings_show_only_what_the_caller_may_read() {
     assert_eq!(slugs(&list, "projects"), ["demo"]);
     let (_, list) = s.get("/api/v1/plans", SESSION).await;
     assert_eq!(slugs(&list, "plans"), ["demo/p1"]);
-    let (_, list) = s.get("/api/v1/plans?project=other", SESSION).await;
-    assert_eq!(slugs(&list, "plans"), Vec::<String>::new());
+    let (_, list) = s.get("/api/v1/plans?project=demo", SESSION).await;
+    assert_eq!(slugs(&list, "plans"), ["demo/p1"]);
     let (_, list) = s.get("/api/v1/plans", &s.owner).await;
     assert_eq!(slugs(&list, "plans"), ["demo/p1", "demo/p2", "other/x"]);
-    let (status, err) = s.get("/api/v1/plans?state=todo", &s.owner).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(err["code"], "field_invalid");
+
+    // A session bound to the whole project reads every plan of it.
+    sqlx::query("INSERT INTO token_scope (token_id, project_id, plan_id) VALUES (9, 1, NULL)")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let (_, list) = s.get("/api/v1/plans", SESSION).await;
+    assert_eq!(slugs(&list, "plans"), ["demo/p1", "demo/p2"]);
+}
+
+#[tokio::test]
+async fn a_plan_listing_of_an_unreachable_project_is_refused() {
+    let s = server().await;
+    for (token, project, status, code) in [
+        (SESSION, "other", 403, "out_of_scope"),
+        (SESSION, "missing", 403, "out_of_scope"),
+        (&*s.owner, "missing", 404, "not_found"),
+    ] {
+        let (got, err) = s
+            .get(&format!("/api/v1/plans?project={project}"), token)
+            .await;
+        assert_eq!((got.as_u16(), err["code"].as_str()), (status, Some(code)));
+    }
+    for uri in ["/api/v1/plans?state=todo"] {
+        let (status, err) = s.get(uri, &s.owner).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+        assert_eq!(err["code"], "field_invalid");
+    }
+    // Authentication comes first.
+    let (status, _) = s.send("GET", "/api/v1/plans?x=1", None, None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn sessions_cannot_add_plans_outside_or_inside_their_binding() {
+    let s = server().await;
+    for (i, project) in ["demo", "other", "missing"].iter().enumerate() {
+        let plan = json!({"project": project, "slug": "z", "title": "Z", "workflow": "merge"});
+        let (status, err) = s
+            .post("/api/v1/plans", SESSION, &format!("w{i}"), plan)
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{project}");
+        assert_eq!(err["code"], "out_of_scope");
+    }
+    assert!(s.events().await.is_empty());
+}
+
+#[tokio::test]
+async fn revoked_tokens_and_other_identities_are_refused() {
+    let s = server().await;
+    let (status, _) = s
+        .post("/api/v1/projects", &s.owner, "w1", json!({"slug": "mine"}))
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    // The same write id from another token is not a replay.
+    let (status, err) = s
+        .post("/api/v1/projects", SESSION, "w1", json!({"slug": "mine"}))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(err["code"], "write_id_reused");
+
+    sqlx::query("UPDATE token SET revoked_at = '2026-01-01T00:00:00.000Z' WHERE id = 9")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let (status, err) = s.get("/api/v1/projects", SESSION).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(err["code"], "token_invalid");
+}
+
+#[tokio::test]
+async fn the_bearer_scheme_is_case_insensitive() {
+    let s = server().await;
+    let request = Request::builder()
+        .uri("/api/v1/projects")
+        .header("authorization", format!("bearer {}", s.owner))
+        .body(Body::empty())
+        .unwrap();
+    let response = s.router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn framework_refusals_keep_the_error_shape() {
+    let s = server().await;
+    let (status, err) = s
+        .send(
+            "DELETE",
+            "/api/v1/projects",
+            Some(&s.owner),
+            Some("w"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(err["code"], "method_not_allowed");
+
+    let big = json!({"slug": "x".repeat(3 * 1024 * 1024)});
+    let (status, err) = s.post("/api/v1/projects", &s.owner, "w", big).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(err["code"], "body_too_large");
+    assert!(s.events().await.is_empty());
 }

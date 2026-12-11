@@ -10,9 +10,13 @@ use crate::app::write::{App, Incoming, prepare};
 use crate::store::{Outcome, ReadStore, Route, StoreError, WriteRequest, WriteStore};
 use axum::Router;
 use axum::body::Bytes;
+use axum::extract::Query;
+use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use serde_json::json;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// The channel recorded on writes sent with a bearer token.
@@ -41,6 +45,7 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
             get(projects::plans::<S>).post(projects::add_plan::<S>),
         )
         .fallback(|| async { ApiError::new(404, "not_found") })
+        .method_not_allowed_fallback(|| async { ApiError::new(405, "method_not_allowed") })
         .with_state(app)
 }
 
@@ -49,13 +54,39 @@ pub async fn caller<S: ReadStore>(store: &S, headers: &HeaderMap) -> Result<Call
     let secret = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .map(str::trim)
+        .and_then(|v| v.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map(|(_, secret)| secret.trim())
         .filter(|s| !s.is_empty())
         .ok_or_else(|| ApiError::new(401, "token_invalid"))?;
     token::authenticate(store, secret)
         .await?
         .ok_or_else(|| ApiError::new(401, "token_invalid"))
+}
+
+/// The request body, or the error shape when it could not be read (too large, or cut
+/// off).
+pub fn body(body: Result<Bytes, BytesRejection>) -> Result<Bytes, ApiError> {
+    body.map_err(|rejection| match rejection.status().as_u16() {
+        413 => ApiError::new(413, "body_too_large"),
+        status => ApiError::new(status, "body_invalid"),
+    })
+}
+
+/// The query parameters, refusing any not in `allowed` and any that do not decode.
+pub fn query(
+    query: Result<Query<BTreeMap<String, String>>, QueryRejection>,
+    allowed: &[&str],
+) -> Result<BTreeMap<String, String>, ApiError> {
+    let Query(query) = query.map_err(|_| {
+        ApiError::new(422, "field_invalid")
+            .with_detail(json!({"path": "?", "reason": "the query string does not decode"}))
+    })?;
+    if let Some(key) = query.keys().find(|k| !allowed.contains(&k.as_str())) {
+        return Err(ApiError::new(422, "field_invalid")
+            .with_detail(json!({"path": format!("?{key}"), "reason": "unknown parameter"})));
+    }
+    Ok(query)
 }
 
 /// A write as the store receives it, from the request parts. A missing or malformed

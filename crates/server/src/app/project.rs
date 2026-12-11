@@ -4,7 +4,7 @@ use super::token::{Caller, ReadScope};
 use super::write::App;
 use crate::store::{
     Base, Change, Decision, EventRow, Outcome, PlanRow, ProjectRow, ReadPlan, ReadStore, Reject,
-    Scope, Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
+    Rejection, Scope, Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
 };
 use cardplan_core::workflow::Workflow;
 use serde_json::{Map, Value, json};
@@ -61,19 +61,33 @@ pub async fn projects<S: ReadStore>(
     Ok(rows)
 }
 
-/// The plans `caller` may read, of the project `project` or of every project.
+/// The plans `caller` may read, of the project `project` or of every project. A named
+/// project that does not exist is [`Rejection::NotFound`] for owners; one a session
+/// cannot reach, existing or not, is [`Rejection::OutOfScope`].
 pub async fn plans<S: ReadStore>(
     store: &S,
     caller: &Caller,
     project: Option<&str>,
-) -> Result<Vec<PlanRow>, StoreError> {
+) -> Result<Result<Vec<PlanRow>, Rejection>, StoreError> {
+    if let Some(slug) = project {
+        if caller.read_scope(slug).is_none() {
+            return Ok(Err(Rejection::OutOfScope));
+        }
+        if !store.projects().await?.iter().any(|p| p.slug == slug) {
+            return Ok(Err(if caller.scope == Scope::Owner {
+                Rejection::NotFound
+            } else {
+                Rejection::OutOfScope
+            }));
+        }
+    }
     let mut rows = store.plans(project).await?;
     rows.retain(|p| match caller.read_scope(&p.project) {
         None => false,
         Some(ReadScope::All) => true,
         Some(ReadScope::Plans(plans)) => plans.contains(&p.slug),
     });
-    Ok(rows)
+    Ok(Ok(rows))
 }
 
 /// A project as clients see it.
@@ -207,7 +221,13 @@ impl ProjectLogic {
         let id = snapshot
             .next_project_id
             .ok_or_else(|| bug("no project id read"))?;
-        let response = json!({"slug": slug, "name": name, "repo": repo});
+        let response = project_json(&ProjectRow {
+            id,
+            slug: slug.to_owned(),
+            name: name.to_owned(),
+            repo: repo.map(str::to_owned),
+            created_at: snapshot.base.auth.now.clone(),
+        });
         Ok(Decision {
             changes: vec![
                 Change::InsertProject {
@@ -268,9 +288,16 @@ impl ProjectLogic {
                 }),
             ],
             status: 201,
-            response: json!({
-                "project": project, "slug": slug, "title": title, "workflow": workflow,
-                "status": "active", "version": 1,
+            response: plan_json(&PlanRow {
+                id,
+                project: project.to_owned(),
+                slug: slug.to_owned(),
+                title: title.to_owned(),
+                workflow: workflow.to_owned(),
+                status: "active".into(),
+                version: 1,
+                created_at: auth.now.clone(),
+                updated_at: auth.now.clone(),
             }),
             claim_hash: None,
         })

@@ -8,12 +8,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-const USAGE: &str = "usage: cardplan-server serve --db PATH [--listen ADDR]
+const USAGE: &str = "usage: cardplan-server serve --db PATH --listen ADDR
        cardplan-server migrate --db PATH
        cardplan-server token bootstrap --db PATH [--actor NAME]";
-
-/// Where `serve` listens unless `--listen` says otherwise.
-const DEFAULT_LISTEN: &str = "127.0.0.1:8080";
 
 /// How long a command waits for the database lock.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -56,7 +53,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
     Ok(match command {
         "serve" => Command::Serve {
             db,
-            listen: listen.unwrap_or_else(|| DEFAULT_LISTEN.into()),
+            listen: listen.ok_or("--listen is required")?,
         },
         "migrate" => Command::Migrate { db },
         _ => {
@@ -121,6 +118,7 @@ async fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             let app = Arc::new(App::new(store, secret));
             let listener = tokio::net::TcpListener::bind(&listen).await?;
             let stop = shutdown()?;
+            let (failed_tx, failed_rx) = tokio::sync::oneshot::channel();
             eprintln!(
                 "cardplan-server ready on {} with {}",
                 listener.local_addr()?,
@@ -129,10 +127,14 @@ async fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             axum::serve(listener, api::router(app))
                 .with_graceful_shutdown(async move {
                     if let Err(e) = stop.await {
-                        eprintln!("cardplan-server: signal handler failed: {e}");
+                        let _ = failed_tx.send(e);
                     }
                 })
                 .await?;
+            // A failed signal handler stops the server too, but is not a clean stop.
+            if let Ok(e) = failed_rx.await {
+                return Err(e.into());
+            }
         }
         Command::Migrate { db } => {
             let store = SqliteStore::open(&db, BUSY_TIMEOUT).await?;
@@ -182,13 +184,6 @@ mod tests {
     fn parses_commands_and_rejects_the_rest() {
         assert_eq!(parse_words(&[]), Ok(Command::Version));
         assert_eq!(
-            parse_words(&["serve", "--db", "a.db"]),
-            Ok(Command::Serve {
-                db: "a.db".into(),
-                listen: DEFAULT_LISTEN.into()
-            })
-        );
-        assert_eq!(
             parse_words(&["serve", "--listen", "0.0.0.0:9000", "--db", "a.db"]),
             Ok(Command::Serve {
                 db: "a.db".into(),
@@ -224,6 +219,7 @@ mod tests {
             &["migrate", "--db", "a", "--actor", "me"],
             &["migrate", "--db", "a", "--listen", "x"],
             &["serve", "--db", "a", "--listen"],
+            &["serve", "--db", "a"],
             &["token", "bootstrap", "--token", "x"],
             &["token", "bootstrap", "--db", "a", "--actor", " "],
             &["token"],

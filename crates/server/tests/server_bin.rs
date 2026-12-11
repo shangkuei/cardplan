@@ -58,7 +58,13 @@ fn serve_refuses_to_start_without_a_secret() {
     let db = std::env::temp_dir().join(format!("cardplan-bin-serve-{}.db", std::process::id()));
     for secret in [None, Some(""), Some("too short")] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_cardplan-server"));
-        command.args(["serve", "--db", db.to_str().unwrap()]);
+        command.args([
+            "serve",
+            "--db",
+            db.to_str().unwrap(),
+            "--listen",
+            "127.0.0.1:0",
+        ]);
         match secret {
             None => command.env_remove("CARDPLAN_SECRET"),
             Some(value) => command.env("CARDPLAN_SECRET", value),
