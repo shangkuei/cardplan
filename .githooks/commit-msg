@@ -13,14 +13,18 @@ import sys
 
 TYPES = "feat|fix|docs|chore|refactor|test|perf|build|ci|style|revert"
 
+if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[1] != "--pr-title"):
+    sys.exit("usage: commit-msg [--pr-title] <file>")
 pr_title = sys.argv[1] == "--pr-title"
 text = open(sys.argv[-1], encoding="utf-8").read()
 
 comment = "#"
 if not pr_title:
-    res = subprocess.run(["git", "config", "core.commentChar"], capture_output=True, text=True)
-    if res.returncode == 0 and res.stdout.strip() not in ("", "auto"):
-        comment = res.stdout.strip()
+    for key in ("core.commentString", "core.commentChar"):
+        res = subprocess.run(["git", "config", key], capture_output=True, text=True)
+        if res.returncode == 0 and res.stdout.strip() not in ("", "auto"):
+            comment = res.stdout.strip()
+            break
 
 lines = text.splitlines()
 # `git commit -v` appends the diff below a scissors line; git drops it later.
@@ -30,13 +34,13 @@ for i, line in enumerate(lines):
         break
 
 # Checked before comment lines are dropped: `git commit -m` keeps them.
-if re.search(r"https?://\S*claude\.ai|claude\.ai/|^Claude-Session:", "\n".join(lines), re.IGNORECASE | re.MULTILINE):
+if re.search(r"https?://\S*claude\.ai|claude\.ai/|^\s*Claude-Session:", "\n".join(lines), re.IGNORECASE | re.MULTILINE):
     sys.exit("Commit messages and PR titles carry no claude.ai links or Claude-Session trailers (AGENTS.md).")
 
-subject = next((l.strip() for l in lines if l.strip() and not l.startswith(comment)), "")
-if not pr_title and subject.startswith(("Merge ", 'Revert "', "fixup! ", "squash! ")):
+subject = next((l.rstrip() for l in lines if l.strip() and not l.startswith(comment)), "")
+if not pr_title and subject.startswith(("Merge ", 'Revert "', 'Reapply "', "fixup! ", "squash! ", "amend! ")):
     sys.exit(0)
-if not re.match(rf"^({TYPES})(\([\w./-]+\))?!?: \S", subject):
+if not re.match(rf"^({TYPES})(\([\w./,-]+\))?!?: \S", subject):
     sys.exit(
         "The subject must follow `type(scope)!: description`, as in `fix(core): refuse an empty title` "
         f"(types: {TYPES.replace('|', ', ')}; scope and ! optional). Got: `{subject}`"

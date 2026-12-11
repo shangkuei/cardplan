@@ -2,7 +2,7 @@
 
 ## Summary
 
-<!-- What changed and why, in the project's terms. -->
+<!-- What changed and why, in the project's terms. The first paragraph stands alone: it becomes the squash commit body. -->
 
 ## Linked issues
 

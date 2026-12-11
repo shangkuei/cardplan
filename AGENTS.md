@@ -86,7 +86,7 @@ These rules apply to every PR, whoever or whatever opens it.
 - A PR reviewing agent (other than Codex) gets the base and head SHAs, the `--stat` file list, the requirements and `docs/decisions.md` (as on `origin/main`), not the author's session. It stays read-only, reports findings as blocking or non-blocking with `file:line`, and posts comment reviews only (verdict in the body), never approvals or request-changes reviews. A clean review whose file list doesn't match the PR's diff is a failed review; run it again.
 - An approval covers its head commit. New commits need a fresh review of those commits.
 - Answering review: ask about every unclear comment before changing anything; check each comment against the code; push back with evidence when it is wrong. Close each thread with fix, commit, push, a reply naming the commit SHA, then resolve.
-- Owned paths always need the owner: the paths `.github/CODEOWNERS` lists below its catch-all `*` (CI config, scripts, toolchain, dependency manifests and lint config, build scripts, migrations and fixtures, deployment, Markdown and docs, and these policy files). The catch-all only routes review to the owner; it does not make every path owned.
+- Owned paths always need the owner: the paths `.github/CODEOWNERS` lists below its catch-all `*` (CI config, scripts and git hooks, toolchain, dependency manifests and lint config, build scripts, migrations and fixtures, deployment, Markdown and docs, and these policy files). The catch-all only routes review to the owner; it does not make every path owned.
 
 ### Merging
 

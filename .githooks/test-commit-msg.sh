@@ -2,6 +2,8 @@
 # Tests for .githooks/commit-msg: each case is "expected-exit<TAB>mode<TAB>message",
 # where mode is "commit" (git hook) or "title" (--pr-title, as CI runs it).
 set -u
+# Ignore the developer's own git config (core.commentChar and the like).
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 hook="$(dirname "$0")/commit-msg"
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT
@@ -20,6 +22,11 @@ done <<'CASES'
 0	commit	docs(agents): set the commit format\n\nBody.\n\nCo-Authored-By: Claude <noreply@anthropic.com>
 0	commit	# comment\nci: run the title check
 0	commit	Revert "feat(core): add the links module"
+0	commit	Reapply "feat(core): add the links module"
+0	commit	amend! feat(core): add the links module
+0	commit	feat(core,server): share the links type
+1	commit	  feat: x
+1	commit	fix: x\n\n  Claude-Session: https://example.com/s
 0	commit	test: cover links\n# ------------------------ >8 ------------------------\n+see https://claude.ai/code/x
 1	commit	Add the links module to core
 1	commit	feat add the links module
