@@ -1,6 +1,6 @@
 # Owner decisions
 
-Behaviour the owner has settled, written as how the code behaves. How reviews and merges use this file is in `AGENTS.md` (the opening section, and Pull requests › Reviewing and Merging). Entries change only on the owner's decision, through a docs PR.
+Behaviour the owner has settled, written as how the code behaves. How reviews and merges use this file is in `AGENTS.md` › Workspace, and Pull requests › Reviewing and Merging. Entries change only on the owner's decision, through a docs PR.
 
 ## Status writes
 
@@ -13,14 +13,14 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 
 ## Tokens
 
-- A session token bound to single plans reads only those plans; a token bound to the whole project reads every plan in it. Read routes filter by the read scope the caller's token resolves to (`read_scope`).
+- A session token bound to single plans reads only those plans; a token bound to the whole project, or an owner token, reads every plan. `Caller::read_scope` resolves a caller to that scope.
 - Replaying a token issue write returns the stored receipt (the token id and its metadata), never the secret.
-- Token actor names may use letters and numbers of any script (with the vowel signs some scripts need), the ASCII space and printable ASCII, 1 to 64 characters after trimming ASCII spaces. Control and format characters, other separator characters, other marks, and blank-looking characters are refused.
+- Token actor names may use letters and numbers of any script (with the vowel signs some scripts need), the ASCII space and printable ASCII, 1 to 64 characters after trimming ASCII spaces. Control and format characters, other separator characters, other marks, and the Hangul filler characters are refused.
 
 ## Data schemas
 
 - `enum` applies to scalar fields only, and `maxLength` to string fields only.
-- The only compatible schema changes are new optional fields, new enum values, and adding, removing or changing `x-indexed` or `x-role`. Anything else, including loosening a limit or changing `title` or `description`, is refused.
+- A later change to an existing schema layer is compatible only when it adds optional fields, adds enum values, or adds, removes or changes `x-indexed` or `x-role` (role checks still apply). Anything else, including loosening a limit or changing `title` or `description`, is refused. A plan's first extension of a project schema may also narrow `enum` or add `required`, as long as every card it applies to still passes.
 - Field names match `[a-z][a-z0-9_]*` and may not be reserved names or plugin names.
 - Only the project layer sets a schema's or a field's `title` and `description`.
 
