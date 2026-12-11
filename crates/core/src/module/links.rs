@@ -102,7 +102,8 @@ pub struct LinkGraph {
     /// sources of `incoming`. A card missing here does not exist in the
     /// project.
     pub ends: Vec<LinkEnd>,
-    /// The stored edges reachable from the targets of the card's links.
+    /// The stored edges reachable from the targets of the links the write
+    /// adds (the targets after the write, not the stored ones).
     pub reachable: Vec<Edge>,
     /// The stored edges that point at the card.
     pub incoming: Vec<Edge>,
@@ -115,7 +116,8 @@ impl LinkGraph {
 }
 
 /// A card named in a refusal or a read view, with its state and the kind of
-/// the link that ties it in. The API shows the card as its code.
+/// the link that ties it in. The API shows it as `{ref, state, kind}`, with
+/// the card's code as `ref`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkedCard {
     pub card: i64,
@@ -164,8 +166,9 @@ pub fn gates_open(links: &[Link], ends: &[LinkEnd]) -> Vec<LinkedCard> {
 }
 
 /// The unfinished cards that wait on `this`, in the order of `incoming`: a
-/// start link waits until `this` is closed, a finish link until it satisfies
-/// the gate. Sources not in `sources` are left out.
+/// start link holds a card that has not started until `this` is closed, a
+/// finish link holds a card until `this` satisfies the gate. Sources not in
+/// `sources` are left out.
 pub fn blocks(this: &LinkEnd, incoming: &[Edge], sources: &[LinkEnd]) -> Vec<Blocked> {
     incoming
         .iter()
@@ -175,9 +178,11 @@ pub fn blocks(this: &LinkEnd, incoming: &[Edge], sources: &[LinkEnd]) -> Vec<Blo
             LinkKind::Finish => !this.target().satisfies_gate(),
         })
         .filter(|e| {
-            sources
-                .iter()
-                .any(|s| s.id == e.from && s.visible_unfinished())
+            sources.iter().any(|s| {
+                s.id == e.from
+                    && s.visible_unfinished()
+                    && (e.kind == LinkKind::Finish || s.class != StateClass::Active)
+            })
         })
         .map(|e| Blocked {
             card: e.from,
@@ -274,7 +279,7 @@ fn check(snap: &Snapshot<'_>, graph: &LinkGraph, card: &Card) -> Result<(), Reje
 
     if !added.is_empty() {
         let targets: Vec<i64> = added_links.iter().map(|l| l.to).collect();
-        if let Some(path) = find_cycle(card.id, &new, &targets, &graph.reachable) {
+        if let Some(path) = find_cycle(card.id, &targets, &graph.reachable) {
             return Err(reject("link_cycle").with_path(path));
         }
     }
@@ -367,16 +372,14 @@ fn check_finish_targets(
 }
 
 /// The shortest way from `me` through one of `targets` back to `me`, over
-/// `reachable` with the card's own stored edges replaced by `links`. The
-/// path starts and ends with `me`.
-fn find_cycle(me: i64, links: &[Link], targets: &[i64], reachable: &[Edge]) -> Option<Vec<i64>> {
+/// `reachable`. The card's own stored edges are left out: the search starts
+/// at the new targets and stops when it gets back to `me`. The path starts
+/// and ends with `me`.
+fn find_cycle(me: i64, targets: &[i64], reachable: &[Edge]) -> Option<Vec<i64>> {
     let mut next: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
     for e in reachable.iter().filter(|e| e.from != me) {
         next.entry(e.from).or_default().insert(e.to);
     }
-    next.entry(me)
-        .or_default()
-        .extend(links.iter().map(|l| l.to));
 
     let mut parent: BTreeMap<i64, i64> = BTreeMap::new();
     let mut queue: VecDeque<i64> = VecDeque::new();

@@ -720,6 +720,7 @@ fn blocks_lists_the_unfinished_cards_waiting_on_this_one() {
         edge(8, 1, Finish),
         edge(9, 1, Start),
         edge(10, 1, Start),
+        edge(11, 1, Start),
     ];
     let sources = [
         end(7, "plain", "todo"),
@@ -729,6 +730,8 @@ fn blocks_lists_the_unfinished_cards_waiting_on_this_one() {
             archived: true,
             ..end(10, "plain", "todo")
         },
+        // Already started: a start link no longer holds it back.
+        end(11, "plain", "doing"),
     ];
     assert_eq!(
         blocks(&this, &incoming, &sources),
@@ -756,4 +759,107 @@ fn blocks_lists_the_unfinished_cards_waiting_on_this_one() {
             kind: Finish
         }]
     );
+}
+
+#[test]
+fn unmerging_checks_links_both_ways() {
+    let merged = |mut card: Card| {
+        card.fields
+            .insert("lifecycle".into(), json!({"_v": 2, "merged_into": 4}));
+        card
+    };
+    // Out: the card becomes visible and unfinished again.
+    let g = graph(
+        vec![LinkEnd {
+            archived: true,
+            ..end(2, "plain", "todo")
+        }],
+        vec![],
+        vec![],
+    );
+    let old = merged(card("plain", "todo", &[(2, Finish)]));
+    let reject = rejected(run(
+        Operation::Unmerge,
+        &old,
+        card("plain", "todo", &[(2, Finish)]),
+        Some(&g),
+    ));
+    assert_eq!(reject.code, "card_archived");
+
+    // In: an archived card becomes unfinished while others wait on it.
+    let g = graph(
+        vec![end(7, "plain", "todo")],
+        vec![],
+        vec![edge(7, 1, Start)],
+    );
+    let mut old = archived(card("plain", "todo", &[]));
+    old.fields["lifecycle"]["merged_into"] = json!(4);
+    let reject = rejected(run(
+        Operation::Unmerge,
+        &old,
+        archived(card("plain", "todo", &[])),
+        Some(&g),
+    ));
+    assert_eq!(reject.code, "still_depended");
+}
+
+#[test]
+fn creating_a_card_checks_its_links() {
+    let blank = Card::new(1, "C1", "Card");
+    let g = graph(
+        vec![LinkEnd {
+            archived: true,
+            ..end(2, "plain", "done")
+        }],
+        vec![],
+        vec![],
+    );
+    for (links, code) in [
+        (vec![(2, Start)], "card_archived"),
+        (vec![(3, Start)], "field_invalid"),
+    ] {
+        let reject = rejected(run(
+            Operation::Create,
+            &blank,
+            card("plain", "todo", &links),
+            Some(&g),
+        ));
+        assert_eq!(reject.code, code);
+    }
+}
+
+#[test]
+fn changing_a_links_kind_is_a_new_link() {
+    // Turning the start link to 2 into a finish link adds a link, which is
+    // checked for cycles like any other.
+    let old = card("plain", "todo", &[(2, Start)]);
+    let reject = rejected(run(
+        Operation::Links,
+        &old,
+        card("plain", "todo", &[(3, Start), (2, Finish)]),
+        Some(&graph(
+            vec![end(2, "plain", "todo"), end(3, "plain", "todo")],
+            vec![edge(3, 2, Start), edge(2, 1, Finish)],
+            vec![],
+        )),
+    ));
+    assert_eq!(reject.code, "link_cycle");
+    assert_eq!(reject.path, [1, 2, 1]);
+}
+
+#[test]
+fn repeating_a_stored_link_is_a_conflict() {
+    let old = card("plain", "todo", &[(2, Start), (3, Start)]);
+    let g = graph(
+        vec![end(2, "plain", "todo"), end(3, "plain", "todo")],
+        vec![],
+        vec![],
+    );
+    let reject = rejected(run(
+        Operation::Links,
+        &old,
+        card("plain", "todo", &[(2, Start), (3, Start), (3, Start)]),
+        Some(&g),
+    ));
+    assert_eq!(reject.detail.as_deref(), Some("link_exists"));
 }
