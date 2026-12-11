@@ -108,16 +108,24 @@ fn visible(c: char) -> bool {
         && !matches!(c, ZWJ | ZWNJ)
 }
 
+/// Where a script uses a zero width joiner or non-joiner inside a word (as Persian,
+/// Indic and Sinhala text does): after a non-ASCII character that shows and before a
+/// non-ASCII letter.
+fn in_word(prev: Option<char>, next: Option<char>) -> bool {
+    prev.is_some_and(|p| !p.is_ascii() && visible(p))
+        && next.is_some_and(|n| !n.is_ascii() && n.is_alphabetic())
+}
+
 /// Text of at most [`MAX_TITLE_CHARS`] characters after trimming that hides nothing: no
 /// control or [`ignorable`] characters; variation selectors only right after a
-/// [`visible`] character; the zero width joiner only between two pictographs (an emoji
-/// sequence, selectors allowed before it); the zero width non-joiner only between
-/// non-ASCII text characters (as in Persian or Indic words); tag characters only in a
+/// [`visible`] character; the zero width joiner and non-joiner only [`in_word`], and the
+/// joiner also between two pictographs (an emoji sequence, selectors allowed before
+/// it); tag characters only in a
 /// whole emoji tag sequence (the black flag, one to [`MAX_TAGS`] sequence tags, then the
 /// cancel tag); and at least one [`visible`] character other than the blank Braille
 /// pattern.
 fn valid_title(text: &str) -> bool {
-    let chars: Vec<char> = text.trim().chars().collect();
+    let chars: Vec<char> = text.trim().chars().take(MAX_TITLE_CHARS + 1).collect();
     if chars.len() > MAX_TITLE_CHARS {
         return false;
     }
@@ -136,14 +144,12 @@ fn valid_title(text: &str) -> bool {
             continue;
         }
         let ok = match c {
+            ZWJ | ZWNJ if in_word(prev, next) => true,
             ZWJ => {
                 let base = chars[..i].iter().rev().find(|&&p| !variation_selector(p));
                 base.is_some_and(|&p| pictographic(p)) && next.is_some_and(pictographic)
             }
-            ZWNJ => {
-                prev.is_some_and(|p| !p.is_ascii() && visible(p))
-                    && next.is_some_and(|n| !n.is_ascii() && n.is_alphabetic())
-            }
+            ZWNJ => false,
             c if variation_selector(c) => prev.is_some_and(visible),
             c if tag(c) => false,
             c => !c.is_control() && !ignorable(c),
@@ -498,6 +504,7 @@ mod tests {
             // Persian and Devanagari non-joiners.
             "می\u{200c}خواهم",
             "क्\u{200c}ष",
+            "ශ්\u{200d}රී ලංකා",
         ] {
             assert!(valid_title(good), "{good:?}");
         }
