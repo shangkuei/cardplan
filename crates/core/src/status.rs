@@ -13,7 +13,7 @@ use crate::module::{
 };
 use crate::readiness::{CardStatus, LinkTarget, check_ready, readiness};
 use crate::schema::DataSchema;
-use crate::workflow::{Actor, Move, StateClass, Workflow};
+use crate::workflow::{Actor, Move, StateClass, TransitionError, Workflow};
 
 /// The `ifVersion` key of a status write.
 const WORKFLOW_KEY: &str = "workflow";
@@ -138,6 +138,9 @@ pub enum StatusError {
     TokenInvalid,
     OutOfScope,
     NotFound,
+    /// The card itself is archived. A link to an archived card that the
+    /// write may not keep arrives as [`StatusError::Rejected`] with the
+    /// same code and the cards it names.
     CardArchived,
     CardMerged,
     AlreadyClaimed,
@@ -212,8 +215,10 @@ pub fn plan_reads(
 
 /// Decides a status or note write. The checks run in a fixed order and the
 /// first one that fails is returned: token, scope, card exists, archived,
-/// merged, claim, `ifVersion`, transition, module checks, readiness, gates,
-/// then the modules' `on_change` (decision content) and validation.
+/// merged, claim, `ifVersion`, transition, the request's field values,
+/// module checks, readiness, gates, then the modules' `on_change` (decision
+/// content) and validation. A snapshot that lacks a read [`plan_reads`]
+/// asked for is a [`StatusError::Bug`].
 pub fn decide(
     registry: &Registry,
     input: &StatusInput<'_>,
@@ -282,9 +287,7 @@ pub fn decide(
     let mv = workflow
         .check_transition(&from, &target, actor)
         .map_err(|e| match e {
-            crate::workflow::TransitionError::BadTransition { from, to } => {
-                StatusError::BadTransition { from, to }
-            }
+            TransitionError::BadTransition { from, to } => StatusError::BadTransition { from, to },
             other => StatusError::Bug(format!("stored state: {other}")),
         })?;
 
@@ -305,6 +308,14 @@ pub fn decide(
         vec![]
     };
 
+    let asks_plan = registry
+        .reads(Operation::Status, &CardHead::of(&draft))
+        .contains(&ReadSpec::PlanSettings);
+    if asks_plan && input.plan.is_none() {
+        return Err(StatusError::Bug(
+            "the snapshot lacks the plan settings a module asked for".into(),
+        ));
+    }
     let change = CardChange {
         op: Operation::Status,
         source: Source::Normal,
@@ -320,7 +331,7 @@ pub fn decide(
         plan: input.plan,
         links: Some(input.links),
     };
-    let gates = || {
+    let readiness_and_gates = || {
         let start: Vec<(&LinkEnd, LinkTarget)> = links
             .iter()
             .filter(|l| l.kind == LinkKind::Start)
@@ -346,7 +357,7 @@ pub fn decide(
         Ok(())
     };
     let decided = registry
-        .run(&snap, &change, draft, input.data, gates)
+        .run(&snap, &change, draft, input.data, readiness_and_gates)
         .map_err(|e| match e {
             HookError::Reject(r) => match r.code {
                 "not_ready" => StatusError::NotReady { cards: r.cards },

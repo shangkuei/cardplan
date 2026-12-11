@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use cardplan_core::card::Card;
 use cardplan_core::error::{Error, FieldReason};
 use cardplan_core::module::{
-    Effect, InboxKind, IndexRow, LinkEnd, LinkGraph, LinkKind, LinkedCard, ReadSpec, Registry,
-    TypeConfig,
+    CardHead, CardModule, Effect, InboxKind, IndexRow, LinkEnd, LinkGraph, LinkKind, LinkedCard,
+    Operation, PlanSettings, ReadSpec, Registry, TypeConfig,
 };
 use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
 use cardplan_core::status::{
@@ -125,7 +125,15 @@ impl World {
     }
 
     fn run(&self, request: &StatusRequest) -> Result<StatusDecision, StatusError> {
-        let registry = Registry::new(vec![], &[]).unwrap();
+        self.run_in(&Registry::new(vec![], &[]).unwrap(), None, request)
+    }
+
+    fn run_in(
+        &self,
+        registry: &Registry,
+        plan: Option<&PlanSettings>,
+        request: &StatusRequest,
+    ) -> Result<StatusDecision, StatusError> {
         let data: Vec<&DataSchema> = self.data.iter().collect();
         let input = StatusInput {
             auth: &self.auth,
@@ -133,12 +141,12 @@ impl World {
             workflow: &self.workflow,
             types: &self.types,
             links: &self.links,
-            plan: None,
+            plan,
             data: &data,
             claims: &self.keys,
             now: NOW,
         };
-        decide(&registry, &input, request)
+        decide(registry, &input, request)
     }
 
     fn code(&self, request: &StatusRequest) -> &'static str {
@@ -794,6 +802,27 @@ fn leaving_done_with_a_link_to_an_archived_unfinished_card_is_refused() {
     assert_eq!(world.code(&request), "card_archived");
 }
 
+#[test]
+fn leaving_done_checks_finish_links_and_allows_closed_archived_targets() {
+    let forced = StatusRequest {
+        force: true,
+        ..to("review")
+    };
+    let mut c = card("plain", "done");
+    link(&mut c, 2, Finish);
+    let mut gone = end(2, "plain", "todo");
+    gone.archived = true;
+    let world = World::new(c.clone()).ends(vec![gone.clone()]).owner();
+    assert_eq!(world.code(&forced), "card_archived");
+    let mut finished = end(2, "plain", "done");
+    finished.archived = true;
+    World::new(c)
+        .ends(vec![finished])
+        .owner()
+        .run(&forced)
+        .unwrap();
+}
+
 // --- inbox, versions and events ---
 
 #[test]
@@ -907,4 +936,36 @@ fn index_rows_cover_the_data_schemas_of_the_card() {
         path: "extra.tags".into(),
         value: json!("db"),
     }));
+}
+
+/// A plugin that reads the plan settings on status writes.
+struct PlanReader;
+
+impl CardModule for PlanReader {
+    fn name(&self) -> &'static str {
+        "reader"
+    }
+    fn reads(&self, op: Operation, _card: &CardHead) -> Vec<ReadSpec> {
+        if op == Operation::Status {
+            vec![ReadSpec::PlanSettings]
+        } else {
+            vec![]
+        }
+    }
+}
+
+#[test]
+fn plan_settings_a_module_asks_for_must_be_in_the_snapshot() {
+    let registry = Registry::new(vec![Box::new(PlanReader)], &[]).unwrap();
+    let world = World::new(claimed("plain", "doing"));
+    let reads = plan_reads(&registry, world.card.as_ref(), &to("review"));
+    assert!(reads.specs.contains(&ReadSpec::PlanSettings));
+    assert!(matches!(
+        world.run_in(&registry, None, &to("review")),
+        Err(StatusError::Bug(_))
+    ));
+    let settings = PlanSettings::default();
+    world
+        .run_in(&registry, Some(&settings), &to("review"))
+        .unwrap();
 }
