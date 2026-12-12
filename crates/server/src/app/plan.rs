@@ -1,6 +1,6 @@
 //! A plan read: its settings, lanes, phases, links, milestones, decisions and cards.
 
-use super::card::{Filters, plan_cards, reach, readable};
+use super::card::{Filters, listing, reach, readable};
 use super::token::Caller;
 use crate::store::{CardHead, PlanDetail, ReadStore, Rejection, Section, StoreError};
 use serde_json::{Value, json};
@@ -23,10 +23,11 @@ pub async fn plan<S: ReadStore>(
         .plan_detail(plan_id)
         .await?
         .ok_or_else(|| StoreError::Internal(format!("no plan {plan_id}")))?;
-    let mut cards = match plan_cards(store, caller, project, plan, &Filters::default()).await? {
-        Ok(listed) => listed,
-        Err(r) => return Ok(Err(r)),
-    };
+    let mut cards =
+        match listing(store, caller, project, &set, plan_id, &Filters::default()).await? {
+            Ok(listed) => listed,
+            Err(r) => return Ok(Err(r)),
+        };
     let readable = readable(caller, project, &set);
     let wanted: BTreeSet<i64> = detail
         .milestones

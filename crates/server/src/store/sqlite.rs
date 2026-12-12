@@ -465,13 +465,16 @@ impl ReadStore for SqliteRead {
             .iter()
             .map(|r| {
                 let deps: String = r.try_get(4).map_err(db)?;
+                let mut deps: Vec<i64> = serde_json::from_str(&deps)
+                    .map_err(|e| internal(format!("milestone deps: {e}")))?;
+                // An aggregate need not keep a subquery's order.
+                deps.sort_unstable();
                 Ok(MilestoneRow {
                     code: r.try_get(0).map_err(db)?,
                     title: r.try_get(1).map_err(db)?,
                     body: r.try_get(2).map_err(db)?,
                     lane: r.try_get(3).map_err(db)?,
-                    deps: serde_json::from_str(&deps)
-                        .map_err(|e| internal(format!("milestone deps: {e}")))?,
+                    deps,
                 })
             })
             .collect::<Result<Vec<_>, StoreError>>()?;
