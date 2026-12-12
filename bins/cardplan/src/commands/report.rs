@@ -370,9 +370,9 @@ fn card_of(path: &str) -> Result<CardRef, Failure> {
 
 /// Settles `pending` by `answer`, in the card's lock: a success keeps the versions and
 /// the claim id and drops the report; a refusal that proves it was not applied drops
-/// it, but for 401 and 429, which keep it like an unknown outcome, as does a resend
-/// that did not get out; anything else keeps it for the card's next report. `write` is
-/// the report as first sent, for its rerun line; a replay has none.
+/// it, but a resend answered 401 or 429, or that did not get out, stays kept;
+/// anything else keeps it for the card's next report. `write` is the report as first
+/// sent, for its rerun line; a replay has none.
 fn settle(
     api: &dyn Api,
     file: &CardFile,
@@ -479,6 +479,11 @@ fn settle(
                 return Ok(Err((status, value)));
             }
             Err(Failure::Local(message))
+        }
+        // Not applied; a first send is run again by hand, a kept write stays kept.
+        401 | 429 if !resend => {
+            drop_pending(file, pending, false)?;
+            Ok(Err((status, value)))
         }
         401 | 429 => {
             eprintln!("{kept_line}");

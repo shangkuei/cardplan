@@ -263,13 +263,13 @@ fn a_replay_that_is_refused_ends_it_and_a_replay_that_times_out_keeps_it() {
 }
 
 #[test]
-fn sign_in_and_rate_limit_answers_keep_the_write() {
+fn sign_in_and_rate_limit_answers_to_a_first_send_drop_the_write() {
     for (status, code) in [(401, "token_invalid"), (429, "rate_limited")] {
         let k = kept(Some(2), None);
         let api = scripted(vec![refused(status, code)]);
         let out = send(&api, &k.1, &resolved(&["note", "C1", "a"], None));
         assert!(matches!(out, Err(Failure::Api { status: s, .. }) if s == status));
-        assert!(k.1.read().unwrap().pending.is_some(), "{status}");
+        assert_eq!(k.1.read().unwrap().pending, None, "{status}");
     }
 }
 
