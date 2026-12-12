@@ -161,7 +161,7 @@ pub(super) fn not_cardplan() -> Failure {
 }
 
 /// A query value, percent-encoded except for unreserved characters.
-fn encode(value: &str) -> String {
+pub(super) fn encode(value: &str) -> String {
     value
         .bytes()
         .map(|b| {

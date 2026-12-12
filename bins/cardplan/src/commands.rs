@@ -41,10 +41,28 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 let c = Client::new(&settings)?;
                 Ok(cell.get_or_init(|| c))
             };
+            if let Command::Prompt { card, copy } = command {
+                let card = target::card(card, default)?;
+                let text = session::prompt(client()?, &card)?;
+                if *copy {
+                    session::copy(&text)?;
+                    eprintln!("Copied the prompt of {} to the clipboard", card.full());
+                } else if cli.json {
+                    output::json(&json!({ "ref": card.full(), "prompt": text }));
+                } else if std::io::stdout().is_terminal() {
+                    print!("{}", session::printable(&text));
+                } else {
+                    print!("{text}");
+                }
+                return Ok(());
+            }
             let mut get = |path: &str| client()?.get(path);
             let view = match card::view(command, default, &mut get)? {
                 Some(view) => Some(view),
-                None => plan::view(command, default, &mut get)?,
+                None => match plan::view(command, default, &mut get)? {
+                    Some(view) => Some(view),
+                    None => session::view(command, &mut get)?,
+                },
             };
             if let Some(view) = view {
                 if cli.json {
@@ -318,6 +336,9 @@ pub fn prepare(
     if let Some(prepared) = card::prepare(command, default, get)? {
         return Ok(prepared);
     }
+    if let Some(prepared) = session::prepare(command)? {
+        return Ok(prepared);
+    }
     let prepared = match command {
         Command::Project(ProjectCommand::Add {
             slug,
@@ -417,7 +438,13 @@ pub fn prepare(
         }
         Command::Plan(PlanCommand::Edit(_)) => unreachable!("plan::prepare handles it"),
         Command::Card(_) | Command::Link(_) => unreachable!("card::prepare handles these"),
-        Command::Login | Command::Use { .. } => unreachable!("run handles these first"),
+        Command::Inbox { command: Some(_) } => unreachable!("session::prepare handles it"),
+        Command::Login
+        | Command::Use { .. }
+        | Command::Prompt { .. }
+        | Command::Next { .. }
+        | Command::Blocked
+        | Command::Inbox { command: None } => unreachable!("run handles these first"),
     };
     Ok(prepared)
 }
@@ -527,12 +554,19 @@ fn done_line(command: &Command, response: &Value, default: Option<&str>) -> Stri
                 output::cell(&response["version"])
             )
         }
-        Command::Login | Command::Use { .. } => unreachable!("run handles these first"),
+        Command::Inbox { command: Some(_) } => session::done_line(response),
+        Command::Login
+        | Command::Use { .. }
+        | Command::Prompt { .. }
+        | Command::Next { .. }
+        | Command::Blocked
+        | Command::Inbox { command: None } => unreachable!("run handles these first"),
     }
 }
 
 mod card;
 mod plan;
+mod session;
 
 #[cfg(test)]
 mod tests;
