@@ -12,13 +12,13 @@ use cardplan_server::app::plugins;
 use cardplan_server::app::secret::Secret;
 use cardplan_server::app::token;
 use cardplan_server::app::write::App;
-use cardplan_server::store::{AdminStore, Reads, SqliteStore};
+use cardplan_server::store::{AdminStore, BUSY_TIMEOUT, Reads, SqliteStore};
 use client::Client;
 use measure::Runs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const USAGE: &str = "usage: cardplan-bench --db PATH [--seed N] [--cards N] [--iterations N]
                       [--heavy N] [--warmup N] [--json FILE]
@@ -36,10 +36,6 @@ const PROFILE: &str = if cfg!(debug_assertions) {
 } else {
     "release"
 };
-
-/// The busy timeout `cardplan-server` opens its store with (its `BUSY_TIMEOUT`); keep
-/// the two the same.
-const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, PartialEq)]
 struct Args {
@@ -91,50 +87,32 @@ fn parse(args: &[String]) -> Result<Args, String> {
     })
 }
 
-/// The CPU and memory limits of the cgroup the process runs in, as the kernel reports
-/// them (cgroup v2, then v1); `None` where there is no such file.
-fn limits() -> String {
-    let read = |path: &str| {
-        std::fs::read_to_string(path)
-            .ok()
-            .map(|s| s.trim().to_owned())
-    };
-    let cpu = read("/sys/fs/cgroup/cpu.max").or_else(|| {
-        let quota = read("/sys/fs/cgroup/cpu/cpu.cfs_quota_us")?;
-        let period = read("/sys/fs/cgroup/cpu/cpu.cfs_period_us")?;
-        Some(format!("{quota} {period}"))
-    });
-    let memory = read("/sys/fs/cgroup/memory.max")
-        .or_else(|| read("/sys/fs/cgroup/memory/memory.limit_in_bytes"));
-    let threads = std::thread::available_parallelism().map_or(0, usize::from);
-    format!(
-        "cgroup cpu quota/period: {}; memory limit bytes: {}; available parallelism: {threads}",
-        cpu.as_deref().unwrap_or("unknown"),
-        memory.as_deref().unwrap_or("unknown"),
-    )
+fn text(e: impl std::fmt::Display) -> String {
+    e.to_string()
 }
 
 async fn run(args: Args) -> Result<bool, String> {
     if args.db.exists() {
         return Err(format!("{} already exists", args.db.display()));
     }
-    let limits = limits();
-    eprintln!("{limits}; {PROFILE} build on {}", std::env::consts::ARCH);
+    // Rust reads the CPU quota of the cgroup, so a container's CPU limit shows here.
+    let cpus = std::thread::available_parallelism().map_or(0, usize::from);
+    eprintln!(
+        "{PROFILE} build on {}, {cpus} CPUs available",
+        std::env::consts::ARCH
+    );
     if cfg!(debug_assertions) {
         eprintln!("cardplan-bench: a debug build; its times are not comparable to the limits");
     }
     let store = SqliteStore::open(&args.db, BUSY_TIMEOUT)
         .await
-        .map_err(|e| e.to_string())?;
-    store.migrate().await.map_err(|e| e.to_string())?;
-    let owner = token::bootstrap(&store, "bench")
-        .await
-        .map_err(|e| e.to_string())?
-        .token;
-    let read = store.read().await.map_err(|e| e.to_string())?;
+        .map_err(text)?;
+    store.migrate().await.map_err(text)?;
+    let owner = token::bootstrap(&store, "bench").await.map_err(text)?.token;
+    let read = store.read().await.map_err(text)?;
     let registry = plugins::registry(&read, plugins::enabled())
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(text)?;
     drop(read);
     let secret = Secret::new("bench-secret-".repeat(4)).ok_or("the bench secret is too short")?;
     let app = Arc::new(App::with_registry(store.clone(), secret, registry));
@@ -161,7 +139,7 @@ async fn run(args: Args) -> Result<bool, String> {
         let report = serde_json::json!({
             "seed": args.seed,
             "cards": data.cards(),
-            "limits": limits,
+            "cpus": cpus,
             "profile": PROFILE,
             "arch": std::env::consts::ARCH,
             "iterations": args.runs.iterations,

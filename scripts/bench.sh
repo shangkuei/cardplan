@@ -54,12 +54,18 @@ run=(docker run --rm --init --cpus "$cpus" --memory "$memory" --memory-swap "$me
 
 if [[ -n "$binary" ]]; then
   [[ -f "$binary" ]] || fail "no file at $binary"
+  # An emulated binary runs several times slower: it must match the Docker host.
+  elf=$(od -An -tx1 -j18 -N2 "$binary" | tr -d ' \n')
+  case "$elf:$(docker info --format '{{.Architecture}}')" in
+    3e00:x86_64 | b700:aarch64) ;;
+    *) fail "$binary is not a Linux binary for the Docker host's architecture" ;;
+  esac
   image=debian:trixie-slim
   run+=(--mount "type=bind,src=$binary,dst=/usr/local/bin/cardplan-bench,readonly"
     --entrypoint /usr/local/bin/cardplan-bench)
 else
   image=cardplan-bench
-  docker build -f "$repo/scripts/bench/Dockerfile" -t "$image" "$repo" || fail "the image build failed"
+  docker build --pull -f "$repo/scripts/bench/Dockerfile" -t "$image" "$repo" || fail "the image build failed"
 fi
 
 echo "bench.sh: --cpus $cpus --memory $memory ($image)" >&2
@@ -67,7 +73,10 @@ echo "bench.sh: --cpus $cpus --memory $memory ($image)" >&2
 status=$?
 # cardplan-bench exits 0 or 1 for its verdict and 2 on its own errors.
 case $status in
-  0 | 1 | 2) ;;
+  0 | 2) ;;
+  # Without a report, the run stopped before its verdict (such as a binary that cannot start).
+  1) [[ -f "$out/report.json" ]] || fail "the run stopped before it measured anything" ;;
+  130 | 143) fail "interrupted (status $status)" ;;
   137) fail "the container was killed (status 137), most likely out of memory at --memory $memory" ;;
   125 | 126 | 127) fail "docker run failed with status $status" ;;
   *) fail "cardplan-bench crashed with status $status" ;;

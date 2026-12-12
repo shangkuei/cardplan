@@ -170,14 +170,19 @@ pub async fn all(
     let iterations = runs.iterations;
     let per_writer = move |w: usize| iterations / 4 + usize::from(w < iterations % 4);
     let warmup = runs.warmup.div_ceil(4);
+    // The writers wait for each other after their warm-up, so the timed writes run 4 at once.
+    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(4));
     let writers: Vec<_> = toggles
         .into_iter()
         .enumerate()
         .map(|(w, mut toggle)| {
-            let client = client.clone();
+            let (client, barrier) = (client.clone(), barrier.clone());
             tokio::spawn(async move {
                 let mut answers = Vec::new();
                 for i in 0..warmup + per_writer(w) {
+                    if i == warmup {
+                        barrier.wait().await;
+                    }
                     let key = format!("bench-concurrent-{w}-{i}");
                     answers.push((i >= warmup, toggle.step(&client, &key).await));
                 }
@@ -368,7 +373,7 @@ pub fn table(items: &[Value]) -> String {
             ms("p95_ms"),
             ms("p99_ms"),
             ms("max_ms"),
-            i["percentile"],
+            i["percentile"].as_f64().unwrap_or_default(),
             i["limit_ms"],
             if failures.is_empty() {
                 "none".to_owned()
