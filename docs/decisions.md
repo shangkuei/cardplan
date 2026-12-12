@@ -59,3 +59,4 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 
 - Every timestamp column ends in `_at` and holds UTC ISO 8601 with milliseconds (`2026-12-11T06:06:04.123Z`). A recorded decision's `decided_at` is the time of the event that recorded it.
 - The SQLite pool acquire timeout is the larger of `busy_timeout` and 5 seconds, so pool exhaustion waits at least 5 seconds before answering `busy`. Lock waits inside SQLite still use `busy_timeout`.
+- A read request runs all its queries, the token check included, in one read transaction on one connection, so its answer is one committed state of the store; a write that commits meanwhile shows in the next request.

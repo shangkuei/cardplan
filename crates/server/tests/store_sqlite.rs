@@ -1,6 +1,6 @@
 use cardplan_core::workflow::Workflow;
 use cardplan_server::store::{
-    AdminStore, CardHead, Edge, ReadStore, SqliteStore, StoreError, index_rows,
+    AdminStore, CardHead, Edge, ReadStore, Reads, SqliteStore, StoreError, index_rows,
 };
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -160,7 +160,16 @@ async fn a_short_lock_wait_does_not_bound_opening_a_connection() {
     // Keep the setup store open, so closing its last connection can't checkpoint meanwhile.
     let _setup = store_at(&path).await;
     let other = SqliteStore::open(&path, Duration::ZERO).await.unwrap();
-    assert_eq!(other.card("demo", "A1").await.unwrap(), None);
+    assert_eq!(
+        other
+            .read()
+            .await
+            .unwrap()
+            .card("demo", "A1")
+            .await
+            .unwrap(),
+        None
+    );
 }
 
 #[tokio::test]
@@ -199,7 +208,14 @@ async fn reopened_connections_keep_foreign_keys_and_wal() {
 async fn generated_columns_follow_fields() {
     let store = seeded().await;
     put_card(&store, 1, "A1", fields(1, 1, "todo", json!([]))).await;
-    let a = store.card("demo", "A1").await.unwrap().unwrap();
+    let a = store
+        .read()
+        .await
+        .unwrap()
+        .card("demo", "A1")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         (
             a.project_id,
@@ -218,7 +234,14 @@ async fn generated_columns_follow_fields() {
         .execute(store.pool())
         .await
         .unwrap();
-    let a = store.card("demo", "A1").await.unwrap().unwrap();
+    let a = store
+        .read()
+        .await
+        .unwrap()
+        .card("demo", "A1")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         (a.state.as_str(), a.class.as_deref(), a.archived),
         ("review", Some("active"), true)
@@ -261,11 +284,21 @@ async fn rebuild_writes_the_index_recomputed_from_fields() {
     store.rebuild_index(&indexed).await.unwrap();
     assert!(!store.migrate().await.unwrap());
     for code in ["A1", "A2"] {
-        let c = store.card("demo", code).await.unwrap().unwrap();
-        let rows = store.index_of(c.id).await.unwrap();
+        let c = store
+            .read()
+            .await
+            .unwrap()
+            .card("demo", code)
+            .await
+            .unwrap()
+            .unwrap();
+        let rows = store.read().await.unwrap().index_of(c.id).await.unwrap();
         assert_eq!(rows, index_rows(&c.fields, &indexed(&c)));
     }
     let rows: Vec<_> = store
+        .read()
+        .await
+        .unwrap()
         .index_of(2)
         .await
         .unwrap()
@@ -283,20 +316,30 @@ async fn rebuild_writes_the_index_recomputed_from_fields() {
         ]
     );
     // Rebuilding again gives the same rows.
-    let before = store.index_of(2).await.unwrap();
+    let before = store.read().await.unwrap().index_of(2).await.unwrap();
     store.rebuild_index(&indexed).await.unwrap();
-    assert_eq!(store.index_of(2).await.unwrap(), before);
+    assert_eq!(
+        store.read().await.unwrap().index_of(2).await.unwrap(),
+        before
+    );
 }
 
 #[tokio::test]
 async fn cards_in_unknown_states_stay_readable_and_indexed() {
     let store = seeded().await;
     put_card(&store, 1, "A1", fields(1, 1, "bogus", json!([]))).await;
-    let a = store.card("demo", "A1").await.unwrap().unwrap();
+    let a = store
+        .read()
+        .await
+        .unwrap()
+        .card("demo", "A1")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!((a.state.as_str(), a.class.as_deref()), ("bogus", None));
     store.rebuild_index(&indexed).await.unwrap();
     assert_eq!(
-        store.index_of(1).await.unwrap(),
+        store.read().await.unwrap().index_of(1).await.unwrap(),
         index_rows(&a.fields, &indexed(&a))
     );
 }
@@ -328,11 +371,20 @@ async fn reachable_follows_links_within_the_project_and_stops_on_cycles() {
         edge(2, 3, "finish"),
         edge(3, 1, "start"),
     ];
-    assert_eq!(store.reachable(2).await.unwrap(), cycle);
+    assert_eq!(
+        store.read().await.unwrap().reachable(2).await.unwrap(),
+        cycle
+    );
     let mut want = cycle.clone();
     want.push(edge(6, 1, "finish"));
-    assert_eq!(store.reachable(6).await.unwrap(), want);
-    assert_eq!(store.reachable(5).await.unwrap(), vec![]);
+    assert_eq!(
+        store.read().await.unwrap().reachable(6).await.unwrap(),
+        want
+    );
+    assert_eq!(
+        store.read().await.unwrap().reachable(5).await.unwrap(),
+        vec![]
+    );
 }
 
 #[tokio::test]
@@ -395,4 +447,22 @@ async fn a_migration_waiting_on_the_lock_answers_busy() {
     assert!(started.elapsed() < LOCK_WAIT * 20);
     held.rollback().await.unwrap();
     assert!(!waiting.migrate().await.unwrap());
+}
+
+#[tokio::test]
+async fn the_pool_holds_a_read_per_connection_up_to_its_set_size() {
+    use cardplan_server::store::sqlite::MAX_CONNECTIONS;
+    let store = seeded().await;
+    assert_eq!(
+        store.pool().options().get_max_connections(),
+        MAX_CONNECTIONS
+    );
+    // Every connection can hold a request's read at once.
+    let mut held = vec![];
+    for _ in 0..MAX_CONNECTIONS {
+        held.push(store.read().await.unwrap());
+    }
+    for read in &held {
+        read.card("demo", "A1").await.unwrap();
+    }
 }

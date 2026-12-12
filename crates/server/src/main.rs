@@ -3,7 +3,7 @@ use cardplan_server::app::plugins;
 use cardplan_server::app::secret::Secret;
 use cardplan_server::app::token;
 use cardplan_server::app::write::App;
-use cardplan_server::store::{AdminStore, SqliteStore, StoreError};
+use cardplan_server::store::{AdminStore, Reads, SqliteStore, StoreError};
 use std::future::IntoFuture;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -121,7 +121,7 @@ async fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             existing(&db)?;
             let store = SqliteStore::open(&db, BUSY_TIMEOUT).await?;
             // Plugins named like a stored data schema or field stop the start.
-            let registry = plugins::registry(&store, plugins::enabled()).await?;
+            let registry = plugins::registry(&store.read().await?, plugins::enabled()).await?;
             let app = Arc::new(App::with_registry(store, secret, registry));
             let listener = tokio::net::TcpListener::bind(&listen).await?;
             let stop = shutdown()?;

@@ -1,8 +1,8 @@
 use cardplan_server::store::constraint_of;
 use cardplan_server::store::{
     AdminStore, Base, CardRef, Change, Constraint, Decision, Edge, EventRow, Outcome, ReadPlan,
-    ReadStore, Receipt, Reject, Rejection, Scope, Snapshot, SqliteStore, StoreError, WriteLogic,
-    WriteRequest, WriteStore, execute_with_retry, index_rows,
+    ReadStore, Reads, Receipt, Reject, Rejection, Scope, Snapshot, SqliteStore, StoreError,
+    WriteLogic, WriteRequest, WriteStore, execute_with_retry, index_rows,
 };
 use cardplan_server::store::{Identity, Route};
 use serde_json::{Value, json};
@@ -175,7 +175,14 @@ async fn generated_columns_follow_fields_and_index_is_written_with_the_card() {
         matches!(out, Outcome::Applied { status: 200, .. }),
         "{out:?}"
     );
-    let a = store.card("demo", "A1").await.unwrap().unwrap();
+    let a = store
+        .read()
+        .await
+        .unwrap()
+        .card("demo", "A1")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         (
             a.project_id,
@@ -190,7 +197,7 @@ async fn generated_columns_follow_fields_and_index_is_written_with_the_card() {
     assert_eq!(audit["created_by"], "owner");
     assert_eq!(audit["created_at"], audit["updated_at"]);
     assert_ne!(audit["updated_at"], "2026-12-10T08:00:00.000Z");
-    let rows = store.index_of(a.id).await.unwrap();
+    let rows = store.read().await.unwrap().index_of(a.id).await.unwrap();
     assert_eq!(
         rows,
         index_rows(&a.fields, &["demo.effort".into(), "demo.tags".into()])
@@ -225,7 +232,14 @@ async fn generated_columns_follow_fields_and_index_is_written_with_the_card() {
         .execute(&request("w2", Some(1), Some("A1")), &logic)
         .await
         .unwrap();
-    let a = store.card("demo", "A1").await.unwrap().unwrap();
+    let a = store
+        .read()
+        .await
+        .unwrap()
+        .card("demo", "A1")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         (a.title.as_str(), a.title_v, a.archived),
         ("Renamed", 2, true)
@@ -248,7 +262,7 @@ async fn generated_columns_follow_fields_and_index_is_written_with_the_card() {
         )
     );
     assert!(audit["updated_at"].as_str() >= created["updated_at"].as_str());
-    let rows = store.index_of(a.id).await.unwrap();
+    let rows = store.read().await.unwrap().index_of(a.id).await.unwrap();
     assert_eq!(rows, index_rows(&a.fields, &[]));
     assert!(
         rows.iter()
@@ -268,8 +282,22 @@ async fn the_logic_sees_base_and_planned_reads() {
         ],
     )
     .await;
-    let a1 = store.card("demo", "A1").await.unwrap().unwrap();
-    let a2 = store.card("demo", "A2").await.unwrap().unwrap();
+    let a1 = store
+        .read()
+        .await
+        .unwrap()
+        .card("demo", "A1")
+        .await
+        .unwrap()
+        .unwrap();
+    let a2 = store
+        .read()
+        .await
+        .unwrap()
+        .card("demo", "A2")
+        .await
+        .unwrap()
+        .unwrap();
     let mut logic = Logic::new(|_| ok(vec![]));
     logic.reads = ReadPlan {
         cards: vec![a2.id],
@@ -317,7 +345,10 @@ async fn reachable_follows_links_within_the_project_and_stops_on_cycles() {
         edge(2, 3, "finish"),
         edge(3, 1, "start"),
     ];
-    assert_eq!(store.reachable(2).await.unwrap(), want);
+    assert_eq!(
+        store.read().await.unwrap().reachable(2).await.unwrap(),
+        want
+    );
     let mut logic = Logic::new(|_| ok(vec![]));
     logic.reads.reachable_from = vec![1, 3];
     store
@@ -441,7 +472,16 @@ async fn rejections_write_nothing() {
         out,
         Outcome::Rejected(Rejection::Conflict(Constraint::CardCodeTaken))
     );
-    assert!(store.card("demo", "B1").await.unwrap().is_none());
+    assert!(
+        store
+            .read()
+            .await
+            .unwrap()
+            .card("demo", "B1")
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(count(&store, "write_receipt").await, 1);
 }
 
@@ -684,7 +724,14 @@ async fn imports_keep_their_audit_and_plans_in_the_read_plan_load_schemas() {
     let mut req = request("w1", Some(1), None);
     req.identity.via = "import".into();
     store.execute(&req, &logic).await.unwrap();
-    let a = store.card("demo", "A1").await.unwrap().unwrap();
+    let a = store
+        .read()
+        .await
+        .unwrap()
+        .card("demo", "A1")
+        .await
+        .unwrap()
+        .unwrap();
     let audit = &a.fields["audit"];
     assert_eq!(audit["updated_at"], "2026-12-10T08:00:00.000Z");
     assert_eq!(audit["created_at"], "2026-12-10T08:00:00.000Z");
@@ -716,7 +763,15 @@ async fn planned_reads_leave_out_missing_and_foreign_cards() {
         .await
         .unwrap();
     create(&store, "w1", vec![("A1", fields(1, "todo", json!([])))]).await;
-    let a1 = store.card("demo", "A1").await.unwrap().unwrap().id;
+    let a1 = store
+        .read()
+        .await
+        .unwrap()
+        .card("demo", "A1")
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
     let mut logic = Logic::new(|_| ok(vec![]));
     logic.reads = ReadPlan {
         cards: vec![a1, 7, 99],
@@ -818,7 +873,14 @@ async fn audit_is_filled_whatever_the_logic_sends() {
     let mut f = fields(1, "todo", json!([]));
     f["audit"] = Value::Null;
     create(&store, "w1", vec![("A1", f)]).await;
-    let a = store.card("demo", "A1").await.unwrap().unwrap();
+    let a = store
+        .read()
+        .await
+        .unwrap()
+        .card("demo", "A1")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(a.fields["audit"]["created_by"], "owner");
 
     // An import that sends the stored audit back unchanged still records the update.
@@ -834,7 +896,14 @@ async fn audit_is_filled_whatever_the_logic_sends() {
     req.identity.via = "import".into();
     req.identity.actor = "importer".into();
     store.execute(&req, &logic).await.unwrap();
-    let a = store.card("demo", "A1").await.unwrap().unwrap();
+    let a = store
+        .read()
+        .await
+        .unwrap()
+        .card("demo", "A1")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(a.fields["audit"]["updated_by"], "importer");
     assert_eq!(a.fields["audit"]["created_by"], "owner");
 }
@@ -890,7 +959,14 @@ async fn an_update_without_a_stored_creation_pair_keeps_the_last_update_as_creat
         .execute(&request("w1", Some(1), Some("A1")), &logic)
         .await
         .unwrap();
-    let a = store.card("demo", "A1").await.unwrap().unwrap();
+    let a = store
+        .read()
+        .await
+        .unwrap()
+        .card("demo", "A1")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(a.fields["audit"]["created_at"], "2026-12-10T08:00:00.000Z");
     assert_eq!(a.fields["audit"]["updated_by"], "owner");
 }
@@ -919,7 +995,14 @@ async fn imports_keep_carried_pairs_only_when_they_are_new_text() {
     let mut req = request("w1", Some(1), None);
     req.identity.via = "import".into();
     store.execute(&req, &logic).await.unwrap();
-    let a = store.card("demo", "A1").await.unwrap().unwrap();
+    let a = store
+        .read()
+        .await
+        .unwrap()
+        .card("demo", "A1")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(a.fields["audit"]["created_by"], "src");
 
     // A newer carried update pair is kept; a carried creation pair is ignored.
@@ -936,7 +1019,14 @@ async fn imports_keep_carried_pairs_only_when_they_are_new_text() {
     let mut req = request("w2", Some(1), Some("A1"));
     req.identity.via = "import".into();
     store.execute(&req, &logic).await.unwrap();
-    let a = store.card("demo", "A1").await.unwrap().unwrap();
+    let a = store
+        .read()
+        .await
+        .unwrap()
+        .card("demo", "A1")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         a.fields["audit"],
         json!({"created_at": "2026-01-01T00:00:00.000Z", "created_by": "src",
@@ -957,7 +1047,14 @@ async fn imports_keep_carried_pairs_only_when_they_are_new_text() {
     req.identity.via = "import".into();
     req.identity.actor = "importer".into();
     store.execute(&req, &logic).await.unwrap();
-    let a = store.card("demo", "A1").await.unwrap().unwrap();
+    let a = store
+        .read()
+        .await
+        .unwrap()
+        .card("demo", "A1")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(a.fields["audit"]["updated_by"], "importer");
     assert_ne!(a.fields["audit"]["updated_at"], "2026-03-01T00:00:00.000Z");
 }

@@ -1,6 +1,8 @@
 //! `/api/v1/schemas/{project}[/{plan}]` and their `PUT …/{name}`.
 
-use super::{ApiError, Shared, Store, body, caller, json_response, query, write_request, written};
+use super::{
+    ApiError, Shared, Store, body, json_response, query, reader, write_request, writer, written,
+};
 use crate::app::schema;
 use crate::store::Route;
 use axum::body::Bytes;
@@ -20,7 +22,7 @@ async fn listing<S: Store>(
     plan: Option<String>,
 ) -> Response {
     let run = async {
-        let caller = caller(app.store(), &headers).await?;
+        let (read, caller) = reader(&app, &headers).await?;
         let query = query(params, &["raw"])?;
         let raw = match query.get("raw").map(String::as_str) {
             None | Some("0") => false,
@@ -30,7 +32,7 @@ async fn listing<S: Store>(
                     .with_detail(json!({"path": "?raw", "reason": "expected 0 or 1"})));
             }
         };
-        let listed = schema::list(app.store(), &caller, &project, plan.as_deref(), raw)
+        let listed = schema::list(&read, &caller, &project, plan.as_deref(), raw)
             .await?
             .map_err(ApiError::from)?;
         Ok(json_response(200, &listed))
@@ -71,7 +73,7 @@ async fn writing<S: Store>(
     name: String,
 ) -> Response {
     let run = async {
-        let caller = caller(app.store(), &headers).await?;
+        let caller = writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
         let route = Route {

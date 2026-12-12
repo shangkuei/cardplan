@@ -1,5 +1,5 @@
 use cardplan_server::app::token;
-use cardplan_server::store::{Scope, SqliteStore};
+use cardplan_server::store::{Reads, Scope, SqliteStore};
 use std::process::Command;
 use std::time::Duration;
 
@@ -31,7 +31,10 @@ async fn migrate_then_bootstrap_prints_a_working_owner_token_once() {
     let store = SqliteStore::open(db.as_ref(), Duration::from_secs(5))
         .await
         .unwrap();
-    let caller = token::authenticate(&store, secret).await.unwrap().unwrap();
+    let caller = token::authenticate(&store.read().await.unwrap(), secret)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!((caller.scope, caller.actor.as_str()), (Scope::Owner, "me"));
     store.pool().close().await;
     std::fs::remove_dir_all(&dir).unwrap();

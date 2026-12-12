@@ -3,7 +3,7 @@ use cardplan_server::app::secret::{Secret, claim_hash};
 use cardplan_server::app::status;
 use cardplan_server::app::write::{App, Incoming, prepare};
 use cardplan_server::store::{
-    AdminStore, Identity, Outcome, ReadStore, Rejection, Route, SqliteStore, WriteRequest,
+    AdminStore, Identity, Outcome, ReadStore, Reads, Rejection, Route, SqliteStore, WriteRequest,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -151,6 +151,9 @@ fn refused(out: Outcome) -> (u16, String, Value) {
 
 async fn card(app: &App<SqliteStore>, code: &str) -> Value {
     app.store()
+        .read()
+        .await
+        .unwrap()
         .card("demo", code)
         .await
         .unwrap()
