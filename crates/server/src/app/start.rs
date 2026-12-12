@@ -29,7 +29,7 @@ pub async fn sqlite(
     busy_timeout: Duration,
     secret: Secret,
     plugins: Vec<Box<dyn CardModule>>,
-) -> Result<App<SqliteStore>, Box<dyn std::error::Error>> {
+) -> Result<App<SqliteStore>, Box<dyn std::error::Error + Send + Sync>> {
     existing(db)?;
     let store = SqliteStore::open(db, busy_timeout).await?;
     // Plugins named like a stored data schema or field stop the start.

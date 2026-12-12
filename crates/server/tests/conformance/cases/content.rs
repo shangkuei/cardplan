@@ -30,11 +30,11 @@ pub async fn an_edit_merges_the_plan_fields<B: Backend>() {
 /// `schema_incompatible`.
 pub async fn an_incompatible_schema_put_is_refused<B: Backend>() {
     let w = World::<B>::demo().await;
-    let narrowed = json!({"properties": {
+    let retyped = json!({"properties": {
         "model": {"type": "integer", "x-indexed": true},
         "tag": {"type": "string"},
     }});
-    let answer = w.put_schema("extra", "e2", narrowed, 1).await;
+    let answer = w.put_schema("extra", "e2", retyped, 1).await;
     assert_eq!(
         (answer.0, code(&answer)),
         (UNPROCESSABLE, "schema_incompatible"),

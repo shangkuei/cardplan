@@ -259,7 +259,9 @@ async fn serve(settings: Settings) -> Result<(), Box<dyn std::error::Error>> {
     } = settings;
     // The secret comes before the database: without it the server does not start.
     let secret = Secret::from_env()?;
-    let app = start::sqlite(&db, BUSY_TIMEOUT, secret, plugins::enabled()).await?;
+    let app = start::sqlite(&db, BUSY_TIMEOUT, secret, plugins::enabled())
+        .await
+        .map_err(|e| -> Box<dyn std::error::Error> { e })?;
     let relative = public_url.is_none();
     let app = app.with_public_url(public_url);
     let app = Arc::new(app);

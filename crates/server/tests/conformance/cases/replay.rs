@@ -17,6 +17,15 @@ async fn setup<B: Backend>() -> (World<B>, String) {
     (w, session)
 }
 
+/// Event, receipt and inbox rows.
+async fn rows<B: Backend>(w: &World<B>) -> [i64; 3] {
+    [
+        w.backend.count(Table::Event).await,
+        w.backend.count(Table::Receipt).await,
+        w.backend.count(Table::Inbox).await,
+    ]
+}
+
 fn claim() -> serde_json::Value {
     json!({"to": "doing", "ifVersion": {"workflow": 1}})
 }
@@ -56,9 +65,9 @@ pub async fn a_lost_response_replays_with_no_write_since<B: Backend>() {
     let (w, session) = setup::<B>().await;
     let first = w.status(&session, "A1", "c1", claim()).await;
     assert_eq!(first.0, StatusCode::OK, "{}", first.1);
-    let events = w.backend.count(Table::Event).await;
+    let before = rows(&w).await;
     assert_eq!(w.status(&session, "A1", "c1", claim()).await, first);
-    assert_eq!(w.backend.count(Table::Event).await, events);
+    assert_eq!(rows(&w).await, before);
 }
 
 /// The same after later writes to the card: the replay answers what the write answered,

@@ -74,7 +74,8 @@ impl Backend for SqliteFile {
         let app = start::sqlite(&self.path, busy, secret, plugins::enabled())
             .await
             .unwrap();
-        // The start path opens every connection with WAL and foreign keys.
+        // The database is in WAL mode (kept in the file, so set by whichever open came
+        // first), and the start path's connections have foreign keys on.
         let mut conn = app.store().pool().acquire().await.unwrap();
         let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
             .fetch_one(&mut *conn)
