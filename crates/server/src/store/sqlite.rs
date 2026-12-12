@@ -2,7 +2,7 @@
 
 use super::{
     AdminStore, CardHead, Edge, IndexRow, PlanRow, ProjectRow, ProjectSchemas, ReadStore, Reads,
-    SchemaRow, StoreError, Target, TokenRow, index_rows,
+    SchemaRow, StoreError, Target, TokenRow, WorkflowRows, index_rows,
 };
 use serde_json::Value;
 use sqlx::sqlite::{
@@ -212,6 +212,21 @@ pub(super) async fn token_rows(
     Ok(tokens)
 }
 
+/// The rows of `query` as pairs of text columns.
+async fn pairs(
+    query: sqlx::query::Query<'_, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>,
+    conn: &mut sqlx::SqliteConnection,
+) -> Result<Vec<(String, String)>, StoreError> {
+    query
+        .fetch_all(conn)
+        .await
+        .map_err(db)?
+        .iter()
+        .map(|r| Ok((r.try_get(0)?, r.try_get(1)?)))
+        .collect::<Result<_, sqlx::Error>>()
+        .map_err(db)
+}
+
 impl ReadStore for SqliteRead {
     async fn projects(&self) -> Result<Vec<ProjectRow>, StoreError> {
         let rows = q!("projects_all")
@@ -380,6 +395,48 @@ impl ReadStore for SqliteRead {
 
     async fn reachable(&self, from: i64) -> Result<Vec<Edge>, StoreError> {
         reachable(&mut **self.tx.lock().await, from).await
+    }
+
+    async fn workflow(&self, plan: i64) -> Result<WorkflowRows, StoreError> {
+        super::sqlite_write::read_workflow(&mut **self.tx.lock().await, plan).await
+    }
+
+    async fn preambles(&self, plan: i64) -> Result<(Option<String>, Option<String>), StoreError> {
+        let row = q!("plan_preambles")
+            .bind(plan)
+            .fetch_optional(&mut **self.tx.lock().await)
+            .await
+            .map_err(db)?
+            .ok_or_else(|| internal(format!("no plan {plan}")))?;
+        Ok((row.try_get(0).map_err(db)?, row.try_get(1).map_err(db)?))
+    }
+
+    async fn decisions(&self, plan: i64) -> Result<Vec<(String, String)>, StoreError> {
+        pairs(
+            q!("decisions_of_plan").bind(plan),
+            &mut **self.tx.lock().await,
+        )
+        .await
+    }
+
+    async fn lanes(&self, plan: i64) -> Result<Vec<String>, StoreError> {
+        q!("lanes_of_plan")
+            .bind(plan)
+            .fetch_all(&mut **self.tx.lock().await)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(|r| r.try_get(0))
+            .collect::<Result<_, sqlx::Error>>()
+            .map_err(db)
+    }
+
+    async fn reserved(&self, card: i64) -> Result<Vec<(String, String)>, StoreError> {
+        pairs(
+            q!("reserved_of_card").bind(card),
+            &mut **self.tx.lock().await,
+        )
+        .await
     }
 
     async fn index_of(&self, card_id: i64) -> Result<Vec<IndexRow>, StoreError> {

@@ -195,6 +195,27 @@ pub trait ReadStore: Send + Sync {
         &self,
         card_id: i64,
     ) -> impl Future<Output = Result<Vec<IndexRow>, StoreError>> + Send;
+    /// The workflow of the plan `plan`.
+    fn workflow(&self, plan: i64) -> impl Future<Output = Result<WorkflowRows, StoreError>> + Send;
+    /// The plan's two shared opening texts, `(preamble, op_preamble)`.
+    fn preambles(
+        &self,
+        plan: i64,
+    ) -> impl Future<Output = Result<(Option<String>, Option<String>), StoreError>> + Send;
+    /// The plan's valid decisions (neither superseded nor reopened) as `(title, body)`,
+    /// in order.
+    fn decisions(
+        &self,
+        plan: i64,
+    ) -> impl Future<Output = Result<Vec<(String, String)>, StoreError>> + Send;
+    /// The lane keys of the plan `plan`, in board order.
+    fn lanes(&self, plan: i64) -> impl Future<Output = Result<Vec<String>, StoreError>> + Send;
+    /// The card's reservations that are not released, as `(namespace, value)`, by
+    /// namespace and then in the order they were reserved.
+    fn reserved(
+        &self,
+        card: i64,
+    ) -> impl Future<Output = Result<Vec<(String, String)>, StoreError>> + Send;
 }
 
 /// Server-side maintenance.

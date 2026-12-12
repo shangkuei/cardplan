@@ -1,8 +1,10 @@
 pub mod archive;
+pub mod board;
 pub mod card;
 pub mod create;
 pub mod edit;
 pub mod plugins;
+pub mod prime;
 pub mod project;
 pub mod schema;
 pub mod secret;

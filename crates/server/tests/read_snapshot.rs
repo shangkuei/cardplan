@@ -3,10 +3,11 @@
 
 mod common;
 
-use cardplan_server::app::{card, token};
+use cardplan_core::module::Registry;
+use cardplan_server::app::{card, prime, token};
 use cardplan_server::store::{
     CardHead, Edge, IndexRow, PlanRow, ProjectRow, ProjectSchemas, ReadStore, Reads, SqliteRead,
-    SqliteStore, StoreError, TokenRow,
+    SqliteStore, StoreError, TokenRow, WorkflowRows,
 };
 use common::server;
 use serde_json::json;
@@ -102,6 +103,21 @@ impl ReadStore for Interleaving {
     async fn index_of(&self, card_id: i64) -> Result<Vec<IndexRow>, StoreError> {
         self.inner.index_of(card_id).await
     }
+    async fn workflow(&self, plan: i64) -> Result<WorkflowRows, StoreError> {
+        self.inner.workflow(plan).await
+    }
+    async fn preambles(&self, plan: i64) -> Result<(Option<String>, Option<String>), StoreError> {
+        self.inner.preambles(plan).await
+    }
+    async fn decisions(&self, plan: i64) -> Result<Vec<(String, String)>, StoreError> {
+        self.inner.decisions(plan).await
+    }
+    async fn reserved(&self, card: i64) -> Result<Vec<(String, String)>, StoreError> {
+        self.inner.reserved(card).await
+    }
+    async fn lanes(&self, plan: i64) -> Result<Vec<String>, StoreError> {
+        self.inner.lanes(plan).await
+    }
 }
 
 #[tokio::test]
@@ -125,6 +141,22 @@ async fn a_single_card_read_is_one_state_when_a_write_lands_between_its_queries(
         after["blocks"],
         json!([{"ref": "demo/B1", "kind": "start"}])
     );
+}
+
+#[tokio::test]
+async fn prime_is_one_state_when_a_write_lands_between_its_queries() {
+    let s = server().await;
+    let read = Interleaving::new(&s.store, "card", RETITLE_AND_LINK).await;
+    let owner = token::authenticate(&read, &s.owner).await.unwrap().unwrap();
+    let registry = Registry::new(vec![], &[]).unwrap();
+    let got = prime::prime(&read, &registry, &owner, "demo", "A1", None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(read.done.load(Ordering::SeqCst), "the write ran");
+    assert_eq!(got["card"]["title"], "A1");
+    assert_eq!(got["blocks"], json!([]));
+    assert_eq!(got["unlocks"], json!([]));
 }
 
 #[tokio::test]

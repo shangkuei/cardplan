@@ -5,7 +5,7 @@ use super::secret::{claim_hash, hex};
 use super::write::App;
 use crate::store::{
     Base, CardHead, Change, Decision, Edge, EventRow, Outcome, ReadPlan, Reject, SchemaRow, Scope,
-    Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
+    Snapshot, StoreError, WorkflowRows, WriteLogic, WriteRequest, WriteStore,
 };
 use cardplan_core::card::Card;
 use cardplan_core::error::{Error, FieldReason};
@@ -249,6 +249,11 @@ pub(super) fn workflow_of(snapshot: &Snapshot) -> Result<Workflow, String> {
         .workflow
         .as_ref()
         .ok_or("no workflow for the card")?;
+    workflow_from(rows)
+}
+
+/// A stored workflow as the core's.
+pub(super) fn workflow_from(rows: &WorkflowRows) -> Result<Workflow, String> {
     let mut states = Vec::new();
     let mut initial = None;
     for s in &rows.states {
