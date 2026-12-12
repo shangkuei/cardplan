@@ -786,6 +786,100 @@ async fn a_held_write_lock_answers_busy() {
     held.rollback().await.unwrap();
 }
 
+async fn open_connections(store: &SqliteStore) -> Vec<sqlx::pool::PoolConnection<sqlx::Sqlite>> {
+    let mut conns = Vec::new();
+    for _ in 0..5 {
+        conns.push(store.pool().acquire().await.unwrap());
+    }
+    conns
+}
+
+/// Writes of one store that wait for the write lock take it in the order they asked, so
+/// a waiting write is not overtaken by later ones.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn waiting_writes_take_the_lock_in_the_order_they_asked() {
+    let store = seeded().await;
+    // Open the writes' connections up front, so each queues for its turn at once.
+    let warm: Vec<_> = open_connections(&store).await;
+    drop(warm);
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let first = {
+        let order = order.clone();
+        Logic::new(move |_| {
+            // Holds the write lock until released, blocking one of the four workers. The
+            // queued writes wait about half a second in all, within the store's timeout.
+            held.lock().unwrap().recv().unwrap();
+            order.lock().unwrap().push("first");
+            ok(vec![])
+        })
+    };
+    let then = |name: &'static str| {
+        let order = order.clone();
+        Logic::new(move |_| {
+            order.lock().unwrap().push(name);
+            ok(vec![])
+        })
+    };
+    let mut writes = tokio::task::JoinSet::new();
+    let spawn = |writes: &mut tokio::task::JoinSet<_>, id: &str, logic: Logic| {
+        let (store, req) = (store.clone(), request(id, Some(1), None));
+        writes.spawn(async move { store.execute(&req, &logic).await });
+    };
+    spawn(&mut writes, "w1", first);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    for (n, name) in ["second", "third", "fourth"].into_iter().enumerate() {
+        spawn(&mut writes, &format!("w{}", n + 2), then(name));
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    release.send(()).unwrap();
+    while let Some(out) = writes.join_next().await {
+        let out = out.unwrap();
+        assert!(matches!(out, Ok(Outcome::Applied { .. })), "{out:?}");
+    }
+    assert_eq!(
+        *order.lock().unwrap(),
+        ["first", "second", "third", "fourth"]
+    );
+}
+
+/// A write of the same store that waits for its turn longer than the busy timeout answers
+/// busy without running its logic. (SQLite's own lock wait answered busy here before the
+/// store had a write turn; this keeps that answer.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_write_waiting_for_its_turn_too_long_answers_busy() {
+    let path = temp_db();
+    store_at(&path).await;
+    let store = SqliteStore::open(&path, LOCK_WAIT).await.unwrap();
+    let (running, started_slow) = std::sync::mpsc::channel::<()>();
+    let running = Mutex::new(running);
+    let slow = Logic::new(move |_| {
+        running.lock().unwrap().send(()).unwrap();
+        std::thread::sleep(LOCK_WAIT * 4);
+        ok(vec![])
+    });
+    let mut req = request("w1", None, None);
+    req.route.project = None;
+    let first = {
+        let (store, req) = (store.clone(), req.clone());
+        tokio::spawn(async move { store.execute(&req, &slow).await })
+    };
+    // The first write holds the turn from here on.
+    tokio::task::spawn_blocking(move || started_slow.recv().unwrap())
+        .await
+        .unwrap();
+    let logic = Logic::new(|_| ok(vec![]));
+    req.write_id = "w2".into();
+    let started = Instant::now();
+    let out = store.execute(&req, &logic).await;
+    assert!(matches!(out, Err(StoreError::Busy)), "{out:?}");
+    assert!(started.elapsed() < LOCK_WAIT * 3);
+    assert_eq!(logic.calls(), 0);
+    let first = first.await.unwrap();
+    assert!(matches!(first, Ok(Outcome::Applied { .. })), "{first:?}");
+}
+
 struct Scripted(Mutex<Vec<Outcome>>, Arc<AtomicUsize>);
 
 impl WriteStore for Scripted {

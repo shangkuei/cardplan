@@ -6,14 +6,16 @@ use super::{
     WorkflowRows, index_rows,
 };
 use serde_json::Value;
+use sqlx::pool::PoolConnection;
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteRow,
     SqliteSynchronous,
 };
-use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
+use sqlx::{Connection, Row, Sqlite, SqliteConnection, Transaction};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 
 /// The least time to wait for a pool connection, whether for a free one or for opening a new
 /// one. Kept apart from the lock wait, so a short busy timeout does not cut a slow open short.
@@ -28,10 +30,24 @@ const MIN_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
 /// stay short: a long-running read does not belong in a request.
 pub const MAX_CONNECTIONS: u32 = 16;
 
+/// A pooled connection in its store's write turn, from [`SqliteStore::write_slot`].
+pub(super) struct WriteSlot<'a> {
+    pub(super) conn: PoolConnection<Sqlite>,
+    _turn: MutexGuard<'a, ()>,
+}
+
 /// A store backed by one SQLite file.
 #[derive(Clone, Debug)]
 pub struct SqliteStore {
     pub(super) pool: SqlitePool,
+    /// Write transactions of this store (and its clones), `execute` and `rebuild_index`,
+    /// take this in turn before SQLite's write lock, in the order they asked: SQLite's own
+    /// lock wait polls with growing sleeps, so a write that has waited a while can be
+    /// overtaken and stall for tens of milliseconds. A new write transaction must take it
+    /// too. `migrate` and `bootstrap_token` run from the command line, and writers in other
+    /// processes meet only SQLite's lock wait.
+    writer: Arc<Mutex<()>>,
+    busy_timeout: Duration,
 }
 
 impl SqliteStore {
@@ -53,10 +69,41 @@ impl SqliteStore {
             .connect_with(options)
             .await
             .map_err(db)?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            writer: Arc::default(),
+            busy_timeout,
+        })
     }
 
-    /// The connection pool.
+    /// Takes a pooled connection, then this store's turn to write, waiting up to the busy
+    /// timeout for the turn. SQLite's own lock wait (for writers of other processes) then
+    /// still uses the full busy timeout. End the write transaction on the slot's
+    /// connection, then pass the slot to [`Self::end_write`]. The connection comes first so
+    /// that a write waiting for one does not hold up the writes behind it; writes take the
+    /// turn in the order they got their connection.
+    pub(super) async fn write_slot(&self) -> Result<WriteSlot<'_>, StoreError> {
+        let conn = self.pool.acquire().await.map_err(db)?;
+        let turn = tokio::time::timeout(self.busy_timeout, self.writer.lock())
+            .await
+            .map_err(|_| StoreError::Busy)?;
+        Ok(WriteSlot { conn, _turn: turn })
+    }
+
+    /// Ends a write slot: `clean` says its transaction ended (a failed commit or rollback
+    /// leaves it unknown). An unclean connection is closed, before the turn passes on,
+    /// instead of going back to the pool. A write cancelled mid-transaction (a client that
+    /// went away) passes the turn on at once while its rollback is still queued; the next
+    /// write then meets SQLite's own lock wait for that moment.
+    pub(super) async fn end_write(&self, slot: WriteSlot<'_>, clean: bool) {
+        let WriteSlot { conn, _turn } = slot;
+        if !clean {
+            // A failed close leaves nothing more to do: the connection is gone either way.
+            let _ = conn.close().await;
+        }
+    }
+
+    /// The connection pool. A write transaction through it skips the store's write turn.
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
     }
@@ -619,7 +666,25 @@ impl AdminStore for SqliteStore {
         &self,
         indexed: &(dyn Fn(&CardHead) -> Vec<String> + Sync),
     ) -> Result<(), StoreError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut slot = self.write_slot().await?;
+        let (rebuilt, clean) = rebuild(&mut slot.conn, indexed).await;
+        self.end_write(slot, clean).await;
+        rebuilt
+    }
+}
+
+/// Rewrites every card's index rows in one transaction, rolled back (and waited for) on
+/// failure; also says whether the transaction ended cleanly.
+async fn rebuild(
+    conn: &mut SqliteConnection,
+    indexed: &(dyn Fn(&CardHead) -> Vec<String> + Sync),
+) -> (Result<(), StoreError>, bool) {
+    let mut tx = match conn.begin_with("BEGIN IMMEDIATE").await {
+        Ok(tx) => tx,
+        // No transaction opened, so the connection is clean.
+        Err(e) => return (Err(db(e)), true),
+    };
+    let rewrite = async |tx: &mut SqliteConnection| {
         let cards = q!("cards_all")
             .fetch_all(&mut *tx)
             .await
@@ -629,10 +694,18 @@ impl AdminStore for SqliteStore {
             .collect::<Result<Vec<_>, _>>()?;
         q!("index_clear").execute(&mut *tx).await.map_err(db)?;
         for card in &cards {
-            write_index(&mut tx, card.id, &card.fields, &indexed(card)).await?;
+            write_index(tx, card.id, &card.fields, &indexed(card)).await?;
         }
-        q!("rebuild_clear").execute(&mut *tx).await.map_err(db)?;
-        tx.commit().await.map_err(db)?;
-        Ok(())
+        q!("rebuild_clear").execute(&mut *tx).await.map_err(db)
+    };
+    match rewrite(&mut tx).await {
+        Ok(_) => match tx.commit().await {
+            Ok(()) => (Ok(()), true),
+            Err(e) => (Err(db(e)), false),
+        },
+        Err(e) => {
+            let clean = tx.rollback().await.is_ok();
+            (Err(e), clean)
+        }
     }
 }

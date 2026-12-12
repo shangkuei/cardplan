@@ -9,7 +9,7 @@ use super::{
 };
 use serde_json::{Map, Value};
 use sqlx::sqlite::SqliteRow;
-use sqlx::{Row, SqliteConnection};
+use sqlx::{Connection, Row, SqliteConnection};
 use std::collections::HashSet;
 
 /// Cards reindexed per statement: their fields are held in memory together.
@@ -77,15 +77,53 @@ impl WriteStore for SqliteStore {
     }
 }
 
-/// One write in one `BEGIN IMMEDIATE` transaction. Any early return drops the
-/// transaction, which rolls it back.
+/// One write in one `BEGIN IMMEDIATE` transaction, in the store's write turn.
 async fn run(
     store: &SqliteStore,
     request: &WriteRequest,
     logic: &dyn WriteLogic,
 ) -> Result<Outcome, Failure> {
-    let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let (auth, card_id, route_plan, inbox) = match authorize(&mut tx, request).await? {
+    let mut slot = store.write_slot().await?;
+    let (outcome, clean) = transaction(&mut slot.conn, request, logic).await;
+    store.end_write(slot, clean).await;
+    outcome
+}
+
+/// Commits an applied write and rolls back anything else, waiting for either to finish so
+/// that SQLite's lock is free before the turn passes on. Also says whether the transaction
+/// ended cleanly: after a failed commit or rollback the connection is closed.
+async fn transaction(
+    conn: &mut SqliteConnection,
+    request: &WriteRequest,
+    logic: &dyn WriteLogic,
+) -> (Result<Outcome, Failure>, bool) {
+    let mut tx = match conn.begin_with("BEGIN IMMEDIATE").await {
+        Ok(tx) => tx,
+        // No transaction opened, so the connection is clean.
+        Err(e) => return (Err(e.into()), true),
+    };
+    let outcome = decide(&mut tx, request, logic).await;
+    match outcome {
+        Ok(Outcome::Applied { .. }) => match tx.commit().await {
+            Ok(()) => (outcome, true),
+            Err(e) => (Err(e.into()), false),
+        },
+        // A rejection or a replay stands even if its rollback fails.
+        _ => {
+            let clean = tx.rollback().await.is_ok();
+            (outcome, clean)
+        }
+    }
+}
+
+/// Authorizes, looks up the receipt, reads, decides and writes, without ending the
+/// transaction.
+async fn decide(
+    tx: &mut SqliteConnection,
+    request: &WriteRequest,
+    logic: &dyn WriteLogic,
+) -> Result<Outcome, Failure> {
+    let (auth, card_id, route_plan, inbox) = match authorize(tx, request).await? {
         Ok(found) => found,
         Err(rejection) => return Ok(Outcome::Rejected(rejection)),
     };
@@ -98,7 +136,7 @@ async fn run(
     }
     let card = match card_id {
         Some(id) => Some(
-            card_head(&mut tx, id)
+            card_head(tx, id)
                 .await?
                 .ok_or_else(|| internal(format!("card {id} not readable")))?,
         ),
@@ -120,7 +158,7 @@ async fn run(
         None => false,
     };
     let base_schemas = match auth.project_id {
-        Some(project) => schemas(&mut tx, project, home_plan).await?,
+        Some(project) => schemas(tx, project, home_plan).await?,
         None => Vec::new(),
     };
     let base = Base {
@@ -145,7 +183,7 @@ async fn run(
     let project = base.auth.project_id;
     let mut cards = Vec::with_capacity(plan.cards.len());
     for id in &plan.cards {
-        if let Some(card) = card_head(&mut tx, *id).await?
+        if let Some(card) = card_head(tx, *id).await?
             && Some(card.project_id) == project
         {
             cards.push(card);
@@ -167,7 +205,7 @@ async fn run(
                 plan.reachable_from.push(id);
             }
             if !cards.iter().any(|c: &CardHead| c.id == id)
-                && let Some(card) = card_head(&mut tx, id).await?
+                && let Some(card) = card_head(tx, id).await?
             {
                 cards.push(card);
             }
@@ -185,7 +223,7 @@ async fn run(
             .transpose()?;
         if let Some(id) = id {
             if !cards.iter().any(|c: &CardHead| c.id == id)
-                && let Some(card) = card_head(&mut tx, id).await?
+                && let Some(card) = card_head(tx, id).await?
             {
                 cards.push(card);
             }
@@ -205,10 +243,10 @@ async fn run(
     plan.reachable_from.dedup();
     let mut edges = Vec::new();
     for from in &plan.reachable_from {
-        if let Some(card) = card_head(&mut tx, *from).await?
+        if let Some(card) = card_head(tx, *from).await?
             && Some(card.project_id) == project
         {
-            edges.extend(reachable(&mut tx, *from).await?);
+            edges.extend(reachable(tx, *from).await?);
         }
     }
     edges.sort();
@@ -217,7 +255,7 @@ async fn run(
     if plan.codes_reachable {
         for id in edges.iter().flat_map(|e| [e.from, e.to]) {
             if !cards.iter().any(|c: &CardHead| c.id == id)
-                && let Some(card) = card_head(&mut tx, id).await?
+                && let Some(card) = card_head(tx, id).await?
                 && Some(card.project_id) == project
             {
                 cards.push(card);
@@ -226,17 +264,17 @@ async fn run(
     }
     let mut incoming = Vec::new();
     for to in &plan.incoming {
-        if let Some(card) = card_head(&mut tx, *to).await?
+        if let Some(card) = card_head(tx, *to).await?
             && Some(card.project_id) == project
         {
-            incoming.extend(edges_into(&mut tx, *to).await?);
+            incoming.extend(edges_into(tx, *to).await?);
         }
     }
     incoming.sort();
     incoming.dedup();
     for edge in &incoming {
         if !cards.iter().any(|c| c.id == edge.from)
-            && let Some(card) = card_head(&mut tx, edge.from).await?
+            && let Some(card) = card_head(tx, edge.from).await?
             && Some(card.project_id) == project
         {
             cards.push(card);
@@ -265,7 +303,7 @@ async fn run(
         plans.dedup();
     }
     let workflow = match (home_plan, plan.workflow) {
-        (Some(id), true) => Some(workflow(&mut tx, id).await?),
+        (Some(id), true) => Some(workflow(tx, id).await?),
         _ => None,
     };
     let (mut lanes, mut phases) = (Vec::new(), Vec::new());
@@ -313,13 +351,13 @@ async fn run(
         {
             project_plans.push((row.try_get(0)?, row.try_get(1)?));
         }
-        plan_schemas = schema_rows(q!("schemas_of_project").bind(project), &mut tx).await?;
+        plan_schemas = schema_rows(q!("schemas_of_project").bind(project), tx).await?;
         // These rows already cover every plan the other fields asked for.
         plans.clear();
     }
     if let Some(project) = project {
         for plan_id in &plans {
-            let rows = schemas(&mut tx, project, Some(*plan_id)).await?;
+            let rows = schemas(tx, project, Some(*plan_id)).await?;
             plan_schemas.extend(rows.into_iter().filter(|s| s.plan_id.is_some()));
         }
     }
@@ -333,7 +371,7 @@ async fn run(
     };
     let mut tokens = Vec::with_capacity(plan.tokens.len());
     for id in &plan.tokens {
-        tokens.extend(token_rows(&mut tx, Tokens::Id(*id), &base.auth.now).await?);
+        tokens.extend(token_rows(tx, Tokens::Id(*id), &base.auth.now).await?);
     }
     let mut targets = Vec::with_capacity(plan.targets.len());
     for target in plan.targets {
@@ -371,7 +409,7 @@ async fn run(
     };
     let (mut plan_row, mut plan_use) = (None, PlanUse::default());
     if let (Some(id), true) = (base.plan, plan.plan_edit) {
-        plan_row = plan_detail(&mut tx, id).await?;
+        plan_row = plan_detail(tx, id).await?;
         for row in q!("plan_use").bind(id).fetch_all(&mut *tx).await? {
             let kind: String = row.try_get(0)?;
             let key: Option<String> = row.try_get(1)?;
@@ -424,8 +462,7 @@ async fn run(
     if !(200..=299).contains(&decision.status) {
         return Err(internal("decision status is not 2xx"));
     }
-    let events = write(&mut tx, request, &snapshot.base.auth, &decision).await?;
-    tx.commit().await?;
+    let events = write(tx, request, &snapshot.base.auth, &decision).await?;
     Ok(Outcome::Applied {
         status: decision.status,
         response: decision.response,
