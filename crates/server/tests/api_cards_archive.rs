@@ -265,3 +265,27 @@ async fn a_merged_active_card_needs_no_force_and_keeps_its_state() {
     assert_eq!(card["fields"]["workflow"]["state"], "doing");
     assert_eq!(last_event(&s).await, (None, None, None));
 }
+
+#[tokio::test]
+async fn a_type_listing_an_undefined_schema_refuses_archiving() {
+    let s = setup().await;
+    sqlx::query(
+        r#"UPDATE schema_def SET body = '{"types": {"code": {"schemas": ["extra", "later"]}, "op": {"schemas": []}}}'
+           WHERE name = 'type' AND plan_id IS NULL"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let events = s.payloads().await.len();
+    for (op, key) in [("archive", "a1"), ("unarchive", "a2")] {
+        let (status, answer) = post(&s, &format!("{A1}/{op}"), &s.owner, key, v(1)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        assert_eq!(answer["code"], "schema_incompatible", "{answer}");
+        assert_eq!(
+            answer["detail"]["issues"],
+            json!([{"reason": "unknown_schema", "detail": "later",
+                    "path": "/types/code/schemas/1"}])
+        );
+    }
+    assert_eq!(s.payloads().await.len(), events);
+}

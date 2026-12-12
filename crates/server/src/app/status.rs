@@ -1,5 +1,6 @@
 //! Status and note writes: the core decision run inside the store's transaction.
 
+use super::schema::undefined_refusal;
 use super::secret::{claim_hash, hex};
 use super::write::App;
 use crate::store::{
@@ -519,6 +520,21 @@ impl StatusLogic<'_> {
             .get(&head.type_name)
             .map(|d| d.schemas.clone())
             .unwrap_or_default();
+        // Stored type settings may list a schema that has no project layer. Scope comes
+        // first: a session may not force or skip gates.
+        if let Some(reject) = undefined_refusal(&rows, &head.type_name, &applied) {
+            let session = base.auth.scope == Scope::Session;
+            let forced = body.request.force || body.request.ignore_gates;
+            return Ok(Err(if session && forced {
+                Reject {
+                    status: 403,
+                    code: "out_of_scope".into(),
+                    detail: Value::Null,
+                }
+            } else {
+                reject
+            }));
+        }
         let schemas = data_schemas(&rows, Some(head.plan_id), &applied)?;
         let data: Vec<&DataSchema> = schemas.iter().collect();
         let ends = snapshot

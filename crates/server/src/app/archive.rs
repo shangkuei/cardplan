@@ -1,6 +1,7 @@
 //! Archiving and unarchiving a card: the core decision run inside the store's transaction.
 
 use super::create::refusal;
+use super::schema::undefined_refusal;
 use super::status::{
     Refs, bug, card_of, data_schemas, edge_of, end_of, field_invalid, field_refused, indexed_paths,
     plan_archived, segment, types_of, workflow_of,
@@ -119,6 +120,10 @@ impl ArchiveLogic<'_> {
             .get(&head.type_name)
             .map(|d| d.schemas.clone())
             .unwrap_or_default();
+        // Stored type settings may list a schema that has no project layer.
+        if let Some(reject) = undefined_refusal(&rows, &head.type_name, &applied) {
+            return Ok(Err(reject));
+        }
         let schemas = data_schemas(&rows, Some(head.plan_id), &applied)?;
         // The cards a link check looks at: archiving checks the sources of incoming
         // links, unarchiving the card's own targets. A closed card (done or merged) stays

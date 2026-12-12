@@ -53,6 +53,7 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 - A type settings write is checked against today's rules as a whole, so stored type settings that no longer pass them (an unknown behaviour, a schema with no project layer on a type in use, a layer that does not parse) cannot be rewritten through the API; admin tooling repairs them.
 - When a type that has cards gains a schema, each of its cards (archived and merged included) is checked against that schema as merged in the card's plan; the write is refused, naming the cards, only when some hold values that don't fit.
 - A type that has cards may not move from a plan layer to the project layer: the project and plan layers never define the same type name.
+- A status, archive or unarchive write to a card whose type, as merged in the card's plan, lists a data schema with no project layer (possible only through stored type settings) answers 422 `schema_incompatible`, with one `unknown_schema` issue per such name (`detail` is the name, `path` is `/types/<type>/schemas/<index>`; no `plan` key, even when the type comes from a plan layer). A schema with only a plan layer counts as undefined. The refusal comes after the scope and archived-plan checks and before the core's own checks (an archived or merged card, claim, `ifVersion`, transition, an archive that changes nothing). The write is not applied; admin tooling repairs the type settings.
 
 ## Storage
 
