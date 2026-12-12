@@ -204,3 +204,99 @@ async fn a_hidden_card_waited_on_shows_as_hidden() {
         "{blocked}"
     );
 }
+
+#[tokio::test]
+async fn targets_outside_the_swept_plans_are_found_in_every_project() {
+    let s = setup().await;
+    // Project `other`: X1 (active plan x) waits on X0, in an archived plan of `other`.
+    let rows = [
+        format!(
+            "{}",
+            card(20, "X0", 5, "code", "todo", "{}")
+                .replace("\"project_id\": 1", "\"project_id\": 2")
+        ),
+        card(
+            21,
+            "X1",
+            3,
+            "code",
+            "todo",
+            r#"{"links": {"items": [{"to": 20, "kind": "start"}]}}"#,
+        )
+        .replace("\"project_id\": 1", "\"project_id\": 2"),
+    ];
+    for statement in [
+        "INSERT INTO plan (id, project_id, slug, title, workflow_id, status, created_at, updated_at)
+           VALUES (5, 2, 'old', 'Old', 1, 'archived', 't', 't')"
+            .to_owned(),
+        format!("INSERT INTO card (id, code, title, fields) VALUES {}", rows.join(", ")),
+    ] {
+        sqlx::query(AssertSqlSafe(statement.clone()))
+            .execute(s.store.pool())
+            .await
+            .unwrap_or_else(|e| panic!("{e}: {statement}"));
+    }
+    s.store.rebuild_index(&|_| vec![]).await.unwrap();
+    let (_, blocked) = s.get("/api/v1/blocked", &s.owner).await;
+    assert_eq!(
+        codes(&blocked["waiting"]),
+        ["A2", "A3", "B2", "X1"],
+        "{blocked}"
+    );
+    assert_eq!(
+        blocked["waiting"][3]["waits_on"],
+        json!([{"ref": "other/X0", "state": "todo"}])
+    );
+}
+
+#[tokio::test]
+async fn bad_data_leaves_a_card_out_but_an_active_card_shows_and_sources_count_once() {
+    let s = setup().await;
+    for sql in [
+        // A5 starts after a card that does not exist: its readiness is unknown.
+        r#"UPDATE card SET fields = json_set(fields, '$.links.items',
+             json('[{"to": 999, "kind": "start"}]')) WHERE id = 7"#,
+        // A0 has no claim (an imported active card) and the same bad link.
+        r#"UPDATE card SET fields = json_set(fields, '$.workflow.claim_hash', NULL,
+             '$.workflow.claimed_at', NULL,
+             '$.links.items', json('[{"to": 999, "kind": "start"}]')) WHERE id = 3"#,
+        // A3 names A1 twice.
+        r#"UPDATE card SET fields = json_set(fields, '$.links.items',
+             json('[{"to": 1, "kind": "start"}, {"to": 1, "kind": "start"}]')) WHERE id = 5"#,
+    ] {
+        sqlx::query(sql).execute(s.store.pool()).await.unwrap();
+    }
+    s.store.rebuild_index(&|_| vec![]).await.unwrap();
+    let (_, next) = s.get("/api/v1/next", &s.owner).await;
+    assert_eq!(
+        codes(&next["cards"]),
+        ["A4", "O1", "A1", "D1", "B1"],
+        "{next}"
+    );
+    assert_eq!(next["cards"][2]["unlocks"], 2, "A3 once, B2 once");
+    let (_, blocked) = s.get("/api/v1/blocked", &s.owner).await;
+    assert_eq!(
+        blocked["active"],
+        json!([{"ref": "demo/A0", "code": "A0", "title": "Title A0", "plan": "demo/p1",
+                "lane": null, "state": "review", "claimed": false, "claimed_at": null}]),
+        "{blocked}"
+    );
+}
+
+#[tokio::test]
+async fn a_plan_with_bad_type_settings_sends_its_cards_to_no_one() {
+    let s = setup().await;
+    sqlx::query(
+        "INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at)
+           VALUES (1, 2, 'type', '{\"types\": 1}', 1, 't')",
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (_, next) = s.get("/api/v1/next", &s.owner).await;
+    let b1 = &next["cards"][5];
+    assert_eq!(b1["code"], "B1", "{next}");
+    assert_eq!((&b1["who"], &b1["decide"]), (&Value::Null, &Value::Null));
+    let (_, agent) = s.get("/api/v1/next?who=agent", &s.owner).await;
+    assert_eq!(codes(&agent["cards"]), ["A4", "A1", "A5"]);
+}
