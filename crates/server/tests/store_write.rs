@@ -271,6 +271,111 @@ async fn generated_columns_follow_fields_and_index_is_written_with_the_card() {
     );
 }
 
+/// A reindex of many cards rewrites every listed card's rows, however many there are,
+/// and leaves the other cards alone.
+#[tokio::test]
+async fn a_reindex_rewrites_the_rows_of_every_listed_card() {
+    let store = seeded().await;
+    let codes: Vec<String> = (0..1_201).map(|n| format!("C{n}")).collect();
+    let mut odd = fields(1, "todo", json!([]));
+    odd["demo"]["effort"] = json!("007");
+    let cards = codes
+        .iter()
+        .map(|c| {
+            let f = if c == "C1200" {
+                odd.clone()
+            } else {
+                fields(1, "todo", json!([]))
+            };
+            (c.as_str(), f)
+        })
+        .collect();
+    create(&store, "w1", cards).await;
+    let rows = async |path: &str| -> i64 {
+        sqlx::query("SELECT count(*) FROM card_index WHERE path = ?1")
+            .bind(path)
+            .fetch_one(store.pool())
+            .await
+            .unwrap()
+            .get(0)
+    };
+    assert_eq!(
+        (rows("demo.effort").await, rows("demo.tags").await),
+        (1_201, 2_402)
+    );
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM card WHERE code != 'C0' ORDER BY id")
+        .fetch_all(store.pool())
+        .await
+        .unwrap();
+    let changes = vec![Change::Reindex {
+        ids,
+        indexed: vec!["demo.effort".into()],
+    }];
+    let logic = Logic::new(move |_| ok(changes.clone()));
+    let out = store
+        .execute(&request("w2", Some(1), None), &logic)
+        .await
+        .unwrap();
+    assert!(
+        matches!(out, Outcome::Applied { status: 200, .. }),
+        "{out:?}"
+    );
+    // C0 was not listed and keeps its tag rows.
+    assert_eq!(
+        (rows("demo.effort").await, rows("demo.tags").await),
+        (1_201, 2)
+    );
+    assert_eq!(rows("plan.lane").await, 1_201);
+    // The last card's rows are exactly its computed rows, text kept as text.
+    let last: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT i.path, i.value, typeof(i.value) FROM card_index i JOIN card c ON c.id = i.card_id
+           WHERE c.code = 'C1200' ORDER BY i.path, i.value",
+    )
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    let stored: String = sqlx::query_scalar("SELECT fields FROM card WHERE code = 'C1200'")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    let stored: Value = serde_json::from_str(&stored).unwrap();
+    let want: Vec<(String, String, String)> = index_rows(&stored, &["demo.effort".into()])
+        .into_iter()
+        .map(|r| (r.path, r.value, "text".to_owned()))
+        .collect();
+    assert_eq!(last, want);
+    assert!(last.contains(&("demo.effort".into(), "007".into(), "text".into())));
+}
+
+/// A missing card in a later batch rolls back the batches already rewritten.
+#[tokio::test]
+async fn a_reindex_with_a_missing_card_rewrites_nothing() {
+    let store = seeded().await;
+    let codes: Vec<String> = (0..600).map(|n| format!("C{n}")).collect();
+    let cards = codes
+        .iter()
+        .map(|c| (c.as_str(), fields(1, "todo", json!([]))))
+        .collect();
+    create(&store, "w1", cards).await;
+    let before = count(&store, "card_index").await;
+    let mut ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM card ORDER BY id")
+        .fetch_all(store.pool())
+        .await
+        .unwrap();
+    ids.push(999_999);
+    let changes = vec![Change::Reindex {
+        ids,
+        indexed: vec![],
+    }];
+    let logic = Logic::new(move |_| ok(changes.clone()));
+    let out = store.execute(&request("w2", Some(1), None), &logic).await;
+    assert!(
+        matches!(&out, Err(StoreError::Internal(m)) if m.contains("999999")),
+        "{out:?}"
+    );
+    assert_eq!(count(&store, "card_index").await, before);
+}
+
 #[tokio::test]
 async fn the_logic_sees_base_and_planned_reads() {
     let store = seeded().await;
@@ -821,6 +926,15 @@ async fn writes_outside_the_route_project_are_internal_errors() {
             id: 7,
             title: None,
             fields: fields(1, "todo", json!([])),
+            indexed: vec![],
+        }],
+        // Reindex a card of another project, or one that doesn't exist.
+        vec![Change::Reindex {
+            ids: vec![7],
+            indexed: vec![],
+        }],
+        vec![Change::Reindex {
+            ids: vec![99],
             indexed: vec![],
         }],
         // Events and inbox items on a card of another project.
