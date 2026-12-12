@@ -1,6 +1,8 @@
 //! `/api/v1/plans/{project}/{plan}/cards` and `/api/v1/cards/{project}/{code}`.
 
-use super::{ApiError, Shared, Store, body, caller, json_response, query, write_request, written};
+use super::{
+    ApiError, Shared, Store, body, json_response, query, reader, write_request, writer, written,
+};
 use crate::app::card::{self, Filters};
 use crate::app::{archive as archive_card, create, edit as edit_card};
 use crate::store::Route;
@@ -51,9 +53,9 @@ pub async fn list<S: Store>(
     headers: HeaderMap,
 ) -> Response {
     let run = async {
-        let caller = caller(app.store(), &headers).await?;
+        let (read, caller) = reader(&app, &headers).await?;
         let filters = filters(raw)?;
-        let listed = card::plan_cards(app.store(), &caller, &project, &plan, &filters)
+        let listed = card::plan_cards(&read, &caller, &project, &plan, &filters)
             .await?
             .map_err(ApiError::from)?;
         Ok::<_, ApiError>(json_response(200, &listed))
@@ -69,9 +71,9 @@ pub async fn one<S: Store>(
     headers: HeaderMap,
 ) -> Response {
     let run = async {
-        let caller = caller(app.store(), &headers).await?;
+        let (read, caller) = reader(&app, &headers).await?;
         query(raw, &[])?;
-        let card = card::card(app.store(), &caller, &project, &code)
+        let card = card::card(&read, &caller, &project, &code)
             .await?
             .map_err(ApiError::from)?;
         Ok::<_, ApiError>(json_response(200, &card))
@@ -90,7 +92,7 @@ pub async fn add<S: Store>(
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
     let run = async {
-        let caller = caller(app.store(), &headers).await?;
+        let caller = writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
         let route = Route {
@@ -116,7 +118,7 @@ pub async fn edit<S: Store>(
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
     let run = async {
-        let caller = caller(app.store(), &headers).await?;
+        let caller = writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
         let route = Route {
@@ -249,7 +251,7 @@ async fn card_op<S: Store>(
     op: CardOp,
 ) -> Response {
     let run = async {
-        let caller = caller(app.store(), &headers).await?;
+        let caller = writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
         let route = Route {

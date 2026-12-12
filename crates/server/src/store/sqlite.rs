@@ -1,7 +1,7 @@
 //! SQLite store.
 
 use super::{
-    AdminStore, CardHead, Edge, IndexRow, PlanRow, ProjectRow, ProjectSchemas, ReadStore,
+    AdminStore, CardHead, Edge, IndexRow, PlanRow, ProjectRow, ProjectSchemas, ReadStore, Reads,
     SchemaRow, StoreError, Target, TokenRow, index_rows,
 };
 use serde_json::Value;
@@ -9,13 +9,23 @@ use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteRow,
     SqliteSynchronous,
 };
-use sqlx::{Row, SqliteConnection};
+use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
 use std::path::Path;
 use std::time::Duration;
+use tokio::sync::Mutex;
 
 /// The least time to wait for a pool connection, whether for a free one or for opening a new
 /// one. Kept apart from the lock wait, so a short busy timeout does not cut a slow open short.
 const MIN_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The most pooled connections. A read request holds one connection, with its read
+/// transaction (a WAL snapshot), from its token check until its answer is built, and a
+/// write takes one for its token check and then one for the write, so this bounds the
+/// requests served at once; the rest wait up to the acquire timeout and then answer
+/// `busy`. SQLite runs one writer at a time whatever the pool size. A checkpoint can
+/// restart the WAL only once no read holds an older snapshot, so a request's read must
+/// stay short: a long-running read does not belong in a request.
+pub const MAX_CONNECTIONS: u32 = 16;
 
 /// A store backed by one SQLite file.
 #[derive(Clone, Debug)]
@@ -26,7 +36,8 @@ pub struct SqliteStore {
 impl SqliteStore {
     /// Opens (creating if missing) the database at `path` with WAL, foreign keys and the
     /// given busy timeout on every connection. Waiting for a pool connection (a free one, or
-    /// opening a new one) takes the busy timeout too, but never less than five seconds.
+    /// opening a new one) takes the busy timeout too, but never less than five seconds. The
+    /// pool holds up to [`MAX_CONNECTIONS`].
     pub async fn open(path: &Path, busy_timeout: Duration) -> Result<Self, StoreError> {
         let options = SqliteConnectOptions::new()
             .filename(path)
@@ -36,6 +47,7 @@ impl SqliteStore {
             .foreign_keys(true)
             .busy_timeout(busy_timeout);
         let pool = SqlitePoolOptions::new()
+            .max_connections(MAX_CONNECTIONS)
             .acquire_timeout(busy_timeout.max(MIN_ACQUIRE_TIMEOUT))
             .connect_with(options)
             .await
@@ -46,6 +58,23 @@ impl SqliteStore {
     /// The connection pool.
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+}
+
+/// One read transaction on one pooled connection: every query it runs sees the same
+/// state of the store. Dropping it ends the transaction and returns the connection.
+#[derive(Debug)]
+pub struct SqliteRead {
+    // Not re-entrant: a method holding the guard must not call another method of `self`.
+    tx: Mutex<Transaction<'static, Sqlite>>,
+}
+
+impl Reads for SqliteStore {
+    type Read = SqliteRead;
+
+    async fn read(&self) -> Result<SqliteRead, StoreError> {
+        let tx = self.pool.begin().await.map_err(db)?;
+        Ok(SqliteRead { tx: Mutex::new(tx) })
     }
 }
 
@@ -183,9 +212,12 @@ pub(super) async fn token_rows(
     Ok(tokens)
 }
 
-impl ReadStore for SqliteStore {
+impl ReadStore for SqliteRead {
     async fn projects(&self) -> Result<Vec<ProjectRow>, StoreError> {
-        let rows = q!("projects_all").fetch_all(&self.pool).await.map_err(db)?;
+        let rows = q!("projects_all")
+            .fetch_all(&mut **self.tx.lock().await)
+            .await
+            .map_err(db)?;
         rows.iter()
             .map(|row| {
                 Ok(ProjectRow {
@@ -201,7 +233,8 @@ impl ReadStore for SqliteStore {
     }
 
     async fn schemas(&self, project: &str) -> Result<Option<ProjectSchemas>, StoreError> {
-        let mut tx = self.pool.begin().await.map_err(db)?;
+        let mut guard = self.tx.lock().await;
+        let tx: &mut SqliteConnection = &mut guard;
         let Some(row) = q!("project_by_slug")
             .bind(project)
             .fetch_optional(&mut *tx)
@@ -242,7 +275,7 @@ impl ReadStore for SqliteStore {
     async fn plans(&self, project: Option<&str>) -> Result<Vec<PlanRow>, StoreError> {
         let rows = q!("plans_all")
             .bind(project)
-            .fetch_all(&self.pool)
+            .fetch_all(&mut **self.tx.lock().await)
             .await
             .map_err(db)?;
         rows.iter()
@@ -264,22 +297,22 @@ impl ReadStore for SqliteStore {
     }
 
     async fn tokens(&self) -> Result<Vec<TokenRow>, StoreError> {
-        let mut conn = self.pool.begin().await.map_err(db)?;
-        token_rows(&mut conn, Tokens::All, "now").await
+        token_rows(&mut **self.tx.lock().await, Tokens::All, "now").await
     }
 
     async fn token_by_hash(&self, hash: &[u8]) -> Result<Option<TokenRow>, StoreError> {
-        let mut conn = self.pool.begin().await.map_err(db)?;
-        Ok(token_rows(&mut conn, Tokens::Hash(hash), "now")
-            .await?
-            .pop())
+        Ok(
+            token_rows(&mut **self.tx.lock().await, Tokens::Hash(hash), "now")
+                .await?
+                .pop(),
+        )
     }
 
     async fn card(&self, project: &str, code: &str) -> Result<Option<CardHead>, StoreError> {
         let row = q!("card_by_code")
             .bind(project)
             .bind(code)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut **self.tx.lock().await)
             .await
             .map_err(db)?;
         row.as_ref().map(head).transpose()
@@ -298,7 +331,7 @@ impl ReadStore for SqliteStore {
             .bind(state)
             .bind(type_name)
             .bind(index)
-            .fetch_all(&self.pool)
+            .fetch_all(&mut **self.tx.lock().await)
             .await
             .map_err(db)?;
         rows.iter().map(head).collect()
@@ -312,7 +345,7 @@ impl ReadStore for SqliteStore {
         let rows = q!("cards_by_ids")
             .bind(ids)
             .bind(project)
-            .fetch_all(&self.pool)
+            .fetch_all(&mut **self.tx.lock().await)
             .await
             .map_err(db)?;
         rows.iter().map(head).collect()
@@ -321,7 +354,7 @@ impl ReadStore for SqliteStore {
     async fn valid_decision(&self, card: i64) -> Result<bool, StoreError> {
         q!("valid_decision")
             .bind(card)
-            .fetch_one(&self.pool)
+            .fetch_one(&mut **self.tx.lock().await)
             .await
             .map_err(db)?
             .try_get(0)
@@ -331,7 +364,7 @@ impl ReadStore for SqliteStore {
     async fn incoming(&self, to: i64) -> Result<Vec<Edge>, StoreError> {
         let rows = q!("incoming")
             .bind(to)
-            .fetch_all(&self.pool)
+            .fetch_all(&mut **self.tx.lock().await)
             .await
             .map_err(db)?;
         rows.iter()
@@ -346,14 +379,13 @@ impl ReadStore for SqliteStore {
     }
 
     async fn reachable(&self, from: i64) -> Result<Vec<Edge>, StoreError> {
-        let mut conn = self.pool.acquire().await.map_err(db)?;
-        reachable(&mut conn, from).await
+        reachable(&mut **self.tx.lock().await, from).await
     }
 
     async fn index_of(&self, card_id: i64) -> Result<Vec<IndexRow>, StoreError> {
         let rows = q!("index_of")
             .bind(card_id)
-            .fetch_all(&self.pool)
+            .fetch_all(&mut **self.tx.lock().await)
             .await
             .map_err(db)?;
         rows.iter()

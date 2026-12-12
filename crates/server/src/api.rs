@@ -9,7 +9,7 @@ pub use error::{ApiError, message};
 
 use crate::app::token::{self, Caller};
 use crate::app::write::{App, Incoming, prepare};
-use crate::store::{Outcome, ReadStore, Route, StoreError, WriteRequest, WriteStore};
+use crate::store::{Outcome, ReadStore, Reads, Route, StoreError, WriteRequest, WriteStore};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::Query;
@@ -28,9 +28,9 @@ pub const VIA: &str = "api";
 pub const IDEMPOTENCY_KEY: &str = "idempotency-key";
 
 /// A store the API can serve from.
-pub trait Store: ReadStore + WriteStore + 'static {}
+pub trait Store: Reads + WriteStore + 'static {}
 
-impl<S: ReadStore + WriteStore + 'static> Store for S {}
+impl<S: Reads + WriteStore + 'static> Store for S {}
 
 /// Shared state of the handlers.
 pub type Shared<S> = Arc<App<S>>;
@@ -81,10 +81,30 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
         .with_state(app)
 }
 
-/// The caller of a request: the holder of the bearer token it carries.
-pub async fn caller<S: ReadStore>(store: &S, headers: &HeaderMap) -> Result<Caller, ApiError> {
+/// The read transaction of a read request and its caller. The bearer token is checked
+/// first: a request without a bearer header is refused before it takes a connection. The
+/// token lookup and every later query of the request run on the returned read, so its
+/// answer is one state of the store.
+pub async fn reader<S: Store>(
+    app: &Shared<S>,
+    headers: &HeaderMap,
+) -> Result<(S::Read, Caller), ApiError> {
+    let secret = bearer(headers)?;
+    let read = app.store().read().await?;
+    let caller = authenticate(&read, secret).await?;
+    Ok((read, caller))
+}
+
+/// The caller of a write, from a read of its own that ends before the write starts.
+pub async fn writer<S: Store>(app: &Shared<S>, headers: &HeaderMap) -> Result<Caller, ApiError> {
+    let secret = bearer(headers)?;
+    authenticate(&app.store().read().await?, secret).await
+}
+
+/// The secret of the one bearer token the request carries.
+fn bearer(headers: &HeaderMap) -> Result<&str, ApiError> {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
-    let secret = values
+    values
         .next()
         .filter(|_| values.next().is_none())
         .and_then(|v| v.to_str().ok())
@@ -92,8 +112,12 @@ pub async fn caller<S: ReadStore>(store: &S, headers: &HeaderMap) -> Result<Call
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
         .map(|(_, secret)| secret.trim())
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| ApiError::new(401, "token_invalid"))?;
-    token::authenticate(store, secret)
+        .ok_or_else(|| ApiError::new(401, "token_invalid"))
+}
+
+/// The holder of the token whose secret is `secret`.
+async fn authenticate<R: ReadStore>(read: &R, secret: &str) -> Result<Caller, ApiError> {
+    token::authenticate(read, secret)
         .await?
         .ok_or_else(|| ApiError::new(401, "token_invalid"))
 }

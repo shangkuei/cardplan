@@ -11,7 +11,7 @@ use cardplan_server::app::plugins;
 use cardplan_server::app::secret::Secret;
 use cardplan_server::app::token;
 use cardplan_server::app::write::App;
-use cardplan_server::store::{AdminStore, SqliteStore};
+use cardplan_server::store::{AdminStore, Reads, SqliteStore};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -52,7 +52,9 @@ pub async fn server() -> Server {
 /// [`server`], with these plugins registered the way the server registers them at start.
 pub async fn server_with(plugins: Vec<Box<dyn CardModule>>) -> Server {
     let (store, owner) = seeded().await;
-    let registry = plugins::registry(&store, plugins).await.unwrap();
+    let registry = plugins::registry(&store.read().await.unwrap(), plugins)
+        .await
+        .unwrap();
     let secret = Secret::new("s".repeat(32)).unwrap();
     let app = Arc::new(App::with_registry(store.clone(), secret, registry));
     Server {

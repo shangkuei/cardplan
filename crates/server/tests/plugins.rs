@@ -4,6 +4,7 @@ mod common;
 use axum::http::StatusCode;
 use cardplan_core::module::{CardModule, RegistryError};
 use cardplan_server::app::plugins::{self, PluginError};
+use cardplan_server::store::Reads;
 use common::{extra, seeded, server_with};
 use serde_json::json;
 
@@ -21,7 +22,7 @@ fn plugin(name: &'static str) -> Box<dyn CardModule> {
 
 async fn refused(plugins: Vec<Box<dyn CardModule>>) -> Vec<RegistryError> {
     let (store, _) = seeded().await;
-    match plugins::registry(&store, plugins).await {
+    match plugins::registry(&store.read().await.unwrap(), plugins).await {
         Err(PluginError::Conflicts(conflicts, _)) => conflicts,
         Err(other) => panic!("expected conflicts, got {other}"),
         Ok(_) => panic!("expected conflicts, got a registry"),
@@ -58,7 +59,12 @@ async fn start_checks_plan_layer_fields_of_every_project() {
     .execute(store.pool())
     .await
     .unwrap();
-    let conflicts = match plugins::registry(&store, vec![plugin("effort"), plugin("text")]).await {
+    let conflicts = match plugins::registry(
+        &store.read().await.unwrap(),
+        vec![plugin("effort"), plugin("text")],
+    )
+    .await
+    {
         Err(PluginError::Conflicts(conflicts, _)) => conflicts,
         _ => panic!("expected conflicts"),
     };
@@ -80,10 +86,13 @@ async fn start_checks_plan_layer_fields_of_every_project() {
 #[tokio::test]
 async fn start_lists_every_conflict_in_its_message() {
     let (store, _) = seeded().await;
-    let err = plugins::registry(&store, vec![plugin("extra"), plugin("model")])
-        .await
-        .err()
-        .expect("refused");
+    let err = plugins::registry(
+        &store.read().await.unwrap(),
+        vec![plugin("extra"), plugin("model")],
+    )
+    .await
+    .err()
+    .expect("refused");
     let message = err.to_string();
     assert!(
         message.contains("plugin extra is named like the data schema extra (in demo)"),
@@ -106,7 +115,7 @@ async fn start_names_the_project_and_plan_that_hold_a_clashing_field() {
     .execute(store.pool())
     .await
     .unwrap();
-    let err = plugins::registry(&store, vec![plugin("effort")])
+    let err = plugins::registry(&store.read().await.unwrap(), vec![plugin("effort")])
         .await
         .err()
         .expect("refused");
@@ -120,7 +129,7 @@ async fn start_names_the_project_and_plan_that_hold_a_clashing_field() {
 #[tokio::test]
 async fn start_accepts_a_plugin_no_stored_name_uses() {
     let (store, _) = seeded().await;
-    let registry = plugins::registry(&store, vec![plugin("shout")])
+    let registry = plugins::registry(&store.read().await.unwrap(), vec![plugin("shout")])
         .await
         .unwrap();
     assert_eq!(registry.plugin_names(), ["shout"]);
@@ -133,9 +142,11 @@ async fn start_without_plugins_does_not_read_stored_schemas() {
         .execute(store.pool())
         .await
         .unwrap();
-    let registry = plugins::registry(&store, vec![]).await.unwrap();
+    let registry = plugins::registry(&store.read().await.unwrap(), vec![])
+        .await
+        .unwrap();
     assert!(registry.plugin_names().is_empty());
-    let err = plugins::registry(&store, vec![plugin("shout")])
+    let err = plugins::registry(&store.read().await.unwrap(), vec![plugin("shout")])
         .await
         .err()
         .expect("refused");

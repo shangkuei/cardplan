@@ -3,8 +3,8 @@ use cardplan_server::app::write::{
     App, Committed, Incoming, WriteIdMissing, prepare, request_hash,
 };
 use cardplan_server::store::{
-    AdminStore, Base, Change, Decision, EventRow, Identity, Outcome, ReadPlan, ReadStore, Reject,
-    Rejection, Route, Snapshot, SqliteStore, StoreError, WriteLogic, WriteRequest,
+    AdminStore, Base, Change, Decision, EventRow, Identity, Outcome, ReadPlan, ReadStore, Reads,
+    Reject, Rejection, Route, Snapshot, SqliteStore, StoreError, WriteLogic, WriteRequest,
 };
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -177,7 +177,15 @@ fn response(out: Outcome) -> Value {
 }
 
 async fn state(store: &SqliteStore) -> String {
-    store.card("demo", "A1").await.unwrap().unwrap().state
+    store
+        .read()
+        .await
+        .unwrap()
+        .card("demo", "A1")
+        .await
+        .unwrap()
+        .unwrap()
+        .state
 }
 
 #[test]
