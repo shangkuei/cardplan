@@ -59,7 +59,7 @@ fn invalid(path: &str, reason: &str) -> Rejection {
 /// given), with the plan's id. A project or plan a session cannot reach is
 /// [`Rejection::OutOfScope`]; one that does not exist is [`Rejection::NotFound`] for
 /// owners.
-async fn reach<S: ReadStore>(
+pub(super) async fn reach<S: ReadStore>(
     store: &S,
     caller: &Caller,
     project: &str,

@@ -3,11 +3,11 @@
 use super::{
     ApiError, Shared, Store, body, json_response, query, reader, write_request, writer, written,
 };
-use crate::app::project;
+use crate::app::{plan, project};
 use crate::store::Route;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
@@ -67,6 +67,25 @@ pub async fn plans<S: Store>(
             .map_err(ApiError::from)?;
         let list: Vec<Value> = rows.iter().map(project::plan_json).collect();
         Ok::<_, ApiError>(json_response(200, &json!({ "plans": list })))
+    };
+    run.await.unwrap_or_else(IntoResponse::into_response)
+}
+
+/// `GET /api/v1/plans/{project}/{plan}`: one plan with its lanes, phases, links,
+/// milestones, decisions and cards.
+pub async fn one<S: Store>(
+    State(app): State<Shared<S>>,
+    Path((project, slug)): Path<(String, String)>,
+    raw: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    headers: HeaderMap,
+) -> Response {
+    let run = async {
+        let (read, caller) = reader(&app, &headers).await?;
+        query(raw, &[])?;
+        let found = plan::plan(&read, &caller, &project, &slug)
+            .await?
+            .map_err(ApiError::from)?;
+        Ok::<_, ApiError>(json_response(200, &found))
     };
     run.await.unwrap_or_else(IntoResponse::into_response)
 }

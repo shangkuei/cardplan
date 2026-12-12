@@ -1,8 +1,9 @@
 //! SQLite store.
 
 use super::{
-    AdminStore, CardHead, Edge, InboxRow, IndexRow, PlanRow, ProjectRow, ProjectSchemas, ReadStore,
-    Reads, SchemaRow, StoreError, Target, TokenRow, WorkflowRows, index_rows,
+    AdminStore, CardHead, DecisionRow, Edge, InboxRow, IndexRow, MilestoneRow, PlanDetail, PlanRow,
+    ProjectRow, ProjectSchemas, ReadStore, Reads, SchemaRow, Section, StoreError, Target, TokenRow,
+    WorkflowRows, index_rows,
 };
 use serde_json::Value;
 use sqlx::sqlite::{
@@ -417,6 +418,110 @@ impl ReadStore for SqliteRead {
             &mut **self.tx.lock().await,
         )
         .await
+    }
+
+    async fn plan_detail(&self, plan: i64) -> Result<Option<PlanDetail>, StoreError> {
+        let conn = &mut **self.tx.lock().await;
+        let Some(row) = q!("plan_full")
+            .bind(plan)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db)?
+        else {
+            return Ok(None);
+        };
+        let sections = |rows: Vec<SqliteRow>| {
+            rows.iter()
+                .map(|r| {
+                    Ok(Section {
+                        key: r.try_get(0)?,
+                        title: r.try_get(1)?,
+                        note: r.try_get(2)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, sqlx::Error>>()
+                .map_err(db)
+        };
+        let lanes = sections(
+            q!("lanes_full")
+                .bind(plan)
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(db)?,
+        )?;
+        let phases = sections(
+            q!("phases_full")
+                .bind(plan)
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(db)?,
+        )?;
+        let links = pairs(q!("plan_links").bind(plan), &mut *conn).await?;
+        let milestones = q!("milestones_of_plan")
+            .bind(plan)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(|r| {
+                let deps: String = r.try_get(4).map_err(db)?;
+                Ok(MilestoneRow {
+                    code: r.try_get(0).map_err(db)?,
+                    title: r.try_get(1).map_err(db)?,
+                    body: r.try_get(2).map_err(db)?,
+                    lane: r.try_get(3).map_err(db)?,
+                    deps: serde_json::from_str(&deps)
+                        .map_err(|e| internal(format!("milestone deps: {e}")))?,
+                })
+            })
+            .collect::<Result<Vec<_>, StoreError>>()?;
+        let decisions = q!("decisions_full")
+            .bind(plan)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(|r| {
+                Ok(DecisionRow {
+                    title: r.try_get(0)?,
+                    body: r.try_get(1)?,
+                    decided_at: r.try_get(2)?,
+                    reference: r.try_get(3)?,
+                    card: r.try_get(4)?,
+                    reopened: r.try_get(5)?,
+                })
+            })
+            .collect::<Result<Vec<_>, sqlx::Error>>()
+            .map_err(db)?;
+        let detail = (|| {
+            Ok::<_, sqlx::Error>(PlanDetail {
+                row: PlanRow {
+                    id: row.try_get(0)?,
+                    project: row.try_get(1)?,
+                    slug: row.try_get(2)?,
+                    title: row.try_get(3)?,
+                    workflow: row.try_get(4)?,
+                    status: row.try_get(5)?,
+                    version: row.try_get(6)?,
+                    created_at: row.try_get(7)?,
+                    updated_at: row.try_get(8)?,
+                },
+                project_id: row.try_get(15)?,
+                kicker: row.try_get(9)?,
+                lede: row.try_get(10)?,
+                revision: row.try_get(11)?,
+                lane_label: row.try_get(12)?,
+                preamble: row.try_get(13)?,
+                op_preamble: row.try_get(14)?,
+                lanes,
+                phases,
+                links,
+                milestones,
+                decisions,
+            })
+        })()
+        .map_err(db)?;
+        Ok(Some(detail))
     }
 
     async fn lanes(&self, plan: i64) -> Result<Vec<String>, StoreError> {
