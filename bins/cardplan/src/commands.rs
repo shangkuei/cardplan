@@ -88,7 +88,14 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 dir: env.body_dir(),
                 from_file: prepared.from_file.clone(),
             };
-            let response = prepared.send(client()?, &files)?;
+            let response = prepared.send(client()?, &files);
+            if let Some(file) = &prepared.edit_file {
+                match &response {
+                    Ok(_) => crate::editor::remove(file),
+                    Err(_) => eprintln!("Your edit is kept in {}", file.display()),
+                }
+            }
+            let response = response?;
             if cli.json {
                 output::json(&response);
             } else {
@@ -230,6 +237,9 @@ pub struct Prepared {
     pub write: Write,
     pub write_id: String,
     pub from_file: Option<std::path::PathBuf>,
+    /// The file an edit made in the editor is in: removed once the server takes the
+    /// write, named otherwise.
+    pub edit_file: Option<std::path::PathBuf>,
 }
 
 impl Prepared {
@@ -238,6 +248,7 @@ impl Prepared {
             write,
             write_id: write::write_id(opts.write_id.as_deref())?,
             from_file: None,
+            edit_file: None,
         })
     }
 

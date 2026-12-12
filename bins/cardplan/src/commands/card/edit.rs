@@ -56,6 +56,7 @@ pub fn prepare(
     let card = target::card(card, default)?;
     let flags = title.is_some() || !set.is_empty() || !unset.is_empty();
     let flags = flags || merged_into.is_some() || *unmerge;
+    let mut edit_file = None;
     let body = match from_file {
         Some(file) => read_body_file(file)?,
         None if flags => {
@@ -85,7 +86,7 @@ pub fn prepare(
             let current = Current::read(get, &card)?;
             let original = projection(&current)?;
             let saved = editor(&original)?;
-            let patched = match patch(&original, &saved.value, &current.versions, *force) {
+            let patched = match patch(&original, &saved.value, &current, &card.code, *force) {
                 Err(Failure::Local(m)) => {
                     return Err(Failure::Local(format!(
                         "{m}; your edit is kept in {}",
@@ -94,10 +95,15 @@ pub fn prepare(
                 }
                 other => other?,
             };
-            editor::remove(&saved.file);
             match patched {
-                Some(b) => body(&b),
-                None => return Ok(Some(Edited::Unchanged(card.full()))),
+                Some(b) => {
+                    edit_file = Some(saved.file);
+                    body(&b)
+                }
+                None => {
+                    editor::remove(&saved.file);
+                    return Ok(Some(Edited::Unchanged(card.full())));
+                }
             }
         }
     };
@@ -110,6 +116,7 @@ pub fn prepare(
     };
     Ok(Some(Edited::Write(Prepared {
         from_file: from_file.clone(),
+        edit_file,
         ..Prepared::new(w, write)?
     })))
 }
@@ -164,19 +171,7 @@ impl Current {
             Some(_) => return Err(not_cardplan()),
         };
         values.remove("_v");
-        refuse_hidden(name, &values)?;
         Ok(values)
-    }
-}
-
-/// Refuses data values the token cannot read: sending them back would overwrite them.
-fn refuse_hidden(schema: &str, values: &Map<String, Value>) -> Result<(), Failure> {
-    // Data fields hold scalars or lists of scalars; an object stands for a hidden value.
-    match values.iter().find(|(_, v)| v.is_object()) {
-        Some((field, _)) => Err(Failure::Local(format!(
-            "{schema}.{field} is a value you cannot read, so the CLI cannot send {schema} back whole"
-        ))),
-        None => Ok(()),
     }
 }
 
@@ -390,24 +385,24 @@ fn projection(current: &Current) -> Result<Value, Failure> {
         };
         let mut values = values.clone();
         values.remove("_v");
-        match builtin_schema(name) {
-            Some(builtin) => {
-                for f in builtin.fields {
-                    if f.server_managed {
-                        values.remove(f.name);
-                    } else if f.nullable {
-                        values.entry(f.name).or_insert(Value::Null);
-                    }
-                }
-                if name == "links" {
-                    links_projection(&mut values)?;
+        if let Some(builtin) = builtin_schema(name) {
+            for f in builtin.fields {
+                if f.server_managed {
+                    values.remove(f.name);
+                } else if f.nullable {
+                    values.entry(f.name).or_insert(Value::Null);
                 }
             }
-            None => refuse_hidden(name, &values)?,
+            if name == "links" {
+                links_projection(&mut values)?;
+            }
         }
         fields.insert(name.clone(), Value::Object(values));
     }
-    for name in ["plan", "lifecycle"] {
+    for name in ["plan", "lifecycle", "links"] {
+        if name == "links" && !fields.contains_key(name) {
+            fields.insert(name.into(), json!({"items": []}));
+        }
         if !fields.contains_key(name) {
             let builtin = builtin_schema(name).expect("a built-in schema");
             let values = builtin
@@ -455,9 +450,11 @@ fn links_projection(values: &mut Map<String, Value>) -> Result<(), Failure> {
 fn patch(
     original: &Value,
     edited: &Value,
-    versions: &Map<String, Value>,
+    current: &Current,
+    code: &str,
     force: bool,
 ) -> Result<Option<Value>, Failure> {
+    let versions = &current.versions;
     let bad = |m: &str| Failure::Local(format!("the edited card {m}; nothing was sent"));
     let Some(top) = edited.as_object() else {
         return Err(bad("is not a JSON object"));
@@ -572,6 +569,10 @@ fn patch(
             })?,
         };
         if_version.insert(key, Value::from(v));
+    }
+    let merge = fields.get("lifecycle").and_then(|l| l.get("merged_into"));
+    if merge.and_then(Value::as_str) == Some(code) {
+        return Err(bad("merges the card into itself"));
     }
     if force {
         // The owner's force lets an active card merge; it means nothing else.

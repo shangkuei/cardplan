@@ -279,6 +279,7 @@ fn from_file_takes_no_content_flags() {
         "--set=demo.model=x",
         "--if-version=demo=1",
         "--unmerge",
+        "--force",
     ] {
         let all = [
             "cardplan",
@@ -317,12 +318,15 @@ fn in_editor(edited: Value) -> Run {
     edit_with(&Server::card(), &["card", "edit", "C4"], Some(edited))
 }
 
-/// The patch an accepted edit sends; its file is gone.
+/// The patch an accepted edit sends; its file is kept until the server takes it.
 fn sent(run: Run) -> Value {
     let Ok(Edited::Write(p)) = run.result else {
         panic!("a change writes, got {:?}", run.result)
     };
-    assert!(!run.file.unwrap().exists(), "the edit's file is left");
+    let file = run.file.unwrap();
+    assert!(file.exists(), "the edit's file is gone before the write");
+    assert_eq!(p.edit_file.as_deref(), Some(file.as_path()));
+    std::fs::remove_file(file).unwrap();
     body_of(&p)
 }
 
@@ -405,6 +409,9 @@ fn the_editor_refuses_what_it_cannot_send() {
     let mut workflow = projected();
     workflow["fields"]["workflow"] = json!({"state": "done"});
     refused(workflow, "the server keeps");
+    let mut itself = projected();
+    itself["fields"]["lifecycle"]["merged_into"] = json!("C4");
+    refused(itself, "into itself");
     let mut extra = projected();
     extra["code"] = json!("C9");
     refused(extra, "`code`");
@@ -538,4 +545,16 @@ fn an_answer_without_the_plan_is_not_cardplans() {
     let server = Server::new(vec![(PRIME, odd)]);
     let m = local_error(flags(&server, &["--title=t"]));
     assert!(m.contains("not cardplan's answer"), "{m}");
+}
+
+#[test]
+fn a_card_without_links_shows_an_empty_list() {
+    let mut bare = primed();
+    bare["card"]["fields"].as_object_mut().unwrap().remove("links");
+    let server = Server::new(vec![(PRIME, bare)]);
+    let mut expected = projected();
+    expected["fields"]["links"] = json!({"items": []});
+    let run = edit_with(&server, &["card", "edit", "C4"], Some(expected.clone()));
+    assert_eq!(run.shown, Some(expected));
+    assert!(matches!(run.result, Ok(Edited::Unchanged(_))));
 }

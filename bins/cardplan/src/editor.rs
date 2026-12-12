@@ -60,12 +60,14 @@ fn command(editor: &str, path: &Path) -> std::process::Command {
     c
 }
 
-/// The editor run on `path`: its words, then the path.
-#[cfg(not(unix))]
+/// The editor run on `path`: through `cmd /C`, so EDITOR may quote a path with spaces,
+/// carry arguments or name a `.cmd` shim.
+#[cfg(windows)]
 fn command(editor: &str, path: &Path) -> std::process::Command {
-    let mut words = editor.split_whitespace();
-    let mut c = std::process::Command::new(words.next().expect("EDITOR is not blank"));
-    c.args(words).arg(path);
+    use std::os::windows::process::CommandExt as _;
+    let mut c = std::process::Command::new("cmd");
+    // The line goes to cmd as written: `/S /C "<EDITOR> "<path>""`.
+    c.raw_arg(format!("/S /C \"{editor} \"{}\"\"", path.display()));
     c
 }
 

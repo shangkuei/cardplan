@@ -289,7 +289,7 @@ pub enum CardCommand {
             long,
             value_name = "FILE",
             requires = "write_id",
-            conflicts_with_all = ["title", "set", "unset", "merged_into", "unmerge", "if_version"]
+            conflicts_with_all = ["title", "set", "unset", "merged_into", "unmerge", "force", "if_version"]
         )]
         from_file: Option<PathBuf>,
         #[command(flatten)]
