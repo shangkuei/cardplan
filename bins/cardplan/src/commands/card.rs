@@ -58,6 +58,16 @@ pub fn view(
                         "--where {path} is given twice; give each field once"
                     )));
                 }
+                // Card references are matched as codes of the project, not PROJECT/CODE.
+                let reference = matches!(
+                    path,
+                    "links.start" | "links.finish" | "lifecycle.merged_into"
+                );
+                if reference && !target::valid_code(value) {
+                    return Err(Failure::Local(format!(
+                        "--where {path} takes a card code of the project, such as C3"
+                    )));
+                }
                 query.push(format!("f.{path}={}", encode(value)));
             }
             let plans = match plan {
@@ -98,7 +108,10 @@ pub fn view(
                     Err(Failure::Api { body, .. })
                         if plan.is_none()
                             && (body["code"] == "field_not_indexed"
-                                || (!filters.is_empty() && body["code"] == "field_invalid")) =>
+                                || (body["code"] == "field_invalid"
+                                    && body["detail"]["path"]
+                                        .as_str()
+                                        .is_some_and(|p| p.starts_with("?f.")))) =>
                     {
                         let why = if body["code"] == "field_not_indexed" {
                             "does not index a --where field"
@@ -128,7 +141,7 @@ pub fn view(
             }
             if skipped > 0 && skipped == plans.len() {
                 return Err(Failure::Local(
-                    "every plan does not index a --where field or refuses its value; check the names and values".into(),
+                    "no plan could apply the --where filters: each one does not index a field or refuses its value; check the names and values".into(),
                 ));
             }
             View {
@@ -165,6 +178,24 @@ fn card_path(card: &CardRef) -> String {
     format!("/api/v1/cards/{}/{}", card.project, card.code)
 }
 
+/// ` (archived)`, ` (merged)` or both for a card that is no longer live.
+fn lifecycle_mark(card: &Value) -> String {
+    let set = |p: &str| card.pointer(p).is_some_and(|v| !v.is_null());
+    let marks: Vec<&str> = [
+        ("/fields/lifecycle/archived_at", "archived"),
+        ("/fields/lifecycle/merged_into", "merged"),
+    ]
+    .into_iter()
+    .filter(|(p, _)| set(p))
+    .map(|(_, m)| m)
+    .collect();
+    if marks.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", marks.join(", "))
+    }
+}
+
 fn card_table(cards: &[Value]) -> String {
     let columns = [
         ("PLAN", "/plan"),
@@ -185,14 +216,7 @@ fn card_table(cards: &[Value]) -> String {
                         return cell;
                     }
                     // The listing keeps archived and merged cards: say so.
-                    let set = |p: &str| c.pointer(p).is_some_and(|v| !v.is_null());
-                    if set("/fields/lifecycle/archived_at") {
-                        format!("{cell} (archived)")
-                    } else if set("/fields/lifecycle/merged_into") {
-                        format!("{cell} (merged)")
-                    } else {
-                        cell
-                    }
+                    format!("{cell}{}", lifecycle_mark(c))
                 })
                 .collect()
         })
@@ -210,8 +234,9 @@ fn show(card: &CardRef, shown: &Value) -> String {
     let mut out = format!("{}/{}  {}\n", card.project, at("/code"), at("/title"));
     // A single read carries no readiness; `card ls` shows it.
     out.push_str(&format!(
-        "state: {}  type: {}\n",
+        "state: {}{}  type: {}\n",
         at("/fields/workflow/state"),
+        lifecycle_mark(shown),
         at("/fields/type/name"),
     ));
     if shown.pointer("/fields/workflow/claimed") == Some(&Value::Bool(true)) {
@@ -351,15 +376,23 @@ fn field_type(
 /// `value` as JSON of the scalar type `ty`.
 fn typed(value: &str, ty: ScalarType, path: &str) -> Result<Value, String> {
     let bad = || format!("{path}: `{value}` is not of type {}", ty.as_str());
+    // Numbers keep the digits given: serde's number, not a round trip through f64.
+    let number = || {
+        if value.trim() != value {
+            return Err(bad());
+        }
+        serde_json::from_str::<serde_json::Number>(value).map_err(|_| bad())
+    };
     Ok(match ty {
         ScalarType::String => Value::from(value),
-        ScalarType::Integer => Value::from(value.parse::<i64>().map_err(|_| bad())?),
-        ScalarType::Number => {
-            let n: f64 = value.parse().map_err(|_| bad())?;
-            serde_json::Number::from_f64(n)
-                .map(Value::Number)
-                .ok_or_else(bad)?
+        ScalarType::Integer => {
+            let n = number()?;
+            if !(n.is_i64() || n.is_u64()) {
+                return Err(bad());
+            }
+            Value::Number(n)
         }
+        ScalarType::Number => Value::Number(number()?),
         ScalarType::Boolean => Value::from(value.parse::<bool>().map_err(|_| bad())?),
     })
 }
@@ -422,8 +455,10 @@ fn set_fields(
 /// The version of `schema` on `card`, read from the server.
 fn card_version(get: &mut Get<'_>, card: &CardRef, schema: &str) -> Result<u64, Failure> {
     let shown = get(&card_path(card))?;
-    let (Some(versions), true) = (shown["versions"].as_object(), shown["fields"].is_object())
-    else {
+    if !shown["fields"].is_object() {
+        return Err(not_cardplan());
+    }
+    let Some(versions) = shown["versions"].as_object() else {
         return Err(not_cardplan());
     };
     // The server counts a schema the card has never written as version 0.

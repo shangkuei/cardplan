@@ -372,7 +372,7 @@ fn across_plans_a_plan_that_refuses_a_where_value_is_skipped() {
             "/api/v1/plans?project=demo" => Ok(json!({"plans": [{"slug": "r"}, {"slug": "s"}]})),
             "/api/v1/plans/demo/r/cards?f.demo.count=x" => Err(Failure::Api {
                 status: 422,
-                body: json!({"code": "field_invalid"}),
+                body: json!({"code": "field_invalid", "detail": {"path": "?f.demo.count"}}),
             }),
             "/api/v1/plans/demo/s/cards?f.demo.count=x" => Ok(json!({"cards": []})),
             other => panic!("unexpected read {other}"),
@@ -383,6 +383,74 @@ fn across_plans_a_plan_that_refuses_a_where_value_is_skipped() {
     // With --plan the refusal stands.
     let cli = parse(&["card", "ls", "--plan=r", "--where=demo.count=x"]);
     assert!(view(&cli.command, Some("demo"), &mut get).is_err());
+}
+
+#[test]
+fn a_plan_listing_with_a_bad_slug_is_not_cardplans() {
+    for plans in [json!([{"slug": "r"}, {}]), json!([{"slug": "Bad/X"}])] {
+        let server = Server::new(vec![(
+            "/api/v1/plans?project=demo",
+            json!({ "plans": plans }),
+        )]);
+        let mut get = |p: &str| server.get(p);
+        let cli = parse(&["card", "ls"]);
+        let Err(Failure::Local(m)) = view(&cli.command, Some("demo"), &mut get) else {
+            panic!("{plans} must be refused");
+        };
+        assert!(m.contains("not cardplan's answer"), "{m}");
+    }
+}
+
+#[test]
+fn where_takes_a_bare_code_for_card_references() {
+    let server = Server::new(vec![]);
+    let mut get = |p: &str| server.get(p);
+    let cli = parse(&["card", "ls", "--plan=r", "--where=links.start=demo/C3"]);
+    let Err(Failure::Local(m)) = view(&cli.command, Some("demo"), &mut get) else {
+        panic!("PROJECT/CODE must be refused");
+    };
+    assert!(m.contains("card code"), "{m}");
+    assert!(server.asked.borrow().is_empty());
+}
+
+#[test]
+fn numbers_keep_the_digits_given() {
+    assert_eq!(
+        typed("9007199254740993", ScalarType::Number, "p")
+            .unwrap()
+            .to_string(),
+        "9007199254740993"
+    );
+    assert_eq!(
+        typed("18446744073709551615", ScalarType::Integer, "p")
+            .unwrap()
+            .to_string(),
+        "18446744073709551615"
+    );
+    assert_eq!(typed("1.5", ScalarType::Number, "p").unwrap(), json!(1.5));
+    for (bad, ty) in [
+        ("1.5", ScalarType::Integer),
+        (" 1", ScalarType::Integer),
+        ("NaN", ScalarType::Number),
+        ("1x", ScalarType::Number),
+    ] {
+        assert!(typed(bad, ty, "p").is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn card_show_marks_an_archived_card() {
+    let mut card = shown();
+    card["fields"]["lifecycle"] =
+        json!({"archived_at": "2026-12-12T00:00:00Z", "merged_into": "C3"});
+    let server = Server::new(vec![("/api/v1/cards/demo/C4", card)]);
+    let v = view_of(&server, &["card", "show", "C4"]);
+    assert!(
+        v.text
+            .contains("state: open (archived, merged)  type: code"),
+        "{}",
+        v.text
+    );
 }
 
 #[test]
@@ -400,6 +468,11 @@ fn a_version_the_card_never_wrote_is_zero() {
         panic!("an answer that is not a card must be refused");
     };
     assert!(m.contains("not cardplan's answer"), "{m}");
+    // A card answer needs both its versions and its fields.
+    let mut no_fields = shown();
+    no_fields.as_object_mut().unwrap().remove("fields");
+    let server = Server::new(vec![("/api/v1/cards/demo/C4", no_fields)]);
+    assert!(prepare_with(&server, &["card", "archive", "C4"]).is_err());
 }
 
 #[test]
