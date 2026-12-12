@@ -1,5 +1,6 @@
 //! SQLite write path.
 
+use super::index::index_rows;
 use super::sqlite::{Tokens, db, head, plan_detail, reachable, token_rows, write_index};
 use super::{
     Auth, Base, CardHead, CardRef, Change, Constraint, Decision, Edge, Identity, InboxItem,
@@ -10,6 +11,9 @@ use serde_json::{Map, Value};
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection};
 use std::collections::HashSet;
+
+/// Cards reindexed per statement: their fields are held in memory together.
+const REINDEX_BATCH: usize = 500;
 
 /// Failure classes inside a write, before they become outcomes or store errors.
 #[derive(Debug)]
@@ -997,17 +1001,30 @@ async fn write(
                     )));
                 }
             }
-            Change::Reindex { id, indexed } => {
-                let row = q!("reindex_card")
-                    .bind(id)
-                    .fetch_optional(&mut *tx)
-                    .await?
-                    .ok_or_else(|| internal(format!("card {id} not found")))?;
-                in_project(Some(row.try_get(0)?), &format!("card {id}"))?;
-                let fields: String = row.try_get(1)?;
-                let fields: Value =
-                    serde_json::from_str(&fields).map_err(|e| internal(e.to_string()))?;
-                write_index(tx, *id, &fields, indexed).await?;
+            Change::Reindex { ids, indexed } => {
+                // In batches: a schema write can reindex every card of the project, and
+                // one statement per row would take seconds.
+                for batch in ids.chunks(REINDEX_BATCH) {
+                    let list = serde_json::to_string(batch).map_err(|e| internal(e.to_string()))?;
+                    let found = q!("reindex_cards").bind(&list).fetch_all(&mut *tx).await?;
+                    let mut rows = Vec::new();
+                    for row in &found {
+                        let id: i64 = row.try_get(0)?;
+                        in_project(Some(row.try_get(1)?), &format!("card {id}"))?;
+                        let fields: String = row.try_get(2)?;
+                        let fields: Value =
+                            serde_json::from_str(&fields).map_err(|e| internal(e.to_string()))?;
+                        for r in index_rows(&fields, indexed) {
+                            rows.push((id, r.path, r.value));
+                        }
+                    }
+                    if found.len() != batch.len() {
+                        return Err(internal("a reindexed card was not found"));
+                    }
+                    q!("delete_index_of").bind(&list).execute(&mut *tx).await?;
+                    let rows = serde_json::to_string(&rows).map_err(|e| internal(e.to_string()))?;
+                    q!("insert_index_rows").bind(rows).execute(&mut *tx).await?;
+                }
             }
             Change::InsertPlan {
                 id,

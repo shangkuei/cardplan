@@ -271,6 +271,54 @@ async fn generated_columns_follow_fields_and_index_is_written_with_the_card() {
     );
 }
 
+/// A reindex of many cards rewrites every listed card's rows, however many there are,
+/// and leaves the other cards alone.
+#[tokio::test]
+async fn a_reindex_rewrites_the_rows_of_every_listed_card() {
+    let store = seeded().await;
+    let codes: Vec<String> = (0..1_201).map(|n| format!("C{n}")).collect();
+    let cards = codes
+        .iter()
+        .map(|c| (c.as_str(), fields(1, "todo", json!([]))))
+        .collect();
+    create(&store, "w1", cards).await;
+    let rows = async |path: &str| -> i64 {
+        sqlx::query("SELECT count(*) FROM card_index WHERE path = ?1")
+            .bind(path)
+            .fetch_one(store.pool())
+            .await
+            .unwrap()
+            .get(0)
+    };
+    assert_eq!(
+        (rows("demo.effort").await, rows("demo.tags").await),
+        (1_201, 2_402)
+    );
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM card WHERE code != 'C0' ORDER BY id")
+        .fetch_all(store.pool())
+        .await
+        .unwrap();
+    let changes = vec![Change::Reindex {
+        ids,
+        indexed: vec!["demo.effort".into()],
+    }];
+    let logic = Logic::new(move |_| ok(changes.clone()));
+    let out = store
+        .execute(&request("w2", Some(1), None), &logic)
+        .await
+        .unwrap();
+    assert!(
+        matches!(out, Outcome::Applied { status: 200, .. }),
+        "{out:?}"
+    );
+    // C0 was not listed and keeps its tag rows.
+    assert_eq!(
+        (rows("demo.effort").await, rows("demo.tags").await),
+        (1_201, 2)
+    );
+    assert_eq!(rows("plan.lane").await, 1_201);
+}
+
 #[tokio::test]
 async fn the_logic_sees_base_and_planned_reads() {
     let store = seeded().await;
@@ -821,6 +869,15 @@ async fn writes_outside_the_route_project_are_internal_errors() {
             id: 7,
             title: None,
             fields: fields(1, "todo", json!([])),
+            indexed: vec![],
+        }],
+        // Reindex a card of another project, or one that doesn't exist.
+        vec![Change::Reindex {
+            ids: vec![7],
+            indexed: vec![],
+        }],
+        vec![Change::Reindex {
+            ids: vec![99],
             indexed: vec![],
         }],
         // Events and inbox items on a card of another project.

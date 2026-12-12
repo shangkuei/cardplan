@@ -596,7 +596,7 @@ pub(super) fn reindex(
             &defined(rows, &def.schemas),
         )?))
     };
-    let mut moved: HashMap<(i64, &str), Option<Vec<String>>> = HashMap::new();
+    let mut moved: HashMap<(i64, &str), Option<usize>> = HashMap::new();
     let mut changes = Vec::new();
     for head in cards {
         if plan.is_some_and(|p| p != head.plan_id) {
@@ -606,13 +606,18 @@ pub(super) fn reindex(
         if let Entry::Vacant(slot) = moved.entry(key) {
             let old = indexed(before, key.0, key.1)?;
             let new = indexed(after, key.0, key.1)?;
-            slot.insert((old != new).then_some(new));
+            slot.insert((old != new).then(|| {
+                changes.push(Change::Reindex {
+                    ids: vec![],
+                    indexed: new,
+                });
+                changes.len() - 1
+            }));
         }
-        if let Some(Some(paths)) = moved.get(&key) {
-            changes.push(Change::Reindex {
-                id: head.id,
-                indexed: paths.clone(),
-            });
+        if let Some(&Some(n)) = moved.get(&key)
+            && let Change::Reindex { ids, .. } = &mut changes[n]
+        {
+            ids.push(head.id);
         }
     }
     Ok(changes)
