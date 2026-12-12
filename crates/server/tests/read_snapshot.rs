@@ -114,7 +114,8 @@ async fn a_single_card_read_is_one_state_when_a_write_lands_between_its_queries(
         .unwrap()
         .unwrap();
     assert!(read.done.load(Ordering::SeqCst), "the write ran");
-    // The state before the write: the old title and nothing blocked.
+    // The state before the write: nothing blocked. (The title was read before the write
+    // either way; `blocks` comes from a later query.)
     assert_eq!(got["title"], "A1");
     assert_eq!(got["blocks"], json!([]));
     // The write committed: a later request sees all of it.
@@ -187,18 +188,22 @@ async fn a_request_without_a_token_is_refused_before_it_takes_a_connection() {
     for _ in 0..s.store.pool().options().get_max_connections() {
         held.push(s.store.read().await.unwrap());
     }
-    let started = std::time::Instant::now();
     for (method, uri) in [
         ("GET", "/api/v1/plans/demo/p1/cards"),
         ("GET", "/api/v1/projects"),
         ("POST", "/api/v1/projects"),
     ] {
-        let (status, body) = s.send(method, uri, None, Some("k1"), None).await;
+        // Taking a connection would wait out the pool's acquire timeout (at least 5 s).
+        let (status, body) = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            s.send(method, uri, None, Some("k1"), None),
+        )
+        .await
+        .expect("answered without waiting for a connection");
         assert_eq!(
             (status.as_u16(), &body["code"]),
             (401, &json!("token_invalid"))
         );
     }
-    assert!(started.elapsed() < std::time::Duration::from_secs(1));
     drop(held);
 }
