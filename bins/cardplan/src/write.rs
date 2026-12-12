@@ -84,7 +84,7 @@ pub fn send(
                     .to_owned()
             })?;
             private_dir(dir)?;
-            let path = body_file(dir, write_id);
+            let path = body_file(dir, api.server().as_str(), write, write_id);
             let fresh = save(&path, &write.body)?;
             (Some(path), fresh)
         }
@@ -94,7 +94,7 @@ pub fn send(
         files
             .dir
             .as_deref()
-            .is_some_and(|dir| *path == body_file(dir, write_id))
+            .is_some_and(|dir| *path == body_file(dir, api.server().as_str(), write, write_id))
     });
     let settle = |settled: bool| {
         if let Some(path) = own {
@@ -134,8 +134,10 @@ pub fn send(
             // replay, a conflict or validation error from the write itself, or a 400,
             // which the same bytes got the first time too. Sign-in, scope, a gateway's
             // page, or the id answering another token (`write_id_reused`) keep it.
-            let settles =
-                matches!(status, 200..=299 | 400 | 409 | 422) && code != Some("write_id_reused");
+            // A `body_invalid` 400 may come from a body cut off on the way, not from
+            // the bytes themselves, so it settles nothing either.
+            let settles = matches!(status, 200..=299 | 400 | 409 | 422)
+                && !matches!(code, Some("write_id_reused" | "body_invalid"));
             settle(fresh || (from_cardplan && settles));
             match answer {
                 Ok(_) if !from_cardplan => Err(Failure::Local(format!(
@@ -149,8 +151,19 @@ pub fn send(
 }
 
 /// Where the body of the content write `write_id` is kept until the server answers.
-pub fn body_file(dir: &Path, write_id: &str) -> PathBuf {
-    dir.join(format!("{write_id}.json"))
+/// The name also carries a hash of the server, method and path, so the same write id
+/// used for another request or another server never shares (or removes) this file.
+pub fn body_file(dir: &Path, server: &str, write: &Write, write_id: &str) -> PathBuf {
+    // FNV-1a: stable across runs and builds, which a file name needs.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let method = format!("{:?}", write.method);
+    for part in [server, method.as_str(), write.path.as_str()] {
+        for byte in part.bytes().chain([0]) {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    dir.join(format!("{write_id}.{hash:016x}.json"))
 }
 
 /// Creates `dir` readable by the user only, and refuses one that others can reach.
@@ -310,6 +323,12 @@ mod tests {
         }
     }
 
+    /// The body file of `content_write()` sent to the fake server as `id`.
+    fn saved(dir: &Path, id: &str) -> PathBuf {
+        let server = Server::parse("https://plan.example").unwrap();
+        body_file(dir, server.as_str(), &content_write(), id)
+    }
+
     /// A fresh private body directory.
     fn files() -> BodyFiles {
         let dir = std::env::temp_dir()
@@ -406,7 +425,7 @@ mod tests {
             send(&api, &write, "id-1", &files),
             Err(Failure::Unknown)
         ));
-        let file = body_file(&dir, "id-1");
+        let file = saved(&dir, "id-1");
         assert_eq!(std::fs::read(&file).unwrap(), write.body);
         #[cfg(unix)]
         {
@@ -455,7 +474,7 @@ mod tests {
         let files = files();
         let dir = files.dir.clone().unwrap();
         private_dir(&dir).unwrap();
-        std::fs::write(body_file(&dir, "clash"), b"other").unwrap();
+        std::fs::write(saved(&dir, "clash"), b"other").unwrap();
         let api = fake(Answer::Definite {
             status: 200,
             body: b"{}".to_vec(),
@@ -485,7 +504,7 @@ mod tests {
             ),
         ] {
             assert!(send(&fake(answer), &content_write(), id, &files).is_err());
-            assert!(!body_file(&dir, id).exists(), "{id}");
+            assert!(!saved(&dir, id).exists(), "{id}");
         }
     }
 
@@ -498,7 +517,7 @@ mod tests {
             reason: "timeout".into(),
         });
         assert!(send(&unknown, &write, "r", &files).is_err());
-        let file = body_file(&dir, "r");
+        let file = saved(&dir, "r");
         let rerun = BodyFiles {
             from_file: Some(file.clone()),
             ..files.clone()
@@ -514,6 +533,11 @@ mod tests {
             Answer::Definite {
                 status: 403,
                 body: b"<html>Access denied</html>".to_vec(),
+            },
+            // A body cut off on the way to the server.
+            Answer::Definite {
+                status: 400,
+                body: br#"{"code":"body_invalid"}"#.to_vec(),
             },
         ] {
             assert!(send(&fake(answer), &write, "r", &rerun).is_err());
@@ -531,6 +555,21 @@ mod tests {
         });
         assert!(send(&conflict, &write, "r", &rerun).is_err());
         assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_write_id_names_a_body_file_per_server_and_request() {
+        let dir = Path::new("/d");
+        let write = content_write();
+        let other_path = Write {
+            path: "/api/v1/schemas/demo/cost".into(),
+            ..content_write()
+        };
+        let a = body_file(dir, "https://a.example/", &write, "id");
+        assert_eq!(a, body_file(dir, "https://a.example/", &write, "id"));
+        assert_ne!(a, body_file(dir, "https://b.example/", &write, "id"));
+        assert_ne!(a, body_file(dir, "https://a.example/", &other_path, "id"));
+        assert!(a.to_str().unwrap().starts_with("/d/id."));
     }
 
     #[test]
@@ -553,7 +592,7 @@ mod tests {
             reason: "timeout".into(),
         });
         assert!(send(&unknown, &write, "k", &files).is_err());
-        let file = body_file(&dir, "k");
+        let file = saved(&dir, "k");
         let rerun = BodyFiles {
             from_file: Some(file.clone()),
             ..files
@@ -581,6 +620,6 @@ mod tests {
             body: br#"{"version":1}"#.to_vec(),
         });
         send(&api, &content_write(), "ok", &files).unwrap();
-        assert!(!body_file(&dir, "ok").exists());
+        assert!(!saved(&dir, "ok").exists());
     }
 }
