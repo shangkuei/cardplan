@@ -20,10 +20,10 @@ pub enum PluginError {
 
 /// The data schema layers stored in every project, as the start check reads them.
 #[derive(Debug, Default)]
-pub struct Stored(Vec<Layer>);
+pub struct Stored(Vec<StoredLayer>);
 
 #[derive(Debug)]
-struct Layer {
+struct StoredLayer {
     /// `project` or `project/plan`.
     at: String,
     name: String,
@@ -110,6 +110,10 @@ pub async fn registry<S: ReadStore>(
     plugins: Vec<Box<dyn CardModule>>,
 ) -> Result<Registry, PluginError> {
     let mut stored = Stored::default();
+    if plugins.is_empty() {
+        // Nothing to clash with: the start does not depend on reading stored schemas.
+        return Registry::new(plugins, &[]).map_err(|c| PluginError::Conflicts(c, stored));
+    }
     for project in store.projects().await.map_err(PluginError::Projects)? {
         let read = store.schemas(&project.slug).await;
         let read = read.map_err(|error| PluginError::Store {
@@ -133,7 +137,7 @@ pub async fn registry<S: ReadStore>(
                 .and_then(|p| p.as_object())
                 .map(|p| p.keys().cloned().collect())
                 .unwrap_or_default();
-            stored.0.push(Layer {
+            stored.0.push(StoredLayer {
                 at,
                 name: row.name,
                 fields,

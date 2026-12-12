@@ -127,6 +127,26 @@ async fn start_accepts_a_plugin_no_stored_name_uses() {
 }
 
 #[tokio::test]
+async fn start_without_plugins_does_not_read_stored_schemas() {
+    let (store, _) = seeded().await;
+    sqlx::query("DROP TABLE schema_def")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let registry = plugins::registry(&store, vec![]).await.unwrap();
+    assert!(registry.plugin_names().is_empty());
+    let err = plugins::registry(&store, vec![plugin("shout")])
+        .await
+        .err()
+        .expect("refused");
+    assert!(
+        err.to_string()
+            .starts_with("reading the data schemas of project demo:"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
 async fn a_schema_may_not_take_a_plugins_name() {
     let s = server_with(vec![plugin("shout")]).await;
     let (status, err) = s

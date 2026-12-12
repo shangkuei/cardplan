@@ -102,7 +102,9 @@ impl<S: std::fmt::Debug> std::fmt::Debug for App<S> {
 }
 
 impl<S: WriteStore> App<S> {
-    /// An app over `store` with the built-in modules only.
+    /// An app over `store` with the built-in modules only, for tests and tools. A server
+    /// builds its registry with [`plugins::registry`](super::plugins::registry) and uses
+    /// [`App::with_registry`], so plugin names are checked against stored schemas.
     pub fn new(store: S, secret: Secret) -> Self {
         let registry = Registry::new(vec![], &[]).expect("the built-in modules register");
         Self::with_registry(store, secret, registry)
