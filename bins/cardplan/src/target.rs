@@ -72,6 +72,12 @@ impl PlanRef {
     pub fn full(&self) -> String {
         format!("{}/{}", self.project, self.plan)
     }
+
+    /// The API path of the plan's merged schemas. Every command that reads or writes a
+    /// plan's schemas builds its path here.
+    pub fn schemas_path(&self) -> String {
+        format!("/api/v1/schemas/{}/plans/{}", self.project, self.plan)
+    }
 }
 
 /// The project `given`, or the default one when none is given.
