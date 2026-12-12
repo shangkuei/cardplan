@@ -282,8 +282,8 @@ fn summary(report: &Report) -> Value {
     Value::Object(out)
 }
 
-/// Sends the kept report `kept` again, alone: a definite answer ends the command with
-/// [`Reported::Replayed`], whatever it is.
+/// Sends the kept report `kept` again, alone: an answer that settles it ends the
+/// command with [`Reported::Replayed`], whatever it is.
 fn replay(api: &dyn Api, file: &CardFile, kept: &Pending) -> Result<Reported, Failure> {
     let card = card_of(&kept.path)?;
     let method = match kept.method.as_str() {
@@ -453,32 +453,36 @@ fn settle(
             }
             Ok(Ok(value))
         }
-        403 => {
-            drop_pending(file, pending, false)?;
+        403 | 409 if status == 403 || code == "claim_lost" => {
+            drop_pending(file, pending, status == 409)?;
             let sent: Value = serde_json::from_str(&pending.body).unwrap_or(Value::Null);
-            if sent["force"] == true || sent["ignoreGates"] == true {
-                return Err(Failure::Local(format!(
+            let message = if status == 409 {
+                format!(
+                    "the write to {} was applied, but its claim cannot be rebuilt: ask the owner to take the card over",
+                    card.full()
+                )
+            } else if sent["force"] == true || sent["ignoreGates"] == true {
+                format!(
                     "{} refused this write ({status} {code}): only the owner may use --force or --ignore-gates",
                     api.server().as_str()
-                )));
-            }
-            if !resend {
-                return Err(Failure::Local(format!(
+                )
+            } else if !resend {
+                format!(
                     "the token does not reach {} ({status} {code}): the write was not applied",
                     card.full()
-                )));
+                )
+            } else {
+                format!(
+                    "the token no longer reaches {} ({status} {code}), so whether this write was applied cannot be checked: ask the owner to check the card's events and inbox",
+                    card.full()
+                )
+            };
+            // A replay ends with its answer, like any other definite one.
+            if write.is_none() {
+                eprintln!("{message}");
+                return Ok(Err((status, value)));
             }
-            Err(Failure::Local(format!(
-                "the token no longer reaches {} ({status} {code}), so whether this write was applied cannot be checked: ask the owner to check the card's events and inbox",
-                card.full()
-            )))
-        }
-        409 if code == "claim_lost" => {
-            drop_pending(file, pending, true)?;
-            Err(Failure::Local(format!(
-                "the write to {} was applied, but its claim cannot be rebuilt: ask the owner to take the card over",
-                card.full()
-            )))
+            Err(Failure::Local(message))
         }
         401 | 429 => {
             eprintln!("{kept_line}");

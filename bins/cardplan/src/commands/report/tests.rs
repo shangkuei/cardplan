@@ -302,14 +302,13 @@ fn a_lost_scope_drops_the_write_and_says_it_cannot_be_checked() {
         &resolved(&["note", "C1", "a"], None),
     )
     .unwrap_err();
+    // Sent first, the kept write's refusal ends the command as a replay.
     let api = scripted(vec![refused(403, "out_of_scope")]);
-    let Err(Failure::Local(e)) = send(&api, &k.1, &resolved(&["note", "C1", "b"], None)) else {
-        panic!("refused")
+    let Reported::Replayed(out) = send(&api, &k.1, &resolved(&["note", "C1", "b"], None)).unwrap()
+    else {
+        panic!("replayed")
     };
-    assert!(
-        e.contains("ask the owner to check the card's events and inbox"),
-        "{e}"
-    );
+    assert_eq!(out["replayed"]["status"], 403);
     let st = k.1.read().unwrap();
     assert_eq!(st.pending, None);
     assert_eq!(st.claim_id.as_deref(), Some("c1"));
@@ -318,6 +317,15 @@ fn a_lost_scope_drops_the_write_and_says_it_cannot_be_checked() {
 #[test]
 fn a_lost_claim_drops_the_write_and_the_claim_id() {
     let k = kept(Some(2), Some("c1"));
+    let api = scripted(vec![refused(409, "claim_lost")]);
+    let Err(Failure::Local(e)) = send(&api, &k.1, &resolved(&["note", "C1", "a"], None)) else {
+        panic!("refused")
+    };
+    assert!(e.contains("ask the owner to take the card over"), "{e}");
+    let st = k.1.read().unwrap();
+    assert_eq!((st.pending.as_ref(), st.claim_id.as_deref()), (None, None));
+    // Sent first, the kept write's lost claim ends the command as a replay.
+    k.1.update(|st| st.claim_id = Some("c1".into())).unwrap();
     send(
         &scripted(vec![unknown()]),
         &k.1,
@@ -325,10 +333,11 @@ fn a_lost_claim_drops_the_write_and_the_claim_id() {
     )
     .unwrap_err();
     let api = scripted(vec![refused(409, "claim_lost")]);
-    let Err(Failure::Local(e)) = send(&api, &k.1, &resolved(&["note", "C1", "b"], None)) else {
-        panic!("refused")
+    let Reported::Replayed(out) = send(&api, &k.1, &resolved(&["note", "C1", "b"], None)).unwrap()
+    else {
+        panic!("replayed")
     };
-    assert!(e.contains("ask the owner to take the card over"), "{e}");
+    assert_eq!(out["replayed"]["result"]["code"], "claim_lost");
     let st = k.1.read().unwrap();
     assert_eq!((st.pending.as_ref(), st.claim_id.as_deref()), (None, None));
 }
