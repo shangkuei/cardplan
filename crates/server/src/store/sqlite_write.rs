@@ -84,6 +84,7 @@ async fn run(
     request: &WriteRequest,
     logic: &dyn WriteLogic,
 ) -> Result<Outcome, Failure> {
+    let _turn = store.write_turn().await?;
     let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await?;
     let (auth, card_id, route_plan, inbox) = match authorize(&mut tx, request).await? {
         Ok(found) => found,

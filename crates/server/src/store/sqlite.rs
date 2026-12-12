@@ -12,8 +12,9 @@ use sqlx::sqlite::{
 };
 use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 
 /// The least time to wait for a pool connection, whether for a free one or for opening a new
 /// one. Kept apart from the lock wait, so a short busy timeout does not cut a slow open short.
@@ -32,6 +33,12 @@ pub const MAX_CONNECTIONS: u32 = 16;
 #[derive(Clone, Debug)]
 pub struct SqliteStore {
     pub(super) pool: SqlitePool,
+    /// Writes of this store (and its clones) take this in turn before SQLite's write lock,
+    /// first come first served: SQLite's own lock wait polls with growing sleeps, so a
+    /// write that has waited a while can be overtaken and stall for tens of milliseconds.
+    /// Writers in other processes still meet only SQLite's lock wait.
+    writer: Arc<Mutex<()>>,
+    busy_timeout: Duration,
 }
 
 impl SqliteStore {
@@ -53,7 +60,19 @@ impl SqliteStore {
             .connect_with(options)
             .await
             .map_err(db)?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            writer: Arc::default(),
+            busy_timeout,
+        })
+    }
+
+    /// Waits for this store's turn to write, up to the busy timeout; hold the guard until
+    /// the write transaction ends.
+    pub(super) async fn write_turn(&self) -> Result<MutexGuard<'_, ()>, StoreError> {
+        tokio::time::timeout(self.busy_timeout, self.writer.lock())
+            .await
+            .map_err(|_| StoreError::Busy)
     }
 
     /// The connection pool.
@@ -619,6 +638,7 @@ impl AdminStore for SqliteStore {
         &self,
         indexed: &(dyn Fn(&CardHead) -> Vec<String> + Sync),
     ) -> Result<(), StoreError> {
+        let _turn = self.write_turn().await?;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
         let cards = q!("cards_all")
             .fetch_all(&mut *tx)
