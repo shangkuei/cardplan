@@ -242,6 +242,26 @@ async fn bad_values_are_refused() {
             json!({"links": (0..51).map(|_| json!({"label": "L", "url": "https://x.test"})).collect::<Vec<_>>()}),
             "/links",
         ),
+        (
+            json!({"phases": [{"key": "\u{2800}", "title": "Blank"}]}),
+            "/phases/0/key",
+        ),
+        (
+            json!({"lanes": [{"key": "a", "title": "A", "a/b": 1}]}),
+            "/lanes/0/a~1b",
+        ),
+        (
+            json!({"links": [{"label": "L", "url": "https://x.test:8a/"}]}),
+            "/links/0/url",
+        ),
+        (
+            json!({"links": [{"label": "L", "url": "https://[::1"}]}),
+            "/links/0/url",
+        ),
+        (
+            json!({"phases": (0..201).map(|i| json!({"key": i.to_string(), "title": "T"})).collect::<Vec<_>>()}),
+            "/phases",
+        ),
     ] {
         let mut body = body;
         body["ifVersion"] = json!({"plan": 1});
@@ -460,4 +480,33 @@ async fn a_merged_cards_lane_stays_and_a_stored_workflow_is_no_change() {
     )
     .await;
     assert_eq!((status, answer), (StatusCode::OK, json!({"version": 1})));
+}
+
+#[tokio::test]
+async fn checks_run_in_order() {
+    let s = server().await;
+    // A stale version with a bad body names the body.
+    let (status, err) = patch(&s, P1, "w1", json!({"ifVersion": {"plan": 9}, "title": 3})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    assert_eq!(err["detail"]["path"], "/title");
+    // A stale version on an edit that would change nothing is still a conflict.
+    let (status, err) = patch(&s, P1, "w2", json!({"ifVersion": {"plan": 9}})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{err}");
+    // Good links of each form.
+    let (status, answer) = patch(
+        &s,
+        P1,
+        "w3",
+        json!({"ifVersion": {"plan": 1}, "links": [
+            {"label": "Port", "url": "https://x.test:8443/a"},
+            {"label": "Six", "url": "http://[::1]:80/"},
+        ]}),
+    )
+    .await;
+    assert_eq!((status, answer), (StatusCode::OK, json!({"version": 2})));
+    // An archived plan refuses before the body is read.
+    exec(&s, "UPDATE plan SET status = 'archived' WHERE id = 1").await;
+    let (status, err) = patch(&s, P1, "w4", json!({"title": 3})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    assert_eq!(err["code"], "plan_archived");
 }

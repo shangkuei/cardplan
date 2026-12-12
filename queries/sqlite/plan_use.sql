@@ -1,4 +1,4 @@
-SELECT 'card', NULL, NULL FROM card WHERE plan_id = ?1
+SELECT 'card', NULL, NULL WHERE EXISTS (SELECT 1 FROM card WHERE plan_id = ?1)
 UNION
 SELECT 'lane', json_extract(fields, '$.plan.lane'), NULL
   FROM card WHERE plan_id = ?1 AND json_extract(fields, '$.plan.lane') IS NOT NULL

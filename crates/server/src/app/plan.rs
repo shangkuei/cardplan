@@ -1,9 +1,9 @@
 //! A plan read: its settings, lanes, phases, links, milestones, decisions and cards.
 
 use super::card::{Filters, listing, reach, readable};
-use super::project::plan_json;
 use super::project::{
-    ZWJ, ZWNJ, body, bug, ignorable, invalid, tag, valid_title, variation_selector,
+    BLANK, ZWJ, ZWNJ, body, bug, ignorable, invalid, plan_json, tag, valid_title,
+    variation_selector,
 };
 use super::status::plan_archived;
 use super::token::Caller;
@@ -155,8 +155,8 @@ pub async fn edit<S: WriteStore>(
     app.write(request, &PlanLogic).await
 }
 
-/// The plan edit's logic. Order: scope, archived plan, body, version, then the rules
-/// that need the stored plan (locked workflow, lanes and phases still in use).
+/// The plan edit's logic. Order: scope, archived plan, body (read against the stored
+/// plan), version, then locked workflow and lanes and phases still in use.
 pub struct PlanLogic;
 
 fn reject(status: u16, code: &str, detail: Value) -> Reject {
@@ -195,13 +195,18 @@ fn long_text(value: &Value, path: &str, max: usize) -> Result<Option<String>, Re
     }
 }
 
+/// `key` as a JSON Pointer segment.
+fn pointer(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
+}
+
 /// Whether `c` shows nothing or reshapes text: whitespace, control and format
 /// characters, joiners, variation selectors and tags.
 fn hidden(c: char) -> bool {
     c.is_whitespace()
         || c.is_control()
         || ignorable(c)
-        || matches!(c, ZWJ | ZWNJ)
+        || matches!(c, ZWJ | ZWNJ | BLANK)
         || variation_selector(c)
         || tag(c)
 }
@@ -228,7 +233,7 @@ fn sections_of(value: &Value, path: &str, stored: &[Section]) -> Result<Vec<Sect
             .keys()
             .find(|k| !["key", "title", "note"].contains(&k.as_str()))
         {
-            return Err(invalid(&format!("{at}/{k}"), "unknown field"));
+            return Err(invalid(&format!("{at}/{}", pointer(k)), "unknown field"));
         }
         let key = match m.get("key") {
             Some(Value::String(k)) if valid_key(k) || stored.iter().any(|s| &s.key == k) => {
@@ -267,11 +272,24 @@ fn valid_url(url: &str) -> bool {
         return false;
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = authority.rsplit_once(':').map_or(authority, |(h, _)| h);
+    let (host, port) = match authority.strip_prefix('[') {
+        // An IPv6 literal: `[address]` with an optional `:port` after it.
+        Some(inner) => match inner.split_once(']') {
+            Some((address, after)) if !address.is_empty() => {
+                (address, after.strip_prefix(':').map(Some).unwrap_or(None))
+            }
+            _ => return false,
+        },
+        None => match authority.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        },
+    };
     (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
         && url.chars().count() <= MAX_URL
         && !authority.contains('@')
         && !host.is_empty()
+        && port.is_none_or(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
         && !url.chars().any(hidden)
 }
 
@@ -290,7 +308,7 @@ fn links_of(value: &Value, path: &str) -> Result<Vec<(String, String)>, Reject> 
             return Err(invalid(&at, "expected {label, url}"));
         };
         if let Some(k) = m.keys().find(|k| !["label", "url"].contains(&k.as_str())) {
-            return Err(invalid(&format!("{at}/{k}"), "unknown field"));
+            return Err(invalid(&format!("{at}/{}", pointer(k)), "unknown field"));
         }
         let label = short_text(
             m.get("label").unwrap_or(&Value::Null),
@@ -319,13 +337,17 @@ fn still_used(stored: &[Section], edited: &[Section], used: &[String]) -> Vec<St
         .filter(|s| !edited.iter().any(|e| e.key == s.key))
         .filter(|s| used.contains(&s.key))
         .map(|s| s.key.clone())
-        .collect::<std::collections::BTreeSet<_>>()
+        .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
 }
 
 impl WriteLogic for PlanLogic {
-    fn plan_reads(&self, _: &Base, _: &WriteRequest) -> ReadPlan {
+    fn plan_reads(&self, base: &Base, _: &WriteRequest) -> ReadPlan {
+        // A write refused before the body needs no reads.
+        if base.auth.scope == Scope::Session || base.plan_archived {
+            return ReadPlan::default();
+        }
         ReadPlan {
             plan_edit: true,
             ..ReadPlan::default()

@@ -67,7 +67,7 @@ pub(super) fn ignorable(c: char) -> bool {
 pub(super) const ZWNJ: char = '\u{200c}';
 pub(super) const ZWJ: char = '\u{200d}';
 /// The blank Braille pattern: a symbol that shows as blank.
-const BLANK: char = '\u{2800}';
+pub(super) const BLANK: char = '\u{2800}';
 
 pub(super) fn variation_selector(c: char) -> bool {
     matches!(c, '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
