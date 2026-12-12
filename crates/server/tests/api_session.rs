@@ -277,7 +277,7 @@ async fn prime_gives_the_session_everything_at_once() {
 }
 
 #[tokio::test]
-async fn prime_of_a_waiting_card_allows_nothing() {
+async fn prime_of_a_waiting_card_may_not_start() {
     let s = setup().await;
     let (code, prime) = s.get("/api/v1/cards/demo/A2/prime", SESSION).await;
     assert_eq!(code, StatusCode::OK, "{prime}");
@@ -286,6 +286,7 @@ async fn prime_of_a_waiting_card_allows_nothing() {
         prime["waits_on"],
         json!([{"ref": "demo/A1", "state": "todo"}, {"ref": "demo/A0", "state": "review"}])
     );
+    // The plan's workflow has no parked state, so starting was the only move.
     assert_eq!(prime["allowed_next"], json!([]));
     assert_eq!(prime["gates_open"], json!([]));
     assert_eq!(prime["reserved"], json!({}));

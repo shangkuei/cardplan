@@ -433,7 +433,7 @@ fn unlocked_by(source: &CardHead, this: i64, others: &HashMap<i64, CardHead>) ->
 /// a move into the done class while gates are open (or unknown), and, for a session,
 /// the moves its claim rule refuses (from outside the active class only a claim or a
 /// move between the open and parked classes); in the workflow's state order. A card that
-/// waits on others is offered no move. A session is assumed to hold the claim of an
+/// waits on others may not start, but may make the other moves. A session is assumed to hold the claim of an
 /// active card, and module checks such as `pr_required` are not reflected: a move into
 /// `review` may need `pr` in the same write.
 fn allowed_next(
@@ -447,9 +447,6 @@ fn allowed_next(
     let Some(from) = workflow.class_of(state) else {
         return vec![];
     };
-    if matches!(ready, Readiness::Wait(_)) {
-        return vec![];
-    }
     workflow
         .states()
         .iter()
@@ -541,11 +538,11 @@ mod tests {
     }
 
     #[test]
-    fn a_waiting_card_may_make_no_move() {
+    fn a_waiting_card_may_not_start_but_may_make_other_moves() {
         let wf = Workflow::deferrable();
         let wait = Readiness::Wait(vec!["A1".into()]);
-        assert!(allowed_next(&wf, "todo", &wait, false, true).is_empty());
-        assert!(allowed_next(&wf, "todo", &wait, false, false).is_empty());
+        assert_eq!(allowed_next(&wf, "todo", &wait, false, true), ["deferred"]);
+        assert_eq!(allowed_next(&wf, "todo", &wait, false, false), ["deferred"]);
         assert_eq!(
             allowed_next(&wf, "todo", &Readiness::Ready, false, true),
             ["doing", "deferred"]
