@@ -65,7 +65,19 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 }
                 return Ok(());
             }
-            let mut prepared = prepare(command, default, &mut get)?;
+            let mut editor = EnvEditor(env);
+            let mut prepared = match card::prepare_edit(command, default, &mut get, &mut editor)? {
+                Some(card::Edited::Write(p)) => p,
+                Some(card::Edited::Unchanged(card)) => {
+                    if cli.json {
+                        output::json(&json!({ "changed": false }));
+                    } else {
+                        println!("No changes to {card}; nothing was sent");
+                    }
+                    return Ok(());
+                }
+                None => prepare(command, default, &mut get)?,
+            };
             if cli.json {
                 // The rerun prints what the original command would have.
                 prepared.write.rerun.insert(0, "--json".into());
@@ -74,7 +86,22 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 dir: env.body_dir(),
                 from_file: prepared.from_file.clone(),
             };
-            let response = prepared.send(client()?, &files)?;
+            let response = prepared.send(client()?, &files);
+            if let Some(file) = &prepared.edit_file {
+                match &response {
+                    Ok(_) => crate::editor::remove(file),
+                    // The rerun line sends the saved request; the edit is only a copy.
+                    Err(Failure::Unknown) => eprintln!(
+                        "Your edit is also kept in {}; delete it once the rerun has answered",
+                        file.display()
+                    ),
+                    Err(_) => eprintln!(
+                        "Your edit is kept in {}: run card edit again and copy your changes over, then delete the file",
+                        file.display()
+                    ),
+                }
+            }
+            let response = response?;
             if cli.json {
                 output::json(&response);
             } else {
@@ -82,6 +109,19 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
             }
             Ok(())
         }
+    }
+}
+
+/// The editor EDITOR names.
+struct EnvEditor<'a>(&'a Env);
+
+impl card::Editor for EnvEditor<'_> {
+    fn ready(&self) -> Result<(), Failure> {
+        crate::editor::program(self.0).map(|_| ())
+    }
+
+    fn edit(&mut self, original: &Value) -> Result<crate::editor::Saved, Failure> {
+        crate::editor::edit(self.0, original)
     }
 }
 
@@ -216,6 +256,9 @@ pub struct Prepared {
     pub write: Write,
     pub write_id: String,
     pub from_file: Option<std::path::PathBuf>,
+    /// The file an edit made in the editor is in: removed once the server takes the
+    /// write, named otherwise.
+    pub edit_file: Option<std::path::PathBuf>,
 }
 
 impl Prepared {
@@ -224,6 +267,7 @@ impl Prepared {
             write,
             write_id: write::write_id(opts.write_id.as_deref())?,
             from_file: None,
+            edit_file: None,
         })
     }
 

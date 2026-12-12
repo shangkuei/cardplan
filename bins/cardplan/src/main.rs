@@ -3,6 +3,7 @@
 mod cli;
 mod client;
 mod commands;
+mod editor;
 mod output;
 mod settings;
 mod target;
