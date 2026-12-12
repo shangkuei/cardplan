@@ -330,7 +330,7 @@ pub fn prime(
 }
 
 /// The warning for `key` answered at `answered`, lower than the `kept` version.
-pub fn rollback_warning(key: &str, answered: u64, kept: u64, card: &target::CardRef) -> String {
+fn rollback_warning(key: &str, answered: u64, kept: u64, card: &target::CardRef) -> String {
     format!(
         "the server answered {} version {answered} for {card}, lower than the {kept} kept here: \
          its data may have been reset or rolled back; once you have checked, run \

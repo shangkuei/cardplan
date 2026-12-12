@@ -262,7 +262,8 @@ fn save(path: &Path, body: &[u8]) -> Result<bool, String> {
 /// the write id, and the body file for content writes. It never carries the token.
 pub fn rerun_line(server: &str, write: &Write, write_id: &str, file: Option<&Path>) -> String {
     let mut args: Vec<String> = vec!["cardplan".into()];
-    // Arguments after a `--` stay last, after the flags added here.
+    // Arguments after a `--` stay last, after the flags added here (only status and
+    // note reruns have one; other values go as `--key=value`).
     let split = write
         .rerun
         .iter()

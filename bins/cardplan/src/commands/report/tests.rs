@@ -429,7 +429,10 @@ fn a_replay_shows_the_kept_lists() {
     assert_eq!(out["replayed"]["todo"], json!(["x", "y"]));
     assert_eq!(out["replayed"]["ask"], json!(["z"]));
     let text = text(&replayed, "note", &c1());
-    assert!(text.contains("2 todo, 1 ask"), "{text}");
+    assert!(
+        text.contains("  status to review, 2 todo, 1 ask\n"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -669,4 +672,19 @@ fn a_kept_write_that_clears_the_pr_says_so() {
         session::summary(&summary(&r)),
         "status to doing, PR removed"
     );
+}
+
+#[test]
+fn a_first_send_keeps_the_claim_id_it_answers_even_behind_the_kept_versions() {
+    let k = kept(Some(10), None);
+    let api = scripted(vec![ok(
+        json!({"versions": {"workflow": 3}, "claimId": "c9"}),
+    )]);
+    send(
+        &api,
+        &k.1,
+        &resolved(&["status", "C1", "doing", "--if-version=2"], None),
+    )
+    .unwrap();
+    assert_eq!(k.1.read().unwrap().claim_id.as_deref(), Some("c9"));
 }

@@ -433,11 +433,11 @@ fn settle(
                 if !owns(st, pending) {
                     return;
                 }
-                // An answer behind what is kept comes from the write's receipt (a resend,
-                // or a rerun line run once the write was settled): its claim id may be
-                // stale, and it proves no rollback, so it changes nothing but the write.
+                // A resend answered behind what is kept is answered from the write's
+                // receipt: its claim id may be stale, so it changes nothing but the
+                // write. A first send's answer is fresh.
                 let behind = st.merge_versions(versions);
-                if behind.is_empty() {
+                if behind.is_empty() || !resend {
                     if claim.is_some() {
                         st.claim_id = claim;
                     }
@@ -483,6 +483,7 @@ fn settle(
         // Not applied; a first send is run again by hand, a kept write stays kept.
         401 | 429 if !resend => {
             drop_pending(file, pending, false)?;
+            eprintln!("The write was not applied and is not kept: run the command again.");
             Ok(Err((status, value)))
         }
         401 | 429 => {
@@ -548,6 +549,16 @@ fn stays_active(st: &CardState, to: &str) -> bool {
         .is_none_or(|class| class == StateClass::Active)
 }
 
+/// `replayed` without a null `pr`: the replay shape gives every report a `pr`, so a
+/// null one there says nothing about a removed PR.
+fn without_null_pr(replayed: &Value) -> Value {
+    let mut out = replayed.clone();
+    if let Some(obj) = out.as_object_mut().filter(|o| o["pr"].is_null()) {
+        obj.remove("pr");
+    }
+    out
+}
+
 /// What a report prints for people.
 pub fn text(reported: &Reported, op: &str, card: &CardRef) -> String {
     match reported {
@@ -575,7 +586,7 @@ pub fn text(reported: &Reported, op: &str, card: &CardRef) -> String {
             format!(
                 "A write still to be sent for {} went first, and this command was not run:\n  {}\n  answer: {result}\nRun your command again if it is still needed.\n",
                 card.full(),
-                session::summary(replayed)
+                session::summary(&without_null_pr(replayed))
             )
         }
     }
