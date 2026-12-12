@@ -142,14 +142,25 @@ async fn done_settles_an_item_once_and_writes_one_event() {
     assert_eq!(again, json!({"id": 2, "handled_at": handled}));
     assert_eq!(inbox_events(&s).await.len(), 1);
 
-    // An item handled before answers its stored time.
-    let (code, old) = done(&s, "4", &s.owner, "k3").await;
-    assert_eq!(code, StatusCode::OK, "{old}");
-    assert_eq!(
-        old,
-        json!({"id": 4, "handled_at": "2026-12-11T03:00:00.000Z"})
-    );
+    // An item handled before answers its stored time, and so does a replay of that.
+    for _ in 0..2 {
+        let (code, old) = done(&s, "4", &s.owner, "k3").await;
+        assert_eq!(code, StatusCode::OK, "{old}");
+        assert_eq!(
+            old,
+            json!({"id": 4, "handled_at": "2026-12-11T03:00:00.000Z"})
+        );
+    }
     assert_eq!(inbox_events(&s).await.len(), 1);
+
+    // The event carries the write's time, channel and actor.
+    let row = sqlx::query("SELECT created_at, via, token_id FROM event WHERE kind = 'inbox'")
+        .fetch_one(s.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(row.get::<String, _>(0), handled);
+    assert_eq!(row.get::<String, _>(1), "api");
+    assert!(row.get::<Option<i64>, _>(2).is_some());
 }
 
 #[tokio::test]
@@ -185,13 +196,27 @@ async fn only_the_owner_settles_items() {
 #[tokio::test]
 async fn an_unknown_item_is_not_found() {
     let s = setup().await;
-    for id in ["99", "0", "-1"] {
+    for id in ["99", "0", "-1", "+1", "01", "%201"] {
         let (code, body) = done(&s, id, &s.owner, &format!("n{id}")).await;
         assert_eq!(code, StatusCode::NOT_FOUND, "{id}: {body}");
         assert_eq!(body["code"], "not_found");
     }
     let (code, body) = done(&s, "x", &s.owner, "nx").await;
     assert_eq!(code, StatusCode::NOT_FOUND, "{body}");
+}
+
+#[tokio::test]
+async fn an_item_of_an_archived_plan_can_still_be_settled() {
+    let s = setup().await;
+    sqlx::query("UPDATE plan SET status = 'archived' WHERE id = 1")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let (_, inbox) = s.get("/api/v1/inbox", &s.owner).await;
+    assert_eq!(ids(&inbox), [5, 3, 2, 1]);
+    let (code, body) = done(&s, "1", &s.owner, "a1").await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(inbox_events(&s).await.len(), 1);
 }
 
 #[tokio::test]

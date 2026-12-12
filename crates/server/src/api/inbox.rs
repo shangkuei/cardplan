@@ -40,8 +40,10 @@ pub async fn done<S: Store>(
         let caller = writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
-        // An id that names no item: a session learns nothing, as for any item.
-        let Some(id) = id.parse::<i64>().ok().filter(|id| *id > 0) else {
+        // Only the canonical decimal form names an item, so one item has one path (and
+        // one request hash). A session is refused whatever the id, as for any item.
+        let canonical = !id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit());
+        let Some(id) = id.parse::<i64>().ok().filter(|_| canonical) else {
             return Err(match caller.scope {
                 Scope::Session => ApiError::new(403, "out_of_scope"),
                 _ => ApiError::new(404, "not_found"),

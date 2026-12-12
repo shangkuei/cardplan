@@ -453,8 +453,8 @@ async fn authorize(
         if route.project.is_some() || route.card.is_some() || route.plan.is_some() {
             return Err(internal("inbox route with a project, card or plan"));
         }
-        // Items are the owner's: a session learns nothing about them, not even whether
-        // one exists.
+        // Only owners settle items: a session is refused whatever the id, before the item
+        // is read, as writes outside a token's scope are.
         if scope == Scope::Session {
             return Ok(Err(Rejection::OutOfScope));
         }
