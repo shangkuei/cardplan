@@ -84,8 +84,8 @@ async fn an_edit_rewrites_the_settings_and_raises_the_version() {
     assert_eq!(
         s.payloads().await.last().unwrap(),
         &json!({"op": "edit", "changed": [
-            "title", "kicker", "lede", "revision", "lane_label", "preamble", "op_preamble",
-            "lanes", "phases", "links",
+            "kicker", "lane_label", "lanes", "lede", "links", "op_preamble", "phases",
+            "preamble", "revision", "title",
         ]})
     );
     // The same write id replays the answer.
@@ -218,6 +218,30 @@ async fn bad_values_are_refused() {
             "/links/0/url",
         ),
         (json!({"links": [{"url": "https://x"}]}), "/links/0/label"),
+        (
+            json!({"links": [{"label": "L", "url": "https://a@evil.test/"}]}),
+            "/links/0/url",
+        ),
+        (
+            json!({"links": [{"label": "L", "url": "https://:80/"}]}),
+            "/links/0/url",
+        ),
+        (
+            json!({"links": [{"label": "L", "url": "https://x.test/\u{202e}gro"}]}),
+            "/links/0/url",
+        ),
+        (
+            json!({"lanes": [{"key": "ui\u{200b}", "title": "UI"}]}),
+            "/lanes/0/key",
+        ),
+        (
+            json!({"lanes": (0..201).map(|i| json!({"key": i.to_string(), "title": "T"})).collect::<Vec<_>>()}),
+            "/lanes",
+        ),
+        (
+            json!({"links": (0..51).map(|_| json!({"label": "L", "url": "https://x.test"})).collect::<Vec<_>>()}),
+            "/links",
+        ),
     ] {
         let mut body = body;
         body["ifVersion"] = json!({"plan": 1});
@@ -359,4 +383,81 @@ async fn only_the_owner_edits_an_active_plan() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
     assert_eq!(err["code"], "plan_archived");
     assert_eq!(event_count(&s).await, 0);
+}
+
+#[tokio::test]
+async fn stored_lists_come_back_unchanged_and_links_are_rewritten() {
+    let s = server().await;
+    // A key stored before these rules (with a space) still round-trips.
+    exec(
+        &s,
+        "INSERT INTO lane (plan_id, key, title, note, ord) VALUES (1, 'wave 1', 'W1', NULL, 1)",
+    )
+    .await;
+    exec(
+        &s,
+        "INSERT INTO plan_link (plan_id, ord, label, url) VALUES
+           (1, 1, 'One', 'https://example.com/1'), (1, 2, 'Two', 'https://example.com/2')",
+    )
+    .await;
+    let (status, answer) = patch(
+        &s,
+        P1,
+        "w1",
+        json!({"ifVersion": {"plan": 1}, "title": "New",
+               "lanes": [{"key": "wave 1", "title": "W1"}],
+               "links": [{"label": "One", "url": "https://example.com/1"},
+                         {"label": "Two", "url": "https://example.com/2"}]}),
+    )
+    .await;
+    assert_eq!((status, answer), (StatusCode::OK, json!({"version": 2})));
+    assert_eq!(
+        s.payloads().await.last().unwrap(),
+        &json!({"op": "edit", "changed": ["title"]})
+    );
+    let (status, answer) = patch(
+        &s,
+        P1,
+        "w2",
+        json!({"ifVersion": {"plan": 2},
+               "links": [{"label": "Two", "url": "HTTPS://example.com/2"}]}),
+    )
+    .await;
+    assert_eq!((status, answer), (StatusCode::OK, json!({"version": 3})));
+    assert_eq!(
+        read(&s, P1).await["links"],
+        json!([{"label": "Two", "url": "HTTPS://example.com/2"}])
+    );
+    let (status, _) = patch(&s, P1, "w3", json!({"ifVersion": {"plan": 3}, "links": []})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(read(&s, P1).await["links"], json!([]));
+}
+
+#[tokio::test]
+async fn a_merged_cards_lane_stays_and_a_stored_workflow_is_no_change() {
+    let s = server().await;
+    exec(
+        &s,
+        "INSERT INTO lane (plan_id, key, title, note, ord) VALUES (1, 'a', 'A', NULL, 1)",
+    )
+    .await;
+    exec(
+        &s,
+        r#"UPDATE card SET fields = json_set(fields, '$.plan.lane', 'a',
+             '$.lifecycle.merged_into', 2) WHERE id = 1"#,
+    )
+    .await;
+    let (status, err) = patch(&s, P1, "w1", json!({"ifVersion": {"plan": 1}, "lanes": []})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    assert_eq!(err["detail"], json!({"path": "/lanes", "keys": ["a"]}));
+    exec(&s, "INSERT INTO workflow (id, name) VALUES (99, 'custom')").await;
+    exec(&s, "UPDATE plan SET workflow_id = 99 WHERE id = 1").await;
+    let (status, answer) = patch(
+        &s,
+        P1,
+        "w2",
+        json!({"ifVersion": {"plan": 1}, "workflow": "custom"}),
+    )
+    .await;
+    assert_eq!((status, answer), (StatusCode::OK, json!({"version": 1})));
 }

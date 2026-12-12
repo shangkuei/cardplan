@@ -2,7 +2,9 @@
 
 use super::card::{Filters, listing, reach, readable};
 use super::project::plan_json;
-use super::project::{body, bug, invalid, valid_title};
+use super::project::{
+    ZWJ, ZWNJ, body, bug, ignorable, invalid, tag, valid_title, variation_selector,
+};
 use super::status::plan_archived;
 use super::token::Caller;
 use super::write::App;
@@ -124,6 +126,10 @@ const MAX_KEY: usize = 64;
 const MAX_NOTE: usize = 2_000;
 /// The most characters a link URL may hold.
 const MAX_URL: usize = 2_000;
+/// The most lanes or phases a plan may hold.
+const MAX_SECTIONS: usize = 200;
+/// The most header links a plan may hold.
+const MAX_LINKS: usize = 50;
 
 /// The keys a plan edit takes besides `ifVersion`.
 const SETTINGS: [&str; 11] = [
@@ -189,17 +195,29 @@ fn long_text(value: &Value, path: &str, max: usize) -> Result<Option<String>, Re
     }
 }
 
-fn valid_key(key: &str) -> bool {
-    !key.is_empty()
-        && key.chars().count() <= MAX_KEY
-        && key.chars().all(|c| !c.is_whitespace() && !c.is_control())
+/// Whether `c` shows nothing or reshapes text: whitespace, control and format
+/// characters, joiners, variation selectors and tags.
+fn hidden(c: char) -> bool {
+    c.is_whitespace()
+        || c.is_control()
+        || ignorable(c)
+        || matches!(c, ZWJ | ZWNJ)
+        || variation_selector(c)
+        || tag(c)
 }
 
-/// A whole list of lanes or phases at `path`.
-fn sections_of(value: &Value, path: &str) -> Result<Vec<Section>, Reject> {
+fn valid_key(key: &str) -> bool {
+    !key.is_empty() && key.chars().count() <= MAX_KEY && !key.chars().any(hidden)
+}
+
+/// A whole list of lanes or phases at `path`; keys in `stored` are taken as they are.
+fn sections_of(value: &Value, path: &str, stored: &[Section]) -> Result<Vec<Section>, Reject> {
     let Value::Array(items) = value else {
         return Err(invalid(path, "expected a list"));
     };
+    if items.len() > MAX_SECTIONS {
+        return Err(invalid(path, "expected at most 200 items"));
+    }
     let mut out: Vec<Section> = Vec::with_capacity(items.len());
     for (i, item) in items.iter().enumerate() {
         let at = format!("{path}/{i}");
@@ -213,11 +231,13 @@ fn sections_of(value: &Value, path: &str) -> Result<Vec<Section>, Reject> {
             return Err(invalid(&format!("{at}/{k}"), "unknown field"));
         }
         let key = match m.get("key") {
-            Some(Value::String(k)) if valid_key(k) => k.clone(),
+            Some(Value::String(k)) if valid_key(k) || stored.iter().any(|s| &s.key == k) => {
+                k.clone()
+            }
             _ => {
                 return Err(invalid(
                     &format!("{at}/key"),
-                    "expected 1 to 64 characters without spaces or control characters",
+                    "expected 1 to 64 characters that show, without spaces",
                 ));
             }
         };
@@ -240,16 +260,19 @@ fn sections_of(value: &Value, path: &str) -> Result<Vec<Section>, Reject> {
     Ok(out)
 }
 
+/// An absolute http or https URL with a host and no user info, of at most
+/// [`MAX_URL`] characters that show.
 fn valid_url(url: &str) -> bool {
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"));
-    url.chars().count() <= MAX_URL
-        && rest.is_some_and(|r| {
-            let host = r.split(['/', '?', '#']).next().unwrap_or("");
-            !host.is_empty()
-        })
-        && url.chars().all(|c| !c.is_whitespace() && !c.is_control())
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit_once(':').map_or(authority, |(h, _)| h);
+    (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+        && url.chars().count() <= MAX_URL
+        && !authority.contains('@')
+        && !host.is_empty()
+        && !url.chars().any(hidden)
 }
 
 /// A whole list of header links at `path`.
@@ -257,6 +280,9 @@ fn links_of(value: &Value, path: &str) -> Result<Vec<(String, String)>, Reject> 
     let Value::Array(items) = value else {
         return Err(invalid(path, "expected a list"));
     };
+    if items.len() > MAX_LINKS {
+        return Err(invalid(path, "expected at most 50 items"));
+    }
     let mut out = Vec::with_capacity(items.len());
     for (i, item) in items.iter().enumerate() {
         let at = format!("{path}/{i}");
@@ -277,7 +303,7 @@ fn links_of(value: &Value, path: &str) -> Result<Vec<(String, String)>, Reject> 
             _ => {
                 return Err(invalid(
                     &format!("{at}/url"),
-                    "expected an absolute http or https URL of at most 2000 characters",
+                    "expected an absolute http or https URL with a host and no user info, of at most 2000 characters",
                 ));
             }
         };
@@ -293,6 +319,8 @@ fn still_used(stored: &[Section], edited: &[Section], used: &[String]) -> Vec<St
         .filter(|s| !edited.iter().any(|e| e.key == s.key))
         .filter(|s| used.contains(&s.key))
         .map(|s| s.key.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
         .collect()
 }
 
@@ -350,13 +378,17 @@ impl WriteLogic for PlanLogic {
                 "preamble" => next.preamble = long_text(value, &path, MAX_LONG_TEXT)?,
                 "op_preamble" => next.op_preamble = long_text(value, &path, MAX_LONG_TEXT)?,
                 "workflow" => match value.as_str() {
-                    Some(w) if Workflow::builtins().iter().any(|b| b.name() == w) => {
+                    // The stored workflow is no change, built in or not.
+                    Some(w)
+                        if w == stored.row.workflow
+                            || Workflow::builtins().iter().any(|b| b.name() == w) =>
+                    {
                         next.workflow = w.to_owned();
                     }
                     _ => return Err(invalid(&path, "no such workflow")),
                 },
-                "lanes" => next.lanes = Some(sections_of(value, &path)?),
-                "phases" => next.phases = Some(sections_of(value, &path)?),
+                "lanes" => next.lanes = Some(sections_of(value, &path, &stored.lanes)?),
+                "phases" => next.phases = Some(sections_of(value, &path, &stored.phases)?),
                 "links" => next.links = Some(links_of(value, &path)?),
                 _ => {}
             }
@@ -400,6 +432,7 @@ impl WriteLogic for PlanLogic {
                 changed.push(key);
             }
         }
+        changed.sort_unstable();
         let plan_use = &snapshot.plan_use;
         if changed.contains(&"workflow") && plan_use.has_cards {
             return Err(reject(422, "workflow_locked", Value::Null));

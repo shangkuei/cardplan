@@ -53,7 +53,7 @@ fn valid_repo(repo: &str) -> bool {
 /// paragraph separators, annotations). The zero width joiner and non-joiner, the
 /// variation selectors and the emoji tag characters are left out here: [`valid_title`]
 /// accepts them only where they belong.
-fn ignorable(c: char) -> bool {
+pub(super) fn ignorable(c: char) -> bool {
     matches!(c,
         '\u{00ad}' | '\u{034f}' | '\u{0600}'..='\u{0605}' | '\u{061c}' | '\u{06dd}'
         | '\u{070f}' | '\u{0890}' | '\u{0891}' | '\u{08e2}' | '\u{115f}' | '\u{1160}'
@@ -64,12 +64,12 @@ fn ignorable(c: char) -> bool {
         | '\u{e0000}'..='\u{e001f}' | '\u{e0080}'..='\u{e00ff}' | '\u{e01f0}'..='\u{e0fff}')
 }
 
-const ZWNJ: char = '\u{200c}';
-const ZWJ: char = '\u{200d}';
+pub(super) const ZWNJ: char = '\u{200c}';
+pub(super) const ZWJ: char = '\u{200d}';
 /// The blank Braille pattern: a symbol that shows as blank.
 const BLANK: char = '\u{2800}';
 
-fn variation_selector(c: char) -> bool {
+pub(super) fn variation_selector(c: char) -> bool {
     matches!(c, '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
 }
 
@@ -80,7 +80,7 @@ const TAG_BASE: char = '\u{1f3f4}';
 const CANCEL_TAG: char = '\u{e007f}';
 const MAX_TAGS: usize = 7;
 
-fn tag(c: char) -> bool {
+pub(super) fn tag(c: char) -> bool {
     matches!(c, '\u{e0020}'..='\u{e007f}')
 }
 
