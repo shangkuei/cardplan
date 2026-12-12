@@ -102,7 +102,8 @@ impl<B: Backend> World<B> {
         w
     }
 
-    /// Stops the server and starts it again on the same store with `secret`.
+    /// Starts a new server on the same store with `secret`, in place of the running one,
+    /// which is dropped once the new one runs.
     pub async fn restart(&mut self, with: &str) {
         self.restart_with(with, BUSY).await;
     }

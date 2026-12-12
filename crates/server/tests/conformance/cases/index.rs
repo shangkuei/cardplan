@@ -36,7 +36,7 @@ async fn index_and_fields<B: Backend>(
 /// After creates, edits, links and merges, each card's index equals the rows computed
 /// from its fields, and a rebuild from the fields with the same x-indexed paths gives the
 /// same rows.
-pub async fn the_index_matches_the_fields_before_and_after_a_rebuild<B: Backend>() {
+pub async fn the_index_matches_the_fields_and_a_rebuild_from_them<B: Backend>() {
     let w = World::<B>::demo().await;
     w.add("p1", "D", "decide", &[]).await;
     w.add("p1", "T", "op", &[]).await;

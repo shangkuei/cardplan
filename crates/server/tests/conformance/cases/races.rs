@@ -220,6 +220,20 @@ pub async fn a_schema_change_and_a_session_review_both_apply<B: Backend>() {
     .await;
     assert!(put.0.is_success(), "{}", put.1);
     assert_eq!(reviewed.0, StatusCode::OK, "{}", reviewed.1);
+    assert_eq!(w.card("A").await["fields"]["workflow"]["state"], "review");
+    let schemas = w.ok(w.get("/api/v1/schemas/demo")).await;
+    let extra = schemas["schemas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "extra")
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        extra["definition"]["properties"]["size"],
+        json!({"type": "integer"}),
+        "{extra}"
+    );
 }
 
 /// A→B and B→A are linked at once: one applies, the other is `link_cycle`.

@@ -19,6 +19,17 @@ pub struct SqliteFile {
     path: PathBuf,
     /// A connection of its own, for setup and the suite's checks.
     store: SqliteStore,
+    /// Declared last: removes the database's folder once the pool above is dropped.
+    _dir: Dir,
+}
+
+/// A folder removed on drop.
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn new_path() -> PathBuf {
@@ -43,14 +54,6 @@ fn table(table: Table) -> &'static str {
     }
 }
 
-impl Drop for SqliteFile {
-    fn drop(&mut self) {
-        if let Some(dir) = self.path.parent() {
-            let _ = std::fs::remove_dir_all(dir);
-        }
-    }
-}
-
 impl Backend for SqliteFile {
     type Store = SqliteStore;
 
@@ -59,13 +62,31 @@ impl Backend for SqliteFile {
         // As `cardplan-server migrate` does.
         let store = SqliteStore::open(&path, SETUP_BUSY).await.unwrap();
         store.migrate().await.unwrap();
-        Self { path, store }
+        let dir = Dir(path.parent().unwrap().to_owned());
+        Self {
+            path,
+            store,
+            _dir: dir,
+        }
     }
 
     async fn start(&self, secret: Secret, busy: Duration) -> App<SqliteStore> {
-        start::sqlite(&self.path, busy, secret, plugins::enabled())
+        let app = start::sqlite(&self.path, busy, secret, plugins::enabled())
             .await
-            .unwrap()
+            .unwrap();
+        // The start path opens every connection with WAL and foreign keys.
+        let mut conn = app.store().pool().acquire().await.unwrap();
+        let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        let keys: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!((mode.as_str(), keys), ("wal", 1));
+        drop(conn);
+        app
     }
 
     fn store(&self) -> SqliteStore {

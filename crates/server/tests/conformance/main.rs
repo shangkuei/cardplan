@@ -63,7 +63,7 @@ mod sqlite_file {
         content::a_request_carrying_versions_is_refused,
         content::an_edit_without_the_changed_keys_version_is_refused,
         content::an_edit_setting_archived_at_is_refused,
-        index::the_index_matches_the_fields_before_and_after_a_rebuild,
+        index::the_index_matches_the_fields_and_a_rebuild_from_them,
         index::a_field_indexed_later_finds_the_cards_that_hold_it,
         store::a_held_write_lock_answers_busy,
         store::a_failed_event_inbox_or_receipt_insert_rolls_the_write_back,
