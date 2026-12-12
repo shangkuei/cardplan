@@ -9,7 +9,7 @@ use crate::cli::{CardCommand, Command};
 use crate::client::{Failure, Method};
 use crate::commands::{Get, Prepared, args, body, read_body_file};
 use crate::editor::{self, Saved};
-use crate::target::{self, CardRef};
+use crate::target::{self, CardRef, PlanRef};
 use crate::write::{self, Write};
 use cardplan_core::module::builtin_schema;
 use serde_json::{Map, Value, json};
@@ -261,10 +261,11 @@ fn from_flags(
         if let Some(s) = &schemas {
             return Ok(Value::clone(s));
         }
-        let s = get(&format!(
-            "/api/v1/schemas/{}/{}",
-            current.project, current.plan
-        ))?;
+        let plan = PlanRef {
+            project: current.project.clone(),
+            plan: current.plan.clone(),
+        };
+        let s = get(&plan.schemas_path())?;
         schemas = Some(s.clone());
         Ok(s)
     };

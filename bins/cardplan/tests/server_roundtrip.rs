@@ -68,6 +68,11 @@ impl Served {
     /// Runs the CLI with this server, its token and the `demo` project as defaults, and
     /// a config directory of its own.
     fn cli(&self, args: &[&str]) -> Output {
+        self.cli_with(args, &[])
+    }
+
+    /// Runs the CLI as [`Served::cli`] does, with `vars` set too.
+    fn cli_with(&self, args: &[&str], vars: &[(&str, &str)]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_cardplan"))
             .args(args)
             .env_clear()
@@ -78,6 +83,7 @@ impl Served {
             .env("CARDPLAN_SERVER", &self.url)
             .env("CARDPLAN_TOKEN", &self.token)
             .env("CARDPLAN_PROJECT", "demo")
+            .envs(vars.iter().copied())
             .output()
             .unwrap()
     }
@@ -181,5 +187,86 @@ fn card_add_writes_typed_custom_fields_that_read_back_with_their_types() {
     assert!(
         extra["level"].is_i64() && extra["level"] == json!(7),
         "{shown}"
+    );
+}
+
+#[test]
+fn card_edit_writes_from_flags_and_from_the_editor() {
+    let s = serve();
+    s.ok(&["project", "add", "demo"]);
+    s.ok(&["plan", "add", "r", "--title=Round", "--workflow=merge"]);
+    let extra = s.file(
+        "extra.json",
+        &json!({"type": "object", "properties": {
+            "model": {"type": "string"},
+            "level": {"type": "integer"},
+            "ratio": {"type": "number"}
+        }}),
+    );
+    s.ok(&["schema", "put", "extra", "--file", path(&extra)]);
+    let types = s.file(
+        "type.json",
+        &json!({"types": {"code": {"schemas": ["extra"]}}}),
+    );
+    s.ok(&["schema", "put", "type", "--file", path(&types)]);
+    s.ok(&[
+        "card",
+        "add",
+        "C1",
+        "--plan=r",
+        "--title=Typed",
+        "--type=code",
+        "--set=extra.model=Opus",
+        "--set=extra.ratio=985.6906946328695",
+    ]);
+
+    // Flags: the data schema goes whole, with the field set and the one unset.
+    s.ok(&[
+        "card",
+        "edit",
+        "C1",
+        "--title=Retyped",
+        "--set=extra.level=8",
+        "--unset=extra.model",
+    ]);
+    let shown: Value = serde_json::from_str(&s.ok(&["--json", "card", "show", "C1"])).unwrap();
+    assert_eq!(shown["title"], "Retyped", "{shown}");
+    assert_eq!(shown["fields"]["extra"]["level"], json!(8), "{shown}");
+    assert!(shown["fields"]["extra"].get("model").is_none(), "{shown}");
+    let before = shown["versions"].clone();
+
+    // The editor: only the title changes, so only the title's version moves and the
+    // number comes back exactly as written.
+    let script = s.dir.0.join("editor.sh");
+    std::fs::write(
+        &script,
+        "sed 's/\"Retyped\"/\"Edited\"/' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n",
+    )
+    .unwrap();
+    let editor = format!("sh {}", path(&script));
+    let tmp = s.dir.0.join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let out = s.cli_with(
+        &["card", "edit", "C1"],
+        &[("EDITOR", &editor), ("TMPDIR", path(&tmp))],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let shown: Value = serde_json::from_str(&s.ok(&["--json", "card", "show", "C1"])).unwrap();
+    assert_eq!(shown["title"], "Edited", "{shown}");
+    assert_eq!(
+        shown["fields"]["extra"]["ratio"].as_f64(),
+        Some(985.6906946328695),
+        "{shown}"
+    );
+    assert_eq!(shown["versions"]["extra"], before["extra"], "{shown}");
+    assert_eq!(
+        shown["versions"]["title"].as_u64(),
+        before["title"].as_u64().map(|v| v + 1),
+        "{shown}"
+    );
+    assert_eq!(
+        std::fs::read_dir(&tmp).unwrap().count(),
+        0,
+        "the edit file is left"
     );
 }

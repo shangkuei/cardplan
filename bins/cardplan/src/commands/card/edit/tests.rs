@@ -4,7 +4,7 @@ use crate::commands::tests::{parse, shell_words, temp_file};
 use std::cell::RefCell;
 
 const PRIME: &str = "/api/v1/cards/demo/C4/prime";
-const SCHEMAS: &str = "/api/v1/schemas/demo/round1";
+const SCHEMAS: &str = "/api/v1/schemas/demo/plans/round1";
 
 /// The card's prime, as the server answers it.
 fn primed() -> Value {
