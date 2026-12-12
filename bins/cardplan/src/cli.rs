@@ -85,6 +85,7 @@ pub enum PlanCommand {
     /// List the plans of a project.
     Ls {
         /// Project slug; defaults to the default project.
+        #[arg(long, value_name = "PROJECT")]
         project: Option<String>,
     },
 }

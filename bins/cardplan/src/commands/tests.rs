@@ -260,6 +260,16 @@ fn schema_put_reads_the_layer_version_it_leaves_out() {
     let p = prepare(&cli.command, Some("demo"), &mut get).unwrap();
     assert_eq!(p.write.path, "/api/v1/schemas/demo/cost");
     assert_eq!(body_of(&p)["ifVersion"], 0);
+
+    // A layer that is listed without a whole-number version is not new.
+    let mut odd = |_: &str| -> Result<Value, Failure> {
+        Ok(json!({"schemas": [{"name": "risk", "version": "3"}]}))
+    };
+    let cli = parse(&["schema", "put", "risk", "-f", file]);
+    let Err(Failure::Local(message)) = prepare(&cli.command, Some("demo"), &mut odd) else {
+        panic!("a listed layer without a version must not be written as new");
+    };
+    assert!(message.contains("--if-version"), "{message}");
     std::fs::remove_file(def).unwrap();
 }
 
@@ -323,7 +333,10 @@ fn listings_resolve_the_default_project() {
             .path
     };
     assert_eq!(at(&["plan", "ls"]), "/api/v1/plans?project=demo");
-    assert_eq!(at(&["plan", "ls", "other"]), "/api/v1/plans?project=other");
+    assert_eq!(
+        at(&["plan", "ls", "--project", "other"]),
+        "/api/v1/plans?project=other"
+    );
     assert_eq!(at(&["schema", "ls"]), "/api/v1/schemas/demo");
     assert_eq!(
         at(&["schema", "ls", "--plan", "round4", "--raw"]),

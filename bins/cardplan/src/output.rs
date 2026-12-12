@@ -12,28 +12,74 @@ pub fn json(value: &Value) {
     );
 }
 
-/// A JSON value as text: strings as they are, null as `-`.
+/// A JSON value as text: strings as they are, null as `-`; characters that would move
+/// or hide text on a terminal print as `?`.
 pub fn cell(value: &Value) -> String {
-    match value {
+    let text = match value {
         Value::Null => "-".into(),
         Value::String(s) => s.clone(),
         other => other.to_string(),
-    }
+    };
+    clean(&text)
+}
+
+/// `s` with each hidden character (see `hidden`) replaced by `?`, so the reader sees
+/// that something was there.
+fn clean(s: &str) -> String {
+    s.chars().map(|c| if hidden(c) { '?' } else { c }).collect()
 }
 
 /// Terminal columns `s` takes: East Asian wide characters (CJK, Hangul, full-width
-/// forms) take two.
+/// forms) and emoji take two; joiners, variation selectors and combining marks take
+/// none.
 fn width(s: &str) -> usize {
     s.chars()
         .map(|c| match u32::from(c) {
-            0x1100..=0x115F
-            | 0x2E80..=0xA4CF
+            0x0300..=0x036F
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x200C..=0x200D
+            | 0x20D0..=0x20FF
+            | 0xFE00..=0xFE0F
+            | 0xFE20..=0xFE2F
+            | 0xE0100..=0xE01EF => 0,
+            0x1100..=0x115E
+            | 0x231A..=0x231B
+            | 0x2614..=0x2615
+            | 0x2648..=0x2653
+            | 0x26AA..=0x26AB
+            | 0x26BD..=0x26BE
+            | 0x26C4..=0x26C5
+            | 0x26F2..=0x26F5
+            | 0x26FA..=0x26FD
+            | 0x2705
+            | 0x270A..=0x270B
+            | 0x2728
+            | 0x274C
+            | 0x2753..=0x2755
+            | 0x2757
+            | 0x2795..=0x2797
+            | 0x27B0
+            | 0x27BF
+            | 0x2B1B..=0x2B1C
+            | 0x2B50
+            | 0x2B55
+            | 0x2E80..=0x3163
+            | 0x3165..=0xA4CF
             | 0xAC00..=0xD7A3
             | 0xF900..=0xFAFF
             | 0xFE30..=0xFE4F
             | 0xFF00..=0xFF60
             | 0xFFE0..=0xFFE6
+            | 0x1F004
+            | 0x1F0CF
+            | 0x1F18E
+            | 0x1F191..=0x1F19A
+            | 0x1F1E6..=0x1F1FF
+            | 0x1F200..=0x1F2FF
             | 0x1F300..=0x1F64F
+            | 0x1F680..=0x1F6FF
+            | 0x1F7E0..=0x1F7EB
             | 0x1F900..=0x1FAFF
             | 0x20000..=0x3FFFD => 2,
             _ => 1,
@@ -42,19 +88,29 @@ fn width(s: &str) -> usize {
 }
 
 /// Characters that move or hide text on a terminal: controls, line separators, and
-/// the bidi and invisible format characters. The zero-width joiners stay: scripts
-/// and emoji sequences need them.
+/// the bidi, invisible and default-ignorable format characters. The zero-width
+/// joiners and variation selectors stay: scripts and emoji sequences need them.
 fn hidden(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
-            '\u{061C}'
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
                 | '\u{200B}'
                 | '\u{200E}'..='\u{200F}'
                 | '\u{2028}'..='\u{202E}'
-                | '\u{2060}'..='\u{2064}'
-                | '\u{2066}'..='\u{2069}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
                 | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF0}'..='\u{FFFB}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0000}'..='\u{E007F}'
         )
 }
 
@@ -63,15 +119,7 @@ fn hidden(c: char) -> bool {
 pub fn table(headers: &[&str], rows: &[Vec<String>]) -> String {
     let rows: Vec<Vec<String>> = rows
         .iter()
-        .map(|row| {
-            row.iter()
-                .map(|c| {
-                    c.chars()
-                        .map(|ch| if hidden(ch) { '?' } else { ch })
-                        .collect()
-                })
-                .collect()
-        })
+        .map(|row| row.iter().map(|c| clean(c)).collect())
         .collect();
     let mut widths: Vec<usize> = headers.iter().map(|h| width(h)).collect();
     for row in &rows {
@@ -136,5 +184,18 @@ mod tests {
         );
         let rows = vec![vec!["a\x1b[2J\nb\u{202E}c\u{200D}d".to_owned()]];
         assert_eq!(table(&["T"], &rows), "T\na?[2J?b?c\u{200D}d\n");
+        // Soft hyphens, Hangul fillers and tag characters hide text too.
+        let rows = vec![vec!["a\u{00AD}b\u{3164}c\u{E0041}d".to_owned()]];
+        assert_eq!(table(&["T"], &rows), "T\na?b?c?d\n");
+        assert_eq!(cell(&Value::String("v\x1b[1m".into())), "v?[1m");
+    }
+
+    #[test]
+    fn emoji_take_two_columns_and_joiners_none() {
+        assert_eq!(width("🚀"), 2);
+        assert_eq!(width("☕"), 2);
+        assert_eq!(width("👨\u{200D}👩"), 4);
+        assert_eq!(width("e\u{0301}"), 1);
+        assert_eq!(width("❤\u{FE0F}"), 1);
     }
 }

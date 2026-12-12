@@ -393,11 +393,14 @@ fn layer_version(get: &mut Get<'_>, scope: &Scope, name: &str) -> Result<i64, Fa
             "the schema listing has no `schemas` list; pass --if-version".into(),
         ));
     };
-    Ok(schemas
-        .iter()
-        .find(|s| s["name"] == name)
-        .and_then(|s| s["version"].as_i64())
-        .unwrap_or(0))
+    match schemas.iter().find(|s| s["name"] == name) {
+        None => Ok(0),
+        Some(layer) => layer["version"].as_i64().ok_or_else(|| {
+            Failure::Local(format!(
+                "the schema listing names {name} without a whole-number version; pass --if-version"
+            ))
+        }),
+    }
 }
 
 fn read_file(path: &Path) -> Result<Vec<u8>, String> {
@@ -417,9 +420,9 @@ fn done_line(command: &Command, response: &Value) -> String {
             output::cell(&response["slug"])
         ),
         Command::Schema(SchemaCommand::Put { name, .. }) => {
-            let layer = match response["plan"].as_str() {
-                Some(plan) => format!(" in plan {plan}"),
-                None => String::new(),
+            let layer = match &response["plan"] {
+                Value::Null => String::new(),
+                plan => format!(" in plan {}", output::cell(plan)),
             };
             format!(
                 "Wrote schema {name}{layer} (version {})",
