@@ -89,12 +89,15 @@ pub fn send(
             (Some(path), fresh)
         }
     };
-    // Only the CLI's own file, never one the user wrote.
+    // Only the CLI's own file, never one the user wrote: the file this request gets
+    // in a `cardplan/writes` directory, whichever cache directory saved it.
+    let name = body_file(Path::new(""), api.server().as_str(), write, write_id);
     let own = file.as_deref().filter(|path| {
-        files
-            .dir
-            .as_deref()
-            .is_some_and(|dir| *path == body_file(dir, api.server().as_str(), write, write_id))
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        path.file_name() == name.file_name()
+            && path
+                .parent()
+                .is_some_and(|d| d.ends_with(Path::new("cardplan").join("writes")))
     });
     let settle = |settled: bool| {
         if let Some(path) = own {
@@ -205,7 +208,8 @@ fn save(path: &Path, body: &[u8]) -> Result<bool, String> {
                 path.display()
             ));
         }
-        Err(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     }
     let mut file =
         private_file(path).map_err(|e| format!("cannot create {}: {e}", path.display()))?;
@@ -329,14 +333,35 @@ mod tests {
         body_file(dir, server.as_str(), &content_write(), id)
     }
 
-    /// A fresh private body directory.
-    fn files() -> BodyFiles {
-        let dir = std::env::temp_dir()
-            .join(format!("cardplan-writes-{}", uuid::Uuid::now_v7()))
-            .join("writes");
-        BodyFiles {
-            dir: Some(dir),
-            from_file: None,
+    /// A fresh private body directory, removed when the test ends.
+    struct Scratch {
+        root: PathBuf,
+        files: BodyFiles,
+    }
+
+    impl std::ops::Deref for Scratch {
+        type Target = BodyFiles;
+
+        fn deref(&self) -> &BodyFiles {
+            &self.files
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn files() -> Scratch {
+        let root = std::env::temp_dir().join(format!("cardplan-test-{}", uuid::Uuid::now_v7()));
+        let dir = root.join("cardplan").join("writes");
+        Scratch {
+            root,
+            files: BodyFiles {
+                dir: Some(dir),
+                from_file: None,
+            },
         }
     }
 
@@ -441,7 +466,7 @@ mod tests {
         });
         let rerun = BodyFiles {
             from_file: Some(file.clone()),
-            ..files
+            ..BodyFiles::clone(&files)
         };
         send(&api, &write, "id-1", &rerun).unwrap();
         assert_eq!(api.sent.borrow()[0].3.as_deref(), Some("id-1"));
@@ -459,7 +484,7 @@ mod tests {
         });
         let rerun = BodyFiles {
             from_file: Some(own.clone()),
-            ..files
+            ..BodyFiles::clone(&files)
         };
         assert!(matches!(
             send(&api, &content_write(), "own-1", &rerun),
@@ -467,6 +492,34 @@ mod tests {
         ));
         assert!(own.exists());
         std::fs::remove_file(own).unwrap();
+    }
+
+    #[test]
+    fn a_rerun_from_another_cache_directory_still_settles_its_body_file() {
+        // Saved under one cache directory, rerun with another one set.
+        let first = files();
+        let saved_at = saved(first.dir.as_deref().unwrap(), "moved");
+        std::fs::create_dir_all(saved_at.parent().unwrap()).unwrap();
+        std::fs::write(&saved_at, content_write().body).unwrap();
+        // A file with the same name outside a `cardplan/writes` directory is the user's.
+        let users = first.root.join("mine").join(saved_at.file_name().unwrap());
+        std::fs::create_dir_all(users.parent().unwrap()).unwrap();
+        std::fs::write(&users, content_write().body).unwrap();
+        let other = files();
+        let ok = || {
+            fake(Answer::Definite {
+                status: 200,
+                body: br#"{"version":2}"#.to_vec(),
+            })
+        };
+        for (path, kept) in [(&users, true), (&saved_at, false)] {
+            let rerun = BodyFiles {
+                from_file: Some(path.clone()),
+                ..BodyFiles::clone(&other)
+            };
+            send(&ok(), &content_write(), "moved", &rerun).unwrap();
+            assert_eq!(path.exists(), kept, "{}", path.display());
+        }
     }
 
     #[test]
@@ -595,7 +648,7 @@ mod tests {
         let file = saved(&dir, "k");
         let rerun = BodyFiles {
             from_file: Some(file.clone()),
-            ..files
+            ..BodyFiles::clone(&files)
         };
         for (status, code) in [
             (401, "token_invalid"),

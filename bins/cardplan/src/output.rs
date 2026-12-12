@@ -24,67 +24,174 @@ pub fn cell(value: &Value) -> String {
 }
 
 /// `s` with each hidden character (see `hidden`) replaced by `?`, so the reader sees
-/// that something was there.
+/// that something was there. Tag characters stay only inside an emoji tag sequence
+/// (a black flag, tags, and the cancel tag), as in subdivision flags.
 fn clean(s: &str) -> String {
-    s.chars().map(|c| if hidden(c) { '?' } else { c }).collect()
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == BLACK_FLAG {
+            let tags = chars[i + 1..]
+                .iter()
+                .take_while(|c| ('\u{E0020}'..='\u{E007E}').contains(*c))
+                .count();
+            if tags > 0 && chars.get(i + 1 + tags) == Some(&CANCEL_TAG) {
+                out.extend(&chars[i..i + tags + 2]);
+                i += tags + 2;
+                continue;
+            }
+        }
+        out.push(if hidden(chars[i]) { '?' } else { chars[i] });
+        i += 1;
+    }
+    out
 }
 
-/// Terminal columns `s` takes: East Asian wide characters (CJK, Hangul, full-width
-/// forms) and emoji take two; joiners, variation selectors and combining marks take
-/// none.
+const BLACK_FLAG: char = '\u{1F3F4}';
+const CANCEL_TAG: char = '\u{E007F}';
+const ZWJ: char = '\u{200D}';
+const VS16: char = '\u{FE0F}';
+
+/// Terminal columns `s` takes, cluster by cluster: East Asian wide characters and
+/// emoji take two, and the characters that join or modify the one before take none:
+/// combining marks, joiners and what they join, variation selectors, skin tones, tag
+/// characters, and the second regional indicator of a flag. A character drawn as
+/// text that `VS16` asks to draw as emoji takes two.
 fn width(s: &str) -> usize {
-    s.chars()
-        .map(|c| match u32::from(c) {
-            0x0300..=0x036F
-            | 0x1AB0..=0x1AFF
-            | 0x1DC0..=0x1DFF
-            | 0x200C..=0x200D
-            | 0x20D0..=0x20FF
-            | 0xFE00..=0xFE0F
-            | 0xFE20..=0xFE2F
-            | 0xE0100..=0xE01EF => 0,
-            0x1100..=0x115E
-            | 0x231A..=0x231B
-            | 0x2614..=0x2615
-            | 0x2648..=0x2653
-            | 0x26AA..=0x26AB
-            | 0x26BD..=0x26BE
-            | 0x26C4..=0x26C5
-            | 0x26F2..=0x26F5
-            | 0x26FA..=0x26FD
-            | 0x2705
-            | 0x270A..=0x270B
-            | 0x2728
-            | 0x274C
-            | 0x2753..=0x2755
-            | 0x2757
-            | 0x2795..=0x2797
-            | 0x27B0
-            | 0x27BF
-            | 0x2B1B..=0x2B1C
-            | 0x2B50
-            | 0x2B55
-            | 0x2E80..=0x3163
-            | 0x3165..=0xA4CF
-            | 0xAC00..=0xD7A3
-            | 0xF900..=0xFAFF
-            | 0xFE30..=0xFE4F
-            | 0xFF00..=0xFF60
-            | 0xFFE0..=0xFFE6
-            | 0x1F004
-            | 0x1F0CF
-            | 0x1F18E
-            | 0x1F191..=0x1F19A
-            | 0x1F1E6..=0x1F1FF
-            | 0x1F200..=0x1F2FF
-            | 0x1F300..=0x1F64F
-            | 0x1F680..=0x1F6FF
-            | 0x1F7E0..=0x1F7EB
-            | 0x1F900..=0x1FAFF
-            | 0x20000..=0x3FFFD => 2,
-            _ => 1,
-        })
-        .sum()
+    let mut total = 0;
+    let mut last = 0; // the width of the cluster's base character
+    let mut joined = false; // the previous character was a ZWJ
+    let mut flag_open = false; // an odd regional indicator came last
+    for c in s.chars() {
+        let mut w = char_width(c);
+        if joined {
+            w = 0;
+            joined = false;
+        } else if c == ZWJ {
+            joined = true;
+        } else if c == VS16 && last == 1 {
+            w = 1; // widens the base to two
+            last = 2;
+        } else if ('\u{1F1E6}'..='\u{1F1FF}').contains(&c) {
+            if flag_open {
+                w = 0;
+            }
+            flag_open = !flag_open;
+        }
+        if !('\u{1F1E6}'..='\u{1F1FF}').contains(&c) {
+            flag_open = false;
+        }
+        if w > 0 && c != VS16 {
+            last = w;
+        }
+        total += w;
+    }
+    total
+}
+
+/// One character's columns, without its neighbours.
+fn char_width(c: char) -> usize {
+    match u32::from(c) {
+        // Combining marks (common scripts), joiners, variation selectors, Hangul
+        // medial and final jamo, kana voicing marks, skin tones and tags.
+        0x0300..=0x036F
+        | 0x0483..=0x0489
+        | 0x0591..=0x05BD
+        | 0x05BF
+        | 0x05C1..=0x05C2
+        | 0x05C4..=0x05C5
+        | 0x05C7
+        | 0x0610..=0x061A
+        | 0x064B..=0x065F
+        | 0x0670
+        | 0x06D6..=0x06DC
+        | 0x06DF..=0x06E4
+        | 0x06E7..=0x06E8
+        | 0x06EA..=0x06ED
+        | 0x0900..=0x0902
+        | 0x093A
+        | 0x093C
+        | 0x0941..=0x0948
+        | 0x094D
+        | 0x0951..=0x0957
+        | 0x0962..=0x0963
+        | 0x0981
+        | 0x09BC
+        | 0x09C1..=0x09C4
+        | 0x09CD
+        | 0x0E31
+        | 0x0E34..=0x0E3A
+        | 0x0E47..=0x0E4E
+        | 0x0EB1
+        | 0x0EB4..=0x0EBC
+        | 0x0EC8..=0x0ECE
+        | 0x1160..=0x11FF
+        | 0x1AB0..=0x1AFF
+        | 0x1DC0..=0x1DFF
+        | 0x200C..=0x200D
+        | 0x20D0..=0x20FF
+        | 0x3099..=0x309A
+        | 0xFE00..=0xFE0F
+        | 0xFE20..=0xFE2F
+        | 0x1F3FB..=0x1F3FF
+        | 0xE0020..=0xE007F
+        | 0xE0100..=0xE01EF => 0,
+        // Narrow symbols inside the wide ranges below.
+        0x303F | 0x1F321..=0x1F32C | 0x1F336 | 0x1F37D | 0x1F394..=0x1F39F => 1,
+        0x1100..=0x115E
+        | 0x231A..=0x231B
+        | 0x23E9..=0x23EC
+        | 0x23F0
+        | 0x23F3
+        | 0x25FD..=0x25FE
+        | 0x2614..=0x2615
+        | 0x2648..=0x2653
+        | 0x267F
+        | 0x2693
+        | 0x26A1
+        | 0x26AA..=0x26AB
+        | 0x26BD..=0x26BE
+        | 0x26C4..=0x26C5
+        | 0x26CE
+        | 0x26D4
+        | 0x26EA
+        | 0x26F2..=0x26F5
+        | 0x26FA
+        | 0x26FD
+        | 0x2705
+        | 0x270A..=0x270B
+        | 0x2728
+        | 0x274C
+        | 0x274E
+        | 0x2753..=0x2755
+        | 0x2757
+        | 0x2795..=0x2797
+        | 0x27B0
+        | 0x27BF
+        | 0x2B1B..=0x2B1C
+        | 0x2B50
+        | 0x2B55
+        | 0x2E80..=0x3163
+        | 0x3165..=0xA4CF
+        | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F
+        | 0xFF00..=0xFF60
+        | 0xFFE0..=0xFFE6
+        | 0x1F004
+        | 0x1F0CF
+        | 0x1F18E
+        | 0x1F191..=0x1F19A
+        | 0x1F1E6..=0x1F1FF
+        | 0x1F200..=0x1F2FF
+        | 0x1F300..=0x1F64F
+        | 0x1F680..=0x1F6FF
+        | 0x1F7E0..=0x1F7EB
+        | 0x1F900..=0x1FAFF
+        | 0x20000..=0x3FFFD => 2,
+        _ => 1,
+    }
 }
 
 /// Characters that move or hide text on a terminal: controls, line separators, and
@@ -110,7 +217,8 @@ fn hidden(c: char) -> bool {
                 | '\u{FFF0}'..='\u{FFFB}'
                 | '\u{1BCA0}'..='\u{1BCA3}'
                 | '\u{1D173}'..='\u{1D17A}'
-                | '\u{E0000}'..='\u{E007F}'
+                | '\u{E0000}'..='\u{E00FF}'
+                | '\u{E01F0}'..='\u{E0FFF}'
         )
 }
 
@@ -194,8 +302,19 @@ mod tests {
     fn emoji_take_two_columns_and_joiners_none() {
         assert_eq!(width("🚀"), 2);
         assert_eq!(width("☕"), 2);
-        assert_eq!(width("👨\u{200D}👩"), 4);
+        assert_eq!(width("👨\u{200D}👩"), 2);
         assert_eq!(width("e\u{0301}"), 1);
-        assert_eq!(width("❤\u{FE0F}"), 1);
+        assert_eq!(width("❤\u{FE0F}"), 2);
+        assert_eq!(width("👨\u{200D}👩\u{200D}👧"), 2);
+        assert_eq!(width("🇹🇼 計畫"), 7);
+        assert_eq!(width("🇹🇼🇯🇵"), 4);
+        assert_eq!(width("👍🏽"), 2);
+        assert_eq!(width("नमस्ते"), 4);
+        assert_eq!(width("ที่นี่"), 2);
+        assert_eq!(width("〿"), 1);
+        let scotland = "🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}";
+        assert_eq!(width(scotland), 2);
+        assert_eq!(clean(scotland), scotland);
+        assert_eq!(clean("a\u{E0067}\u{E007F}"), "a??");
     }
 }

@@ -119,7 +119,8 @@ impl Env {
     }
 
     /// The private directory content writes keep their request bodies in:
-    /// `$XDG_CACHE_HOME/cardplan/writes`, or `~/.cache/cardplan/writes`.
+    /// `$XDG_CACHE_HOME/cardplan/writes`, `~/.cache/cardplan/writes`, or, on Windows
+    /// without either, `%LOCALAPPDATA%\\cardplan\\writes`.
     pub fn body_dir(&self) -> Option<PathBuf> {
         // A relative XDG_CACHE_HOME is ignored, as the XDG spec says.
         self.vars
@@ -130,6 +131,12 @@ impl Env {
                 self.vars
                     .get("HOME")
                     .map(|h| Path::new(h).join(".cache"))
+                    .filter(|d| d.is_absolute())
+            })
+            .or_else(|| {
+                self.vars
+                    .get("LOCALAPPDATA")
+                    .map(PathBuf::from)
                     .filter(|d| d.is_absolute())
             })
             .map(|d| d.join("cardplan").join("writes"))
@@ -628,5 +635,15 @@ mod tests {
             Some(PathBuf::from("/h/.cache/cardplan/writes"))
         );
         assert_eq!(at(&[("HOME", "rel")]), None);
+        // Windows, with neither.
+        let local = if cfg!(windows) {
+            r"C:\Users\u\AppData\Local"
+        } else {
+            "/local"
+        };
+        assert_eq!(
+            at(&[("LOCALAPPDATA", local)]),
+            Some(Path::new(local).join("cardplan").join("writes"))
+        );
     }
 }
