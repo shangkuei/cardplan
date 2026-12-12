@@ -73,7 +73,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
             public_url: public_url
                 .map(|raw| {
                     PublicUrl::parse(&raw).ok_or(
-                        "--public-url must be an http:// or https:// URL with a host (letters, digits, dots and hyphens, or an IPv6 address in brackets), an optional port from 1 to 65535, and no query, fragment or user info",
+                        "--public-url must be an http:// or https:// URL whose host is dot-separated labels of letters, digits and hyphens (none starting or ending with a hyphen) or an IPv6 address in brackets, with an optional port from 1 to 65535, `%` only before two hex digits, and no query, fragment or @",
                     )
                 })
                 .transpose()?,
@@ -144,6 +144,7 @@ async fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             let store = SqliteStore::open(&db, BUSY_TIMEOUT).await?;
             // Plugins named like a stored data schema or field stop the start.
             let registry = plugins::registry(&store.read().await?, plugins::enabled()).await?;
+            let relative = public_url.is_none();
             let app = App::with_registry(store, secret, registry).with_public_url(public_url);
             let app = Arc::new(app);
             let listener = tokio::net::TcpListener::bind(&listen).await?;
@@ -154,6 +155,9 @@ async fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 listener.local_addr()?,
                 db.display()
             );
+            if relative {
+                eprintln!("cardplan-server: no --public-url; page links in prompts are paths only");
+            }
             let serve = axum::serve(listener, api::router(app))
                 .with_graceful_shutdown(async move {
                     let _ = stopping_tx.send(stop.await);

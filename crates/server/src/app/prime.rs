@@ -228,9 +228,10 @@ pub async fn prompt<S: ReadStore>(
 }
 
 /// The server's public base URL, which page links start with: `http://` or `https://`
-/// (written lowercase), a host (ASCII letters, digits, dots and hyphens, or an IPv6 address
-/// in brackets) with an optional port from 1 to 65535, and
-/// an optional path, with no query, fragment or user info, and no trailing slash.
+/// (written lowercase); a host, either dot-separated labels of ASCII letters, digits and
+/// hyphens that neither start nor end with a hyphen (one trailing dot allowed) or an IPv6
+/// address in brackets; an optional port from 1 to 65535; and an optional path, where `%`
+/// only starts an escape of two hex digits. No query, fragment, `@` or trailing slash.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublicUrl(String);
 
@@ -431,10 +432,10 @@ fn unlocked_by(source: &CardHead, this: i64, others: &HashMap<i64, CardHead>) ->
 /// workflow's transitions, less a move into the active class unless the card is ready,
 /// a move into the done class while gates are open (or unknown), and, for a session,
 /// the moves its claim rule refuses (from outside the active class only a claim or a
-/// move between the open and parked classes); in the workflow's state order. A card
-/// that waits on others is offered no move. A session is
-/// assumed to hold the claim of an active card, and module checks such as
-/// `pr_required` are not reflected: a move into `review` may need `pr` in the same write.
+/// move between the open and parked classes); in the workflow's state order. A card that
+/// waits on others is offered no move. A session is assumed to hold the claim of an
+/// active card, and module checks such as `pr_required` are not reflected: a move into
+/// `review` may need `pr` in the same write.
 fn allowed_next(
     workflow: &Workflow,
     state: &str,
