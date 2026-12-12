@@ -20,7 +20,8 @@ use std::collections::BTreeMap;
 pub enum Edited {
     /// The PATCH to send.
     Write(Prepared),
-    /// The editor changed nothing: nothing is sent. Holds the card, PROJECT/CODE.
+    /// The editor changed nothing: nothing is sent. Holds what was edited, as the
+    /// "No changes to …" line names it.
     Unchanged(String),
 }
 

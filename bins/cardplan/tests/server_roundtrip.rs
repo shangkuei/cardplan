@@ -291,3 +291,94 @@ fn card_edit_writes_from_flags_and_from_the_editor() {
     );
     assert!(std::fs::read_to_string(&kept).unwrap().contains("\"soon\""));
 }
+
+#[test]
+fn plan_edit_writes_from_flags_and_from_the_editor_and_plan_show_reads_it() {
+    let s = serve();
+    s.ok(&["project", "add", "demo"]);
+    s.ok(&["plan", "add", "r", "--title=Round", "--workflow=merge"]);
+    let out = s.ok(&[
+        "plan",
+        "edit",
+        "r",
+        "--kicker=Build",
+        "--lane=core=Core",
+        "--lane=edge=Edge",
+        "--link=Repo=https://example.com/r",
+    ]);
+    assert_eq!(out, "Plan demo/r is at version 2\n");
+    let shown: Value = serde_json::from_str(&s.ok(&["--json", "plan", "show", "r"])).unwrap();
+    assert_eq!(shown["plan"]["kicker"], "Build", "{shown}");
+    assert_eq!(
+        shown["lanes"],
+        json!([{"key": "core", "title": "Core", "note": null},
+               {"key": "edge", "title": "Edge", "note": null}])
+    );
+
+    // The editor: only the lane title changes; the rest goes back as it was read.
+    let script = s.dir.0.join("editor.sh");
+    std::fs::write(
+        &script,
+        "sed 's/\"Edge\"/\"Outer\"/' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n",
+    )
+    .unwrap();
+    let editor = format!("sh {}", path(&script));
+    let tmp = s.dir.0.join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let out = s.cli_with(
+        &["plan", "edit", "r"],
+        &[("EDITOR", &editor), ("TMPDIR", path(&tmp))],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        std::fs::read_dir(&tmp).unwrap().count(),
+        0,
+        "the edit file is left"
+    );
+    let text = s.ok(&["plan", "show", "r"]);
+    assert!(text.contains("demo/r  Round\n"), "{text}");
+    assert!(text.contains("version: 3"), "{text}");
+    assert!(text.contains("Outer"), "{text}");
+    assert!(text.contains("Repo  https://example.com/r"), "{text}");
+
+    // An editor that changes nothing sends nothing.
+    std::fs::write(&script, "true\n").unwrap();
+    let out = s.cli_with(
+        &["plan", "edit", "r"],
+        &[("EDITOR", &editor), ("TMPDIR", path(&tmp))],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "No changes to plan demo/r; nothing was sent\n"
+    );
+
+    // A write the server refuses keeps the edit and names the command to run again.
+    std::fs::write(
+        &script,
+        "sed 's/\"merge\"/\"nope\"/' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n",
+    )
+    .unwrap();
+    let out = s.cli_with(
+        &["plan", "edit", "r"],
+        &[("EDITOR", &editor), ("TMPDIR", path(&tmp))],
+    );
+    assert!(!out.status.success(), "{out:?}");
+    let err = String::from_utf8(out.stderr).unwrap();
+    let kept: Vec<_> = std::fs::read_dir(&tmp).unwrap().collect();
+    assert_eq!(kept.len(), 1, "{err}");
+    let kept = kept[0].as_ref().unwrap().path();
+    assert!(
+        err.contains(&format!(
+            "Your edit is kept in {}: run plan edit again",
+            path(&kept)
+        )),
+        "{err}"
+    );
+
+    // A stale version is the server's 409.
+    let out = s.cli(&["plan", "edit", "r", "--title=T", "--if-version=1"]);
+    assert!(!out.status.success(), "{out:?}");
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("version_conflict"), "{err}");
+}
