@@ -74,6 +74,8 @@ fn width(s: &str) -> usize {
             joined = false;
         } else if c == ZWJ {
             joined = base_emoji;
+        } else if is_skin_tone(c) && !base_emoji {
+            w = 2; // a swatch on its own
         } else if (c == VS16 || is_skin_tone(c)) && last == 1 && base_emoji {
             // Either asks for the emoji form, which takes two columns.
             w = 1;
@@ -326,6 +328,7 @@ mod tests {
         assert_eq!(width("🇹🇼🇯🇵"), 4);
         assert_eq!(width("👍🏽"), 2);
         assert_eq!(width("☝🏽"), 2);
+        assert_eq!(width("a🏽"), 3);
         assert_eq!(width("नमस्ते"), 4);
         assert_eq!(width("ที่นี่"), 2);
         assert_eq!(width("〿"), 1);

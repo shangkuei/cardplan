@@ -204,29 +204,41 @@ fn private_dir(dir: &Path) -> Result<(), String> {
 fn save(path: &Path, body: &[u8]) -> Result<bool, String> {
     // A body file left by an earlier run with the same write id belongs to that run's
     // rerun line: keep it when it holds this same request, refuse otherwise.
-    match std::fs::read(path) {
-        Ok(existing) if existing == body => return Ok(false),
-        Ok(_) => {
-            return Err(format!(
+    let existing = |found: Vec<u8>| {
+        if found == body {
+            Ok(false)
+        } else {
+            Err(format!(
                 "{} holds another request with this write id; rerun that one or use a new id",
                 path.display()
-            ));
+            ))
         }
+    };
+    match std::fs::read(path) {
+        Ok(found) => return existing(found),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     }
-    let mut file = match private_file(path) {
-        Ok(file) => file,
-        // Another run with this write id saved it first: the same request or not.
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return save(path, body),
-        Err(e) => return Err(format!("cannot create {}: {e}", path.display())),
-    };
-    if let Err(e) = file.write_all(body).and_then(|()| file.sync_all()) {
-        // A part-written file would block this write id later.
-        let _ = std::fs::remove_file(path);
-        return Err(format!("cannot write {}: {e}", path.display()));
+    // Written whole to a temporary file, then linked into place, so no run ever reads
+    // a part-written body file and a crash leaves none behind under its name.
+    let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::now_v7()));
+    let written =
+        private_file(&tmp).and_then(|mut file| file.write_all(body).and_then(|()| file.sync_all()));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("cannot write {}: {e}", tmp.display()));
     }
-    Ok(true)
+    let linked = std::fs::hard_link(&tmp, path);
+    let _ = std::fs::remove_file(&tmp);
+    match linked {
+        Ok(()) => Ok(true),
+        // Another run with this write id saved it first: the same request or not.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => match std::fs::read(path) {
+            Ok(found) => existing(found),
+            Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+        },
+        Err(e) => Err(format!("cannot create {}: {e}", path.display())),
+    }
 }
 
 /// The full command that sends `write` again: the original server, the resolved target,
@@ -543,6 +555,29 @@ mod tests {
         let err = send(&api, &content_write(), "clash", &files).unwrap_err();
         assert!(matches!(err, Failure::Local(m) if m.contains("another request")));
         assert!(api.sent.borrow().is_empty(), "nothing was sent");
+    }
+
+    #[test]
+    fn save_links_a_whole_file_into_place_and_leaves_no_temporary_file() {
+        let files = files();
+        let dir = files.dir.clone().unwrap();
+        private_dir(&dir).unwrap();
+        let path = dir.join("a.json");
+        assert!(save(&path, b"{}").unwrap(), "this call wrote it");
+        assert!(!save(&path, b"{}").unwrap(), "the same request is shared");
+        assert!(save(&path, b"[]").is_err());
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["a.json"]);
+        // A dangling link in its place is an error, not a loop.
+        #[cfg(unix)]
+        {
+            let link = dir.join("b.json");
+            std::os::unix::fs::symlink(dir.join("gone"), &link).unwrap();
+            assert!(save(&link, b"{}").is_err());
+        }
     }
 
     #[test]
