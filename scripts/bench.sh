@@ -46,10 +46,13 @@ for flag in "$@"; do
   case "$flag" in --db | --json) fail "$flag is set by this script; use --out for the report" ;; esac
 done
 
+[[ "$out$binary" != *,* ]] || fail "--out and --binary paths may not contain a comma"
+docker info > /dev/null 2>&1 || fail "cannot reach Docker"
 mkdir -p "$out" || fail "cannot create $out"
 # A run that fails leaves no report, rather than the last run's.
 rm -f "$out/report.json"
 run=(docker run --rm --init --cpus "$cpus" --memory "$memory" --memory-swap "$memory"
+  --env "CARDPLAN_BENCH_LIMITS=--cpus $cpus --memory $memory"
   --mount type=volume,dst=/work --mount "type=bind,src=$out,dst=/out")
 
 if [[ -n "$binary" ]]; then

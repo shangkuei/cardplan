@@ -179,12 +179,15 @@ pub async fn all(
             let (client, barrier) = (client.clone(), barrier.clone());
             tokio::spawn(async move {
                 let mut answers = Vec::new();
-                for i in 0..warmup + per_writer(w) {
-                    if i == warmup {
-                        barrier.wait().await;
-                    }
+                for i in 0..warmup {
                     let key = format!("bench-concurrent-{w}-{i}");
-                    answers.push((i >= warmup, toggle.step(&client, &key).await));
+                    answers.push((false, toggle.step(&client, &key).await));
+                }
+                // Every writer waits here, even one with no timed writes.
+                barrier.wait().await;
+                for i in warmup..warmup + per_writer(w) {
+                    let key = format!("bench-concurrent-{w}-{i}");
+                    answers.push((true, toggle.step(&client, &key).await));
                 }
                 answers
             })

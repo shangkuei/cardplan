@@ -58,7 +58,8 @@ fn parse(args: &[String]) -> Result<Args, String> {
     };
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
-        let value = rest.next().ok_or_else(|| format!("{flag} needs a value"))?;
+        let value = rest.next().filter(|v| !v.starts_with("--"));
+        let value = value.ok_or_else(|| format!("{flag} needs a value"))?;
         let whole = || format!("{flag} needs a whole number, not {value}");
         let number = || value.parse::<usize>().map_err(|_| whole());
         match flag.as_str() {
@@ -140,6 +141,8 @@ async fn run(args: Args) -> Result<bool, String> {
             "seed": args.seed,
             "cards": data.cards(),
             "cpus": cpus,
+            // The container limits as scripts/bench.sh set them.
+            "limits": std::env::var("CARDPLAN_BENCH_LIMITS").ok(),
             "profile": PROFILE,
             "arch": std::env::consts::ARCH,
             "iterations": args.runs.iterations,
@@ -198,10 +201,16 @@ mod tests {
         assert!(args(&["--db", "x", "--iterations", "0"]).is_err());
         assert!(args(&["--db", "x", "--seed", "-1"]).is_err());
         assert!(args(&["--db", "x", "--what", "1"]).is_err());
+        // A flag never takes the next flag as its value.
+        assert_eq!(
+            args(&["--db", "--seed", "3"]).unwrap_err(),
+            "--db needs a value"
+        );
     }
 
     /// A small data set loads through the API and every item measures with successful
-    /// answers only.
+    /// answers only. Fewer iterations than writers leave some writers without timed
+    /// writes, which must not keep the others waiting.
     #[tokio::test]
     async fn a_small_run_loads_and_measures_with_no_failures() {
         let dir = std::env::temp_dir().join(format!("cardplan-bench-{}", std::process::id()));
@@ -213,7 +222,7 @@ mod tests {
             seed: 2,
             cards: 1_000,
             runs: Runs {
-                iterations: 8,
+                iterations: 3,
                 heavy: 1,
                 warmup: 1,
             },
