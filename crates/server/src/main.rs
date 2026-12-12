@@ -53,8 +53,20 @@ fn settings(
     if let Some(path) = &args.config {
         let shown = path.display();
         let text = read(path).map_err(|e| format!("cannot read config file {shown}: {e}"))?;
-        let table: toml::Table =
-            toml::from_str(&text).map_err(|e| format!("config file {shown}: {e}"))?;
+        // The error names only where the file breaks: its text could hold a secret
+        // someone put there by mistake.
+        let table: toml::Table = toml::from_str(&text).map_err(|e| {
+            let at = e.span().map_or(0, |span| span.start).min(text.len());
+            let line = text.as_bytes()[..at]
+                .iter()
+                .filter(|b| **b == b'\n')
+                .count()
+                + 1;
+            format!(
+                "config file {shown}: line {line}: {}",
+                e.message().lines().next().unwrap_or("not TOML")
+            )
+        })?;
         for (key, value) in table {
             let slot = match key.as_str() {
                 "db" => &mut file.db,
@@ -76,12 +88,24 @@ fn settings(
             let toml::Value::String(value) = value else {
                 return Err(format!("config file {shown}: {key} must be a string"));
             };
+            if value.trim().is_empty() {
+                return Err(format!("config file {shown}: {key} must not be empty"));
+            }
             *slot = Some(value);
         }
         if let (Some(db), Some(dir)) = (&file.db, path.parent())
             && Path::new(db).is_relative()
         {
             file.db = Some(dir.join(db).to_string_lossy().into_owned());
+        }
+    }
+    for (flag, value) in [
+        ("--db", &args.db),
+        ("--listen", &args.listen),
+        ("--public-url", &args.public_url),
+    ] {
+        if value.as_deref().is_some_and(|v| v.trim().is_empty()) {
+            return Err(format!("{flag} must not be empty"));
         }
     }
     let db = args
@@ -206,66 +230,90 @@ fn shutdown() -> std::io::Result<impl std::future::Future<Output = std::io::Resu
     Ok(tokio::signal::ctrl_c())
 }
 
-async fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
+/// Serves the API until a stop signal.
+async fn serve(settings: Settings) -> Result<(), Box<dyn std::error::Error>> {
+    let Settings {
+        db,
+        listen,
+        public_url,
+    } = settings;
+    // The secret comes before the database: without it the server does not start.
+    let secret = Secret::from_env()?;
+    existing(&db)?;
+    let store = SqliteStore::open(&db, BUSY_TIMEOUT).await?;
+    // Plugins named like a stored data schema or field stop the start.
+    let registry = plugins::registry(&store.read().await?, plugins::enabled()).await?;
+    let relative = public_url.is_none();
+    let app = App::with_registry(store, secret, registry).with_public_url(public_url);
+    let app = Arc::new(app);
+    let listener = tokio::net::TcpListener::bind(&listen).await?;
+    let stop = shutdown()?;
+    let (stopping_tx, mut stopping_rx) = tokio::sync::oneshot::channel();
+    eprintln!(
+        "cardplan-server ready on {} with {}",
+        listener.local_addr()?,
+        db.display()
+    );
+    if relative {
+        eprintln!("cardplan-server: no public URL; page links in prompts are paths only");
+    }
+    let serve = axum::serve(listener, api::router(app))
+        .with_graceful_shutdown(async move {
+            let _ = stopping_tx.send(stop.await);
+        })
+        .into_future();
+    tokio::pin!(serve);
+    let (stopping, served) = tokio::select! {
+        biased;
+        stopping = &mut stopping_rx => (stopping.ok(), None),
+        // A signal sent in the same poll that ended serving is still seen.
+        served = &mut serve => (stopping_rx.try_recv().ok(), Some(served)),
+    };
+    let served = match served {
+        Some(served) => Some(served),
+        // Open connections get a while to finish; the rest are dropped.
+        None => match tokio::time::timeout(DRAIN_TIMEOUT, &mut serve).await {
+            Ok(served) => Some(served),
+            Err(_) => {
+                eprintln!("cardplan-server: dropped connections still open at shutdown");
+                None
+            }
+        },
+    };
+    if let Some(served) = served {
+        served?;
+    }
+    // A failed signal handler stops the server too, but is not a clean stop.
+    if let Some(Err(e)) = stopping {
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+/// A command ready to run: `serve` with its settings resolved.
+enum Ready {
+    Serve(Settings),
+    Other(Command),
+}
+
+/// Resolves the serve settings, reading the config file if one is named, so that a
+/// missing or bad setting is a usage error like a bad flag.
+fn ready(command: Command) -> Result<Ready, String> {
+    Ok(match command {
+        Command::Serve(args) => Ready::Serve(settings(args, |p| std::fs::read_to_string(p))?),
+        other => Ready::Other(other),
+    })
+}
+
+async fn run(command: Ready) -> Result<(), Box<dyn std::error::Error>> {
+    let command = match command {
+        Ready::Serve(settings) => return serve(settings).await,
+        Ready::Other(command) => command,
+    };
     match command {
         Command::Version => println!("cardplan-server {}", cardplan_core::VERSION),
-        Command::Serve(args) => {
-            let Settings {
-                db,
-                listen,
-                public_url,
-            } = settings(args, |p| std::fs::read_to_string(p))?;
-            // The secret comes first: without it the server does not start.
-            let secret = Secret::from_env()?;
-            existing(&db)?;
-            let store = SqliteStore::open(&db, BUSY_TIMEOUT).await?;
-            // Plugins named like a stored data schema or field stop the start.
-            let registry = plugins::registry(&store.read().await?, plugins::enabled()).await?;
-            let relative = public_url.is_none();
-            let app = App::with_registry(store, secret, registry).with_public_url(public_url);
-            let app = Arc::new(app);
-            let listener = tokio::net::TcpListener::bind(&listen).await?;
-            let stop = shutdown()?;
-            let (stopping_tx, mut stopping_rx) = tokio::sync::oneshot::channel();
-            eprintln!(
-                "cardplan-server ready on {} with {}",
-                listener.local_addr()?,
-                db.display()
-            );
-            if relative {
-                eprintln!("cardplan-server: no public URL; page links in prompts are paths only");
-            }
-            let serve = axum::serve(listener, api::router(app))
-                .with_graceful_shutdown(async move {
-                    let _ = stopping_tx.send(stop.await);
-                })
-                .into_future();
-            tokio::pin!(serve);
-            let (stopping, served) = tokio::select! {
-                biased;
-                stopping = &mut stopping_rx => (stopping.ok(), None),
-                // A signal sent in the same poll that ended serving is still seen.
-                served = &mut serve => (stopping_rx.try_recv().ok(), Some(served)),
-            };
-            let served = match served {
-                Some(served) => Some(served),
-                // Open connections get a while to finish; the rest are dropped.
-                None => match tokio::time::timeout(DRAIN_TIMEOUT, &mut serve).await {
-                    Ok(served) => Some(served),
-                    Err(_) => {
-                        eprintln!("cardplan-server: dropped connections still open at shutdown");
-                        None
-                    }
-                },
-            };
-            if let Some(served) = served {
-                served?;
-            }
-            // A failed signal handler stops the server too, but is not a clean stop.
-            if let Some(Err(e)) = stopping {
-                return Err(e.into());
-            }
-        }
+        // Resolved into `Ready::Serve` by `ready`.
+        Command::Serve(_) => return Err("serve settings were not resolved".into()),
         Command::Migrate { db } => {
             let store = SqliteStore::open(&db, BUSY_TIMEOUT).await?;
             if store.migrate().await? {
@@ -286,7 +334,7 @@ async fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let command = match parse(&args) {
+    let command = match parse(&args).and_then(ready) {
         Ok(command) => command,
         Err(message) => {
             eprintln!("{message}\n{USAGE}");
@@ -445,6 +493,19 @@ mod tests {
             (mixed.listen.as_str(), mixed.db.to_str()),
             ("0.0.0.0:1", Some("/var/lib/cardplan/plan.db"))
         );
+        let url = settings_of(
+            &[
+                "--config",
+                "c.toml",
+                "--public-url",
+                "https://flag.example.com",
+            ],
+            file,
+        );
+        assert_eq!(
+            url.unwrap().public_url,
+            PublicUrl::parse("https://flag.example.com")
+        );
         // A relative db is taken from the file's directory; a flag's from where it runs.
         let relative = r#"db = "plan.db"
 listen = "x:1""#;
@@ -453,6 +514,8 @@ listen = "x:1""#;
             from_file.unwrap().db,
             PathBuf::from("/etc/cardplan/plan.db")
         );
+        let beside = settings_of(&["--config", "c.toml"], relative);
+        assert_eq!(beside.unwrap().db, PathBuf::from("plan.db"));
         let from_flag = settings_of(&["--config", "/etc/c.toml", "--db", "here.db"], relative);
         assert_eq!(from_flag.unwrap().db, PathBuf::from("here.db"));
     }
@@ -470,6 +533,16 @@ listen = "x:1""#;
         assert!(broken.contains("c.toml"), "{broken}");
         let url = settings_of(at, "db = \"a\"\nlisten = \"x\"\npublic_url = \"ftp://x\"");
         assert!(url.unwrap_err().contains("public_url"));
+        // A broken file is reported by line, without echoing its text.
+        let leaked = settings_of(at, "listen = \"x\"\nsecret = \"s3cr3t").unwrap_err();
+        assert!(leaked.contains("line 2"), "{leaked}");
+        assert!(!leaked.contains("s3cr3t"), "{leaked}");
+        for empty in ["db = \"\"", "listen = \" \""] {
+            let err = settings_of(at, empty).unwrap_err();
+            assert!(err.contains("must not be empty"), "{err}");
+        }
+        let err = settings_of(&["--db", "", "--listen", "x"], "").unwrap_err();
+        assert!(err.contains("--db must not be empty"), "{err}");
         let missing = settings(serve(at), |_| Err(std::io::ErrorKind::NotFound.into()));
         assert!(
             missing
