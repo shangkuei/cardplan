@@ -261,7 +261,7 @@ enum Op {
 
 struct ProjectLogic(Op);
 
-fn invalid(path: &str, reason: &str) -> Reject {
+pub(super) fn invalid(path: &str, reason: &str) -> Reject {
     Reject {
         status: 422,
         code: "field_invalid".into(),
@@ -269,7 +269,7 @@ fn invalid(path: &str, reason: &str) -> Reject {
     }
 }
 
-fn bug(message: &str) -> Reject {
+pub(super) fn bug(message: &str) -> Reject {
     Reject {
         status: 500,
         code: "internal".into(),
@@ -278,7 +278,7 @@ fn bug(message: &str) -> Reject {
 }
 
 /// The body as an object holding no keys but `allowed`.
-fn body(request: &WriteRequest, allowed: &[&str]) -> Result<Map<String, Value>, Reject> {
+pub(super) fn body(request: &WriteRequest, allowed: &[&str]) -> Result<Map<String, Value>, Reject> {
     let Ok(Value::Object(m)) = serde_json::from_slice(&request.body) else {
         return Err(invalid("", "expected a JSON object"));
     };

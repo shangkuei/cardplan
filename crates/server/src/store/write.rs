@@ -1,6 +1,6 @@
 //! Write path types and the write store trait.
 
-use super::{CardHead, Edge, StoreError};
+use super::{CardHead, Edge, PlanDetail, Section, StoreError};
 use serde_json::Value;
 use std::future::Future;
 
@@ -184,6 +184,9 @@ pub struct ReadPlan {
     pub plan_settings: bool,
     /// Whether to check which loaded cards hold a valid decision.
     pub decisions: bool,
+    /// Whether to load the route's plan with its settings into [`Snapshot::plan`], and
+    /// what its cards and milestones use into [`Snapshot::plan_use`].
+    pub plan_edit: bool,
     /// Tokens to load, in any project; unknown ids are left out.
     pub tokens: Vec<i64>,
     /// Project and plan slugs to resolve to ids, in any project.
@@ -300,6 +303,48 @@ pub struct Snapshot {
     pub plans: Vec<(i64, String)>,
     /// The id the next inserted plan gets, when asked for.
     pub next_plan_id: Option<i64>,
+    /// The route's plan with its settings, when asked for.
+    pub plan: Option<PlanDetail>,
+    /// What the route plan's cards and milestones use, when asked for.
+    pub plan_use: PlanUse,
+}
+
+/// What a plan's cards (archived and merged included) and milestones use.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlanUse {
+    /// Whether the plan has any card.
+    pub has_cards: bool,
+    /// Lane keys named by a card's `plan.lane` or a milestone's lane, sorted.
+    pub lanes: Vec<String>,
+    /// Phase keys named by a card's `plan.phase`, sorted.
+    pub phases: Vec<String>,
+}
+
+/// A plan's settings as an edit leaves them. Lists that are `None` stay as stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanSettings {
+    /// Title.
+    pub title: String,
+    /// Kicker line.
+    pub kicker: Option<String>,
+    /// Lede.
+    pub lede: Option<String>,
+    /// Revision label.
+    pub revision: Option<String>,
+    /// Name of a stored workflow.
+    pub workflow: String,
+    /// Board heading of the lanes.
+    pub lane_label: String,
+    /// Shared opening text for types that use `preamble`.
+    pub preamble: Option<String>,
+    /// Shared opening text for types that use `op_preamble`.
+    pub op_preamble: Option<String>,
+    /// Every lane in board order.
+    pub lanes: Option<Vec<Section>>,
+    /// Every phase in board order.
+    pub phases: Option<Vec<Section>>,
+    /// Every header link as `(label, url)`, in order.
+    pub links: Option<Vec<(String, String)>>,
 }
 
 /// A card named by a change: stored, or inserted earlier in the same write.
@@ -384,6 +429,15 @@ pub enum Change {
         title: String,
         /// Name of a stored workflow.
         workflow: String,
+    },
+    /// Rewrite the settings of the route project's plan `id` and raise its version by
+    /// one. Owners only. Lanes and phases not in a given list are deleted, the rest are
+    /// written in the list's order.
+    EditPlan {
+        /// Plan id.
+        id: i64,
+        /// The settings after the edit.
+        settings: PlanSettings,
     },
     /// Insert a token. Only owners and web writes may manage tokens.
     InsertToken {
