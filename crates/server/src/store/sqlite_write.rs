@@ -83,30 +83,36 @@ async fn run(
     request: &WriteRequest,
     logic: &dyn WriteLogic,
 ) -> Result<Outcome, Failure> {
-    let (mut conn, _turn) = store.write_slot().await?;
-    let outcome = transaction(&mut conn, request, logic).await;
-    store.end_write(&mut conn).await;
+    let mut slot = store.write_slot().await?;
+    let (outcome, clean) = transaction(&mut slot.conn, request, logic).await;
+    store.end_write(slot, clean).await;
     outcome
 }
 
 /// Commits an applied write and rolls back anything else, waiting for either to finish so
-/// that SQLite's lock is free before the turn passes on.
+/// that SQLite's lock is free before the turn passes on. Also says whether the transaction
+/// ended cleanly: after a failed commit or rollback the connection is closed.
 async fn transaction(
     conn: &mut SqliteConnection,
     request: &WriteRequest,
     logic: &dyn WriteLogic,
-) -> Result<Outcome, Failure> {
-    let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
+) -> (Result<Outcome, Failure>, bool) {
+    let mut tx = match conn.begin_with("BEGIN IMMEDIATE").await {
+        Ok(tx) => tx,
+        Err(e) => return (Err(e.into()), true),
+    };
     let outcome = decide(&mut tx, request, logic).await;
-    match &outcome {
-        Ok(Outcome::Applied { .. }) => tx.commit().await?,
-        Ok(_) => tx.rollback().await?,
-        // The failure is the answer; a failed rollback closes the connection.
-        Err(_) => {
-            let _ = tx.rollback().await;
+    match outcome {
+        Ok(Outcome::Applied { .. }) => match tx.commit().await {
+            Ok(()) => (outcome, true),
+            Err(e) => (Err(e.into()), false),
+        },
+        // A rejection or a replay stands even if its rollback fails.
+        _ => {
+            let clean = tx.rollback().await.is_ok();
+            (outcome, clean)
         }
     }
-    outcome
 }
 
 /// Authorizes, looks up the receipt, reads, decides and writes, without ending the

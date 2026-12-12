@@ -875,7 +875,9 @@ async fn a_write_waiting_for_its_turn_too_long_answers_busy() {
 async fn the_turn_and_the_lock_wait_share_one_busy_timeout() {
     let path = temp_db();
     let other = store_at(&path).await;
-    let store = SqliteStore::open(&path, LOCK_WAIT).await.unwrap();
+    // Longer than the other lock tests' wait, for room between one wait and two.
+    let wait = LOCK_WAIT * 3;
+    let store = SqliteStore::open(&path, wait).await.unwrap();
     // Another process holds SQLite's write lock throughout.
     let mut held = other.pool().begin_with("BEGIN IMMEDIATE").await.unwrap();
     sqlx::query("INSERT INTO app_meta VALUES ('k', 'v')")
@@ -888,19 +890,57 @@ async fn the_turn_and_the_lock_wait_share_one_busy_timeout() {
         let (store, req) = (store.clone(), req.clone());
         tokio::spawn(async move { store.execute(&req, &Logic::new(|_| ok(vec![]))).await })
     };
-    tokio::time::sleep(LOCK_WAIT / 10).await;
+    tokio::time::sleep(wait / 10).await;
     req.write_id = "w2".into();
     let started = Instant::now();
     let out = store.execute(&req, &Logic::new(|_| ok(vec![]))).await;
     assert!(matches!(out, Err(StoreError::Busy)), "{out:?}");
     // One timeout in all, not one for the turn and another for the lock.
-    assert!(
-        started.elapsed() < LOCK_WAIT * 3 / 2,
-        "{:?}",
-        started.elapsed()
-    );
+    assert!(started.elapsed() < wait * 3 / 2, "{:?}", started.elapsed());
     assert!(matches!(first.await.unwrap(), Err(StoreError::Busy)));
     held.rollback().await.unwrap();
+}
+
+/// A write cancelled in its turn (a client that went away) does not leave a pooled
+/// connection with a shortened lock wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_write_leaves_no_connection_with_a_short_lock_wait() {
+    let path = temp_db();
+    let other = store_at(&path).await;
+    let wait = LOCK_WAIT * 3;
+    let store = SqliteStore::open(&path, wait).await.unwrap();
+    let mut held = other.pool().begin_with("BEGIN IMMEDIATE").await.unwrap();
+    sqlx::query("INSERT INTO app_meta VALUES ('k', 'v')")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let mut req = request("w1", None, None);
+    req.route.project = None;
+    let spawn = |req: WriteRequest| {
+        let store = store.clone();
+        tokio::spawn(async move { store.execute(&req, &Logic::new(|_| ok(vec![]))).await })
+    };
+    let first = spawn(req.clone());
+    tokio::time::sleep(wait / 3).await;
+    req.write_id = "w2".into();
+    let second = spawn(req);
+    // The first answers busy after the whole wait; the second then waits in SQLite with
+    // what is left of its own, and is cancelled there.
+    assert!(matches!(first.await.unwrap(), Err(StoreError::Busy)));
+    tokio::time::sleep(wait / 6).await;
+    second.abort();
+    let _ = second.await;
+    held.rollback().await.unwrap();
+    tokio::time::sleep(LOCK_WAIT).await;
+    let mut conns = Vec::new();
+    while let Some(mut conn) = store.pool().try_acquire() {
+        let ms: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(ms, wait.as_millis() as i64);
+        conns.push(conn);
+    }
 }
 
 struct Scripted(Mutex<Vec<Outcome>>, Arc<AtomicUsize>);
