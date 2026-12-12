@@ -1,0 +1,267 @@
+//! Plugin names against stored data schemas: at server start, and on every schema write.
+mod common;
+
+use axum::http::StatusCode;
+use cardplan_core::module::{CardModule, RegistryError};
+use cardplan_server::app::plugins::{self, PluginError};
+use cardplan_server::store::Reads;
+use common::{extra, seeded, server_with};
+use serde_json::json;
+
+struct Plugin(&'static str);
+
+impl CardModule for Plugin {
+    fn name(&self) -> &'static str {
+        self.0
+    }
+}
+
+fn plugin(name: &'static str) -> Box<dyn CardModule> {
+    Box::new(Plugin(name))
+}
+
+async fn refused(plugins: Vec<Box<dyn CardModule>>) -> Vec<RegistryError> {
+    let (store, _) = seeded().await;
+    match plugins::registry(&store.read().await.unwrap(), plugins).await {
+        Err(PluginError::Conflicts(conflicts, _)) => conflicts,
+        Err(other) => panic!("expected conflicts, got {other}"),
+        Ok(_) => panic!("expected conflicts, got a registry"),
+    }
+}
+
+#[tokio::test]
+async fn start_refuses_a_plugin_named_like_a_stored_schema() {
+    assert_eq!(
+        refused(vec![plugin("extra")]).await,
+        [RegistryError::SchemaNameClash("extra".into())]
+    );
+}
+
+#[tokio::test]
+async fn start_refuses_a_plugin_named_like_a_stored_field() {
+    assert_eq!(
+        refused(vec![plugin("model")]).await,
+        [RegistryError::FieldNameClash {
+            plugin: "model".into(),
+            schema: "extra".into()
+        }]
+    );
+}
+
+#[tokio::test]
+async fn start_checks_plan_layer_fields_of_every_project() {
+    let (store, _) = seeded().await;
+    sqlx::query(
+        r#"INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at) VALUES
+             (1, 2, 'extra', '{"properties": {"effort": {"type": "string"}}}', 1, 't'),
+             (2, NULL, 'notes', '{"properties": {"text": {"type": "string"}}}', 1, 't')"#,
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let conflicts = match plugins::registry(
+        &store.read().await.unwrap(),
+        vec![plugin("effort"), plugin("text")],
+    )
+    .await
+    {
+        Err(PluginError::Conflicts(conflicts, _)) => conflicts,
+        _ => panic!("expected conflicts"),
+    };
+    assert_eq!(
+        conflicts,
+        [
+            RegistryError::FieldNameClash {
+                plugin: "effort".into(),
+                schema: "extra".into()
+            },
+            RegistryError::FieldNameClash {
+                plugin: "text".into(),
+                schema: "notes".into()
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn start_lists_every_conflict_in_its_message() {
+    let (store, _) = seeded().await;
+    let err = plugins::registry(
+        &store.read().await.unwrap(),
+        vec![plugin("extra"), plugin("model")],
+    )
+    .await
+    .err()
+    .expect("refused");
+    let message = err.to_string();
+    assert!(
+        message.contains("plugin extra is named like the data schema extra (in demo)"),
+        "{message}"
+    );
+    assert!(
+        message.contains("plugin model is named like a field of the data schema extra (in demo)"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn start_names_the_project_and_plan_that_hold_a_clashing_field() {
+    let (store, _) = seeded().await;
+    sqlx::query(
+        r#"INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at) VALUES
+             (1, 2, 'extra', '{"properties": {"effort": {"type": "string"}}}', 1, 't'),
+             (2, NULL, 'extra', '{"properties": {"effort": {"type": "string"}}}', 1, 't')"#,
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let err = plugins::registry(&store.read().await.unwrap(), vec![plugin("effort")])
+        .await
+        .err()
+        .expect("refused");
+    let message = err.to_string();
+    assert!(
+        message.contains("a field of the data schema extra (in demo/p2, other)"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn start_accepts_a_plugin_no_stored_name_uses() {
+    let (store, _) = seeded().await;
+    let registry = plugins::registry(&store.read().await.unwrap(), vec![plugin("shout")])
+        .await
+        .unwrap();
+    assert_eq!(registry.plugin_names(), ["shout"]);
+}
+
+#[tokio::test]
+async fn start_without_plugins_does_not_read_stored_schemas() {
+    let (store, _) = seeded().await;
+    sqlx::query("DROP TABLE schema_def")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let registry = plugins::registry(&store.read().await.unwrap(), vec![])
+        .await
+        .unwrap();
+    assert!(registry.plugin_names().is_empty());
+    let err = plugins::registry(&store.read().await.unwrap(), vec![plugin("shout")])
+        .await
+        .err()
+        .expect("refused");
+    assert!(
+        err.to_string()
+            .starts_with("reading the data schemas of project demo:"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn a_schema_may_not_take_a_plugins_name() {
+    let s = server_with(vec![plugin("shout")]).await;
+    let (status, err) = s
+        .put(
+            "/api/v1/schemas/demo/shout",
+            &s.owner,
+            "w1",
+            json!({"definition": extra(json!({"text": {"type": "string"}})), "ifVersion": 0}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    assert_eq!(err["code"], "schema_incompatible");
+    assert_eq!(
+        err["detail"]["issues"][0]["reason"], "reserved_name",
+        "{err}"
+    );
+    assert!(s.events().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_project_layer_field_may_not_take_a_plugins_name() {
+    let s = server_with(vec![plugin("shout")]).await;
+    let (status, err) = s
+        .put(
+            "/api/v1/schemas/demo/extra",
+            &s.owner,
+            "w1",
+            json!({"definition": extra(json!({"model": {"type": "string"}, "shout": {"type": "string"}})),
+                   "ifVersion": 1}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    let issue = &err["detail"]["issues"][0];
+    assert_eq!(issue["reason"], "reserved_name", "{err}");
+    assert_eq!(issue["path"], "/properties/shout", "{err}");
+    assert!(s.events().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_plan_layer_field_may_not_take_a_plugins_name() {
+    let s = server_with(vec![plugin("shout")]).await;
+    let (status, err) = s
+        .put(
+            "/api/v1/schemas/demo/p1/extra",
+            &s.owner,
+            "w1",
+            json!({"definition": extra(json!({"shout": {"type": "string"}})), "ifVersion": 0}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    let issue = &err["detail"]["issues"][0];
+    assert_eq!(issue["reason"], "reserved_name", "{err}");
+    assert_eq!(issue["path"], "/properties/shout", "{err}");
+    assert!(s.events().await.is_empty());
+}
+
+#[tokio::test]
+async fn type_settings_may_not_list_a_plugins_name() {
+    let s = server_with(vec![plugin("shout")]).await;
+    let (status, err) = s
+        .put(
+            "/api/v1/schemas/demo/type",
+            &s.owner,
+            "w1",
+            json!({"definition": {"types": {"code": {"schemas": ["extra"]}, "op": {"schemas": []},
+                                            "loud": {"schemas": ["shout"]}}},
+                   "ifVersion": 1}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    let issue = &err["detail"]["issues"][0];
+    assert_eq!(issue["reason"], "reserved_name", "{err}");
+    assert_eq!(issue["path"], "/types/loud/schemas/0", "{err}");
+    assert!(s.events().await.is_empty());
+}
+
+#[tokio::test]
+async fn plan_type_settings_may_not_list_a_plugins_name() {
+    let s = server_with(vec![plugin("shout")]).await;
+    let (status, err) = s
+        .put(
+            "/api/v1/schemas/demo/p1/type",
+            &s.owner,
+            "w1",
+            json!({"definition": {"types": {"loud": {"schemas": ["shout"]}}}, "ifVersion": 0}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    let issue = &err["detail"]["issues"][0];
+    assert_eq!(issue["reason"], "reserved_name", "{err}");
+    assert_eq!(issue["path"], "/types/loud/schemas/0", "{err}");
+    assert!(s.events().await.is_empty());
+}
+
+#[tokio::test]
+async fn other_names_still_write_with_a_plugin_registered() {
+    let s = server_with(vec![plugin("shout")]).await;
+    let (status, answer) = s
+        .put(
+            "/api/v1/schemas/demo/notes",
+            &s.owner,
+            "w1",
+            json!({"definition": extra(json!({"text": {"type": "string"}})), "ifVersion": 0}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+}

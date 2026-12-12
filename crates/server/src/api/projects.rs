@@ -1,6 +1,8 @@
 //! `/api/v1/projects` and `/api/v1/plans`.
 
-use super::{ApiError, Shared, Store, body, caller, json_response, query, write_request, written};
+use super::{
+    ApiError, Shared, Store, body, json_response, query, reader, write_request, writer, written,
+};
 use crate::app::project;
 use crate::store::Route;
 use axum::body::Bytes;
@@ -17,9 +19,9 @@ pub async fn list<S: Store>(
     headers: HeaderMap,
 ) -> Response {
     let run = async {
-        let caller = caller(app.store(), &headers).await?;
+        let (read, caller) = reader(&app, &headers).await?;
         query(raw, &[])?;
-        let rows = project::projects(app.store(), &caller).await?;
+        let rows = project::projects(&read, &caller).await?;
         let list: Vec<Value> = rows.iter().map(project::project_json).collect();
         Ok::<_, ApiError>(json_response(200, &json!({ "projects": list })))
     };
@@ -36,7 +38,7 @@ pub async fn add<S: Store>(
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
     let run = async {
-        let caller = caller(app.store(), &headers).await?;
+        let caller = writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
         let request = write_request(&caller, Route::default(), &method, &uri, &headers, &raw)?;
@@ -53,14 +55,14 @@ pub async fn plans<S: Store>(
     headers: HeaderMap,
 ) -> Response {
     let run = async {
-        let caller = caller(app.store(), &headers).await?;
+        let (read, caller) = reader(&app, &headers).await?;
         let query = query(raw, &["project"])?;
         let project = query.get("project").map(String::as_str);
         if project.is_some_and(|p| !project::valid_slug(p)) {
             return Err(ApiError::new(422, "field_invalid")
                 .with_detail(json!({"path": "?project", "reason": "expected a project slug"})));
         }
-        let rows = project::plans(app.store(), &caller, project)
+        let rows = project::plans(&read, &caller, project)
             .await?
             .map_err(ApiError::from)?;
         let list: Vec<Value> = rows.iter().map(project::plan_json).collect();
@@ -79,7 +81,7 @@ pub async fn add_plan<S: Store>(
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
     let run = async {
-        let caller = caller(app.store(), &headers).await?;
+        let caller = writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
         let route = Route {

@@ -53,8 +53,10 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 - A type settings write is checked against today's rules as a whole, so stored type settings that no longer pass them (an unknown behaviour, a schema with no project layer on a type in use, a layer that does not parse) cannot be rewritten through the API; admin tooling repairs them.
 - When a type that has cards gains a schema, each of its cards (archived and merged included) is checked against that schema as merged in the card's plan; the write is refused, naming the cards, only when some hold values that don't fit.
 - A type that has cards may not move from a plan layer to the project layer: the project and plan layers never define the same type name.
+- A status, archive or unarchive write to a card whose type, as merged in the card's plan, lists a data schema with no project layer (possible only through stored type settings) answers 422 `schema_incompatible`, with one `unknown_schema` issue per such name (`detail` is the name, `path` is `/types/<type>/schemas/<index>`; no `plan` key, even when the type comes from a plan layer). A schema with only a plan layer counts as undefined. The refusal comes after the scope and archived-plan checks and before the core's own checks (an archived or merged card, claim, `ifVersion`, transition, an archive that changes nothing). The write is not applied; admin tooling repairs the type settings.
 
 ## Storage
 
 - Every timestamp column ends in `_at` and holds UTC ISO 8601 with milliseconds (`2026-12-11T06:06:04.123Z`). A recorded decision's `decided_at` is the time of the event that recorded it.
 - The SQLite pool acquire timeout is the larger of `busy_timeout` and 5 seconds, so pool exhaustion waits at least 5 seconds before answering `busy`. Lock waits inside SQLite still use `busy_timeout`.
+- A read request runs all its queries, the token check included, in one read transaction on one connection, so its answer is one committed state of the store; a write that commits meanwhile shows in the next request.

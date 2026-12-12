@@ -2,8 +2,8 @@ use cardplan_server::app::secret::Secret;
 use cardplan_server::app::token::{self, Caller, ReadScope};
 use cardplan_server::app::write::App;
 use cardplan_server::store::{
-    AdminStore, Change, Constraint, Decision, Outcome, ReadPlan, Rejection, Route, Scope, Snapshot,
-    SqliteStore, Target, WriteLogic, WriteRequest, WriteStore,
+    AdminStore, Change, Constraint, Decision, Outcome, ReadPlan, Reads, Rejection, Route, Scope,
+    Snapshot, SqliteStore, Target, WriteLogic, WriteRequest, WriteStore,
 };
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -44,7 +44,7 @@ async fn seeded() -> (SqliteStore, Caller, String) {
         sqlx::query(sql).execute(store.pool()).await.unwrap();
     }
     let issued = token::bootstrap(&store, "owner").await.unwrap();
-    let owner = token::authenticate(&store, &issued.token)
+    let owner = token::authenticate(&store.read().await.unwrap(), &issued.token)
         .await
         .unwrap()
         .unwrap();
@@ -77,7 +77,10 @@ async fn issue_session(store: &SqliteStore, owner: &Caller, id: &str, plans: &[&
 
 async fn session(store: &SqliteStore, response: &Value) -> Caller {
     let secret = response["token"].as_str().unwrap();
-    token::authenticate(store, secret).await.unwrap().unwrap()
+    token::authenticate(&store.read().await.unwrap(), secret)
+        .await
+        .unwrap()
+        .unwrap()
 }
 
 fn rejected_with(out: Outcome, status: u16, code: &str) -> Value {
@@ -150,7 +153,7 @@ async fn bootstrap_gives_an_owner_token_shown_once() {
     assert_eq!(actors, ["owner", "owner"]);
     for good in ["筆電", "env-demo", "雲端 session 1", "Ünïcode_ok", "देव"] {
         let issued = token::bootstrap(&store, good).await.unwrap();
-        let caller = token::authenticate(&store, &issued.token)
+        let caller = token::authenticate(&store.read().await.unwrap(), &issued.token)
             .await
             .unwrap()
             .unwrap();
@@ -162,7 +165,12 @@ async fn bootstrap_gives_an_owner_token_shown_once() {
 async fn unknown_or_malformed_secrets_do_not_authenticate() {
     let (store, _, secret) = seeded().await;
     for bad in ["", "nope", &format!("{secret}x"), &secret[1..]] {
-        assert_eq!(token::authenticate(&store, bad).await.unwrap(), None);
+        assert_eq!(
+            token::authenticate(&store.read().await.unwrap(), bad)
+                .await
+                .unwrap(),
+            None
+        );
     }
 }
 
@@ -190,7 +198,10 @@ async fn owner_issues_a_session_token_and_replay_hides_the_secret() {
     assert_eq!(response["plans"], json!(["demo/p1", "other/*"]));
     let id = response["id"].as_i64().unwrap();
 
-    let caller = token::authenticate(&store, &secret).await.unwrap().unwrap();
+    let caller = token::authenticate(&store.read().await.unwrap(), &secret)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(caller.token_id, id);
     assert_eq!(caller.scope, Scope::Session);
     assert_eq!(
@@ -204,7 +215,10 @@ async fn owner_issues_a_session_token_and_replay_hides_the_secret() {
     assert_eq!(caller.read_scope("other"), Some(ReadScope::All));
     assert_eq!(caller.read_scope("third"), None);
 
-    let rows = token::list(&store, &owner).await.unwrap().unwrap();
+    let rows = token::list(&store.read().await.unwrap(), &owner)
+        .await
+        .unwrap()
+        .unwrap();
     let row = rows.iter().find(|r| r.id == id).unwrap();
     let created = &row.created_at;
     assert_eq!(
@@ -332,16 +346,21 @@ async fn only_owners_manage_tokens() {
         rejected_with(out.unwrap(), 403, "out_of_scope");
     }
     assert_eq!(
-        token::list(&store, &sess).await.unwrap(),
+        token::list(&store.read().await.unwrap(), &sess)
+            .await
+            .unwrap(),
         Err(Rejection::OutOfScope)
     );
     assert_eq!(count(&store, "token").await, 2);
     assert_eq!(count(&store, "token_scope").await, 1);
     assert!(
-        token::authenticate(&store, issued["token"].as_str().unwrap())
-            .await
-            .unwrap()
-            .is_some()
+        token::authenticate(
+            &store.read().await.unwrap(),
+            issued["token"].as_str().unwrap()
+        )
+        .await
+        .unwrap()
+        .is_some()
     );
 }
 
@@ -618,9 +637,12 @@ async fn revoke_is_immediate_and_idempotent() {
     let at = response["revoked_at"].as_str().unwrap().to_owned();
     assert_eq!(response["id"], id);
     assert_eq!(
-        token::authenticate(&store, issued["token"].as_str().unwrap())
-            .await
-            .unwrap(),
+        token::authenticate(
+            &store.read().await.unwrap(),
+            issued["token"].as_str().unwrap()
+        )
+        .await
+        .unwrap(),
         None
     );
 
@@ -695,7 +717,12 @@ async fn a_session_token_without_bindings_is_refused() {
     .execute(store.pool())
     .await
     .unwrap();
-    assert_eq!(token::authenticate(&store, secret).await.unwrap(), None);
+    assert_eq!(
+        token::authenticate(&store.read().await.unwrap(), secret)
+            .await
+            .unwrap(),
+        None
+    );
     let caller = Caller {
         token_id: 50,
         actor: "bare".into(),
@@ -830,7 +857,7 @@ async fn web_writes_manage_tokens_and_dead_owner_tokens_cannot() {
         .unwrap();
     assert_eq!(out, Outcome::Rejected(Rejection::TokenInvalid));
     let again = token::bootstrap(&store, "owner").await.unwrap();
-    let fresh = token::authenticate(&store, &again.token)
+    let fresh = token::authenticate(&store.read().await.unwrap(), &again.token)
         .await
         .unwrap()
         .unwrap();

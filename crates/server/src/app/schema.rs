@@ -1,7 +1,7 @@
 //! Schemas: listing what a project or plan uses, and writing a data schema layer or
 //! the type settings of a layer.
 
-use super::status::{card_of, data_schemas, indexed_paths, types_of};
+use super::status::{card_of, data_schemas, indexed_paths, segment, types_of};
 use super::token::{Caller, ReadScope};
 use super::types;
 use super::write::App;
@@ -358,9 +358,9 @@ impl PutLogic<'_> {
             Ok(body) => body,
             Err(r) => return Ok(Err(r)),
         };
-        // The server registers no plugins yet, so no plugin names are reserved here.
+        let plugins = self.registry.plugin_names();
         if self.name != TYPE
-            && let Err(e) = check_schema_name(&self.name, &[])
+            && let Err(e) = check_schema_name(&self.name, &plugins)
         {
             return refuse(e);
         }
@@ -405,22 +405,24 @@ impl PutLogic<'_> {
                     .map(|changes| self.applied(snapshot, plan_id, current, changes)),
             );
         }
-        // No plugin names to reserve yet (see the name check above).
-        let parse_layer = |v: &Value, layer| SchemaDef::parse(v, layer, &[]);
+        // Only the new definition is checked against the plugin names: stored layers
+        // were checked when written, and against the plugins at start.
+        let parse_incoming = |v: &Value, layer| SchemaDef::parse(v, layer, &plugins);
+        let parse_stored = |v: &Value, layer| SchemaDef::parse(v, layer, &[]);
         match plan_id {
             None => {
-                let new = match parse_layer(&body.definition, Layer::Project) {
+                let new = match parse_incoming(&body.definition, Layer::Project) {
                     Ok(def) => def,
                     Err(e) => return refuse(e),
                 };
                 let old = old
-                    .map(|r| parse_layer(&r.body, Layer::Project))
+                    .map(|r| parse_stored(&r.body, Layer::Project))
                     .transpose()
                     .map_err(|e| format!("stored schema {}: {e}", self.name))?;
                 let mut exts = Vec::new();
                 for row in rows.iter().filter(|r| r.name == self.name) {
                     if let Some(plan) = row.plan_id {
-                        let def = parse_layer(&row.body, Layer::Plan)
+                        let def = parse_stored(&row.body, Layer::Plan)
                             .map_err(|e| format!("stored schema {}: {e}", self.name))?;
                         exts.push((plan.to_string(), def));
                     }
@@ -432,12 +434,12 @@ impl PutLogic<'_> {
                 }
             }
             Some(plan) => {
-                let new = match parse_layer(&body.definition, Layer::Plan) {
+                let new = match parse_incoming(&body.definition, Layer::Plan) {
                     Ok(def) => def,
                     Err(e) => return refuse(with_plan(e, Some(plan))),
                 };
                 let project = match find(None) {
-                    Some(row) => parse_layer(&row.body, Layer::Project)
+                    Some(row) => parse_stored(&row.body, Layer::Project)
                         .map_err(|e| format!("stored schema {}: {e}", self.name))?,
                     // Merging reports the missing project layer.
                     None => match merge(&self.name, None, Some(&new)) {
@@ -464,7 +466,7 @@ impl PutLogic<'_> {
                         check_initial_extension(&self.name, &project, &new, &values)
                     }
                     Some(row) => {
-                        let old = parse_layer(&row.body, Layer::Plan)
+                        let old = parse_stored(&row.body, Layer::Plan)
                             .map_err(|e| format!("stored schema {}: {e}", self.name))?;
                         check_plan_change(&self.name, &project, &old, &new)
                     }
@@ -622,9 +624,34 @@ pub(super) fn reindex(
 pub(super) fn defined(rows: &[&SchemaRow], names: &[String]) -> Vec<String> {
     names
         .iter()
-        .filter(|n| rows.iter().any(|r| r.name == **n && r.plan_id.is_none()))
+        .filter(|n| is_defined(rows, n))
         .cloned()
         .collect()
+}
+
+fn is_defined(rows: &[&SchemaRow], name: &str) -> bool {
+    rows.iter().any(|r| r.name == name && r.plan_id.is_none())
+}
+
+/// The refusal of a write to a card whose type `type_name` lists, in `names`, a data
+/// schema with no project layer: 422 `schema_incompatible` with an `unknown_schema` issue
+/// for each such name, at its index in the type's list (no `plan` key). `None` when every
+/// listed schema is defined.
+pub(super) fn undefined_refusal(
+    rows: &[&SchemaRow],
+    type_name: &str,
+    names: &[String],
+) -> Option<Reject> {
+    let issues: Vec<Value> = names
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| !is_defined(rows, n))
+        .map(|(i, n)| {
+            json!({"reason": "unknown_schema", "detail": n,
+                   "path": format!("/types/{}/schemas/{i}", segment(type_name))})
+        })
+        .collect();
+    (!issues.is_empty()).then(|| reject(422, "schema_incompatible", json!({ "issues": issues })))
 }
 
 /// Names `scope` as the plan of every issue that names none.

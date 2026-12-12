@@ -40,7 +40,7 @@ pub(super) fn decide(
         Ok(new) => new,
         Err(e) => return refuse(with_plan(e, plan)),
     };
-    if let Err(e) = new.check_schemas(named.as_deref(), &data, &[]) {
+    if let Err(e) = new.check_schemas(named.as_deref(), &data, &registry.plugin_names()) {
         return refuse(e);
     }
     if let Err(e) = new.check_behaviours(named.as_deref(), &|b| registry.provider(b).is_some()) {

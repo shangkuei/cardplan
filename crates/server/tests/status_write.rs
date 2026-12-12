@@ -3,7 +3,7 @@ use cardplan_server::app::secret::{Secret, claim_hash};
 use cardplan_server::app::status;
 use cardplan_server::app::write::{App, Incoming, prepare};
 use cardplan_server::store::{
-    AdminStore, Identity, Outcome, ReadStore, Rejection, Route, SqliteStore, WriteRequest,
+    AdminStore, Identity, Outcome, ReadStore, Reads, Rejection, Route, SqliteStore, WriteRequest,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -151,6 +151,9 @@ fn refused(out: Outcome) -> (u16, String, Value) {
 
 async fn card(app: &App<SqliteStore>, code: &str) -> Value {
     app.store()
+        .read()
+        .await
+        .unwrap()
         .card("demo", code)
         .await
         .unwrap()
@@ -622,4 +625,57 @@ async fn an_archived_plan_takes_no_status_writes_but_replays_still_answer() {
         Outcome::Replayed(receipt) => assert_eq!(receipt.response, first),
         other => panic!("not replayed: {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn a_type_listing_an_undefined_schema_refuses_status_writes() {
+    let (app, reg) = seeded().await;
+    let types = json!({"types": {
+        "code": {"schemas": ["later"], "behaviours": ["pr_on_review"], "finish_targets": ["decide"]},
+        "decide": {"schemas": [], "behaviours": ["decision_on_done"]}
+    }});
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE schema_def SET body = '{types}' WHERE name = 'type' AND plan_id IS NULL"
+    )))
+    .execute(app.store().pool())
+    .await
+    .unwrap();
+    // A plan layer alone does not define it.
+    sqlx::query(
+        r#"INSERT INTO schema_def (project_id, plan_id, name, body, updated_at)
+             VALUES (1, 1, 'later', '{"properties": {}}', 't')"#,
+    )
+    .execute(app.store().pool())
+    .await
+    .unwrap();
+    let body = json!({"to": "doing", "ifVersion": {"workflow": 1}});
+    let (status, code, detail) = refused(send(&app, &reg, "w1", OWNER, "A1", body).await);
+    assert_eq!((status, code.as_str()), (422, "schema_incompatible"));
+    assert_eq!(
+        detail,
+        json!({"issues": [{"reason": "unknown_schema", "detail": "later",
+                           "path": "/types/code/schemas/0"}]})
+    );
+    // Scope comes first: a session may not force.
+    let force = json!({"to": "doing", "force": true, "ifVersion": {"workflow": 1}});
+    let (status, code, _) = refused(send(&app, &reg, "w2", SESSION, "A1", force).await);
+    assert_eq!((status, code.as_str()), (403, "out_of_scope"));
+    // A type from the plan's own layer: the issue names no plan.
+    for sql in [
+        r#"INSERT INTO schema_def (project_id, plan_id, name, body, updated_at)
+             VALUES (1, 1, 'type', '{"types": {"local": {"schemas": ["nope"]}}}', 't')"#,
+        r#"UPDATE card SET fields = json_set(fields, '$.type.name', 'local') WHERE id = 1"#,
+    ] {
+        sqlx::query(sql).execute(app.store().pool()).await.unwrap();
+    }
+    let body = json!({"to": "doing", "ifVersion": {"workflow": 1}});
+    let (status, _, detail) = refused(send(&app, &reg, "w3", OWNER, "A1", body).await);
+    assert_eq!(status, 422);
+    assert_eq!(
+        detail,
+        json!({"issues": [{"reason": "unknown_schema", "detail": "nope",
+                           "path": "/types/local/schemas/0"}]})
+    );
+    assert_eq!(card(&app, "A1").await["workflow"]["state"], "todo");
+    assert_eq!(count(&app, "SELECT count(*) FROM event").await, 0);
 }
