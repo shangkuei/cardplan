@@ -269,8 +269,20 @@ pub fn prime(
 ) -> Result<Value, Failure> {
     let path = format!("{}/prime", super::card::card_path(card));
     let kept = file.read()?.claim_id;
-    let mut primed = match claim.map(str::to_owned).or(kept) {
-        Some(claim) => api.get_claimed(&path, &claim)?,
+    let sent = match (claim, &kept) {
+        (Some(claim), _) => Some((claim, "CARDPLAN_CLAIM")),
+        (None, Some(kept)) => Some((kept.as_str(), "the claim id kept for this card")),
+        (None, None) => None,
+    };
+    let mut primed = match sent {
+        Some((claim, source)) => {
+            if !is_claim_id(claim) {
+                return Err(Failure::Local(format!(
+                    "{source} is not a claim id: it may hold only visible ASCII characters"
+                )));
+            }
+            api.get_claimed(&path, claim)?
+        }
         None => api.get(&path)?,
     };
     let Some(versions) = primed["versions"].as_object().cloned() else {
@@ -289,14 +301,20 @@ pub fn prime(
             st.workflow = Some(w.to_owned());
         }
         // Only a card no longer claimed drops the claim id: while it is held, a claim
-        // taken over shows on the next write as `already_claimed`.
-        if claimed == Some(false) {
+        // taken over shows on the next write as `already_claimed`. And only the id read
+        // before the request: one stored meanwhile is newer than this answer.
+        if claimed == Some(false) && st.claim_id == kept {
             st.claim_id = None;
         }
         st.pending.as_ref().map(|p| p.summary.clone())
     })?;
     primed["pending"] = pending.unwrap_or(Value::Null);
     Ok(primed)
+}
+
+/// Whether `claim` can go in a header as is: 1 or more visible ASCII characters.
+fn is_claim_id(claim: &str) -> bool {
+    !claim.is_empty() && claim.bytes().all(|b| b.is_ascii_graphic())
 }
 
 /// A primed card for people.
@@ -613,6 +631,164 @@ pub fn done_line(response: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A server that answers prime with `claimed` and records the claim id each read
+    /// sent; `meanwhile` runs between the read and the answer.
+    struct Priming<'a> {
+        server: crate::settings::Server,
+        claimed: bool,
+        sent: std::cell::RefCell<Vec<Option<String>>>,
+        meanwhile: Box<dyn Fn() + 'a>,
+    }
+
+    impl Priming<'_> {
+        fn answer(&self, claim: Option<&str>) -> Result<Value, Failure> {
+            self.sent.borrow_mut().push(claim.map(str::to_owned));
+            (self.meanwhile)();
+            Ok(json!({
+                "ref": "demo/C1",
+                "plan": {"workflow": "merge"},
+                "card": {"fields": {"workflow": {"state": "doing", "claimed": self.claimed}}},
+                "versions": {"workflow": 2},
+            }))
+        }
+    }
+
+    impl Api for Priming<'_> {
+        fn send(
+            &self,
+            _: crate::client::Method,
+            path: &str,
+            _: Option<&[u8]>,
+            _: Option<&str>,
+        ) -> crate::client::Answer {
+            panic!("prime reads through get or get_claimed, not {path}")
+        }
+
+        fn server(&self) -> &crate::settings::Server {
+            &self.server
+        }
+
+        fn get(&self, path: &str) -> Result<Value, Failure> {
+            assert_eq!(path, "/api/v1/cards/demo/C1/prime");
+            self.answer(None)
+        }
+
+        fn get_claimed(&self, path: &str, claim_id: &str) -> Result<Value, Failure> {
+            assert_eq!(path, "/api/v1/cards/demo/C1/prime");
+            self.answer(Some(claim_id))
+        }
+    }
+
+    /// A card's state file in a fresh cache, removed when dropped.
+    struct Kept(std::path::PathBuf, crate::state::CardFile);
+
+    impl Drop for Kept {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn kept(claim: Option<&str>) -> Kept {
+        let root = std::env::temp_dir().join(format!("cardplan-prime-{}", uuid::Uuid::now_v7()));
+        let env = crate::settings::Env::from_vars(std::collections::BTreeMap::from([(
+            "XDG_CACHE_HOME".to_owned(),
+            root.to_str().unwrap().to_owned(),
+        )]));
+        let server = crate::settings::Server::parse("https://plan.example").unwrap();
+        let file = crate::state::Local::new(&env, &server, "t")
+            .unwrap()
+            .card(&c1());
+        if let Some(claim) = claim {
+            file.update(|st| st.claim_id = Some(claim.to_owned()))
+                .unwrap();
+        }
+        Kept(root, file)
+    }
+
+    fn c1() -> target::CardRef {
+        target::CardRef {
+            project: "demo".into(),
+            code: "C1".into(),
+        }
+    }
+
+    fn priming<'a>(claimed: bool, meanwhile: impl Fn() + 'a) -> Priming<'a> {
+        Priming {
+            server: crate::settings::Server::parse("https://plan.example").unwrap(),
+            claimed,
+            sent: Default::default(),
+            meanwhile: Box::new(meanwhile),
+        }
+    }
+
+    #[test]
+    fn prime_sends_the_kept_claim_id_and_keeps_it_while_the_card_is_claimed() {
+        let k = kept(Some("c-kept"));
+        let api = priming(true, || {});
+        let primed = prime(&api, &k.1, &c1(), None).unwrap();
+        assert_eq!(*api.sent.borrow(), [Some("c-kept".to_owned())]);
+        assert_eq!(primed["pending"], Value::Null);
+        let st = k.1.read().unwrap();
+        assert_eq!(st.claim_id.as_deref(), Some("c-kept"));
+        assert_eq!(st.versions["workflow"], 2);
+        assert_eq!(st.workflow.as_deref(), Some("merge"));
+    }
+
+    #[test]
+    fn prime_drops_the_kept_claim_id_once_the_card_is_not_claimed() {
+        let k = kept(Some("c-kept"));
+        prime(&priming(false, || {}), &k.1, &c1(), None).unwrap();
+        assert_eq!(k.1.read().unwrap().claim_id, None);
+    }
+
+    #[test]
+    fn prime_without_a_claim_id_sends_none() {
+        let k = kept(None);
+        let api = priming(true, || {});
+        prime(&api, &k.1, &c1(), None).unwrap();
+        assert_eq!(*api.sent.borrow(), [None]);
+        assert_eq!(k.1.read().unwrap().claim_id, None);
+    }
+
+    #[test]
+    fn cardplan_claim_wins_over_the_kept_claim_id() {
+        let k = kept(Some("c-kept"));
+        let api = priming(true, || {});
+        prime(&api, &k.1, &c1(), Some("c-env")).unwrap();
+        assert_eq!(*api.sent.borrow(), [Some("c-env".to_owned())]);
+        assert_eq!(k.1.read().unwrap().claim_id.as_deref(), Some("c-kept"));
+    }
+
+    #[test]
+    fn prime_keeps_a_claim_id_stored_while_its_read_was_out() {
+        let k = kept(Some("c-old"));
+        let file = k.1.clone();
+        let api = priming(false, move || {
+            file.update(|st| st.claim_id = Some("c-new".into()))
+                .unwrap();
+        });
+        prime(&api, &k.1, &c1(), None).unwrap();
+        assert_eq!(k.1.read().unwrap().claim_id.as_deref(), Some("c-new"));
+    }
+
+    #[test]
+    fn a_claim_id_that_cannot_go_in_a_header_names_where_it_came_from() {
+        let k = kept(Some("c\tkept"));
+        let api = priming(true, || {});
+        let Err(Failure::Local(e)) = prime(&api, &k.1, &c1(), Some("c env")) else {
+            panic!("refused")
+        };
+        assert!(e.starts_with("CARDPLAN_CLAIM is not a claim id"), "{e}");
+        let Err(Failure::Local(e)) = prime(&api, &k.1, &c1(), None) else {
+            panic!("refused")
+        };
+        assert!(
+            e.starts_with("the claim id kept for this card is not"),
+            "{e}"
+        );
+        assert!(api.sent.borrow().is_empty());
+    }
 
     #[test]
     fn utc_times_read_as_seconds_since_the_epoch() {

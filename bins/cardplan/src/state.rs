@@ -123,22 +123,30 @@ impl CardState {
     }
 }
 
-/// The session name: `CARDPLAN_SESSION`, or `default`. 1 to 64 ASCII letters, digits,
-/// `-`, `_` or `.`, not starting with `.`, since it names a file.
+/// The session name: `CARDPLAN_SESSION`, or `default`. 1 to 64 lowercase ASCII
+/// letters, digits, `-`, `_` or `.`, not starting with `.`, since it names a file:
+/// lowercase only, so two sessions never share a file on a filesystem that ignores
+/// case, and never a name Windows keeps for a device (`con`, `nul.x`, `com1`).
 pub fn session(env: &Env) -> Result<String, String> {
     let Some(name) = env.var("CARDPLAN_SESSION") else {
         return Ok(DEFAULT_SESSION.to_owned());
     };
-    let ok = name.len() <= MAX_SESSION_CHARS
+    let stem = name.split('.').next().unwrap_or_default();
+    let device = matches!(stem, "con" | "prn" | "aux" | "nul")
+        || (stem.len() == 4
+            && (stem.starts_with("com") || stem.starts_with("lpt"))
+            && stem.as_bytes()[3].is_ascii_digit());
+    let ok = (1..=MAX_SESSION_CHARS).contains(&name.len())
         && !name.starts_with('.')
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+        && !device
+        && name.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.')
+        });
     if ok {
         Ok(name.to_owned())
     } else {
         Err(format!(
-            "CARDPLAN_SESSION=`{name}` is not a session name (1 to 64 ASCII letters, digits, - _ ., not starting with .)"
+            "CARDPLAN_SESSION=`{name}` is not a session name (1 to 64 lowercase ASCII letters, digits, - _ ., not starting with . and not a Windows device name such as con or nul)"
         ))
     }
 }
@@ -152,10 +160,16 @@ pub fn fingerprint(token: &str) -> String {
         .collect()
 }
 
+/// The longest server directory name kept whole; longer ones are cut and end with a
+/// hash, well inside the 255 bytes a file name may have.
+const MAX_SERVER_DIR: usize = 100;
+
 /// `server` as one directory name: ASCII letters, digits, `.` and `-` kept, every other
-/// byte written `_` and two hex digits, so two servers never share a name.
+/// byte written `_` and two hex digits, so two servers never share a name. A name
+/// longer than 100 bytes keeps its first 80 and ends with `~` and the first 16 hex
+/// digits of the whole name's SHA-256.
 fn server_dir(server: &Server) -> String {
-    server
+    let name: String = server
         .as_str()
         .bytes()
         .map(|b| {
@@ -165,7 +179,12 @@ fn server_dir(server: &Server) -> String {
                 format!("_{b:02x}")
             }
         })
-        .collect()
+        .collect();
+    if name.len() <= MAX_SERVER_DIR {
+        name
+    } else {
+        format!("{}~{}", &name[..80], fingerprint(&name))
+    }
 }
 
 /// The directory of every server's state.
@@ -232,9 +251,14 @@ impl CardFile {
         Ok(out)
     }
 
-    /// The card's state, read inside its lock.
+    /// The card's state, read inside its lock. A card with no state yet reads empty,
+    /// and reading it creates nothing.
     pub fn read(&self) -> Result<CardState, String> {
-        self.update(|state| state.clone())
+        if !self.dir.is_dir() {
+            return Ok(CardState::default());
+        }
+        let _lock = lock(&self.lock)?;
+        read(&self.json)
     }
 }
 
@@ -279,15 +303,29 @@ fn write(path: &Path, state: &CardState) -> Result<(), String> {
     text.push(b'\n');
     let written = private_file(&tmp)
         .and_then(|mut file| file.write_all(&text).and_then(|()| file.sync_all()))
-        .and_then(|()| fs::rename(&tmp, path));
+        .and_then(|()| fs::rename(&tmp, path))
+        .and_then(|()| sync_dir(path));
     written.map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("cannot write {}: {e}", path.display())
     })
 }
 
+/// Flushes the directory holding `path`, so a rename survives a crash. Only Unix can
+/// open a directory for this; elsewhere the rename is left to the filesystem.
+fn sync_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        fs::File::open(dir)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 /// Deletes the state files kept for `server`, every token and session, of `project` or
-/// of every project, each inside its card's lock; the lock files stay, so an answer
+/// of every project, each inside its card's lock, with any temporary file a crashed
+/// write left; the lock files stay, so an answer
 /// that comes in later finds no pending write to settle and writes nothing back.
 /// Answers how many files went.
 pub fn clear(env: &Env, server: &Server, project: Option<&str>) -> Result<usize, String> {
@@ -303,12 +341,18 @@ pub fn clear(env: &Env, server: &Server, project: Option<&str>) -> Result<usize,
                     let Some(name) = entry.file_name().and_then(|n| n.to_str()) else {
                         continue;
                     };
-                    let Some(session) = name.strip_suffix(".json") else {
-                        continue;
+                    // A state file, or a temporary file a crashed write left.
+                    let (session, counted) = match name.strip_suffix(".json") {
+                        Some(session) => (session, true),
+                        None if name.ends_with(".tmp") => match name.split_once(".json.") {
+                            Some((session, _)) => (session, false),
+                            None => continue,
+                        },
+                        None => continue,
                     };
                     let _lock = lock(&card.join(format!("{session}.lock")))?;
                     match fs::remove_file(&entry) {
-                        Ok(()) => removed += 1,
+                        Ok(()) => removed += usize::from(counted),
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                         Err(e) => return Err(format!("cannot remove {}: {e}", entry.display())),
                     }
@@ -381,7 +425,13 @@ mod tests {
         let env = |v: &str| Env::from_vars(BTreeMap::from([("CARDPLAN_SESSION".into(), v.into())]));
         assert_eq!(session(&Env::default()).unwrap(), "default");
         assert_eq!(session(&env("agent-2.a_b")).unwrap(), "agent-2.a_b");
-        for bad in ["../x", ".hidden", "a b", "a/b", &"a".repeat(65)] {
+        assert_eq!(session(&env("")).unwrap(), "default");
+        assert_eq!(session(&env("console")).unwrap(), "console");
+        assert_eq!(session(&env("com10")).unwrap(), "com10");
+        let long = "a".repeat(65);
+        for bad in [
+            "../x", ".hidden", "a b", "a/b", &long, "Agent", "con", "nul.x", "com1", "lpt9.log",
+        ] {
             assert!(session(&env(bad)).is_err(), "{bad}");
         }
     }
@@ -396,6 +446,23 @@ mod tests {
                 .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)),
             "{a}"
         );
+        // A long address with a path prefix still fits a file name, and stays distinct.
+        let long = |end: &str| {
+            server_dir(
+                &Server::parse(&format!("https://plan.example/{}{end}", "p/".repeat(80))).unwrap(),
+            )
+        };
+        let (x, y) = (long("x"), long("y"));
+        assert!(x.len() <= 100, "{x}");
+        assert_ne!(x, y);
+    }
+
+    #[test]
+    fn reading_a_card_with_no_state_creates_nothing() {
+        let s = scratch(None);
+        let file = Local::new(&s.1, &server(), "t").unwrap().card(&card("C9"));
+        assert_eq!(file.read().unwrap(), CardState::default());
+        assert!(!file.dir.exists(), "{}", file.dir.display());
     }
 
     #[test]
@@ -519,7 +586,12 @@ mod tests {
             .card(&other)
             .update(|st| st.claim_id = Some("c".into()))
             .unwrap();
+        // A crashed write's temporary file goes too, without counting as a state file.
+        let c1 = local.card(&card("C1"));
+        let tmp = c1.dir.join("default.json.0192.tmp");
+        fs::write(&tmp, "{}").unwrap();
         assert_eq!(clear(&s.1, &server(), Some("demo")).unwrap(), 2);
+        assert!(!tmp.exists());
         assert_eq!(
             local.card(&card("C1")).read().unwrap(),
             CardState::default()
