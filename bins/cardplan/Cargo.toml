@@ -19,6 +19,7 @@ clap.workspace = true
 reqwest.workspace = true
 rpassword.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 uuid.workspace = true
 
 # A real server for the round-trip tests only; dev edges are outside the boundary

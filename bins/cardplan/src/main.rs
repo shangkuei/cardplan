@@ -6,6 +6,7 @@ mod commands;
 mod editor;
 mod output;
 mod settings;
+mod state;
 mod target;
 mod write;
 

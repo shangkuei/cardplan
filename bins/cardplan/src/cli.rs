@@ -50,6 +50,17 @@ pub enum Command {
     /// done only once TO is).
     #[command(subcommand)]
     Link(LinkCommand),
+    /// A session's first step: the card, its plan's decisions, its links and readiness,
+    /// and each key's version, which the CLI keeps for later writes. With --json, also
+    /// `pending`: the write the CLI still has to send again for this card, or null.
+    /// Sends the claim id the CLI keeps for the card (or CARDPLAN_CLAIM), so a session
+    /// holding the card sees its moves.
+    /// Warns when the server answers a version lower than the one kept: its data was
+    /// likely reset or rolled back, and `cache clear` starts the kept state over.
+    Prime {
+        /// PROJECT/CODE, or CODE in the default project.
+        card: CardArg,
+    },
     /// Print a card's opening prompt, composed by the server: exactly as sent when
     /// piped, and on a terminal with hidden characters shown as `?` and a final line
     /// break.
@@ -73,10 +84,25 @@ pub enum Command {
     },
     /// The cards that wait, with the cards they wait on, and the cards in progress.
     Blocked,
+    /// The CLI's local state.
+    #[command(subcommand)]
+    Cache(CacheCommand),
     /// What sessions left for you: things to do and questions to answer.
     Inbox {
         #[command(subcommand)]
         command: Option<InboxCommand>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CacheCommand {
+    /// Delete the state the CLI keeps for this server (claim ids, versions and pending
+    /// writes) of every card, one project or one card, for every token and session,
+    /// each card inside its lock. Stop the CLI's
+    /// other runs on this machine first.
+    Clear {
+        /// Only this project's cards (PROJECT), or only one card (PROJECT/CODE).
+        target: Option<String>,
     },
 }
 
