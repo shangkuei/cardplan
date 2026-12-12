@@ -118,7 +118,8 @@ impl Env {
         Env { vars, config_dir }
     }
 
-    fn var(&self, name: &str) -> Option<&str> {
+    /// The variable `name`, unless unset or empty.
+    pub fn var(&self, name: &str) -> Option<&str> {
         self.vars
             .get(name)
             .map(String::as_str)
@@ -273,8 +274,8 @@ impl Settings {
         Settings::build(env, server_flag, true)
     }
 
-    /// The settings for `cardplan login`: the saved login is not read, so a damaged
-    /// credentials file cannot stop the login that replaces it.
+    /// The settings for `cardplan login`: a damaged credentials file cannot stop the
+    /// login that replaces it; a readable one names the server when none is given.
     pub fn for_login(env: &Env, server_flag: Option<&str>) -> Result<Settings, String> {
         Settings::build(env, server_flag, false)
     }
@@ -287,6 +288,9 @@ impl Settings {
             .filter(|t| !t.is_empty());
         let saved = if use_saved && (given.is_none() || env_token.is_none()) {
             env.credentials()?
+        } else if given.is_none() {
+            // A login with no server given re-logs into the saved one, if it reads.
+            env.credentials().unwrap_or(None)
         } else {
             None
         };
@@ -578,5 +582,18 @@ mod tests {
             Settings::resolve(&e, None).unwrap().token.as_deref(),
             Some("tok")
         );
+    }
+
+    #[test]
+    fn a_login_without_a_server_reuses_the_saved_one() {
+        let dir = temp_dir("relogin");
+        let e = env(&[], Some(&dir));
+        e.save_credentials(&Credentials {
+            server: "https://saved.example".into(),
+            token: "old".into(),
+        })
+        .unwrap();
+        let s = Settings::for_login(&e, None).unwrap();
+        assert_eq!(s.server.as_str(), "https://saved.example");
     }
 }

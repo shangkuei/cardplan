@@ -18,7 +18,7 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
             let slug = target::project(Some(project), None)?;
             let path = env.save_project(&slug)?;
             println!("Default project is now {slug} ({})", path.display());
-            if let Some(other) = env.vars.get("CARDPLAN_PROJECT").filter(|p| **p != slug) {
+            if let Some(other) = env.var("CARDPLAN_PROJECT").filter(|p| *p != slug) {
                 eprintln!("warning: CARDPLAN_PROJECT={other} is set and still overrides it");
             }
             Ok(())
@@ -60,13 +60,7 @@ fn login(env: &Env, settings: &Settings) -> Result<(), Failure> {
 
 /// Refuses a server that may not carry a token.
 fn token_allowed(settings: &Settings) -> Result<(), Failure> {
-    if settings.server.may_carry_token() {
-        return Ok(());
-    }
-    Err(Failure::Local(format!(
-        "refusing to send a token to {} over plain http://; use https:// or a loopback address",
-        settings.server.as_str()
-    )))
+    Ok(crate::client::token_allowed(&settings.server)?)
 }
 
 /// Saves the login once the server has answered the project listing with `token`.

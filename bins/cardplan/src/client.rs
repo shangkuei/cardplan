@@ -100,6 +100,17 @@ pub fn parse(status: u16, body: &[u8]) -> Result<Value, Failure> {
     }
 }
 
+/// Refuses a server a token may not go to: plain `http://` off loopback.
+pub fn token_allowed(server: &Server) -> Result<(), String> {
+    if server.may_carry_token() {
+        return Ok(());
+    }
+    Err(format!(
+        "refusing to send a token to {} over plain http://; use https:// or a loopback address",
+        server.as_str()
+    ))
+}
+
 /// The real client.
 pub struct Client {
     server: Server,
@@ -133,12 +144,7 @@ impl Client {
         settings: &Settings,
         proxy: Option<reqwest::Proxy>,
     ) -> Result<Client, String> {
-        if !server.may_carry_token() {
-            return Err(format!(
-                "refusing to send a token to {} over plain http://; use https:// or a loopback address",
-                server.as_str()
-            ));
-        }
+        token_allowed(server)?;
         // Access headers go to HTTPS servers only.
         let access = settings
             .access
@@ -186,9 +192,19 @@ impl Api for Client {
             .bearer_auth(&self.token)
             .header(reqwest::header::ACCEPT, "application/json");
         if let Some((id, secret)) = &self.access {
-            request = request
-                .header("CF-Access-Client-Id", id)
-                .header("CF-Access-Client-Secret", secret);
+            request = request.header("CF-Access-Client-Id", id);
+            // Marked sensitive, like the bearer token, so it never shows in debug output.
+            match reqwest::header::HeaderValue::from_str(secret) {
+                Ok(mut value) => {
+                    value.set_sensitive(true);
+                    request = request.header("CF-Access-Client-Secret", value);
+                }
+                Err(_) => {
+                    return Answer::NotSent {
+                        reason: "CARDPLAN_ACCESS_CLIENT_SECRET cannot go in a header".into(),
+                    };
+                }
+            }
         }
         if let Some(id) = write_id {
             request = request.header(IDEMPOTENCY_KEY, id);
@@ -385,12 +401,9 @@ mod tests {
 
     #[test]
     fn a_server_nobody_listens_on_got_nothing() {
-        // Bind and drop: the port is closed, so the connection is refused.
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        // Port 1 (tcpmux) is privileged and unused, so the connection is refused; a port
+        // bound and dropped here could be handed to a test running alongside.
+        let port = 1;
         let answer = local(port).send(Method::Post, "/api/v1/projects", Some(b"{}"), Some("w-4"));
         assert!(matches!(answer, Answer::NotSent { .. }), "{answer:?}");
     }

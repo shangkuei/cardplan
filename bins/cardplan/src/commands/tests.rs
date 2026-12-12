@@ -161,3 +161,55 @@ fn login_refuses_plain_http_off_loopback_before_asking_for_a_token() {
     let local = Settings::for_login(&env, Some("http://127.0.0.1:8080")).unwrap();
     assert!(token_allowed(&local).is_ok());
 }
+
+/// Splits a POSIX shell line printed by the CLI: plain words, '…' quoting and \' escapes.
+fn shell_words(line: &str) -> Vec<String> {
+    let (mut words, mut word, mut quoted, mut any) = (Vec::new(), String::new(), false, false);
+    let mut escaped = false;
+    for c in line.chars() {
+        if escaped {
+            word.push(c);
+            escaped = false;
+            continue;
+        }
+        match c {
+            '\'' => {
+                quoted = !quoted;
+                any = true;
+            }
+            '\\' if !quoted => escaped = true,
+            ' ' if !quoted => {
+                if any || !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+                any = false;
+            }
+            c => word.push(c),
+        }
+    }
+    if any || !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
+#[test]
+fn the_printed_rerun_line_parses_back_into_the_same_write() {
+    let args = [
+        "plan",
+        "add",
+        "round4",
+        "--title",
+        "it's 第 4 輪 $x",
+        "--workflow",
+        "merge",
+    ];
+    let first = prepared(&args, Some("demo"));
+    let line = crate::write::rerun_line("https://plan.example", &first.write, "id-9");
+    let words = shell_words(&line);
+    assert_eq!(words[0], "cardplan");
+    let words: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+    let again = prepared(&words, None);
+    assert_eq!(again.write, first.write);
+    assert_eq!(again.write_id.as_deref(), Some("id-9"));
+}
