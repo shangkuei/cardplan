@@ -293,7 +293,29 @@ pub async fn status<S: Store>(
     card_op(app, project, code, method, uri, headers, params, raw, op).await
 }
 
-/// `GET /api/v1/cards/{project}/{code}/prime`: what a session needs to start on the card.
+/// The header a session sends its claim id in, so that prime can tell whether it holds
+/// an active card.
+pub const CLAIM_ID: &str = "claim-id";
+
+/// The `claim-id` header, if sent once as visible ASCII.
+fn claim_id(headers: &HeaderMap) -> Result<Option<&str>, ApiError> {
+    let mut values = headers.get_all(CLAIM_ID).iter();
+    let refused = |reason: &str| {
+        ApiError::new(422, "field_invalid")
+            .with_detail(json!({"path": "header claim-id", "reason": reason}))
+    };
+    match (values.next(), values.next()) {
+        (None, _) => Ok(None),
+        (Some(_), Some(_)) => Err(refused("repeated header")),
+        (Some(v), None) => v
+            .to_str()
+            .map(Some)
+            .map_err(|_| refused("not visible ASCII")),
+    }
+}
+
+/// `GET /api/v1/cards/{project}/{code}/prime`: what a session needs to start on the card;
+/// a session that holds an active card sends its claim id in the `claim-id` header.
 pub async fn prime<S: Store>(
     State(app): State<Shared<S>>,
     Path((project, code)): Path<(String, String)>,
@@ -303,7 +325,8 @@ pub async fn prime<S: Store>(
     let run = async {
         let (read, caller) = reader(&app, &headers).await?;
         query(raw, &[])?;
-        let prime = session_read::prime(&read, app.registry(), &caller, &project, &code)
+        let claim = claim_id(&headers)?;
+        let prime = session_read::prime(&read, app.registry(), &caller, &project, &code, claim)
             .await?
             .map_err(ApiError::from)?;
         Ok::<_, ApiError>(json_response(200, &prime))

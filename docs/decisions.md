@@ -40,6 +40,7 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 - Archiving, unarchiving, merging and unmerging require `ifVersion.lifecycle`; a `workflow` version sent along is checked too (409 `version_conflict` when stale), since these writes can clear the claim or move the card back to the start.
 - A stored link whose target is no card of the project cannot be named by `DELETE /api/v1/cards/{project}/{code}/links` (its `to` must be a card code of the project); it is cleared with `PATCH`, by replacing `links.items`.
 - A card's `allowed_next` in `GET /api/v1/cards/{project}/{code}/prime` lists every move a status write without force would accept from its state. A card waiting on others (`readiness: wait`) loses only the moves into the active class; its other moves, such as one into a parked state, stay listed.
+- A session holds an active card in `prime` only when it sends the claim id whose hash the card stores, in the `claim-id` request header; without it, or with another id, a session is offered no move on an active card. The owner needs no claim id.
 
 ## Data schemas
 

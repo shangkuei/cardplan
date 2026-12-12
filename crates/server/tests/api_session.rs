@@ -100,6 +100,52 @@ async fn get_text(s: &Server, uri: &str, token: &str) -> (StatusCode, String, St
     (status, kind, String::from_utf8(bytes.to_vec()).unwrap())
 }
 
+/// A GET as the session, with `claim-id` set when `claim` is given.
+async fn get_claimed(s: &Server, uri: &str, claim: Option<&str>) -> (StatusCode, Value) {
+    let mut request = Request::builder()
+        .uri(uri)
+        .header("authorization", format!("Bearer {SESSION}"));
+    if let Some(claim) = claim {
+        request = request.header("claim-id", claim);
+    }
+    let response = s
+        .router
+        .clone()
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+#[tokio::test]
+async fn a_session_is_offered_moves_on_a_claimed_card_only_with_its_claim() {
+    let s = setup().await;
+    let (code, answer) = post(
+        &s,
+        &format!("{A1}/status"),
+        SESSION,
+        "w1",
+        json!({"to": "doing", "ifVersion": {"workflow": 1}}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{answer}");
+    let claim = answer["claimId"].as_str().expect("a claim id").to_owned();
+    let prime = format!("{A1}/prime");
+    let (code, got) = get_claimed(&s, &prime, Some(&claim)).await;
+    assert_eq!(code, StatusCode::OK, "{got}");
+    assert_eq!(got["allowed_next"], json!(["review"]), "{got}");
+    for other in [None, Some("not-the-claim")] {
+        let (code, got) = get_claimed(&s, &prime, other).await;
+        assert_eq!(code, StatusCode::OK, "{got}");
+        assert_eq!(got["allowed_next"], json!([]), "{other:?}: {got}");
+    }
+    // The owner moves without a claim.
+    let (_, got) = s.get(&prime, &s.owner).await;
+    assert_eq!(got["allowed_next"], json!(["review"]), "{got}");
+}
+
 #[tokio::test]
 async fn a_session_claims_moves_and_notes_its_card() {
     let s = setup().await;

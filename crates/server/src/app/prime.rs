@@ -1,6 +1,7 @@
 //! What a session reads about its card: `prime` and the composed opening prompt.
 
 use super::card::{Around, around, bad_card, card_json, class, link_json, load, merged};
+use super::secret::{claim_hash, hex};
 use super::status::{card_of, data_schemas, end_of, types_of, workflow_from};
 use super::token::Caller;
 use crate::store::index::card_ref;
@@ -24,6 +25,7 @@ pub async fn prime<S: ReadStore>(
     caller: &Caller,
     project: &str,
     code: &str,
+    claim_id: Option<&str>,
 ) -> Result<Result<Value, Rejection>, StoreError> {
     let (set, readable, head) = match load(store, caller, project, code).await? {
         Ok(found) => found,
@@ -127,14 +129,17 @@ pub async fn prime<S: ReadStore>(
         .any(|t| end_of(t, &rows, &[]).map_err(|m| bad_card(t, &m)).is_err());
     let sound = types.is_ok() && schemas_ok && !unknown && !bad_source && !bad_start;
     let writable = sound && !head.archived && !merged(&head) && plan.status != "archived";
-    // A session writes to an active card only with its claim; an unclaimed one is not its.
+    // A session writes to an active card only with its claim: it holds the card only when
+    // it presents the claim id whose hash the card stores.
     let session = caller.scope == Scope::Session;
-    let unclaimed = head
+    let held = head
         .fields
         .pointer("/workflow/claim_hash")
-        .is_none_or(Value::is_null);
+        .and_then(Value::as_str);
+    let presented = claim_id.map(|c| hex(&claim_hash(c)));
+    let holds = held.is_some_and(|h| presented.as_deref() == Some(h));
     let active = class(&head).is_ok_and(|c| c == StateClass::Active);
-    let theirs = !(session && active && unclaimed);
+    let theirs = !(session && active && !holds);
     let allowed_next = match (&ready, writable && theirs) {
         (Some(ready), true) => {
             allowed_next(&workflow, &head.state, ready, !gates.is_empty(), session)
@@ -433,9 +438,9 @@ fn unlocked_by(source: &CardHead, this: i64, others: &HashMap<i64, CardHead>) ->
 /// a move into the done class while gates are open (or unknown), and, for a session,
 /// the moves its claim rule refuses (from outside the active class only a claim or a
 /// move between the open and parked classes); in the workflow's state order. A card that
-/// waits on others may not start, but may make the other moves. A session is assumed to hold the claim of an
-/// active card, and module checks such as `pr_required` are not reflected: a move into
-/// `review` may need `pr` in the same write.
+/// waits on others may not start, but may make the other moves. Whether a session holds
+/// an active card's claim is checked by the caller. Module checks such as `pr_required`
+/// are not reflected: a move into `review` may need `pr` in the same write.
 fn allowed_next(
     workflow: &Workflow,
     state: &str,
