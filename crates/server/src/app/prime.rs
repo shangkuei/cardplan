@@ -15,8 +15,9 @@ use cardplan_core::workflow::{StateClass, Workflow};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-/// Everything a session needs to start on the card `code` of `project`, in the shape of
-/// `cardplan prime --json` without the CLI's `pending`.
+/// Everything a session needs to start on the card `code` of `project`, in one read: the
+/// card, its versions, behaviours, roles, readiness, links, reservations, the plan's live
+/// decisions and the moves the caller may make now.
 pub async fn prime<S: ReadStore>(
     store: &S,
     registry: &Registry,
@@ -271,14 +272,35 @@ fn public_url(raw: &str) -> Option<String> {
         p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n != 0)
     });
     // A name host is ASCII letters, digits, dots and hyphens (an IDN in its xn-- form).
+    // Each label is non-empty and neither starts nor ends with a hyphen; one trailing dot
+    // (a fully qualified name) is fine.
     let host_ok = brackets == 2
         || host
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+            .strip_suffix('.')
+            .unwrap_or(host)
+            .split('.')
+            .all(|label| {
+                !label.is_empty()
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            });
+    // A `%` starts an escape of two hex digits.
+    let escapes_ok = rest
+        .split('%')
+        .skip(1)
+        .all(|after| after.len() >= 2 && after.as_bytes()[..2].iter().all(u8::is_ascii_hexdigit));
     let clean = |c: char| c.is_ascii_graphic() && !"?#@\"<>\\^`{|}".contains(c);
     let only_host_brackets = rest.matches(['[', ']']).count() == brackets;
-    (!host.is_empty() && host_ok && port_ok && only_host_brackets && rest.chars().all(clean))
-        .then(|| format!("{scheme}://{}", rest.trim_end_matches('/')))
+    (!host.is_empty()
+        && host_ok
+        && escapes_ok
+        && port_ok
+        && only_host_brackets
+        && rest.chars().all(clean))
+    .then(|| format!("{scheme}://{}", rest.trim_end_matches('/')))
 }
 
 fn internal(message: impl ToString) -> StoreError {
@@ -410,7 +432,7 @@ fn unlocked_by(source: &CardHead, this: i64, others: &HashMap<i64, CardHead>) ->
 /// a move into the done class while gates are open (or unknown), and, for a session,
 /// the moves its claim rule refuses (from outside the active class only a claim or a
 /// move between the open and parked classes); in the workflow's state order. A card
-/// that waits on others may make no move, as the shape of `prime` sets out. A session is
+/// that waits on others is offered no move. A session is
 /// assumed to hold the claim of an active card, and module checks such as
 /// `pr_required` are not reflected: a move into `review` may need `pr` in the same write.
 fn allowed_next(
@@ -472,6 +494,10 @@ mod tests {
             Some("http://localhost:9000/cp")
         );
         assert_eq!(
+            public_url("https://xn--r8jz45g.jp./a%20b").as_deref(),
+            Some("https://xn--r8jz45g.jp./a%20b")
+        );
+        assert_eq!(
             public_url("HTTPS://Plan.example.com").as_deref(),
             Some("https://Plan.example.com")
         );
@@ -501,6 +527,13 @@ mod tests {
             "https://%zz",
             "https://x:0",
             "https://例え.jp",
+            "https://-",
+            "https://..",
+            "https://a..b",
+            "https://-a.b",
+            "https://a-.b",
+            "https://x/%zz",
+            "https://x/%4",
         ] {
             assert_eq!(public_url(bad), None, "{bad}");
         }
