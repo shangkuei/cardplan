@@ -225,6 +225,8 @@ pub(super) fn data_schemas(
     names
         .iter()
         .map(|name| {
+            // Stored layers hold no plugin names (the server refuses to start with a
+            // plugin named like a stored schema or field), so none are passed here.
             let layer = |plan_id: Option<i64>, kind: Layer| {
                 rows.iter()
                     .find(|r| r.name == *name && r.plan_id == plan_id)

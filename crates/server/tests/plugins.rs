@@ -22,7 +22,7 @@ fn plugin(name: &'static str) -> Box<dyn CardModule> {
 async fn refused(plugins: Vec<Box<dyn CardModule>>) -> Vec<RegistryError> {
     let (store, _) = seeded().await;
     match plugins::registry(&store, plugins).await {
-        Err(PluginError::Conflicts(conflicts)) => conflicts,
+        Err(PluginError::Conflicts(conflicts, _)) => conflicts,
         Err(other) => panic!("expected conflicts, got {other}"),
         Ok(_) => panic!("expected conflicts, got a registry"),
     }
@@ -59,7 +59,7 @@ async fn start_checks_plan_layer_fields_of_every_project() {
     .await
     .unwrap();
     let conflicts = match plugins::registry(&store, vec![plugin("effort"), plugin("text")]).await {
-        Err(PluginError::Conflicts(conflicts)) => conflicts,
+        Err(PluginError::Conflicts(conflicts, _)) => conflicts,
         _ => panic!("expected conflicts"),
     };
     assert_eq!(
@@ -86,11 +86,33 @@ async fn start_lists_every_conflict_in_its_message() {
         .expect("refused");
     let message = err.to_string();
     assert!(
-        message.contains("plugin extra is named like the data schema extra"),
+        message.contains("plugin extra is named like the data schema extra (in demo)"),
         "{message}"
     );
     assert!(
-        message.contains("plugin model is named like a field of the data schema extra"),
+        message.contains("plugin model is named like a field of the data schema extra (in demo)"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn start_names_the_project_and_plan_that_hold_a_clashing_field() {
+    let (store, _) = seeded().await;
+    sqlx::query(
+        r#"INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at) VALUES
+             (1, 2, 'extra', '{"properties": {"effort": {"type": "string"}}}', 1, 't'),
+             (2, NULL, 'extra', '{"properties": {"effort": {"type": "string"}}}', 1, 't')"#,
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let err = plugins::registry(&store, vec![plugin("effort")])
+        .await
+        .err()
+        .expect("refused");
+    let message = err.to_string();
+    assert!(
+        message.contains("a field of the data schema extra (in demo/p2, other)"),
         "{message}"
     );
 }
@@ -178,6 +200,7 @@ async fn type_settings_may_not_list_a_plugins_name() {
     let issue = &err["detail"]["issues"][0];
     assert_eq!(issue["reason"], "reserved_name", "{err}");
     assert_eq!(issue["path"], "/types/loud/schemas/0", "{err}");
+    assert!(s.events().await.is_empty());
 }
 
 #[tokio::test]
