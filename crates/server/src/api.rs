@@ -81,21 +81,30 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
         .with_state(app)
 }
 
-/// Opens the read transaction of a request. A read request runs every query, from the
-/// token check on, on the one it opens, so its answer is one state of the store.
-pub async fn read<S: Store>(app: &Shared<S>) -> Result<S::Read, ApiError> {
-    Ok(app.store().read().await?)
+/// The read transaction of a read request and its caller. The bearer token is checked
+/// first: a request without a usable one is refused before it takes a connection. The
+/// token lookup and every later query of the request run on the returned read, so its
+/// answer is one state of the store.
+pub async fn reader<S: Store>(
+    app: &Shared<S>,
+    headers: &HeaderMap,
+) -> Result<(S::Read, Caller), ApiError> {
+    let secret = bearer(headers)?;
+    let read = app.store().read().await?;
+    let caller = authenticate(&read, secret).await?;
+    Ok((read, caller))
 }
 
 /// The caller of a write, from a read of its own that ends before the write starts.
 pub async fn writer<S: Store>(app: &Shared<S>, headers: &HeaderMap) -> Result<Caller, ApiError> {
-    caller(&read(app).await?, headers).await
+    let secret = bearer(headers)?;
+    authenticate(&app.store().read().await?, secret).await
 }
 
-/// The caller of a request: the holder of the bearer token it carries.
-pub async fn caller<R: ReadStore>(store: &R, headers: &HeaderMap) -> Result<Caller, ApiError> {
+/// The secret of the one bearer token the request carries.
+fn bearer(headers: &HeaderMap) -> Result<&str, ApiError> {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
-    let secret = values
+    values
         .next()
         .filter(|_| values.next().is_none())
         .and_then(|v| v.to_str().ok())
@@ -103,8 +112,12 @@ pub async fn caller<R: ReadStore>(store: &R, headers: &HeaderMap) -> Result<Call
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
         .map(|(_, secret)| secret.trim())
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| ApiError::new(401, "token_invalid"))?;
-    token::authenticate(store, secret)
+        .ok_or_else(|| ApiError::new(401, "token_invalid"))
+}
+
+/// The holder of the token whose secret is `secret`.
+async fn authenticate<R: ReadStore>(read: &R, secret: &str) -> Result<Caller, ApiError> {
+    token::authenticate(read, secret)
         .await?
         .ok_or_else(|| ApiError::new(401, "token_invalid"))
 }

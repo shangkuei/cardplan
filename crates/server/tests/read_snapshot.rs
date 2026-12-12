@@ -178,3 +178,27 @@ async fn reads_on_one_transaction_do_not_see_later_commits() {
     );
     assert_eq!(fresh.incoming(1).await.unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn a_request_without_a_token_is_refused_before_it_takes_a_connection() {
+    let s = server().await;
+    // Every pooled connection is held by an open read.
+    let mut held = vec![];
+    for _ in 0..s.store.pool().options().get_max_connections() {
+        held.push(s.store.read().await.unwrap());
+    }
+    let started = std::time::Instant::now();
+    for (method, uri) in [
+        ("GET", "/api/v1/plans/demo/p1/cards"),
+        ("GET", "/api/v1/projects"),
+        ("POST", "/api/v1/projects"),
+    ] {
+        let (status, body) = s.send(method, uri, None, Some("k1"), None).await;
+        assert_eq!(
+            (status.as_u16(), &body["code"]),
+            (401, &json!("token_invalid"))
+        );
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    drop(held);
+}

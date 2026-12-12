@@ -1,8 +1,7 @@
 //! `/api/v1/projects` and `/api/v1/plans`.
 
 use super::{
-    ApiError, Shared, Store, body, caller, json_response, query, read, write_request, writer,
-    written,
+    ApiError, Shared, Store, body, json_response, query, reader, write_request, writer, written,
 };
 use crate::app::project;
 use crate::store::Route;
@@ -20,10 +19,9 @@ pub async fn list<S: Store>(
     headers: HeaderMap,
 ) -> Response {
     let run = async {
-        let read = read(&app).await?;
-        let caller = caller(&read, &headers).await?;
+        let (snapshot, caller) = reader(&app, &headers).await?;
         query(raw, &[])?;
-        let rows = project::projects(&read, &caller).await?;
+        let rows = project::projects(&snapshot, &caller).await?;
         let list: Vec<Value> = rows.iter().map(project::project_json).collect();
         Ok::<_, ApiError>(json_response(200, &json!({ "projects": list })))
     };
@@ -57,15 +55,14 @@ pub async fn plans<S: Store>(
     headers: HeaderMap,
 ) -> Response {
     let run = async {
-        let read = read(&app).await?;
-        let caller = caller(&read, &headers).await?;
+        let (snapshot, caller) = reader(&app, &headers).await?;
         let query = query(raw, &["project"])?;
         let project = query.get("project").map(String::as_str);
         if project.is_some_and(|p| !project::valid_slug(p)) {
             return Err(ApiError::new(422, "field_invalid")
                 .with_detail(json!({"path": "?project", "reason": "expected a project slug"})));
         }
-        let rows = project::plans(&read, &caller, project)
+        let rows = project::plans(&snapshot, &caller, project)
             .await?
             .map_err(ApiError::from)?;
         let list: Vec<Value> = rows.iter().map(project::plan_json).collect();

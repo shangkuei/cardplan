@@ -2,8 +2,7 @@
 
 use super::schemas::REGISTRY;
 use super::{
-    ApiError, Shared, Store, body, caller, json_response, query, read, write_request, writer,
-    written,
+    ApiError, Shared, Store, body, json_response, query, reader, write_request, writer, written,
 };
 use crate::app::card::{self, Filters};
 use crate::app::{archive as archive_card, create, edit as edit_card};
@@ -55,10 +54,9 @@ pub async fn list<S: Store>(
     headers: HeaderMap,
 ) -> Response {
     let run = async {
-        let read = read(&app).await?;
-        let caller = caller(&read, &headers).await?;
+        let (snapshot, caller) = reader(&app, &headers).await?;
         let filters = filters(raw)?;
-        let listed = card::plan_cards(&read, &caller, &project, &plan, &filters)
+        let listed = card::plan_cards(&snapshot, &caller, &project, &plan, &filters)
             .await?
             .map_err(ApiError::from)?;
         Ok::<_, ApiError>(json_response(200, &listed))
@@ -74,10 +72,9 @@ pub async fn one<S: Store>(
     headers: HeaderMap,
 ) -> Response {
     let run = async {
-        let read = read(&app).await?;
-        let caller = caller(&read, &headers).await?;
+        let (snapshot, caller) = reader(&app, &headers).await?;
         query(raw, &[])?;
-        let card = card::card(&read, &caller, &project, &code)
+        let card = card::card(&snapshot, &caller, &project, &code)
             .await?
             .map_err(ApiError::from)?;
         Ok::<_, ApiError>(json_response(200, &card))
