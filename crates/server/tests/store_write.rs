@@ -869,6 +869,40 @@ async fn a_write_waiting_for_its_turn_too_long_answers_busy() {
     assert!(matches!(first, Ok(Outcome::Applied { .. })), "{first:?}");
 }
 
+/// The wait for the store's turn and SQLite's wait for another process's lock share one
+/// busy timeout: a write that queued behind another does not wait the whole timeout again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_turn_and_the_lock_wait_share_one_busy_timeout() {
+    let path = temp_db();
+    let other = store_at(&path).await;
+    let store = SqliteStore::open(&path, LOCK_WAIT).await.unwrap();
+    // Another process holds SQLite's write lock throughout.
+    let mut held = other.pool().begin_with("BEGIN IMMEDIATE").await.unwrap();
+    sqlx::query("INSERT INTO app_meta VALUES ('k', 'v')")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let mut req = request("w1", None, None);
+    req.route.project = None;
+    let first = {
+        let (store, req) = (store.clone(), req.clone());
+        tokio::spawn(async move { store.execute(&req, &Logic::new(|_| ok(vec![]))).await })
+    };
+    tokio::time::sleep(LOCK_WAIT / 10).await;
+    req.write_id = "w2".into();
+    let started = Instant::now();
+    let out = store.execute(&req, &Logic::new(|_| ok(vec![]))).await;
+    assert!(matches!(out, Err(StoreError::Busy)), "{out:?}");
+    // One timeout in all, not one for the turn and another for the lock.
+    assert!(
+        started.elapsed() < LOCK_WAIT * 3 / 2,
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(matches!(first.await.unwrap(), Err(StoreError::Busy)));
+    held.rollback().await.unwrap();
+}
+
 struct Scripted(Mutex<Vec<Outcome>>, Arc<AtomicUsize>);
 
 impl WriteStore for Scripted {
