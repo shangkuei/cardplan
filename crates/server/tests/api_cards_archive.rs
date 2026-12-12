@@ -278,6 +278,8 @@ async fn a_type_may_list_a_schema_that_is_not_defined_yet() {
     .unwrap();
     let (status, answer) = post(&s, &format!("{A1}/archive"), &s.owner, "a1", v(1)).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
+    let (status, answer) = post(&s, &format!("{A1}/unarchive"), &s.owner, "a2", v(2)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
     // The defined schema's index stays.
     assert!(
         s.index(1)

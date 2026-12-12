@@ -632,7 +632,7 @@ async fn a_type_may_list_a_schema_that_is_not_defined_yet() {
         "decide": {"schemas": [], "behaviours": ["decision_on_done"]}
     }});
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE schema_def SET body = '{types}' WHERE name = 'type'"
+        "UPDATE schema_def SET body = '{types}' WHERE name = 'type' AND plan_id IS NULL"
     )))
     .execute(app.store().pool())
     .await

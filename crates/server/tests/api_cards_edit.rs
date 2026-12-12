@@ -619,3 +619,24 @@ async fn a_workflow_version_sent_with_a_merge_is_checked() {
     let (status, answer) = patch(&s, A1, &s.owner, "w2", body).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
 }
+
+#[tokio::test]
+async fn a_type_may_list_a_schema_that_is_not_defined_yet() {
+    let s = setup().await;
+    sqlx::query(
+        r#"UPDATE schema_def SET body = '{"types": {"code": {"schemas": ["extra", "later"]}, "op": {"schemas": []}}}'
+           WHERE name = 'type' AND plan_id IS NULL"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let body = json!({"title": "Renamed", "fields": {"extra": {"model": "m2"}},
+                      "ifVersion": {"title": 1, "extra": 1}});
+    let (status, answer) = patch(&s, A1, &s.owner, "e1", body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let index = s.index(1).await;
+    assert!(
+        index.contains(&("extra.model".into(), "m2".into())),
+        "{index:?}"
+    );
+}

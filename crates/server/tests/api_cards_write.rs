@@ -351,3 +351,21 @@ async fn an_archived_plan_takes_no_new_cards() {
         (StatusCode::CREATED, first)
     );
 }
+
+#[tokio::test]
+async fn a_type_may_list_a_schema_that_is_not_defined_yet() {
+    let s = setup().await;
+    sqlx::query(
+        r#"UPDATE schema_def SET body = '{"types": {"code": {"schemas": ["extra", "later"]}, "op": {"schemas": []}}}'
+           WHERE name = 'type' AND plan_id IS NULL"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let body = json!({"code": "N3", "title": "T", "fields": {
+        "type": {"name": "code"}, "extra": {"model": "m3"}}});
+    let (status, answer) = post(&s, &s.owner, "c1", body).await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    let (_, card) = s.get("/api/v1/cards/demo/N3", &s.owner).await;
+    assert_eq!(card["fields"]["extra"], json!({"model": "m3"}));
+}
