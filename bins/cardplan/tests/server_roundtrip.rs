@@ -306,7 +306,7 @@ fn plan_edit_writes_from_flags_and_from_the_editor_and_plan_show_reads_it() {
         "--lane=edge=Edge",
         "--link=Repo=https://example.com/r",
     ]);
-    assert_eq!(out, "Edited plan demo/r; it is at version 2\n");
+    assert_eq!(out, "Plan demo/r is at version 2\n");
     let shown: Value = serde_json::from_str(&s.ok(&["--json", "plan", "show", "r"])).unwrap();
     assert_eq!(shown["plan"]["kicker"], "Build", "{shown}");
     assert_eq!(

@@ -121,7 +121,13 @@ fn show(plan: &PlanRef, shown: &Value) -> String {
         }
     }
     for (key, heading) in [
-        ("lanes", format!("lanes ({})", at("/plan/lane_label"))),
+        (
+            "lanes",
+            match shown["plan"]["lane_label"].as_str() {
+                Some(l) if !l.is_empty() => format!("lanes ({})", at("/plan/lane_label")),
+                _ => "lanes".to_owned(),
+            },
+        ),
         ("phases", "phases".to_owned()),
     ] {
         let items = list(shown, key);
@@ -173,7 +179,8 @@ fn show(plan: &PlanRef, shown: &Value) -> String {
                 "  {}{reopened}  {}  {}\n",
                 output::cell(&d["title"]),
                 output::cell(&d["decided_at"]),
-                reference(&d["card"]),
+                // A decision may have no card.
+                output::cell(&d["card"]),
             ));
         }
     }
@@ -222,13 +229,12 @@ fn projection(shown: &Value) -> Result<Value, Failure> {
     Ok(Value::Object(out))
 }
 
-/// The plan's version in its read.
-fn version_of(shown: &Value) -> Result<u64, Failure> {
-    shown["plan"]["version"].as_u64().ok_or_else(|| {
-        Failure::Local(
-            "the plan's version is not a whole number; name the change with flags and pass --if-version".into(),
-        )
-    })
+/// The plan's version in its read; `hint` says what to do when it is not a whole
+/// number.
+fn version_of(shown: &Value, hint: &str) -> Result<u64, Failure> {
+    shown["plan"]["version"]
+        .as_u64()
+        .ok_or_else(|| Failure::Local(format!("the plan's version is not a whole number; {hint}")))
 }
 
 /// The PATCH body: the settings of `edited` that differ from `original`, and the
@@ -408,7 +414,12 @@ pub fn prepare(
             let version = match (if_version, &read) {
                 (Some(v), None) => *v,
                 (given, Some(r)) => {
-                    let read = version_of(r)?;
+                    let hint = if lanes.is_empty() && phases.is_empty() {
+                        "pass --if-version"
+                    } else {
+                        "--lane and --phase need it to keep the notes; check the server address"
+                    };
+                    let read = version_of(r, hint)?;
                     // The notes kept are the read's: sent with another version they
                     // could write over a newer edit.
                     if let Some(v) = given.filter(|v| *v != read) {
@@ -446,7 +457,7 @@ pub fn prepare(
                 other => other,
             })?;
             let shown = read_plan(get, &plan)?;
-            let version = version_of(&shown)?;
+            let version = version_of(&shown, "name the change with flags and pass --if-version")?;
             let original = projection(&shown)?;
             let saved = editor.edit(&original)?;
             match patch(&original, &saved.value, version) {
@@ -482,11 +493,12 @@ pub fn prepare(
     })))
 }
 
-/// The line printed after a plan edit succeeds.
+/// The line printed after a plan edit succeeds. It names only the version: a write that
+/// changed nothing answers the version it had.
 pub fn done_line(plan: &str, response: &Value, default: Option<&str>) -> String {
     let full = target::plan(plan, default).map_or_else(|_| plan.to_owned(), |p| p.full());
     format!(
-        "Edited plan {full}; it is at version {}",
+        "Plan {full} is at version {}",
         output::cell(&response["version"])
     )
 }

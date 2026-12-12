@@ -230,6 +230,14 @@ fn bad_flags_are_refused_before_any_read() {
         (&["--lede=x", "--unset=lede"], "both set and unset"),
         (&["--unset=lanes", "--lane=a=A"], "both set and unset"),
         (&["--unset=phases", "--phase=a=A"], "both set and unset"),
+        (
+            &["--unset=links", "--link=a=https://x.test/"],
+            "both set and unset",
+        ),
+        (
+            &["--unset=preamble", "--preamble-file=/nonexistent/p"],
+            "cannot read",
+        ),
         (&["--link=Docs"], "is not LABEL=URL"),
         (
             &["--lane=a=A", "--lane=a=B", "--if-version=1"],
@@ -370,6 +378,10 @@ fn from_file_sends_the_saved_request() {
 fn show_prints_the_plan_for_people() {
     let mut server = Server::new();
     server.answer["plan"]["preamble"] = json!("one\ntwo\n");
+    server.answer["decisions"].as_array_mut().unwrap().push(
+        json!({"title": "Kept", "body": null, "decided_at": "2026-12-11",
+                     "ref": null, "card": null, "reopened": false}),
+    );
     let cli = parse(&["plan", "show", "round1"]);
     let mut get = |path: &str| server.get(path);
     let view = view(&cli.command, Some("demo"), &mut get).unwrap().unwrap();
@@ -385,7 +397,8 @@ fn show_prints_the_plan_for_people() {
         "lanes (Lane):",
         "the base",
         "C1, (a card you cannot read), (no card of the project)",
-        "Use SQLite (reopened)",
+        "Use SQLite (reopened)  2026-12-12  D1\n",
+        "Kept  2026-12-11  -\n",
         "cards: 1\n",
         "ready",
     ] {

@@ -176,12 +176,16 @@ pub enum PlanCommand {
 pub struct PlanEdit {
     /// PROJECT/PLAN, or PLAN in the default project.
     pub plan: String,
+    /// The plan's title.
     #[arg(long)]
     pub title: Option<String>,
+    /// The line above the title.
     #[arg(long)]
     pub kicker: Option<String>,
+    /// The plan's lede, as text (not a file); --unset lede clears it.
     #[arg(long)]
     pub lede: Option<String>,
+    /// The plan's revision label.
     #[arg(long)]
     pub revision: Option<String>,
     /// A built-in workflow; it cannot change once the plan has cards.
