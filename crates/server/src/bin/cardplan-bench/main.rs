@@ -26,7 +26,7 @@ const USAGE: &str = "usage: cardplan-bench --db PATH [--seed N] [--cards N] [--i
 Creates the database at PATH (which must not exist), loads the seeded data set of
 --cards cards (default 10000) and measures each item --iterations times (default 1000)
 after --warmup untimed runs (default 50); the backfill and the index rebuild, which
-each touch every card, run --heavy times (default 5) after one untimed run. Prints the
+each touch every card, run --heavy times (default 20) after one untimed run. Prints the
 results table and writes it as JSON to --json. Exits 1 when an item misses its limit,
 2 on an error.";
 
@@ -53,7 +53,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
     let mut cards = 10_000usize;
     let mut runs = Runs {
         iterations: 1_000,
-        heavy: 5,
+        heavy: 20,
         warmup: 50,
     };
     let mut rest = args.iter();
@@ -98,13 +98,8 @@ async fn run(args: Args) -> Result<bool, String> {
     }
     // Rust reads the CPU quota of the cgroup, so a container's CPU limit shows here.
     let cpus = std::thread::available_parallelism().map_or(0, usize::from);
-    eprintln!(
-        "{PROFILE} build on {}, {cpus} CPUs available",
-        std::env::consts::ARCH
-    );
-    if cfg!(debug_assertions) {
-        eprintln!("cardplan-bench: a debug build; its times are not comparable to the limits");
-    }
+    let arch = std::env::consts::ARCH;
+    eprintln!("{PROFILE} build on {arch} (only release times compare), {cpus} CPUs");
     let store = SqliteStore::open(&args.db, BUSY_TIMEOUT)
         .await
         .map_err(text)?;
@@ -143,7 +138,7 @@ async fn run(args: Args) -> Result<bool, String> {
             // The container limits as scripts/bench.sh set them.
             "limits": std::env::var("CARDPLAN_BENCH_LIMITS").ok(),
             "profile": PROFILE,
-            "arch": std::env::consts::ARCH,
+            "arch": arch,
             "iterations": args.runs.iterations,
             "heavy": args.runs.heavy,
             "warmup": args.runs.warmup,
@@ -189,6 +184,7 @@ mod tests {
         assert_eq!(parsed.cards, 10_000);
         assert_eq!(parsed.seed, 1);
         assert_eq!(parsed.runs.iterations, 1_000);
+        assert_eq!(parsed.runs.heavy, 20);
         assert_eq!(parsed.db, PathBuf::from("x.db"));
     }
 

@@ -2,7 +2,7 @@
 //! every time, so the report can give its percentiles.
 
 use crate::client::{Answer, Client};
-use crate::fixture::{self, Dataset, PROJECTS, PlanSpec, Progress, SCHEMA};
+use crate::fixture::{self, BACKFILL_FIELD, Dataset, PROJECTS, PlanSpec, Progress, SCHEMA};
 use crate::stats::percentile;
 use cardplan_server::store::{AdminStore, CardHead, SqliteStore};
 use serde_json::{Value, json};
@@ -43,9 +43,7 @@ impl Item {
 
     fn record(&mut self, answer: &Answer) {
         self.samples.push(answer.took);
-        if !(200..300).contains(&answer.status) {
-            self.failures.push(answer.status);
-        }
+        self.warm(answer);
     }
 
     /// Keeps a warm-up answer's failure, but not its time.
@@ -172,29 +170,28 @@ pub async fn all(
     let warmup = runs.warmup.div_ceil(4);
     // The writers wait for each other after their warm-up, so the timed writes run 4 at once.
     let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(4));
-    let writers: Vec<_> = toggles
-        .into_iter()
-        .enumerate()
-        .map(|(w, mut toggle)| {
-            let (client, barrier) = (client.clone(), barrier.clone());
-            tokio::spawn(async move {
-                let mut answers = Vec::new();
-                for i in 0..warmup {
-                    let key = format!("bench-concurrent-{w}-{i}");
-                    answers.push((false, toggle.step(&client, &key).await));
-                }
-                // Every writer waits here, even one with no timed writes.
-                barrier.wait().await;
-                for i in warmup..warmup + per_writer(w) {
-                    let key = format!("bench-concurrent-{w}-{i}");
-                    answers.push((true, toggle.step(&client, &key).await));
-                }
-                answers
-            })
-        })
-        .collect();
-    for writer in writers {
-        let answers = writer.await.map_err(|e| format!("a writer failed: {e}"))?;
+    // A writer that fails ends the item: the set aborts the others, which would wait at
+    // the barrier for it.
+    let mut writers = tokio::task::JoinSet::new();
+    for (w, mut toggle) in toggles.into_iter().enumerate() {
+        let (client, barrier) = (client.clone(), barrier.clone());
+        writers.spawn(async move {
+            let mut answers = Vec::new();
+            for i in 0..warmup {
+                let key = format!("bench-concurrent-{w}-{i}");
+                answers.push((false, toggle.step(&client, &key).await));
+            }
+            // Every writer waits here, even one with no timed writes.
+            barrier.wait().await;
+            for i in warmup..warmup + per_writer(w) {
+                let key = format!("bench-concurrent-{w}-{i}");
+                answers.push((true, toggle.step(&client, &key).await));
+            }
+            answers
+        });
+    }
+    while let Some(writer) = writers.join_next().await {
+        let answers = writer.map_err(|e| format!("a writer failed: {e}"))?;
         for (timed, answer) in &answers {
             if *timed {
                 concurrent.record(answer);
@@ -205,7 +202,7 @@ pub async fn all(
     }
     items.push(concurrent);
 
-    items.push(backfill(client, data, runs).await?);
+    items.push(backfill(client, store.pool(), data, runs).await?);
     items.push(rebuild(store, runs).await?);
     Ok(items)
 }
@@ -276,7 +273,12 @@ impl Toggle {
 
 /// Marks the backfill field x-indexed in every project's schema, which indexes it on
 /// every card, then unmarks it again. A sample is the time to mark it in all projects.
-async fn backfill(client: &Client, data: &Dataset, runs: Runs) -> Result<Item, String> {
+async fn backfill(
+    client: &Client,
+    pool: &sqlx::SqlitePool,
+    data: &Dataset,
+    runs: Runs,
+) -> Result<Item, String> {
     let mut item = Item::new(format!("backfill, {} cards", data.cards()), 95.0, 2_000);
     let mut versions = vec![1u64; PROJECTS.len()];
     let mut key = 0;
@@ -304,11 +306,26 @@ async fn backfill(client: &Client, data: &Dataset, runs: Runs) -> Result<Item, S
         for project in 0..PROJECTS.len() {
             took += put(project, true).await?.took;
         }
+        // The first round also checks that the backfill indexed every card.
+        let indexed = || async {
+            let path = format!("{SCHEMA}.{BACKFILL_FIELD}");
+            let rows =
+                sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM card_index WHERE path = ?1");
+            rows.bind(path)
+                .fetch_one(pool)
+                .await
+                .map_err(|e| e.to_string())
+        };
         if round > 0 {
             item.samples.push(took);
+        } else if indexed().await? != data.cards() as i64 {
+            return Err("the backfill did not index every card".to_owned());
         }
         for project in 0..PROJECTS.len() {
             put(project, false).await?;
+        }
+        if round == 0 && indexed().await? != 0 {
+            return Err("unmarking the field left index rows".to_owned());
         }
     }
     Ok(item)

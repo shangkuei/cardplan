@@ -21,22 +21,14 @@ fail() { echo "bench.sh: $*" >&2; exit 2; }
 absolute() { [[ "$1" = /* ]] && echo "$1" || echo "$PWD/$1"; }
 
 repo=$(cd "$(dirname "$0")/.." && pwd) || fail "cannot find the repository"
-cpus=1
-memory=512m
-binary=
-out=$repo/target/bench
+cpus=1 memory=512m binary= out=$repo/target/bench
+value() { (($# >= 2)) || fail "$1 needs a value"; }
 while (($#)); do
   case "$1" in
-    --cpus | --memory | --binary | --out)
-      (($# >= 2)) || fail "$1 needs a value"
-      case "$1" in
-        --cpus) cpus=$2 ;;
-        --memory) memory=$2 ;;
-        --binary) binary=$(absolute "$2") ;;
-        --out) out=$(absolute "$2") ;;
-      esac
-      shift 2
-      ;;
+    --cpus) value "$@"; cpus=$2; shift 2 ;;
+    --memory) value "$@"; memory=$2; shift 2 ;;
+    --binary) value "$@"; binary=$(absolute "$2"); shift 2 ;;
+    --out) value "$@"; out=$(absolute "$2"); shift 2 ;;
     --) shift; break ;;
     *) fail "unknown option $1; see the top of $0" ;;
   esac
