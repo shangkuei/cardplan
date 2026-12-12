@@ -1,0 +1,74 @@
+//! Naming projects and plans on the command line.
+//!
+//! A plan's full reference is `PROJECT/PLAN`; a bare `PLAN` takes the default project
+//! (`CARDPLAN_PROJECT`, then `cardplan use`).
+
+/// The most characters a project or plan slug holds.
+const MAX_SLUG_CHARS: usize = 64;
+
+/// 1 to 64 lowercase ASCII letters, digits and inner hyphens, as the server accepts.
+pub fn valid_slug(slug: &str) -> bool {
+    let bytes = slug.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= MAX_SLUG_CHARS
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        && bytes[0] != b'-'
+        && bytes[bytes.len() - 1] != b'-'
+}
+
+/// A plan, named by its project and its own slug.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanRef {
+    pub project: String,
+    pub plan: String,
+}
+
+impl PlanRef {
+    /// `PROJECT/PLAN`.
+    pub fn full(&self) -> String {
+        format!("{}/{}", self.project, self.plan)
+    }
+}
+
+/// The project `given`, or the default one when none is given.
+pub fn project(given: Option<&str>, default: Option<&str>) -> Result<String, String> {
+    let slug = given.or(default).ok_or_else(|| {
+        "no project given: name one, set CARDPLAN_PROJECT or run `cardplan use PROJECT`".to_owned()
+    })?;
+    if !valid_slug(slug) {
+        return Err(format!("`{slug}` is not a project slug"));
+    }
+    Ok(slug.to_owned())
+}
+
+/// `PROJECT/PLAN`, or `PLAN` in the default project.
+pub fn plan(arg: &str, default: Option<&str>) -> Result<PlanRef, String> {
+    let (project, plan) = split(arg, default)?;
+    if !valid_slug(&plan) {
+        return Err(format!("`{plan}` is not a plan slug"));
+    }
+    Ok(PlanRef { project, plan })
+}
+
+fn split(arg: &str, default: Option<&str>) -> Result<(String, String), String> {
+    match arg.split_once('/') {
+        Some((p, rest)) if !rest.contains('/') => Ok((project(Some(p), None)?, rest.to_owned())),
+        Some(_) => Err(format!("`{arg}` has more than one `/`")),
+        None => Ok((project(None, default)?, arg.to_owned())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_references_are_refused() {
+        for bad in ["demo/Round", "demo/-r", "a/b/c"] {
+            assert!(plan(bad, None).is_err(), "{bad}");
+        }
+        assert_eq!(plan("round4", Some("demo")).unwrap().full(), "demo/round4");
+    }
+}

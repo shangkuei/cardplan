@@ -1,21 +1,28 @@
+//! cardplan: one CLI for every card plan. A thin client of the REST API.
+
+mod cli;
+mod client;
+mod commands;
+mod output;
+mod settings;
+mod target;
+mod write;
+
 use clap::Parser;
+use client::Failure;
+use std::process::ExitCode;
 
-/// cardplan: one CLI for every card plan.
-#[derive(Debug, Parser)]
-#[command(name = "cardplan", version = cardplan_core::VERSION, about)]
-struct Cli {}
-
-fn main() {
-    let _cli = Cli::parse();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use clap::CommandFactory;
-
-    #[test]
-    fn cli_definition_is_valid() {
-        Cli::command().debug_assert();
+fn main() -> ExitCode {
+    let cli = cli::Cli::parse();
+    let env = settings::Env::current();
+    match commands::run(&cli, &env) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(failure) => {
+            output::failure(&failure);
+            match failure {
+                Failure::Unknown => ExitCode::from(write::EXIT_UNKNOWN),
+                Failure::Local(_) | Failure::Api { .. } => ExitCode::FAILURE,
+            }
+        }
     }
 }
