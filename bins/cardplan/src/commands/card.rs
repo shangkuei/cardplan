@@ -89,11 +89,19 @@ pub fn view(
                 let listed = match get(&path) {
                     // Indexing is per plan: across plans, one that does not index a
                     // --where field is skipped, with a warning.
+                    // So are types: a value one plan's field takes, another's may refuse.
                     Err(Failure::Api { body, .. })
-                        if plan.is_none() && body["code"] == "field_not_indexed" =>
+                        if plan.is_none()
+                            && (body["code"] == "field_not_indexed"
+                                || (!filters.is_empty() && body["code"] == "field_invalid")) =>
                     {
+                        let why = if body["code"] == "field_not_indexed" {
+                            "does not index a --where field"
+                        } else {
+                            "refuses a --where value"
+                        };
                         eprintln!(
-                            "warning: plan {} does not index a --where field; skipped",
+                            "warning: plan {} {why}; skipped",
                             output::cell(&Value::from(p.plan.as_str()))
                         );
                         skipped += 1;
@@ -166,7 +174,21 @@ fn card_table(cards: &[Value]) -> String {
         .map(|c| {
             columns
                 .iter()
-                .map(|(_, at)| output::cell(c.pointer(at).unwrap_or(&Value::Null)))
+                .map(|(header, at)| {
+                    let cell = output::cell(c.pointer(at).unwrap_or(&Value::Null));
+                    if *header != "STATE" {
+                        return cell;
+                    }
+                    // The listing keeps archived and merged cards: say so.
+                    let set = |p: &str| c.pointer(p).is_some_and(|v| !v.is_null());
+                    if set("/fields/lifecycle/archived_at") {
+                        format!("{cell} (archived)")
+                    } else if set("/fields/lifecycle/merged_into") {
+                        format!("{cell} (merged)")
+                    } else {
+                        cell
+                    }
+                })
                 .collect()
         })
         .collect();
@@ -395,11 +417,18 @@ fn set_fields(
 /// The version of `schema` on `card`, read from the server.
 fn card_version(get: &mut Get<'_>, card: &CardRef, schema: &str) -> Result<u64, Failure> {
     let shown = get(&card_path(card))?;
-    shown["versions"][schema].as_u64().ok_or_else(|| {
-        Failure::Local(format!(
-            "the card's answer has no {schema} version; pass --if-version"
-        ))
-    })
+    let Some(versions) = shown["versions"].as_object() else {
+        return Err(not_cardplan());
+    };
+    // The server counts a schema the card has never written as version 0.
+    match versions.get(schema) {
+        None => Ok(0),
+        Some(v) => v.as_u64().ok_or_else(|| {
+            Failure::Local(format!(
+                "the card's {schema} version is not a whole number; pass --if-version"
+            ))
+        }),
+    }
 }
 
 /// The write a card or link command makes; `None` for any other command.

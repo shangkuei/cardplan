@@ -345,6 +345,64 @@ fn card_ls_filters_one_plan_or_lists_every_plan() {
 }
 
 #[test]
+fn card_ls_marks_archived_and_merged_cards() {
+    let card = |code: &str, lifecycle: Value| {
+        json!({"code": code, "title": "t", "readiness": "ready",
+            "fields": {"workflow": {"state": "open"}, "type": {"name": "code"},
+                "lifecycle": lifecycle}})
+    };
+    let server = Server::new(vec![(
+        "/api/v1/plans/demo/r/cards",
+        json!({"cards": [
+            card("A1", json!({"archived_at": "2026-12-12T00:00:00Z"})),
+            card("A2", json!({"merged_into": "A1"})),
+            card("A3", json!({"archived_at": null})),
+        ]}),
+    )]);
+    let v = view_of(&server, &["card", "ls", "--plan=r"]);
+    assert!(v.text.contains("A1    open (archived)"), "{}", v.text);
+    assert!(v.text.contains("A2    open (merged)"), "{}", v.text);
+    assert!(v.text.contains("A3    open  "), "{}", v.text);
+}
+
+#[test]
+fn across_plans_a_plan_that_refuses_a_where_value_is_skipped() {
+    let mut get = |path: &str| -> Result<Value, Failure> {
+        match path {
+            "/api/v1/plans?project=demo" => Ok(json!({"plans": [{"slug": "r"}, {"slug": "s"}]})),
+            "/api/v1/plans/demo/r/cards?f.demo.count=x" => Err(Failure::Api {
+                status: 422,
+                body: json!({"code": "field_invalid"}),
+            }),
+            "/api/v1/plans/demo/s/cards?f.demo.count=x" => Ok(json!({"cards": []})),
+            other => panic!("unexpected read {other}"),
+        }
+    };
+    let cli = parse(&["card", "ls", "--where=demo.count=x"]);
+    assert!(view(&cli.command, Some("demo"), &mut get).is_ok());
+    // With --plan the refusal stands.
+    let cli = parse(&["card", "ls", "--plan=r", "--where=demo.count=x"]);
+    assert!(view(&cli.command, Some("demo"), &mut get).is_err());
+}
+
+#[test]
+fn a_version_the_card_never_wrote_is_zero() {
+    let mut card = shown();
+    card["versions"]
+        .as_object_mut()
+        .unwrap()
+        .remove("lifecycle");
+    let server = Server::new(vec![("/api/v1/cards/demo/C4", card)]);
+    let p = prepare_with(&server, &["card", "archive", "C4"]).unwrap();
+    assert_eq!(body_of(&p), json!({"ifVersion": {"lifecycle": 0}}));
+    let server = Server::new(vec![("/api/v1/cards/demo/C4", json!("<html>"))]);
+    let Err(Failure::Local(m)) = prepare_with(&server, &["card", "archive", "C4"]) else {
+        panic!("an answer that is not a card must be refused");
+    };
+    assert!(m.contains("not cardplan's answer"), "{m}");
+}
+
+#[test]
 fn card_show_prints_state_links_and_fields() {
     let server = Server::new(vec![("/api/v1/cards/demo/C4", shown())]);
     let v = view_of(&server, &["card", "show", "C4"]);
