@@ -224,15 +224,22 @@ pub async fn prompt<S: ReadStore>(
     Ok(Ok(text))
 }
 
-/// A public base URL as `serve --public-url` takes it: `http://` or `https://`, a host,
-/// and an optional path, with no query or fragment. Trailing slashes are dropped.
+/// A public base URL as `serve --public-url` takes it: `http://` or `https://`, a host
+/// with an optional numeric port, and an optional path, with no query, fragment or user
+/// info. Trailing slashes are dropped.
 pub fn public_url(raw: &str) -> Option<String> {
     let rest = raw
         .strip_prefix("https://")
         .or_else(|| raw.strip_prefix("http://"))?;
-    let host = rest.split('/').next().unwrap_or_default();
+    let authority = rest.split('/').next().unwrap_or_default();
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    let port_ok = port.is_none_or(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
     let clean = |c: char| c.is_ascii_graphic() && !matches!(c, '?' | '#' | '@');
-    (!host.is_empty() && raw.chars().all(clean)).then(|| raw.trim_end_matches('/').to_owned())
+    (!host.is_empty() && port_ok && raw.chars().all(clean))
+        .then(|| raw.trim_end_matches('/').to_owned())
 }
 
 fn internal(message: impl ToString) -> StoreError {
@@ -414,6 +421,10 @@ mod tests {
             Some("https://plan.example.com")
         );
         assert_eq!(
+            public_url("http://[::1]:9000").as_deref(),
+            Some("http://[::1]:9000")
+        );
+        assert_eq!(
             public_url("http://localhost:9000/cp").as_deref(),
             Some("http://localhost:9000/cp")
         );
@@ -427,6 +438,9 @@ mod tests {
             "https://x/?q=1",
             "https://x/#f",
             "https://u@x",
+            "https://:8080",
+            "https://x:abc",
+            "https://x:",
         ] {
             assert_eq!(public_url(bad), None, "{bad}");
         }

@@ -73,7 +73,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
             public_url: public_url
                 .map(|raw| {
                     prime::public_url(&raw).ok_or(
-                        "--public-url must be an http:// or https:// URL with a host and no query",
+                        "--public-url must be an http:// or https:// URL with a host and no query, fragment or user info",
                     )
                 })
                 .transpose()?,

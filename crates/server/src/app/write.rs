@@ -128,9 +128,10 @@ impl<S: WriteStore> App<S> {
         &self.registry
     }
 
-    /// This app with the server's public base URL, which page links start with.
+    /// This app with the server's public base URL, which page links start with; a value
+    /// that [`public_url`](super::prime::public_url) refuses is dropped.
     pub fn with_public_url(mut self, url: Option<String>) -> Self {
-        self.public_url = url;
+        self.public_url = url.as_deref().and_then(super::prime::public_url);
         self
     }
 
