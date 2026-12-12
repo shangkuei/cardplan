@@ -1,6 +1,6 @@
 //! Where the CLI connects and with what: the server, the token, Cloudflare Access
 //! credentials and the default project. Environment variables override the files in the
-//! config directory; the CLI keeps no other local state.
+//! config directory. The CLI's other local state is in `crate::state`.
 
 use reqwest::Url;
 use serde_json::{Value, json};
@@ -122,6 +122,12 @@ impl Env {
     /// `$XDG_CACHE_HOME/cardplan/writes`, `~/.cache/cardplan/writes`, or, on Windows
     /// without either, `%LOCALAPPDATA%\\cardplan\\writes`.
     pub fn body_dir(&self) -> Option<PathBuf> {
+        self.cache_dir().map(|d| d.join("writes"))
+    }
+
+    /// The CLI's cache directory: `$XDG_CACHE_HOME/cardplan`, `~/.cache/cardplan`, or,
+    /// on Windows without either, `%LOCALAPPDATA%\\cardplan`.
+    pub fn cache_dir(&self) -> Option<PathBuf> {
         // A relative XDG_CACHE_HOME is ignored, as the XDG spec says.
         self.vars
             .get("XDG_CACHE_HOME")
@@ -140,7 +146,7 @@ impl Env {
                     .map(PathBuf::from)
                     .filter(|d| d.is_absolute())
             })
-            .map(|d| d.join("cardplan").join("writes"))
+            .map(|d| d.join("cardplan"))
     }
 
     /// The variable `name`, unless unset or empty.

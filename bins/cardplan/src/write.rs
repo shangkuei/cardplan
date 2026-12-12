@@ -188,7 +188,7 @@ pub fn body_file(dir: &Path, server: &str, write: &Write, write_id: &str) -> Pat
 }
 
 /// Creates `dir` readable by the user only, and refuses one that others can reach.
-fn private_dir(dir: &Path) -> Result<(), String> {
+pub(crate) fn private_dir(dir: &Path) -> Result<(), String> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
