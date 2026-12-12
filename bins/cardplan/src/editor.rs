@@ -26,12 +26,12 @@ pub fn program(env: &Env) -> Result<&str, Failure> {
 }
 
 /// Writes `value` to a private temporary file, opens `$EDITOR` on it and returns the
-/// JSON saved. The file is removed when the editor fails; when what was saved is not
-/// JSON the error names the file instead.
+/// JSON saved. An empty file aborts the edit. The file is removed when nothing is in it
+/// worth keeping; otherwise an error names it.
 pub fn edit(env: &Env, value: &Value) -> Result<Saved, Failure> {
     let editor = program(env)?;
     let path = temp_path(env);
-    write_new(&path, value)?;
+    let written = write_new(&path, value)?;
     // As git does: an editor that returns at once leaves the file unchanged.
     eprintln!("Waiting for your editor to close the file...");
     let outcome = match command(editor, &path).status() {
@@ -40,6 +40,13 @@ pub fn edit(env: &Env, value: &Value) -> Result<Saved, Failure> {
         Ok(_) => Ok(()),
     };
     if let Err(m) = outcome {
+        // Some editors exit non-zero after a save: keep what changed.
+        if std::fs::read(&path).is_ok_and(|now| now != written.as_bytes()) {
+            return Err(Failure::Local(format!(
+                "{m}; nothing was sent, and your edit is kept in {}",
+                path.display()
+            )));
+        }
         remove(&path);
         return Err(Failure::Local(format!("{m}; nothing was sent")));
     }
@@ -58,6 +65,12 @@ pub fn edit(env: &Env, value: &Value) -> Result<Saved, Failure> {
     })?;
     // Some Windows editors save UTF-8 with a byte order mark.
     let text = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&text);
+    if text.iter().all(u8::is_ascii_whitespace) {
+        remove(&path);
+        return Err(Failure::Local(
+            "the edited file is empty, so the edit is cancelled; nothing was sent".into(),
+        ));
+    }
     match serde_json::from_slice(text) {
         Ok(value) => Ok(Saved { value, file: path }),
         Err(e) => Err(Failure::Local(format!(
@@ -108,8 +121,9 @@ fn temp_path(env: &Env) -> PathBuf {
     dir.join(format!("cardplan-edit-{}.json", uuid::Uuid::now_v7()))
 }
 
-/// Creates `path` (readable by its owner only) holding `value` as indented JSON.
-fn write_new(path: &Path, value: &Value) -> Result<(), Failure> {
+/// Creates `path` (readable by its owner only) holding `value` as indented JSON, and
+/// returns that text.
+fn write_new(path: &Path, value: &Value) -> Result<String, Failure> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -121,7 +135,8 @@ fn write_new(path: &Path, value: &Value) -> Result<(), Failure> {
     file.write_all(text.as_bytes()).map_err(|e| {
         remove(path);
         Failure::Local(format!("cannot write {}: {e}", path.display()))
-    })
+    })?;
+    Ok(text)
 }
 
 /// Removes the file an edit was in.
@@ -209,6 +224,31 @@ printf '{"title": "Rewire it"}' > "$1""#,
             m.contains("exited with") && m.contains("nothing was sent"),
             "{m}"
         );
+        assert!(left_files(&dir).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_editor_that_fails_after_a_change_keeps_it() {
+        let dir = scratch("fails-changed");
+        let env = env_with(&dir, r#"printf '{"title": "x"}' > "$1"; exit 1"#);
+        let Err(Failure::Local(m)) = edit(&env, &json!({})) else {
+            panic!("a failing editor is an error")
+        };
+        let left = left_files(&dir);
+        assert_eq!(left.len(), 1);
+        assert!(m.contains("kept") && m.contains(&left[0]), "{m}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_empty_file_cancels_the_edit() {
+        let dir = scratch("empty");
+        let env = env_with(&dir, r#"printf '  \n' > "$1""#);
+        let Err(Failure::Local(m)) = edit(&env, &json!({})) else {
+            panic!("an empty file cancels")
+        };
+        assert!(m.contains("cancelled"), "{m}");
         assert!(left_files(&dir).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }

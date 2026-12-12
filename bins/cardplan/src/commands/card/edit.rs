@@ -96,6 +96,7 @@ pub fn prepare(
             let current = Current::read(get, &card)?;
             let original = projection(&current)?;
             let saved = editor.edit(&original)?;
+            // `patch` refuses only with `Failure::Local`; the file's fate follows it.
             let patched = match patch(&original, &saved.value, &current, &card.code, *force) {
                 // Nothing to keep when the editor changed nothing.
                 Err(Failure::Local(m)) if saved.value == original => {
@@ -319,9 +320,18 @@ fn from_flags(
     }
     let mut versions = Map::new();
     for key in named {
+        let read = current.version(&key)?;
         let v = match given.get(&key) {
+            // A data schema goes whole, built from the values read: a version other than
+            // the one read with them would let the server take those values over a newer
+            // write.
+            Some(v) if *v != read && whole(&key) => {
+                return Err(Failure::Local(format!(
+                    "--if-version {key}={v}: the card's {key} is at version {read}, and the CLI sends {key} whole from what it read at that version; drop the flag or edit again"
+                )));
+            }
             Some(v) => *v,
-            None => current.version(&key)?,
+            None => read,
         };
         versions.insert(key, Value::from(v));
     }
@@ -340,6 +350,11 @@ fn from_flags(
         b.insert("force".into(), Value::Bool(true));
     }
     Ok(body(&Value::Object(b)))
+}
+
+/// Whether the PATCH sends `key` whole: a data schema, not the title or a built-in.
+fn whole(key: &str) -> bool {
+    key != "title" && builtin_schema(key).is_none()
 }
 
 /// Refuses an edit of a schema that `card edit` does not write through `--set` or
@@ -597,7 +612,9 @@ fn patch(
             .and_then(|l| l.get("merged_into"))
             .is_some_and(|m| !m.is_null());
         if !merges {
-            return Err(bad("merges into no card; --force goes with a merge"));
+            return Err(bad(
+                "does not merge the card; --force goes with an edit that merges it",
+            ));
         }
     }
     if named.is_empty() {

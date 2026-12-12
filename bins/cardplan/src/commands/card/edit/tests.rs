@@ -680,3 +680,25 @@ fn unsetting_every_field_clears_the_data_schema() {
         json!({"type": {"name": "op"}, "demo": {}})
     );
 }
+
+#[test]
+fn a_data_schema_takes_only_the_version_read_with_it() {
+    let m = local_error(flags(
+        &Server::card(),
+        &["--set=demo.count=2", "--if-version=demo=4"],
+    ));
+    assert!(m.contains("at version 3"), "{m}");
+    let p = flags(
+        &Server::card(),
+        &["--set=demo.count=2", "--if-version=demo=3"],
+    )
+    .unwrap();
+    assert_eq!(body_of(&p)["ifVersion"], json!({"demo": 3}));
+    // A built-in merges field by field, so any version may be given.
+    let p = flags(
+        &Server::card(),
+        &["--set=plan.order=4", "--if-version=plan=9"],
+    )
+    .unwrap();
+    assert_eq!(body_of(&p)["ifVersion"], json!({"plan": 9}));
+}
