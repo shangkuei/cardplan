@@ -4,8 +4,7 @@ use crate::backend::{Backend, Table};
 use crate::world::{SECRET, SHORT_BUSY, World, code};
 use axum::http::StatusCode;
 use cardplan_server::store::{
-    Base, CardRef, Change, Decision, EventRow, ReadPlan, Reject, Snapshot, StoreError, WriteLogic,
-    WriteRequest,
+    Base, Change, Decision, ReadPlan, Reject, Snapshot, StoreError, WriteLogic, WriteRequest,
 };
 use serde_json::json;
 
@@ -14,6 +13,7 @@ pub async fn a_held_write_lock_answers_busy<B: Backend>() {
     let mut w = World::<B>::demo().await;
     w.add("p1", "A", "op", &[]).await;
     w.restart_with(SECRET, SHORT_BUSY).await;
+    let before = counts(&w).await;
     let held = w.backend.hold_write_lock().await;
     let owner = w.owner.clone();
     let answer = w
@@ -31,20 +31,27 @@ pub async fn a_held_write_lock_answers_busy<B: Backend>() {
         answer.1
     );
     drop(held);
+    assert_eq!(counts(&w).await, before);
     assert_eq!(w.versions("A").await["workflow"], 1);
 }
 
 /// When storing the event, an inbox item or the receipt fails, the whole write rolls
 /// back: the card, its index, and every row the write added.
 pub async fn a_failed_event_inbox_or_receipt_insert_rolls_the_write_back<B: Backend>() {
+    let body = json!({"to": "doing", "force": true, "ask": ["why?"], "ifVersion": {"workflow": 1}});
+    // Without a failing insert the same write applies and adds an inbox item.
+    let w = World::<B>::demo().await;
+    w.add("p1", "A", "code", &[]).await;
+    let owner = w.owner.clone();
+    w.ok(w.status(&owner, "A", "c1", body.clone())).await;
+    assert_eq!(w.backend.count(Table::Inbox).await, 1);
     for table in [Table::Event, Table::Inbox, Table::Receipt] {
         let w = World::<B>::demo().await;
         w.add("p1", "A", "code", &[]).await;
         let before = counts(&w).await;
         w.backend.fail_inserts(table).await;
         let owner = w.owner.clone();
-        let body =
-            json!({"to": "doing", "force": true, "ask": ["why?"], "ifVersion": {"workflow": 1}});
+        let body = body.clone();
         let answer = w.status(&owner, "A", "c1", body).await;
         assert_eq!(
             answer.0,
@@ -75,9 +82,11 @@ async fn counts<B: Backend>(w: &World<B>) -> Vec<i64> {
     counts
 }
 
-/// A write whose decision carries changes but no success status, as when a module's
-/// `on_change` touched fields the checks already ran on, commits nothing: no change,
-/// event or receipt.
+/// A write refused as a bug after its changes were worked out commits nothing: no
+/// change, event or receipt. The core refuses a module whose `on_change` touched fields
+/// the checks already ran on as such a bug, and the status, create and edit writes hand
+/// it to the store as a 500 refusal; this case sends that refusal for a card change the
+/// logic has already worked out.
 pub async fn a_write_refused_as_a_bug_commits_nothing<B: Backend>() {
     let w = World::<B>::demo().await;
     w.add("p1", "A", "op", &[]).await;
@@ -100,7 +109,7 @@ pub async fn a_write_refused_as_a_bug_commits_nothing<B: Backend>() {
     assert_eq!(w.card("A").await, card);
 }
 
-/// Moves the route's card to `doing` with an event, under a 500 status.
+/// Works out a move of the route's card to `doing`, then refuses it as a bug.
 struct Bug;
 
 impl WriteLogic for Bug {
@@ -111,25 +120,16 @@ impl WriteLogic for Bug {
         let card = snapshot.base.card.as_ref().expect("the route names a card");
         let mut fields = card.fields.clone();
         fields["workflow"]["state"] = json!("doing");
-        fields["workflow"]["_v"] = json!(2);
-        Ok(Decision {
-            changes: vec![
-                Change::UpdateCard {
-                    id: card.id,
-                    title: None,
-                    fields,
-                    indexed: vec![],
-                },
-                Change::Event(EventRow {
-                    kind: "status".into(),
-                    project_id: snapshot.base.auth.project_id,
-                    card: Some(CardRef::Id(card.id)),
-                    ..EventRow::default()
-                }),
-            ],
+        let worked_out = Change::UpdateCard {
+            id: card.id,
+            title: None,
+            fields,
+            indexed: vec![],
+        };
+        Err(Reject {
             status: 500,
-            response: json!({"code": "internal"}),
-            claim_hash: None,
+            code: "internal".into(),
+            detail: json!({"message": format!("on_change changed checked fields: {worked_out:?}")}),
         })
     }
 }

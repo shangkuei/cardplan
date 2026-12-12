@@ -27,7 +27,14 @@ impl fmt::Display for StartError {
     }
 }
 
-impl std::error::Error for StartError {}
+impl std::error::Error for StartError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Store(e) => Some(e),
+            Self::Plugins(e) => Some(e),
+        }
+    }
+}
 
 impl From<StoreError> for StartError {
     fn from(e: StoreError) -> Self {

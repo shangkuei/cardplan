@@ -351,3 +351,21 @@ impl<B: Backend> World<B> {
 pub fn code(answer: &Answer) -> &str {
     answer.1["code"].as_str().unwrap_or_default()
 }
+
+/// Runs `a` and `b` on tasks of their own, started together, so the runtime's worker
+/// threads run them in parallel; returns both results.
+pub async fn at_once<B, Fa, Fb, Ta, Tb>(
+    w: &Arc<World<B>>,
+    a: impl FnOnce(Arc<World<B>>) -> Fa,
+    b: impl FnOnce(Arc<World<B>>) -> Fb,
+) -> (Ta, Tb)
+where
+    B: Backend,
+    Fa: std::future::Future<Output = Ta> + Send + 'static,
+    Fb: std::future::Future<Output = Tb> + Send + 'static,
+    Ta: Send + 'static,
+    Tb: Send + 'static,
+{
+    let (a, b) = tokio::join!(tokio::spawn(a(w.clone())), tokio::spawn(b(w.clone())));
+    (a.unwrap(), b.unwrap())
+}

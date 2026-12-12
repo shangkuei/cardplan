@@ -1,11 +1,12 @@
 //! Claims and write ids: lost responses, replays, restarts and secret changes.
 
 use crate::backend::{Backend, Table};
-use crate::world::{SECRET, World, code};
+use crate::world::{SECRET, World, at_once, code};
 use axum::http::StatusCode;
 use cardplan_server::app::status;
 use cardplan_server::store::Outcome;
 use serde_json::json;
+use std::sync::Arc;
 
 /// Cards A1 and B1 (type `op`, p1) and a session bound to `demo/p1`.
 async fn setup<B: Backend>() -> (World<B>, String) {
@@ -25,14 +26,17 @@ fn claim() -> serde_json::Value {
 pub async fn two_sessions_claim_one_todo_card_at_once<B: Backend>() {
     let (w, one) = setup::<B>().await;
     let (_, two) = w.session("s2", &["demo/p1"]).await;
+    let w = Arc::new(w);
     let (events, receipts) = (
         w.backend.count(Table::Event).await,
         w.backend.count(Table::Receipt).await,
     );
-    let (a, b) = tokio::join!(
-        w.status(&one, "A1", "c1", claim()),
-        w.status(&two, "A1", "c2", claim()),
-    );
+    let (a, b) = at_once(
+        &w,
+        |w| async move { w.status(&one, "A1", "c1", claim()).await },
+        |w| async move { w.status(&two, "A1", "c2", claim()).await },
+    )
+    .await;
     let mut answers = [a, b];
     answers.sort_by_key(|a| a.0);
     let [won, lost] = answers;
@@ -74,12 +78,16 @@ pub async fn a_lost_response_replays_after_later_writes<B: Backend>() {
 /// the write's inbox items are stored once.
 pub async fn one_write_id_sent_twice_at_once_applies_once<B: Backend>() {
     let (w, session) = setup::<B>().await;
+    let w = Arc::new(w);
     let body = json!({"to": "doing", "ifVersion": {"workflow": 1}, "todo": ["flash it"], "ask": ["which port?"]});
     let events = w.backend.count(Table::Event).await;
-    let (a, b) = tokio::join!(
-        w.status(&session, "A1", "c1", body.clone()),
-        w.status(&session, "A1", "c1", body.clone()),
-    );
+    let (s1, b1, s2, b2) = (session.clone(), body.clone(), session, body);
+    let (a, b) = at_once(
+        &w,
+        |w| async move { w.status(&s1, "A1", "c1", b1).await },
+        |w| async move { w.status(&s2, "A1", "c1", b2).await },
+    )
+    .await;
     assert_eq!(a.0, StatusCode::OK, "{}", a.1);
     assert_eq!(a, b);
     assert!(a.1["claimId"].is_string(), "{}", a.1);
@@ -117,7 +125,7 @@ pub async fn a_write_id_reused_for_another_card_or_body_is_refused<B: Backend>()
 /// the same claim id.
 pub async fn a_forced_takeover_replays_its_claim<B: Backend>() {
     let (w, session) = setup::<B>().await;
-    w.ok(w.status(&session, "A1", "c1", claim())).await;
+    let first_claim = w.ok(w.status(&session, "A1", "c1", claim())).await["claimId"].clone();
     let takeover = json!({"to": "review", "force": true, "ifVersion": {"workflow": 2}});
     let owner = w.owner.clone();
     let first = w.status(&owner, "A1", "t1", takeover.clone()).await;
@@ -125,9 +133,15 @@ pub async fn a_forced_takeover_replays_its_claim<B: Backend>() {
     let claim_id = first.1["claimId"].as_str().unwrap().to_owned();
     let again = w.status(&owner, "A1", "t1", takeover).await;
     assert_eq!(again, first);
-    // The new claim holds the card: the session's is gone.
-    let note = json!({"note": "mine", "ifVersion": {"workflow": 3}, "claimId": claim_id});
-    w.ok(w.status(&owner, "A1", "t2", note)).await;
+    // The new claim holds the card: the session's old one no longer does, the new one does.
+    let old = json!({"note": "old", "ifVersion": {"workflow": 3}, "claimId": first_claim});
+    let refused = w.status(&session, "A1", "t2", old).await;
+    assert_eq!(
+        (refused.0, code(&refused)),
+        (StatusCode::CONFLICT, "already_claimed")
+    );
+    let new = json!({"note": "new", "ifVersion": {"workflow": 3}, "claimId": claim_id});
+    w.ok(w.status(&session, "A1", "t3", new)).await;
 }
 
 /// A web write sent again answers the same.

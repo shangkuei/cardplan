@@ -261,7 +261,7 @@ pub async fn a_token_bound_twice_to_one_plan_is_refused<B: Backend>() {
             json!({"actor": "a", "scope": "session", "plans": ["demo/p2", "demo/p2"]}),
         )
         .await;
-    assert!(matches!(twice, Outcome::Rejected(_)), "{twice:?}");
+    assert_eq!(out_code(&twice), "conflict", "{twice:?}");
 }
 
 fn out_code(out: &Outcome) -> String {

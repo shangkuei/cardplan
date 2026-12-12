@@ -42,6 +42,14 @@ fn table(table: Table) -> &'static str {
     }
 }
 
+impl Drop for SqliteFile {
+    fn drop(&mut self) {
+        if let Some(dir) = self.path.parent() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
 impl Backend for SqliteFile {
     type Store = SqliteStore;
 
