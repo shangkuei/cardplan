@@ -65,7 +65,15 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 }
                 return Ok(());
             }
-            let mut prepared = prepare(command, default, &mut get)?;
+            let mut editor = |original: &Value| crate::editor::edit(env, original);
+            let mut prepared = match card::prepare_edit(command, default, &mut get, &mut editor)? {
+                Some(card::Edited::Write(p)) => p,
+                Some(card::Edited::Unchanged(card)) => {
+                    println!("No changes to {card}; nothing was sent");
+                    return Ok(());
+                }
+                None => prepare(command, default, &mut get)?,
+            };
             if cli.json {
                 // The rerun prints what the original command would have.
                 prepared.write.rerun.insert(0, "--json".into());

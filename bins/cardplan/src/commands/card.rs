@@ -403,10 +403,12 @@ fn typed(value: &str, ty: ScalarType, path: &str) -> Result<Value, String> {
 }
 
 /// The `fields` that `--set` assignments make: repeated assignments to a list field
-/// append, a repeated scalar is refused.
+/// append, a repeated scalar is refused. `card add` (`add`) takes the type from `--type`
+/// instead.
 fn set_fields(
     sets: &[String],
     merged: &mut dyn FnMut() -> Result<Value, Failure>,
+    add: bool,
 ) -> Result<Map<String, Value>, Failure> {
     // Every argument, and every built-in field's value, is checked before the
     // schemas are read.
@@ -414,7 +416,7 @@ fn set_fields(
     for set in sets {
         let (path, value) = assignment(set)?;
         let (schema, field) = path.split_once('.').expect("checked by assignment");
-        if schema == "type" {
+        if add && schema == "type" {
             return Err(Failure::Local("use --type for the card's type".into()));
         }
         let builtin = builtin_schema(schema).is_some()
@@ -516,7 +518,7 @@ pub fn prepare(
                     };
                     // The links first: checking them needs no read.
                     let items = link_items(links)?;
-                    let mut fields = set_fields(set, &mut merged)?;
+                    let mut fields = set_fields(set, &mut merged, true)?;
                     fields.insert("type".into(), json!({ "name": type_name }));
                     if !items.is_empty() {
                         fields.insert("links".into(), json!({ "items": items }));
@@ -646,6 +648,7 @@ pub fn done_line(command: &Command, response: &Value, default: Option<&str>) -> 
                 Err(_) => format!("Added card {code}"),
             }
         }
+        Command::Card(CardCommand::Edit { card, .. }) => format!("Edited {}", full(card)),
         Command::Card(CardCommand::Archive { card, .. }) => format!("Archived {}", full(card)),
         Command::Card(CardCommand::Unarchive { card, .. }) => {
             format!("Unarchived {}", full(card))
@@ -662,6 +665,10 @@ pub fn done_line(command: &Command, response: &Value, default: Option<&str>) -> 
         _ => return None,
     })
 }
+
+mod edit;
+
+pub use edit::{Edited, prepare as prepare_edit};
 
 #[cfg(test)]
 mod tests;

@@ -255,6 +255,45 @@ pub enum CardCommand {
         #[command(flatten)]
         write: WriteOpts,
     },
+    /// Edit a card's content (owner). With no content flags, opens $EDITOR on the
+    /// fields a PATCH can write and sends what changed. A rerun sends a saved request:
+    /// the card and `--from-file` only.
+    Edit {
+        /// PROJECT/CODE, or CODE in the default project.
+        card: CardArg,
+        #[arg(long)]
+        title: Option<String>,
+        /// Set a field: SCHEMA.FIELD=VALUE. Repeat it for each item of a list field;
+        /// the items replace the list.
+        #[arg(long, value_name = "SCHEMA.FIELD=VALUE")]
+        set: Vec<String>,
+        /// Clear a field: SCHEMA.FIELD.
+        #[arg(long, value_name = "SCHEMA.FIELD")]
+        unset: Vec<String>,
+        /// Merge the card into another card of the project.
+        #[arg(long, value_name = "CODE", conflicts_with = "unmerge")]
+        merged_into: Option<String>,
+        /// Merge an active card too, dropping its claim.
+        #[arg(long, requires = "merged_into")]
+        force: bool,
+        /// Undo the card's merge.
+        #[arg(long)]
+        unmerge: bool,
+        /// The version of a key the edit writes, KEY=V (title or a schema name); read
+        /// from the server when left out. Repeat it for each key.
+        #[arg(long, value_name = "KEY=V")]
+        if_version: Vec<String>,
+        /// Send this request body as it is (what a rerun line names).
+        #[arg(
+            long,
+            value_name = "FILE",
+            requires = "write_id",
+            conflicts_with_all = ["title", "set", "unset", "merged_into", "unmerge", "if_version"]
+        )]
+        from_file: Option<PathBuf>,
+        #[command(flatten)]
+        write: WriteOpts,
+    },
     /// Show a card: its state, links, the cards it blocks and its fields by schema.
     Show {
         /// PROJECT/CODE, or CODE in the default project.
