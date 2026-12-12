@@ -124,7 +124,7 @@ pub struct PlanDetail {
     pub phases: Vec<Section>,
     /// Header links as `(label, url)`, in order.
     pub links: Vec<(String, String)>,
-    /// Milestones by code.
+    /// Milestones in the order they were added.
     pub milestones: Vec<MilestoneRow>,
     /// Decisions that are not superseded, in order.
     pub decisions: Vec<DecisionRow>,

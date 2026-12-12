@@ -7,7 +7,7 @@ use common::{SESSION, server};
 use serde_json::json;
 
 /// p1 gains settings, three lanes (two at the same order), a phase, two links, a milestone waiting on A1, B1 (a
-/// card of p2, which the session can't read) and a card no longer in the project, and
+/// card of p2, which the session can't read) and a card of another project, and
 /// four decisions: a free one, one from A1 that was reopened, one from B1, and a
 /// superseded one.
 async fn detailed() -> common::Server {
@@ -21,7 +21,8 @@ async fn detailed() -> common::Server {
         "INSERT INTO plan_link (plan_id, ord, label, url) VALUES
            (1, 2, 'Two', 'https://example.com/2'), (1, 1, 'One', 'https://example.com/1')",
         "INSERT INTO milestone (id, plan_id, code, title, body, lane_key) VALUES
-           (1, 1, 'M1', 'Device test', 'body', 'a'), (2, 2, 'M9', 'Other plan', NULL, NULL)",
+           (3, 1, 'M0', 'Added last', NULL, NULL), (1, 1, 'M1', 'Device test', 'body', 'a'),
+           (2, 2, 'M9', 'Other plan', NULL, NULL)",
         "INSERT INTO card (id, code, title, fields) VALUES
            (7, 'Z1', 'Z1', '{\"plan\": {\"_v\": 1, \"project_id\": 2, \"plan_id\": 3},
              \"type\": {\"_v\": 1, \"name\": \"code\"}, \"workflow\": {\"_v\": 1, \"state\": \"todo\"},
@@ -73,11 +74,15 @@ async fn a_plan_shows_its_settings_sections_milestones_decisions_and_cards() {
             {"label": "Two", "url": "https://example.com/2"},
         ])
     );
-    // Deps by card id: A1, B1, and Z1 of another project, which shows as no card.
+    // Milestones in the order they were added; deps by card id: A1, B1, and Z1 of
+    // another project, which shows as no card.
     assert_eq!(
         plan["milestones"],
-        json!([{"code": "M1", "title": "Device test", "body": "body", "lane": "a",
-                "deps": ["A1", "B1", null]}])
+        json!([
+            {"code": "M1", "title": "Device test", "body": "body", "lane": "a",
+             "deps": ["A1", "B1", null]},
+            {"code": "M0", "title": "Added last", "body": null, "lane": null, "deps": []},
+        ])
     );
     assert_eq!(
         plan["decisions"],
@@ -118,6 +123,9 @@ async fn a_plan_read_follows_the_read_scope() {
         plan["milestones"][0]["deps"],
         json!(["A1", {"hidden": true}, null])
     );
+    assert_eq!(plan["decisions"][2]["card"], json!({"hidden": true}));
+    let (_, listed) = s.get("/api/v1/plans/demo/p1/cards", SESSION).await;
+    assert_eq!(plan["cards"], listed["cards"]);
     for uri in [
         "/api/v1/plans/demo/p2",
         "/api/v1/plans/demo/nope",

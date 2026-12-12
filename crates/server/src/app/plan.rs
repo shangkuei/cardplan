@@ -1,6 +1,7 @@
 //! A plan read: its settings, lanes, phases, links, milestones, decisions and cards.
 
 use super::card::{Filters, listing, reach, readable};
+use super::project::plan_json;
 use super::token::Caller;
 use crate::store::{CardHead, PlanDetail, ReadStore, Rejection, Section, StoreError};
 use serde_json::{Value, json};
@@ -50,7 +51,7 @@ pub async fn plan<S: ReadStore>(
         // A card that is no longer in the project shows as null.
         None => Value::Null,
     };
-    Ok(Ok(plan_json(&detail, cards["cards"].take(), code)))
+    Ok(Ok(detail_json(&detail, cards["cards"].take(), code)))
 }
 
 fn sections(list: &[Section]) -> Value {
@@ -59,25 +60,20 @@ fn sections(list: &[Section]) -> Value {
         .collect()
 }
 
-fn plan_json(detail: &PlanDetail, cards: Value, code: impl Fn(i64) -> Value) -> Value {
-    let row = &detail.row;
+fn detail_json(detail: &PlanDetail, cards: Value, code: impl Fn(i64) -> Value) -> Value {
+    let mut settings = plan_json(&detail.row);
+    for (key, value) in [
+        ("kicker", json!(detail.kicker)),
+        ("lede", json!(detail.lede)),
+        ("revision", json!(detail.revision)),
+        ("lane_label", json!(detail.lane_label)),
+        ("preamble", json!(detail.preamble)),
+        ("op_preamble", json!(detail.op_preamble)),
+    ] {
+        settings[key] = value;
+    }
     json!({
-        "plan": {
-            "project": row.project,
-            "slug": row.slug,
-            "title": row.title,
-            "kicker": detail.kicker,
-            "lede": detail.lede,
-            "revision": detail.revision,
-            "workflow": row.workflow,
-            "lane_label": detail.lane_label,
-            "preamble": detail.preamble,
-            "op_preamble": detail.op_preamble,
-            "status": row.status,
-            "version": row.version,
-            "created_at": row.created_at,
-            "updated_at": row.updated_at,
-        },
+        "plan": settings,
         "lanes": sections(&detail.lanes),
         "phases": sections(&detail.phases),
         "links": detail

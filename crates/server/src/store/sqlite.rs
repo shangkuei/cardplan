@@ -228,6 +228,21 @@ async fn pairs(
         .map_err(db)
 }
 
+/// A plan from the first nine columns of `plans_all` or `plan_full`.
+fn plan_row(row: &SqliteRow) -> Result<PlanRow, sqlx::Error> {
+    Ok(PlanRow {
+        id: row.try_get(0)?,
+        project: row.try_get(1)?,
+        slug: row.try_get(2)?,
+        title: row.try_get(3)?,
+        workflow: row.try_get(4)?,
+        status: row.try_get(5)?,
+        version: row.try_get(6)?,
+        created_at: row.try_get(7)?,
+        updated_at: row.try_get(8)?,
+    })
+}
+
 impl ReadStore for SqliteRead {
     async fn projects(&self) -> Result<Vec<ProjectRow>, StoreError> {
         let rows = q!("projects_all")
@@ -295,19 +310,7 @@ impl ReadStore for SqliteRead {
             .await
             .map_err(db)?;
         rows.iter()
-            .map(|row| {
-                Ok(PlanRow {
-                    id: row.try_get(0)?,
-                    project: row.try_get(1)?,
-                    slug: row.try_get(2)?,
-                    title: row.try_get(3)?,
-                    workflow: row.try_get(4)?,
-                    status: row.try_get(5)?,
-                    version: row.try_get(6)?,
-                    created_at: row.try_get(7)?,
-                    updated_at: row.try_get(8)?,
-                })
-            })
+            .map(plan_row)
             .collect::<Result<_, sqlx::Error>>()
             .map_err(db)
     }
@@ -498,24 +501,14 @@ impl ReadStore for SqliteRead {
             .map_err(db)?;
         let detail = (|| {
             Ok::<_, sqlx::Error>(PlanDetail {
-                row: PlanRow {
-                    id: row.try_get(0)?,
-                    project: row.try_get(1)?,
-                    slug: row.try_get(2)?,
-                    title: row.try_get(3)?,
-                    workflow: row.try_get(4)?,
-                    status: row.try_get(5)?,
-                    version: row.try_get(6)?,
-                    created_at: row.try_get(7)?,
-                    updated_at: row.try_get(8)?,
-                },
-                project_id: row.try_get(15)?,
+                row: plan_row(&row)?,
                 kicker: row.try_get(9)?,
                 lede: row.try_get(10)?,
                 revision: row.try_get(11)?,
                 lane_label: row.try_get(12)?,
                 preamble: row.try_get(13)?,
                 op_preamble: row.try_get(14)?,
+                project_id: row.try_get(15)?,
                 lanes,
                 phases,
                 links,
