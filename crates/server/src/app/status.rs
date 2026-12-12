@@ -1,5 +1,6 @@
 //! Status and note writes: the core decision run inside the store's transaction.
 
+use super::schema::defined;
 use super::secret::{claim_hash, hex};
 use super::write::App;
 use crate::store::{
@@ -518,7 +519,9 @@ impl StatusLogic<'_> {
             .get(&head.type_name)
             .map(|d| d.schemas.clone())
             .unwrap_or_default();
-        let schemas = data_schemas(&rows, Some(head.plan_id), &applied)?;
+        // Type settings may list a schema before it is defined; a status write leaves the
+        // data alone, so it skips such names rather than failing on them.
+        let schemas = data_schemas(&rows, Some(head.plan_id), &defined(&rows, &applied))?;
         let data: Vec<&DataSchema> = schemas.iter().collect();
         let ends = snapshot
             .cards

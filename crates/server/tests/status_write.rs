@@ -623,3 +623,21 @@ async fn an_archived_plan_takes_no_status_writes_but_replays_still_answer() {
         other => panic!("not replayed: {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn a_type_may_list_a_schema_that_is_not_defined_yet() {
+    let (app, reg) = seeded().await;
+    let types = json!({"types": {
+        "code": {"schemas": ["later"], "behaviours": ["pr_on_review"], "finish_targets": ["decide"]},
+        "decide": {"schemas": [], "behaviours": ["decision_on_done"]}
+    }});
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE schema_def SET body = '{types}' WHERE name = 'type'"
+    )))
+    .execute(app.store().pool())
+    .await
+    .unwrap();
+    let body = json!({"to": "doing", "ifVersion": {"workflow": 1}});
+    applied(send(&app, &reg, "w1", OWNER, "A1", body).await);
+    assert_eq!(card(&app, "A1").await["workflow"]["state"], "doing");
+}

@@ -265,3 +265,23 @@ async fn a_merged_active_card_needs_no_force_and_keeps_its_state() {
     assert_eq!(card["fields"]["workflow"]["state"], "doing");
     assert_eq!(last_event(&s).await, (None, None, None));
 }
+
+#[tokio::test]
+async fn a_type_may_list_a_schema_that_is_not_defined_yet() {
+    let s = setup().await;
+    sqlx::query(
+        r#"UPDATE schema_def SET body = '{"types": {"code": {"schemas": ["extra", "later"]}, "op": {"schemas": []}}}'
+           WHERE name = 'type' AND plan_id IS NULL"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (status, answer) = post(&s, &format!("{A1}/archive"), &s.owner, "a1", v(1)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    // The defined schema's index stays.
+    assert!(
+        s.index(1)
+            .await
+            .contains(&("extra.model".into(), "m1".into()))
+    );
+}
