@@ -200,13 +200,16 @@ async fn the_version_must_match() {
             "{body}"
         );
     }
-    for body in [
-        json!({"ifVersion": {"plan": "1"}}),
-        json!({"ifVersion": [1]}),
+    // A bad version is named first, even beside an unknown key.
+    for (body, path) in [
+        (json!({"ifVersion": {"plan": "1"}}), "/ifVersion/plan"),
+        (json!({"ifVersion": {"plan": -1}}), "/ifVersion/plan"),
+        (json!({"ifVersion": {"plan": 1, "x": "1"}}), "/ifVersion/x"),
+        (json!({"ifVersion": [1]}), "/ifVersion"),
     ] {
         let (status, err) = patch(&s, P1, "w3", body.clone()).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {err}");
-        assert_eq!(err["detail"]["path"], "/ifVersion", "{body}");
+        assert_eq!(err["detail"]["path"], path, "{body}");
     }
 }
 

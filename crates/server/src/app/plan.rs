@@ -1,11 +1,12 @@
 //! A plan read: its settings, lanes, phases, links, milestones, decisions and cards.
 
 use super::card::{Filters, listing, reach, readable};
+use super::edit::if_version_of;
 use super::project::{
     BLANK, ZWJ, ZWNJ, body, bug, ignorable, invalid, plan_json, tag, valid_title,
     variation_selector,
 };
-use super::status::plan_archived;
+use super::status::{plan_archived, segment};
 use super::token::Caller;
 use super::write::App;
 use crate::store::{
@@ -196,11 +197,6 @@ fn long_text(value: &Value, path: &str, max: usize) -> Result<Option<String>, Re
     }
 }
 
-/// `key` as a JSON Pointer segment.
-fn pointer(key: &str) -> String {
-    key.replace('~', "~0").replace('/', "~1")
-}
-
 /// Whether `c` shows nothing or reshapes text: whitespace, control and format
 /// characters, joiners, variation selectors and tags.
 fn hidden(c: char) -> bool {
@@ -244,7 +240,7 @@ fn sections_of(value: &Value, path: &str, stored: &[Section]) -> Result<Vec<Sect
             .keys()
             .find(|k| !["key", "title", "note"].contains(&k.as_str()))
         {
-            return Err(invalid(&format!("{at}/{}", pointer(k)), "unknown field"));
+            return Err(invalid(&format!("{at}/{}", segment(k)), "unknown field"));
         }
         let kept = stored.iter().find(|s| {
             same_text(m.get("key"), Some(&s.key))
@@ -354,7 +350,7 @@ fn links_of(
             return Err(invalid(&at, "expected {label, url}"));
         };
         if let Some(k) = m.keys().find(|k| !["label", "url"].contains(&k.as_str())) {
-            return Err(invalid(&format!("{at}/{}", pointer(k)), "unknown field"));
+            return Err(invalid(&format!("{at}/{}", segment(k)), "unknown field"));
         }
         if let Some(link) = stored.iter().find(|(label, url)| {
             same_text(m.get("label"), Some(label)) && same_text(m.get("url"), Some(url))
@@ -477,27 +473,19 @@ impl WriteLogic for PlanLogic {
                 _ => {}
             }
         }
-        // As other writes answer: a missing version is 400 `if_version_missing`, an
-        // unknown key 400 `if_version_unknown`, a malformed one 422 `field_invalid`.
-        let malformed = || invalid("/ifVersion", "expected {\"plan\": N}");
-        let versions = match b.get("ifVersion") {
-            None | Some(Value::Null) => serde_json::Map::new(),
-            Some(Value::Object(m)) => m.clone(),
-            Some(_) => return Err(malformed()),
-        };
-        let mut unknown: Vec<&String> = versions.keys().filter(|k| *k != "plan").collect();
+        // As card writes answer: each version is checked first (422 `field_invalid` at
+        // its path), then unknown keys (400 `if_version_unknown`), then the missing one
+        // (400 `if_version_missing`).
+        let versions = if_version_of(b.get("ifVersion").cloned())?;
+        let unknown: Vec<&String> = versions.keys().filter(|k| *k != "plan").collect();
         if !unknown.is_empty() {
-            unknown.sort();
             return Err(reject(400, "if_version_unknown", json!({"keys": unknown})));
         }
-        let if_version = match versions.get("plan") {
-            None => {
-                return Err(reject(400, "if_version_missing", json!({"keys": ["plan"]})));
-            }
-            Some(v) => v.as_i64().ok_or_else(malformed)?,
+        let Some(&if_version) = versions.get("plan") else {
+            return Err(reject(400, "if_version_missing", json!({"keys": ["plan"]})));
         };
         let current = stored.row.version;
-        if if_version != current {
+        if i64::try_from(if_version) != Ok(current) {
             return Err(reject(
                 409,
                 "version_conflict",
