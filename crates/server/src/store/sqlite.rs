@@ -18,6 +18,15 @@ use tokio::sync::Mutex;
 /// one. Kept apart from the lock wait, so a short busy timeout does not cut a slow open short.
 const MIN_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The most pooled connections. A read request holds one connection, with its read
+/// transaction (a WAL snapshot), from its token check until its answer is built, and a
+/// write takes one for its token check and then one for the write, so this bounds the
+/// requests served at once; the rest wait up to the acquire timeout and then answer
+/// `busy`. SQLite runs one writer at a time whatever the pool size. A checkpoint can
+/// restart the WAL only once no read holds an older snapshot, so a request's read must
+/// stay short: a long-running read does not belong in a request.
+pub const MAX_CONNECTIONS: u32 = 16;
+
 /// A store backed by one SQLite file.
 #[derive(Clone, Debug)]
 pub struct SqliteStore {
@@ -27,7 +36,8 @@ pub struct SqliteStore {
 impl SqliteStore {
     /// Opens (creating if missing) the database at `path` with WAL, foreign keys and the
     /// given busy timeout on every connection. Waiting for a pool connection (a free one, or
-    /// opening a new one) takes the busy timeout too, but never less than five seconds.
+    /// opening a new one) takes the busy timeout too, but never less than five seconds. The
+    /// pool holds up to [`MAX_CONNECTIONS`].
     pub async fn open(path: &Path, busy_timeout: Duration) -> Result<Self, StoreError> {
         let options = SqliteConnectOptions::new()
             .filename(path)
@@ -37,6 +47,7 @@ impl SqliteStore {
             .foreign_keys(true)
             .busy_timeout(busy_timeout);
         let pool = SqlitePoolOptions::new()
+            .max_connections(MAX_CONNECTIONS)
             .acquire_timeout(busy_timeout.max(MIN_ACQUIRE_TIMEOUT))
             .connect_with(options)
             .await

@@ -448,3 +448,21 @@ async fn a_migration_waiting_on_the_lock_answers_busy() {
     held.rollback().await.unwrap();
     assert!(!waiting.migrate().await.unwrap());
 }
+
+#[tokio::test]
+async fn the_pool_holds_a_read_per_connection_up_to_its_set_size() {
+    use cardplan_server::store::sqlite::MAX_CONNECTIONS;
+    let store = seeded().await;
+    assert_eq!(
+        store.pool().options().get_max_connections(),
+        MAX_CONNECTIONS
+    );
+    // Every connection can hold a request's read at once.
+    let mut held = vec![];
+    for _ in 0..MAX_CONNECTIONS {
+        held.push(store.read().await.unwrap());
+    }
+    for read in &held {
+        read.card("demo", "A1").await.unwrap();
+    }
+}
