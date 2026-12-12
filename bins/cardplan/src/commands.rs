@@ -26,7 +26,8 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
         Command::Login => login(env, &Settings::for_login(env, cli.server.as_deref())?),
         command => {
             let settings = Settings::resolve(env, cli.server.as_deref())?;
-            // The arguments first, so a mistake in them is the error reported.
+            // The arguments before the client, so a mistake in them is reported before a
+            // missing token.
             let mut prepared = prepare(command, settings.default_project.as_deref())?;
             let client = Client::new(&settings)?;
             if cli.json {
