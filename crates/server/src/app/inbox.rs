@@ -10,7 +10,8 @@ use crate::store::{
 use cardplan_core::error::FieldReason;
 use serde_json::{Value, json};
 
-/// The items not handled yet in the active plans the caller reads, newest first: `{items:
+/// The items not handled yet in the active plans the caller reads, newest write first
+/// and the items of one write in its order: `{items:
 /// [{id, kind, text, created_at, card: {ref, code, title}, plan, pr, note}]}`, where
 /// `pr` is the card's pull request and `note` the note of the write that added the item.
 pub async fn list<S: ReadStore>(store: &S, caller: &Caller) -> Result<Value, StoreError> {

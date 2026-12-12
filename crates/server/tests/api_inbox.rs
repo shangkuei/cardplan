@@ -86,9 +86,9 @@ async fn the_inbox_lists_unhandled_items_newest_first() {
     let s = setup().await;
     let (code, inbox) = s.get("/api/v1/inbox", &s.owner).await;
     assert_eq!(code, StatusCode::OK, "{inbox}");
-    assert_eq!(ids(&inbox), [5, 3, 2, 1], "{inbox}");
+    assert_eq!(ids(&inbox), [5, 3, 1, 2], "{inbox}");
     assert_eq!(
-        inbox["items"][2],
+        inbox["items"][3],
         json!({"id": 2, "kind": "ask", "text": "which port?",
                "created_at": "2026-12-11T01:00:00.000Z",
                "card": {"ref": "demo/A1", "code": "A1", "title": "A1"},
@@ -106,10 +106,10 @@ async fn a_session_sees_only_the_items_of_plans_it_reads() {
     let s = setup().await;
     let (code, inbox) = s.get("/api/v1/inbox", SESSION).await;
     assert_eq!(code, StatusCode::OK, "{inbox}");
-    assert_eq!(ids(&inbox), [2, 1]);
+    assert_eq!(ids(&inbox), [1, 2]);
     s.whole_project_session().await;
     let (_, inbox) = s.get("/api/v1/inbox", WHOLE).await;
-    assert_eq!(ids(&inbox), [3, 2, 1]);
+    assert_eq!(ids(&inbox), [3, 1, 2]);
 }
 
 #[tokio::test]
@@ -293,10 +293,15 @@ async fn items_from_a_status_write_reach_the_inbox() {
     let (_, inbox) = s.get("/api/v1/inbox", &s.owner).await;
     let first = &inbox["items"][0];
     let second = &inbox["items"][1];
+    // Newest write first; its items in the order the write gave them (todo, then ask).
     assert_eq!(
         (&first["text"], &first["kind"], &first["note"]),
-        (&json!("ok?"), &json!("ask"), &json!("n")),
+        (&json!("flash it"), &json!("todo"), &json!("n")),
         "{inbox}"
     );
-    assert_eq!(second["text"], "flash it", "{inbox}");
+    assert_eq!(
+        (&second["text"], &second["kind"]),
+        (&json!("ok?"), &json!("ask")),
+        "{inbox}"
+    );
 }
