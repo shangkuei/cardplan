@@ -151,19 +151,19 @@ pub fn send(
 }
 
 /// Where the body of the content write `write_id` is kept until the server answers.
-/// The name also carries a hash of the server, method and path, so the same write id
-/// used for another request or another server never shares (or removes) this file.
+/// The name is a hash of the server, method, path and write id, so the same write id
+/// used for another request or server never shares (or removes) this file, and ids
+/// that differ only in case stay apart on case-insensitive filesystems.
 pub fn body_file(dir: &Path, server: &str, write: &Write, write_id: &str) -> PathBuf {
     // FNV-1a: stable across runs and builds, which a file name needs.
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let method = format!("{:?}", write.method);
-    for part in [server, method.as_str(), write.path.as_str()] {
+    for part in [server, write.method.as_str(), write.path.as_str(), write_id] {
         for byte in part.bytes().chain([0]) {
             hash ^= u64::from(byte);
             hash = hash.wrapping_mul(0x0100_0000_01b3);
         }
     }
-    dir.join(format!("{write_id}.{hash:016x}.json"))
+    dir.join(format!("{hash:016x}.json"))
 }
 
 /// Creates `dir` readable by the user only, and refuses one that others can reach.
@@ -569,7 +569,7 @@ mod tests {
         assert_eq!(a, body_file(dir, "https://a.example/", &write, "id"));
         assert_ne!(a, body_file(dir, "https://b.example/", &write, "id"));
         assert_ne!(a, body_file(dir, "https://a.example/", &other_path, "id"));
-        assert!(a.to_str().unwrap().starts_with("/d/id."));
+        assert_ne!(a, body_file(dir, "https://a.example/", &write, "ID"));
     }
 
     #[test]

@@ -375,3 +375,17 @@ fn schema_put_checks_the_write_id_before_reading_the_version() {
     assert!(matches!(err, Failure::Local(m) if m.contains("not a write id")));
     std::fs::remove_file(def).unwrap();
 }
+
+#[test]
+fn a_negative_schema_version_is_refused_by_the_parser() {
+    let parsed = <crate::cli::Cli as clap::Parser>::try_parse_from([
+        "cardplan",
+        "schema",
+        "put",
+        "risk",
+        "-f",
+        "d.json",
+        "--if-version=-1",
+    ]);
+    assert!(parsed.is_err());
+}

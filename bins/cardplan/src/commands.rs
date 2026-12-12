@@ -386,7 +386,7 @@ impl Scope {
 }
 
 /// The version of the layer `name` in `scope`, 0 when it has none yet.
-fn layer_version(get: &mut Get<'_>, scope: &Scope, name: &str) -> Result<i64, Failure> {
+fn layer_version(get: &mut Get<'_>, scope: &Scope, name: &str) -> Result<u64, Failure> {
     let listed = get(&format!("{}?raw=1", scope.path()))?;
     let Some(schemas) = listed["schemas"].as_array() else {
         return Err(Failure::Local(
@@ -395,7 +395,7 @@ fn layer_version(get: &mut Get<'_>, scope: &Scope, name: &str) -> Result<i64, Fa
     };
     match schemas.iter().find(|s| s["name"] == name) {
         None => Ok(0),
-        Some(layer) => layer["version"].as_i64().ok_or_else(|| {
+        Some(layer) => layer["version"].as_u64().ok_or_else(|| {
             Failure::Local(format!(
                 "the schema listing names {name} without a whole-number version; pass --if-version"
             ))

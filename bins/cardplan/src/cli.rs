@@ -134,7 +134,7 @@ pub enum SchemaCommand {
         /// The layer's current version (0 for a new one); read from the server when left
         /// out.
         #[arg(long, value_name = "V")]
-        if_version: Option<i64>,
+        if_version: Option<u64>,
         #[command(flatten)]
         write: WriteOpts,
     },
