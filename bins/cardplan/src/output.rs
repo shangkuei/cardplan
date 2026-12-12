@@ -61,16 +61,20 @@ const VS16: char = '\u{FE0F}';
 fn width(s: &str) -> usize {
     let mut total = 0;
     let mut last = 0; // the width of the cluster's base character
-    let mut joined = false; // the previous character was a ZWJ
+    let mut base_emoji = false; // the cluster's base is a pictograph
+    let mut joined = false; // a ZWJ after a pictograph came last
     let mut flag_open = false; // an odd regional indicator came last
     for c in s.chars() {
         let mut w = char_width(c);
         if joined {
-            w = 0;
+            // The pictograph a ZWJ joins draws inside the cluster.
+            if pictograph(c) {
+                w = 0;
+            }
             joined = false;
         } else if c == ZWJ {
-            joined = true;
-        } else if c == VS16 && last == 1 {
+            joined = base_emoji;
+        } else if c == VS16 && last == 1 && base_emoji {
             w = 1; // widens the base to two
             last = 2;
         } else if ('\u{1F1E6}'..='\u{1F1FF}').contains(&c) {
@@ -84,10 +88,17 @@ fn width(s: &str) -> usize {
         }
         if w > 0 && c != VS16 {
             last = w;
+            base_emoji = pictograph(c);
         }
         total += w;
     }
     total
+}
+
+/// Symbols and pictographs that can show as emoji: what a ZWJ joins and what VS16
+/// widens.
+fn pictograph(c: char) -> bool {
+    matches!(u32::from(c), 0x2190..=0x2BFF | 0x1F000..=0x1FAFF)
 }
 
 /// One character's columns, without its neighbours.
@@ -312,6 +323,9 @@ mod tests {
         assert_eq!(width("नमस्ते"), 4);
         assert_eq!(width("ที่นี่"), 2);
         assert_eq!(width("〿"), 1);
+        // A ZWJ or VS16 outside emoji changes nothing.
+        assert_eq!(width("क्\u{200D}ष"), 2);
+        assert_eq!(width("a\u{FE0F}"), 1);
         let scotland = "🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}";
         assert_eq!(width(scotland), 2);
         assert_eq!(clean(scotland), scotland);

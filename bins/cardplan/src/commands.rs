@@ -306,13 +306,18 @@ pub fn prepare(
             write::write_id(write.write_id.as_deref())?;
             let scope = Scope::resolve(scope, default)?;
             let body = match (from_file, file) {
-                (Some(path), _) => read_file(path).map_err(|e| {
-                    if path.exists() || !path.parent().is_some_and(|d| d.ends_with("cardplan/writes")) {
-                        e
-                    } else {
+                (Some(path), _) => std::fs::read(path).map_err(|e| {
+                    let message = format!("cannot read {}: {e}", path.display());
+                    let saved = std::path::absolute(path).is_ok_and(|p| {
+                        p.parent()
+                            .is_some_and(|d| d.ends_with(Path::new("cardplan").join("writes")))
+                    });
+                    if e.kind() == std::io::ErrorKind::NotFound && saved {
                         format!(
-                            "{e}; the CLI removes its saved request once the server has answered it: if this line already got an answer, the write is settled"
+                            "{message}; the CLI removes its saved request once the server has answered it: if this line already got an answer, the write is settled"
                         )
+                    } else {
+                        message
                     }
                 })?,
                 (None, Some(path)) => {
@@ -425,7 +430,7 @@ fn done_line(command: &Command, response: &Value) -> String {
                 plan => format!(" in plan {}", output::cell(plan)),
             };
             format!(
-                "Wrote schema {name}{layer} (version {})",
+                "Schema {name}{layer} is at version {}",
                 output::cell(&response["version"])
             )
         }

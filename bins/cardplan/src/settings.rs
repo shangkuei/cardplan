@@ -136,6 +136,7 @@ impl Env {
             .or_else(|| {
                 self.vars
                     .get("LOCALAPPDATA")
+                    .filter(|_| cfg!(windows))
                     .map(PathBuf::from)
                     .filter(|d| d.is_absolute())
             })
@@ -635,15 +636,9 @@ mod tests {
             Some(PathBuf::from("/h/.cache/cardplan/writes"))
         );
         assert_eq!(at(&[("HOME", "rel")]), None);
-        // Windows, with neither.
-        let local = if cfg!(windows) {
-            r"C:\Users\u\AppData\Local"
-        } else {
-            "/local"
-        };
-        assert_eq!(
-            at(&[("LOCALAPPDATA", local)]),
-            Some(Path::new(local).join("cardplan").join("writes"))
-        );
+        // LOCALAPPDATA counts on Windows only, when neither of the others is set.
+        let local = r"C:\Users\u\AppData\Local";
+        let expected = cfg!(windows).then(|| Path::new(local).join("cardplan").join("writes"));
+        assert_eq!(at(&[("LOCALAPPDATA", local)]), expected);
     }
 }
