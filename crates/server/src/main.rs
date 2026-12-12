@@ -70,20 +70,22 @@ fn settings(
                 e.message().lines().next().unwrap_or("not TOML")
             )
         })?;
+        // A secret in the file is named first, whatever else is wrong there.
+        if table.contains_key("secret") {
+            return Err(format!(
+                "config file {shown}: the secret is read from {} only, never from a file",
+                cardplan_server::app::secret::SECRET_ENV
+            ));
+        }
         for (key, value) in table {
             let slot = match key.as_str() {
                 "db" => &mut file.db,
                 "listen" => &mut file.listen,
                 "public_url" => &mut file.public_url,
-                "secret" => {
-                    return Err(format!(
-                        "config file {shown}: the secret is read from {} only, never from a file",
-                        cardplan_server::app::secret::SECRET_ENV
-                    ));
-                }
                 _ => {
                     return Err(format!(
-                        "config file {shown}: unknown key {key}; it may set {}",
+                        "config file {shown}: unknown key {}; it may set {}",
+                        key.escape_debug(),
                         CONFIG_KEYS.join(", ")
                     ));
                 }
@@ -95,6 +97,14 @@ fn settings(
                 return Err(format!("config file {shown}: {key} must not be empty"));
             }
             *slot = Some(value);
+        }
+        // The file's URL is checked even when a flag overrides it, as its other values are.
+        if file
+            .public_url
+            .as_deref()
+            .is_some_and(|raw| PublicUrl::parse(raw).is_none())
+        {
+            return Err(PUBLIC_URL_RULE.to_string());
         }
         if let (Some(db), Some(dir)) = (&file.db, path.parent())
             && Path::new(db).is_relative()
@@ -536,6 +546,20 @@ listen = "x:1""#;
         assert!(broken.contains("c.toml"), "{broken}");
         let url = settings_of(at, "db = \"a\"\nlisten = \"x\"\npublic_url = \"ftp://x\"");
         assert!(url.unwrap_err().contains("public_url"));
+        // A bad URL in the file stops the start even when the flag overrides it.
+        let overridden = &["--config", "c.toml", "--public-url", "https://ok.example"][..];
+        let url = settings_of(
+            overridden,
+            "db = \"a\"\nlisten = \"x\"\npublic_url = \"ftp://x\"",
+        );
+        assert!(url.unwrap_err().contains("public_url"));
+        // The secret is named before any other problem in the file.
+        let first = settings_of(at, "db = 5\napi = \"k\"\nsecret = \"s\"").unwrap_err();
+        assert!(first.contains("CARDPLAN_SECRET"), "{first}");
+        // An unknown key reaches the terminal escaped.
+        let escaped = settings_of(at, "\"a\\u001b[2J\" = \"x\"").unwrap_err();
+        assert!(!escaped.contains('\u{1b}'), "{escaped}");
+        assert!(escaped.contains("unknown key a\\u{1b}[2J"), "{escaped}");
         // A broken file is reported by line, without echoing its text.
         let leaked = settings_of(at, "listen = \"x\"\nsecret = \"s3cr3t").unwrap_err();
         assert!(leaked.contains("line 2"), "{leaked}");
