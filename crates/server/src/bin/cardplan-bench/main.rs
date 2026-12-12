@@ -37,7 +37,8 @@ const PROFILE: &str = if cfg!(debug_assertions) {
     "release"
 };
 
-/// The server's own busy timeout.
+/// The busy timeout `cardplan-server` opens its store with (its `BUSY_TIMEOUT`); keep
+/// the two the same.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, PartialEq)]

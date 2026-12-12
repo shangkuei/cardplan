@@ -43,6 +43,8 @@ while (($#)); do
 done
 
 mkdir -p "$out" || fail "cannot create $out"
+# A run that fails leaves no report, rather than the last run's.
+rm -f "$out/report.json"
 run=(docker run --rm --cpus "$cpus" --memory "$memory" --memory-swap "$memory"
   --mount type=volume,dst=/work --mount "type=bind,src=$out,dst=/out")
 
@@ -59,7 +61,11 @@ fi
 echo "bench.sh: --cpus $cpus --memory $memory ($image)" >&2
 "${run[@]}" "$image" --db /work/bench.db --json /out/report.json "$@"
 status=$?
-# cardplan-bench exits 0 or 1 for its verdict and 2 on its own errors; anything else
-# comes from Docker.
-((status <= 2)) || fail "docker run failed with status $status"
+# cardplan-bench exits 0 or 1 for its verdict and 2 on its own errors.
+case $status in
+  0 | 1 | 2) ;;
+  137) fail "the container was killed (status 137), most likely out of memory at --memory $memory" ;;
+  125 | 126 | 127) fail "docker run failed with status $status" ;;
+  *) fail "cardplan-bench crashed with status $status" ;;
+esac
 exit "$status"

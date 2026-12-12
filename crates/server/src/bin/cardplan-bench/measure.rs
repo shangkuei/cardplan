@@ -122,9 +122,17 @@ pub async fn all(
     );
 
     let filter = |i: usize| format!("{big_uri}/cards?f.{SCHEMA}.area=a{:02}", i % fixture::AREAS);
-    let hits = client.get(&filter(7)).await;
-    if hits.status != 200 || hits.body["cards"].as_array().is_none_or(Vec::is_empty) {
-        return Err(format!("GET {}: {} with no cards", filter(7), hits.status));
+    // Checked on the first card's area, which matches at least that card.
+    let area = big.cards[0].data["area"].as_str().unwrap_or_default();
+    let uri = format!("{big_uri}/cards?f.{SCHEMA}.area={area}");
+    let hits = client.get(&uri).await;
+    let got = hits.body["cards"].as_array().map_or(0, Vec::len);
+    let expected = big.cards.iter().filter(|c| c.data["area"] == area).count();
+    if hits.status != 200 || got != expected {
+        return Err(format!(
+            "GET {uri}: {} with {got} cards, expected {expected}",
+            hits.status
+        ));
     }
     items.push(
         read(
@@ -165,7 +173,10 @@ pub async fn all(
     items.push(single);
 
     let mut concurrent = Item::new("SetStatus, 4 at once", 99.0, 100);
-    let per_writer = runs.iterations.div_ceil(4);
+    // The writers share the iterations; the first ones take one more when they don't
+    // divide evenly.
+    let iterations = runs.iterations;
+    let per_writer = move |w: usize| iterations / 4 + usize::from(w < iterations % 4);
     let warmup = runs.warmup.div_ceil(4);
     let writers: Vec<_> = toggles
         .into_iter()
@@ -174,7 +185,7 @@ pub async fn all(
             let client = client.clone();
             tokio::spawn(async move {
                 let mut answers = Vec::new();
-                for i in 0..warmup + per_writer {
+                for i in 0..warmup + per_writer(w) {
                     let key = format!("bench-concurrent-{w}-{i}");
                     let answer = toggle.step(&client, &key).await;
                     if i >= warmup {
@@ -237,7 +248,9 @@ impl Toggle {
         };
         let body = json!({"to": to, "ifVersion": {"workflow": self.version}});
         let answer = client.send("POST", &self.uri, Some(key), Some(body)).await;
-        if let Some(version) = answer.body["versions"]["workflow"].as_u64() {
+        if let (200..300, Some(version)) =
+            (answer.status, answer.body["versions"]["workflow"].as_u64())
+        {
             self.state = to.to_owned();
             self.version = version;
         }
