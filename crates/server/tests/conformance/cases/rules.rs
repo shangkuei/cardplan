@@ -114,13 +114,14 @@ pub async fn a_session_reports_only_on_cards_it_claimed<B: Backend>() {
     w.add("p1", "A1", "op", &[]).await;
     w.add("p1", "B1", "op", &[]).await;
     let (_, session) = w.session("s1", &["demo/p1"]).await;
-    w.ok(w.status(
-        &session,
-        "A1",
-        "c1",
-        json!({"to": "doing", "ifVersion": {"workflow": 1}}),
-    ))
-    .await;
+    let claimed = w
+        .ok(w.status(
+            &session,
+            "A1",
+            "c1",
+            json!({"to": "doing", "ifVersion": {"workflow": 1}}),
+        ))
+        .await;
     for (key, mut body) in [
         ("c2", json!({"pr": 1})),
         ("c3", json!({"todo": ["x"]})),
@@ -133,6 +134,9 @@ pub async fn a_session_reports_only_on_cards_it_claimed<B: Backend>() {
             "bad_transition",
         );
     }
+    // The same note is fine on the card the session holds.
+    let held = json!({"note": "x", "ifVersion": {"workflow": 2}, "claimId": claimed["claimId"]});
+    w.ok(w.status(&session, "A1", "c5", held)).await;
 }
 
 /// An imported card in an active state carries no claim: a session's write to it is

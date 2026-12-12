@@ -78,6 +78,7 @@ pub async fn an_edit_without_the_changed_keys_version_is_refused<B: Backend>() {
         "{}",
         answer.1
     );
+    assert_eq!(answer.1["detail"]["keys"], json!(["title"]), "{}", answer.1);
     assert_eq!(w.card("A").await["title"], "Card A");
 }
 

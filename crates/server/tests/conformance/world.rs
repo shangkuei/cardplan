@@ -34,7 +34,7 @@ pub fn secret(value: &str) -> Secret {
 pub type Answer = (StatusCode, Value);
 
 pub struct World<B: Backend> {
-    // Dropped before the backend, so the app's connections close before the store goes.
+    // Dropped before the backend, which removes the store's files.
     pub app: Arc<App<B::Store>>,
     router: Router,
     /// The owner's token secret.
@@ -361,8 +361,8 @@ pub fn code(answer: &Answer) -> &str {
     answer.1["code"].as_str().unwrap_or_default()
 }
 
-/// Runs `a` and `b` on tasks of their own, started together, so the runtime's worker
-/// threads run them in parallel; returns both results.
+/// Runs `a` and `b` on tasks of their own, released together by a barrier, so the
+/// runtime's worker threads run them in parallel; returns both results.
 pub async fn at_once<B, Fa, Fb, Ta, Tb>(
     w: &Arc<World<B>>,
     a: impl FnOnce(Arc<World<B>>) -> Fa,
@@ -375,6 +375,18 @@ where
     Ta: Send + 'static,
     Tb: Send + 'static,
 {
-    let (a, b) = tokio::join!(tokio::spawn(a(w.clone())), tokio::spawn(b(w.clone())));
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let (fa, fb) = (a(w.clone()), b(w.clone()));
+    let (ba, bb) = (barrier.clone(), barrier);
+    let (a, b) = tokio::join!(
+        tokio::spawn(async move {
+            ba.wait().await;
+            fa.await
+        }),
+        tokio::spawn(async move {
+            bb.wait().await;
+            fb.await
+        }),
+    );
     (a.unwrap(), b.unwrap())
 }

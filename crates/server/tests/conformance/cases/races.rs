@@ -35,7 +35,7 @@ pub async fn an_owner_archive_races_a_session_report<B: Backend>() {
     let w = Arc::new(World::<B>::demo().await);
     let (session, claim_id) = claimed(&w).await;
     let archive = json!({"ifVersion": {"lifecycle": 1}, "force": true});
-    let counts = before(&w).await;
+    let counts = rows(&w).await;
     let (archived, reported) = at_once(
         &w,
         |w| async move { w.post("/api/v1/cards/demo/A/archive", "a1", archive).await },
@@ -59,7 +59,7 @@ pub async fn an_owner_merge_races_a_session_report<B: Backend>() {
     let (session, claim_id) = claimed(&w).await;
     let merge = json!({"fields": {"lifecycle": {"merged_into": "C"}}, "ifVersion": {"lifecycle": 1}, "force": true});
     let (s, c) = (session.clone(), claim_id.clone());
-    let counts = before(&w).await;
+    let counts = rows(&w).await;
     let (merged, reported) = at_once(
         &w,
         |w| async move { w.edit("A", "m1", merge).await },
@@ -79,7 +79,7 @@ pub async fn an_owner_merge_races_a_session_report<B: Backend>() {
 /// that won stored its item.
 async fn report_applied_or_refused<B: Backend>(
     w: &World<B>,
-    before: (i64, i64),
+    before: Rows,
     reported: &Answer,
     codes: &[&str],
 ) {
@@ -93,20 +93,25 @@ async fn report_applied_or_refused<B: Backend>(
         );
     }
     // The owner's write, plus the report's when it applied: event, receipt, inbox item.
-    let events = w.backend.count(Table::Event).await;
-    let receipts = w.backend.count(Table::Receipt).await;
-    assert_eq!(
-        (events, receipts),
-        (before.0 + 1 + applied, before.1 + 1 + applied)
-    );
-    assert_eq!(w.backend.count(Table::Inbox).await, applied);
+    assert_eq!(rows(w).await, before.plus(1 + applied, applied));
 }
 
-/// Event and receipt counts before a race.
-async fn before<B: Backend>(w: &World<B>) -> (i64, i64) {
-    (
+/// Event, receipt and inbox rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Rows(i64, i64, i64);
+
+impl Rows {
+    /// `writes` more events and receipts and `inbox` more inbox items.
+    fn plus(self, writes: i64, inbox: i64) -> Self {
+        Self(self.0 + writes, self.1 + writes, self.2 + inbox)
+    }
+}
+
+async fn rows<B: Backend>(w: &World<B>) -> Rows {
+    Rows(
         w.backend.count(Table::Event).await,
         w.backend.count(Table::Receipt).await,
+        w.backend.count(Table::Inbox).await,
     )
 }
 
@@ -117,6 +122,7 @@ pub async fn a_revocation_races_a_session_write<B: Backend>() {
     w.add("p1", "A", "op", &[]).await;
     let (id, session) = w.session("s1", &["demo/p1"]).await;
     let s = session.clone();
+    let before = rows(&w).await;
     let (written, revoked) = at_once(
         &w,
         |w| async move {
@@ -128,11 +134,14 @@ pub async fn a_revocation_races_a_session_write<B: Backend>() {
     .await;
     assert!(matches!(revoked, Outcome::Applied { .. }), "{revoked:?}");
     let workflow = w.versions("A").await["workflow"].clone();
-    match written.0 {
-        StatusCode::OK => assert_eq!(workflow, 2),
-        StatusCode::UNAUTHORIZED => assert_eq!(workflow, 1),
+    let applied = match written.0 {
+        StatusCode::OK => 1,
+        StatusCode::UNAUTHORIZED => 0,
         other => panic!("{other}: {}", written.1),
-    }
+    };
+    assert_eq!(workflow, 1 + applied);
+    // The revoke's rows, and the write's only when it applied.
+    assert_eq!(rows(&w).await, before.plus(1 + applied, 0));
     let after = w
         .status(
             &session,
@@ -168,6 +177,7 @@ pub async fn two_write_ids_take_one_slug_at_once<B: Backend>() {
     for (i, (uri, body, taken)) in cases.into_iter().enumerate() {
         let (x, y) = (format!("x{i}"), format!("y{i}"));
         let (b1, b2) = (body.clone(), body.clone());
+        let before = rows(&w).await;
         let (a, b) = at_once(
             &w,
             |w| async move { w.post(uri, &x, b1).await },
@@ -185,6 +195,8 @@ pub async fn two_write_ids_take_one_slug_at_once<B: Backend>() {
             lost.1
         );
         assert_eq!(lost.1["detail"]["constraint"], taken, "{uri}: {}", lost.1);
+        // Only the winner's event and receipt.
+        assert_eq!(rows(&w).await, before.plus(1, 0), "{uri}");
     }
 }
 
@@ -217,6 +229,7 @@ pub async fn links_both_ways_at_once_leave_no_cycle<B: Backend>() {
     w.add("p1", "B", "op", &[]).await;
     let link = |to: &str| json!({"to": to, "kind": "start", "ifVersion": {"links": 1}});
     let (to_b, to_a) = (link("B"), link("A"));
+    let before = rows(&w).await;
     let (ab, ba) = at_once(
         &w,
         |w| async move { w.post("/api/v1/cards/demo/A/links", "l1", to_b).await },
@@ -228,4 +241,5 @@ pub async fn links_both_ways_at_once_leave_no_cycle<B: Backend>() {
     let [won, lost] = answers;
     assert_eq!(won.0, StatusCode::OK, "{}", won.1);
     assert_eq!(code(&lost), "link_cycle", "{}: {}", lost.0, lost.1);
+    assert_eq!(rows(&w).await, before.plus(1, 0));
 }
