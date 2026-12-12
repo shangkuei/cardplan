@@ -74,8 +74,9 @@ fn width(s: &str) -> usize {
             joined = false;
         } else if c == ZWJ {
             joined = base_emoji;
-        } else if c == VS16 && last == 1 && base_emoji {
-            w = 1; // widens the base to two
+        } else if (c == VS16 || is_skin_tone(c)) && last == 1 && base_emoji {
+            // Either asks for the emoji form, which takes two columns.
+            w = 1;
             last = 2;
         } else if ('\u{1F1E6}'..='\u{1F1FF}').contains(&c) {
             if flag_open {
@@ -86,13 +87,17 @@ fn width(s: &str) -> usize {
         if !('\u{1F1E6}'..='\u{1F1FF}').contains(&c) {
             flag_open = false;
         }
-        if w > 0 && c != VS16 {
+        if w > 0 && c != VS16 && !is_skin_tone(c) {
             last = w;
             base_emoji = pictograph(c);
         }
         total += w;
     }
     total
+}
+
+fn is_skin_tone(c: char) -> bool {
+    ('\u{1F3FB}'..='\u{1F3FF}').contains(&c)
 }
 
 /// Symbols and pictographs that can show as emoji: what a ZWJ joins and what VS16
@@ -320,6 +325,7 @@ mod tests {
         assert_eq!(width("🇹🇼 計畫"), 7);
         assert_eq!(width("🇹🇼🇯🇵"), 4);
         assert_eq!(width("👍🏽"), 2);
+        assert_eq!(width("☝🏽"), 2);
         assert_eq!(width("नमस्ते"), 4);
         assert_eq!(width("ที่นี่"), 2);
         assert_eq!(width("〿"), 1);

@@ -80,8 +80,12 @@ pub fn send(
         (true, Some(path)) => (Some(path.clone()), false),
         (true, None) => {
             let dir = files.dir.as_deref().ok_or_else(|| {
-                "no place for the request body: set HOME or XDG_CACHE_HOME to an absolute path"
-                    .to_owned()
+                if cfg!(windows) {
+                    "no place for the request body: set LOCALAPPDATA or XDG_CACHE_HOME to an absolute path"
+                } else {
+                    "no place for the request body: set HOME or XDG_CACHE_HOME to an absolute path"
+                }
+                .to_owned()
             })?;
             private_dir(dir)?;
             let path = body_file(dir, api.server().as_str(), write, write_id);
@@ -211,8 +215,12 @@ fn save(path: &Path, body: &[u8]) -> Result<bool, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     }
-    let mut file =
-        private_file(path).map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+    let mut file = match private_file(path) {
+        Ok(file) => file,
+        // Another run with this write id saved it first: the same request or not.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return save(path, body),
+        Err(e) => return Err(format!("cannot create {}: {e}", path.display())),
+    };
     if let Err(e) = file.write_all(body).and_then(|()| file.sync_all()) {
         // A part-written file would block this write id later.
         let _ = std::fs::remove_file(path);
