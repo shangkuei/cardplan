@@ -1,5 +1,6 @@
 use cardplan_core::module::{
-    BUILTIN_ORDER, CardModule, DECISION_ON_DONE, PR_ON_REVIEW, Registry, RegistryError, TypeConfig,
+    BUILTIN_ORDER, CardModule, DECISION_ON_DONE, PR_ON_REVIEW, Registry, RegistryError,
+    StoredSchema, TypeConfig,
 };
 use serde_json::json;
 
@@ -86,10 +87,84 @@ fn refuses_plugins_named_like_builtins_or_reserved_keys() {
 
 #[test]
 fn refuses_a_plugin_named_like_a_data_schema() {
-    let err = Registry::new(vec![plugin("invoice")], &["invoice", "other"])
+    let stored = [
+        StoredSchema {
+            name: "invoice",
+            fields: vec!["amount"],
+        },
+        StoredSchema {
+            name: "other",
+            fields: vec![],
+        },
+    ];
+    let err = Registry::new(vec![plugin("invoice")], &stored)
         .err()
         .expect("refused");
     assert_eq!(err, [RegistryError::SchemaNameClash("invoice".into())]);
+}
+
+#[test]
+fn refuses_a_plugin_named_like_a_stored_field() {
+    let stored = [
+        StoredSchema {
+            name: "invoice",
+            fields: vec!["amount", "extra"],
+        },
+        StoredSchema {
+            name: "receipt",
+            fields: vec!["extra"],
+        },
+        StoredSchema {
+            name: "other",
+            fields: vec!["note"],
+        },
+    ];
+    let err = Registry::new(vec![plugin("extra"), plugin("fine")], &stored)
+        .err()
+        .expect("refused");
+    assert_eq!(
+        err,
+        [
+            RegistryError::FieldNameClash {
+                plugin: "extra".into(),
+                schema: "invoice".into()
+            },
+            RegistryError::FieldNameClash {
+                plugin: "extra".into(),
+                schema: "receipt".into()
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_schema_name_clash_is_reported_once_per_schema() {
+    let stored = [
+        StoredSchema {
+            name: "invoice",
+            fields: vec![],
+        },
+        StoredSchema {
+            name: "invoice",
+            fields: vec!["amount"],
+        },
+    ];
+    let err = Registry::new(vec![plugin("invoice")], &stored)
+        .err()
+        .expect("refused");
+    assert_eq!(err, [RegistryError::SchemaNameClash("invoice".into())]);
+}
+
+#[test]
+fn plugin_names_lists_only_the_plugins() {
+    let registry = Registry::new(vec![plugin("zeta"), plugin("alpha")], &[]).unwrap();
+    assert_eq!(registry.plugin_names(), ["alpha", "zeta"]);
+    assert!(
+        Registry::new(vec![], &[])
+            .unwrap()
+            .plugin_names()
+            .is_empty()
+    );
 }
 
 struct Borrower;

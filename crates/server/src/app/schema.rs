@@ -358,9 +358,9 @@ impl PutLogic<'_> {
             Ok(body) => body,
             Err(r) => return Ok(Err(r)),
         };
-        // The server registers no plugins yet, so no plugin names are reserved here.
+        let plugins = self.registry.plugin_names();
         if self.name != TYPE
-            && let Err(e) = check_schema_name(&self.name, &[])
+            && let Err(e) = check_schema_name(&self.name, &plugins)
         {
             return refuse(e);
         }
@@ -405,8 +405,9 @@ impl PutLogic<'_> {
                     .map(|changes| self.applied(snapshot, plan_id, current, changes)),
             );
         }
-        // No plugin names to reserve yet (see the name check above).
-        let parse_layer = |v: &Value, layer| SchemaDef::parse(v, layer, &[]);
+        // Stored layers hold no plugin names either: the server refuses to start
+        // with a plugin named like a stored schema or field.
+        let parse_layer = |v: &Value, layer| SchemaDef::parse(v, layer, &plugins);
         match plan_id {
             None => {
                 let new = match parse_layer(&body.definition, Layer::Project) {

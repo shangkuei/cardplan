@@ -5,6 +5,7 @@ use crate::store::{
     Base, Decision, Identity, Outcome, ReadPlan, Reject, Rejection, Route, Snapshot, StoreError,
     WriteLogic, WriteRequest, WriteStore, execute_with_retry,
 };
+use cardplan_core::module::Registry;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
@@ -81,21 +82,46 @@ pub struct Committed {
 
 /// The write path: the store, the secret claims derive from, and the publisher of
 /// committed writes.
-#[derive(Debug)]
 pub struct App<S> {
     store: S,
     secret: Secret,
+    registry: Registry,
     committed: broadcast::Sender<Committed>,
 }
 
+impl<S: std::fmt::Debug> std::fmt::Debug for App<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let modules: Vec<&str> = self.registry.modules().map(|m| m.name()).collect();
+        f.debug_struct("App")
+            .field("store", &self.store)
+            .field("secret", &self.secret)
+            .field("modules", &modules)
+            .field("committed", &self.committed)
+            .finish()
+    }
+}
+
 impl<S: WriteStore> App<S> {
-    /// An app over `store`.
+    /// An app over `store` with the built-in modules only.
     pub fn new(store: S, secret: Secret) -> Self {
+        let registry = Registry::new(vec![], &[]).expect("the built-in modules register");
+        Self::with_registry(store, secret, registry)
+    }
+
+    /// An app over `store` with the modules of `registry` (see
+    /// [`plugins::registry`](super::plugins::registry)).
+    pub fn with_registry(store: S, secret: Secret, registry: Registry) -> Self {
         Self {
             store,
             secret,
+            registry,
             committed: broadcast::channel(PUBLISH_CAPACITY).0,
         }
+    }
+
+    /// The registered modules.
+    pub fn registry(&self) -> &Registry {
+        &self.registry
     }
 
     /// The store.
