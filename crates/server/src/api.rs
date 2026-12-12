@@ -1,5 +1,6 @@
 //! The REST API: routes, bearer token authentication, write ids and the error shape.
 
+mod board;
 mod cards;
 mod error;
 mod projects;
@@ -46,6 +47,8 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
             "/api/v1/plans",
             get(projects::plans::<S>).post(projects::add_plan::<S>),
         )
+        .route("/api/v1/next", get(board::next::<S>))
+        .route("/api/v1/blocked", get(board::blocked::<S>))
         .route("/api/v1/schemas/{project}", get(schemas::of_project::<S>))
         // One segment after the project names a plan on GET and a schema on PUT.
         .route(

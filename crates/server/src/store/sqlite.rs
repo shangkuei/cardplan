@@ -419,6 +419,18 @@ impl ReadStore for SqliteRead {
         .await
     }
 
+    async fn lanes(&self, plan: i64) -> Result<Vec<String>, StoreError> {
+        q!("lanes_of_plan")
+            .bind(plan)
+            .fetch_all(&mut **self.tx.lock().await)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(|r| r.try_get(0))
+            .collect::<Result<_, sqlx::Error>>()
+            .map_err(db)
+    }
+
     async fn reserved(&self, card: i64) -> Result<Vec<(String, String)>, StoreError> {
         pairs(
             q!("reserved_of_card").bind(card),

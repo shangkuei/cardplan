@@ -97,7 +97,7 @@ async fn reach<S: ReadStore>(
 
 /// The ids of the plans `caller` may read in `set`, or `None` when it reads them all. A
 /// caller with no scope in `project` reads none.
-fn readable(caller: &Caller, project: &str, set: &ProjectSchemas) -> Option<Vec<i64>> {
+pub(super) fn readable(caller: &Caller, project: &str, set: &ProjectSchemas) -> Option<Vec<i64>> {
     match caller.read_scope(project) {
         None => Some(vec![]),
         Some(ReadScope::All) => None,
