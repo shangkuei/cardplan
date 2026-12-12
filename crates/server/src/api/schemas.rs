@@ -2,19 +2,13 @@
 
 use super::{ApiError, Shared, Store, body, caller, json_response, query, write_request, written};
 use crate::app::schema;
-use crate::store::{Route, StoreError};
+use crate::store::Route;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::{IntoResponse, Response};
-use cardplan_core::module::Registry;
 use serde_json::json;
-use std::sync::LazyLock;
-
-/// No plugins are registered yet: the built-in modules provide every behaviour.
-pub(super) static REGISTRY: LazyLock<Result<Registry, String>> =
-    LazyLock::new(|| Registry::new(vec![], &[]).map_err(|e| format!("registry: {e:?}")));
 
 type Params = Result<Query<Vec<(String, String)>>, QueryRejection>;
 
@@ -86,9 +80,7 @@ async fn writing<S: Store>(
             plan: None,
         };
         let request = write_request(&caller, route, &method, &uri, &headers, &raw)?;
-        let registry = REGISTRY
-            .as_ref()
-            .map_err(|e| ApiError::from(StoreError::Internal(e.clone())))?;
+        let registry = app.registry();
         Ok::<_, ApiError>(written(
             schema::put(&app, registry, &request, plan, name).await,
         ))
