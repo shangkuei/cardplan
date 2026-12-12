@@ -55,6 +55,8 @@ pub enum Command {
     /// `pending`: the write the CLI still has to send again for this card, or null.
     /// Sends the claim id the CLI keeps for the card (or CARDPLAN_CLAIM), so a session
     /// holding the card sees its moves.
+    /// Warns when the server answers a version lower than the one kept: its data was
+    /// likely reset or rolled back, and `cache clear` starts the kept state over.
     Prime {
         /// PROJECT/CODE, or CODE in the default project.
         card: CardArg,

@@ -73,16 +73,34 @@ pub struct CardState {
     pub pending: Option<Pending>,
 }
 
+/// A key the server answered with a lower version than the one kept: server versions
+/// only move forward, so its data was likely reset or rolled back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Behind {
+    pub key: String,
+    pub kept: u64,
+    pub answered: u64,
+}
+
 impl CardState {
     /// Takes `versions` in key by key: a version only moves forward, and a key the
-    /// answer leaves out keeps its value.
-    pub fn merge_versions(&mut self, versions: &Map<String, Value>) {
+    /// answer leaves out keeps its value. Answers the keys answered lower than kept.
+    pub fn merge_versions(&mut self, versions: &Map<String, Value>) -> Vec<Behind> {
+        let mut behind = Vec::new();
         for (key, value) in versions {
             if let Some(v) = value.as_u64() {
                 let kept = self.versions.entry(key.clone()).or_insert(v);
+                if v < *kept {
+                    behind.push(Behind {
+                        key: key.clone(),
+                        kept: *kept,
+                        answered: v,
+                    });
+                }
                 *kept = (*kept).max(v);
             }
         }
+        behind
     }
 
     fn to_json(&self) -> Value {
@@ -595,8 +613,17 @@ mod tests {
     #[test]
     fn versions_only_move_forward_and_missing_keys_keep_their_value() {
         let mut st = CardState::default();
-        st.merge_versions(json!({"workflow": 3, "title": 1}).as_object().unwrap());
-        st.merge_versions(json!({"workflow": 2, "links": 4}).as_object().unwrap());
+        let none = st.merge_versions(json!({"workflow": 3, "title": 1}).as_object().unwrap());
+        assert!(none.is_empty());
+        let behind = st.merge_versions(json!({"workflow": 2, "links": 4}).as_object().unwrap());
+        assert_eq!(
+            behind,
+            [Behind {
+                key: "workflow".into(),
+                kept: 3,
+                answered: 2
+            }]
+        );
         assert_eq!(
             st.versions,
             BTreeMap::from([

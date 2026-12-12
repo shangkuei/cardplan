@@ -260,13 +260,14 @@ fn epoch_seconds(at: &str) -> Option<i64> {
 /// Primes `card`: reads it with the claim id kept for it (`claim` wins when given), keeps
 /// the versions and the plan's workflow it answers, and drops the kept claim id once the
 /// card is no longer claimed. Answers the server's JSON plus `pending`: the summary of
-/// the write still to be sent again for this card, or null.
+/// the write still to be sent again for this card, or null; and a warning for each key
+/// the server answered lower than kept (its data was likely reset or rolled back).
 pub fn prime(
     api: &dyn Api,
     file: &CardFile,
     card: &target::CardRef,
     claim: Option<&str>,
-) -> Result<Value, Failure> {
+) -> Result<(Value, Vec<String>), Failure> {
     let path = format!("{}/prime", super::card::card_path(card));
     let kept = file.read()?.claim_id;
     let sent = match (claim, &kept) {
@@ -303,8 +304,8 @@ pub fn prime(
     let claimed = primed
         .pointer("/card/fields/workflow/claimed")
         .and_then(Value::as_bool);
-    let pending = file.update(|st| {
-        st.merge_versions(&versions);
+    let (pending, behind) = file.update(|st| {
+        let behind = st.merge_versions(&versions);
         if let Some(w) = workflow {
             st.workflow = Some(w.to_owned());
         }
@@ -314,10 +315,26 @@ pub fn prime(
         if claimed == Some(false) && st.claim_id == kept {
             st.claim_id = None;
         }
-        st.pending.as_ref().map(|p| p.summary.clone())
+        (st.pending.as_ref().map(|p| p.summary.clone()), behind)
     })?;
     primed["pending"] = pending.unwrap_or(Value::Null);
-    Ok(primed)
+    let warnings = behind
+        .iter()
+        .map(|b| {
+            format!(
+                "the server answered {} version {} for {}/{}, lower than the {} kept here: \
+                 its data may have been reset or rolled back; once you have checked, run \
+                 `cardplan cache clear {}`",
+                output::cell(&Value::from(b.key.as_str())),
+                b.answered,
+                card.project,
+                card.code,
+                b.kept,
+                card.project
+            )
+        })
+        .collect();
+    Ok((primed, warnings))
 }
 
 /// Whether `claim` can go in a header as is: 1 or more visible ASCII characters.
@@ -751,7 +768,7 @@ mod tests {
     fn prime_sends_the_kept_claim_id_and_keeps_it_while_the_card_is_claimed() {
         let k = kept(Some("c-kept"));
         let api = priming(true, || {});
-        let primed = prime(&api, &k.1, &c1(), None).unwrap();
+        let (primed, _) = prime(&api, &k.1, &c1(), None).unwrap();
         assert_eq!(*api.sent.borrow(), [Some("c-kept".to_owned())]);
         assert_eq!(primed["pending"], Value::Null);
         let st = k.1.read().unwrap();
@@ -798,10 +815,30 @@ mod tests {
             })
         })
         .unwrap();
-        let primed = prime(&priming(true, || {}), &k.1, &c1(), None).unwrap();
+        let (primed, _) = prime(&priming(true, || {}), &k.1, &c1(), None).unwrap();
         assert_eq!(primed["pending"], summary);
         let text = prime_text(&primed);
         assert!(text.contains("pending: status to review, PR 118"), "{text}");
+    }
+
+    #[test]
+    fn prime_warns_when_the_server_answers_a_version_lower_than_the_kept_one() {
+        let k = kept(None);
+        k.1.update(|st| {
+            st.versions.insert("workflow".into(), 7);
+        })
+        .unwrap();
+        let (primed, warnings) = prime(&priming(true, || {}), &k.1, &c1(), None).unwrap();
+        assert_eq!(primed["versions"]["workflow"], 2);
+        assert_eq!(k.1.read().unwrap().versions["workflow"], 7);
+        assert_eq!(
+            warnings,
+            [
+                "the server answered workflow version 2 for demo/C1, lower than the 7 kept here: \
+              its data may have been reset or rolled back; once you have checked, run \
+              `cardplan cache clear demo`"
+            ]
+        );
     }
 
     #[test]

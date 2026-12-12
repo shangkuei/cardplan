@@ -62,8 +62,11 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 let api = client()?;
                 let token = settings.token.as_deref().expect("a client has a token");
                 let local = crate::state::Local::new(env, &settings.server, token)?;
-                let primed =
+                let (primed, warnings) =
                     session::prime(api, &local.card(&card), &card, env.var("CARDPLAN_CLAIM"))?;
+                for warning in warnings {
+                    eprintln!("warning: {warning}");
+                }
                 if cli.json {
                     output::json(&primed);
                 } else {
