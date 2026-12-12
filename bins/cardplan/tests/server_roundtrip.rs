@@ -382,3 +382,157 @@ fn plan_edit_writes_from_flags_and_from_the_editor_and_plan_show_reads_it() {
     let err = String::from_utf8(out.stderr).unwrap();
     assert!(err.contains("version_conflict"), "{err}");
 }
+
+/// Sends one status write to `card` of the `demo` project as the owner, with the card's
+/// current workflow version.
+fn owner_status(s: &Served, card: &str, body: Value) {
+    let shown: Value = serde_json::from_str(&s.ok(&["--json", "card", "show", card])).unwrap();
+    let mut body = body;
+    body["ifVersion"] = json!({"workflow": shown["versions"]["workflow"]});
+    let answer = reqwest::blocking::Client::new()
+        .post(format!("{}/api/v1/cards/demo/{card}/status", s.url))
+        .bearer_auth(&s.token)
+        .header("Idempotency-Key", uuid::Uuid::now_v7().to_string())
+        .header("content-type", "application/json")
+        .body(body.to_string())
+        .send()
+        .unwrap();
+    assert!(answer.status().is_success(), "{:?}", answer.text());
+}
+
+#[test]
+fn next_blocked_inbox_and_prompt_read_what_sessions_need() {
+    let s = serve();
+    s.ok(&["project", "add", "demo"]);
+    s.ok(&["plan", "add", "r", "--title=Round", "--workflow=merge"]);
+    let preamble = s.dir.0.join("preamble.txt");
+    std::fs::write(&preamble, "Work on {REF}.\tThen report.\n").unwrap();
+    s.ok(&[
+        "plan",
+        "edit",
+        "r",
+        "--preamble-file",
+        path(&preamble),
+        "--phase=mvp=MVP",
+    ]);
+    let types = s.file(
+        "type.json",
+        &json!({"types": {
+            "code": {"behaviours": ["pr_on_review"], "preamble": "preamble"},
+            "op": {}
+        }}),
+    );
+    s.ok(&["schema", "put", "type", "--file", path(&types)]);
+    for args in [
+        &["C1", "--title=Build", "--type=code"][..],
+        &["C2", "--title=After", "--type=code", "--link=C1"][..],
+        &["D1", "--title=Deploy", "--type=op", "--set=plan.phase=mvp"][..],
+    ] {
+        s.ok(&[&["card", "add", "--plan=r"][..], args].concat());
+    }
+
+    let next: Value = serde_json::from_str(&s.ok(&["--json", "next"])).unwrap();
+    let refs: Vec<&str> = next["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["ref"].as_str().unwrap())
+        .collect();
+    assert_eq!(refs, ["demo/C1", "demo/D1"], "{next}");
+    let agent = s.ok(&["next", "--who", "agent"]);
+    assert!(agent.starts_with("CARD"), "{agent}");
+    assert!(
+        agent.contains("demo/C1") && !agent.contains("demo/D1"),
+        "{agent}"
+    );
+    let you = s.ok(&["next", "--who=you"]);
+    assert!(you.contains("demo/D1") && !you.contains("demo/C1"), "{you}");
+    let phase = s.ok(&["next", "--phase=mvp"]);
+    assert!(
+        phase.contains("demo/D1") && !phase.contains("demo/C1"),
+        "{phase}"
+    );
+    assert!(s.cli(&["next", "--who", "them"]).status.code() == Some(2));
+
+    let blocked = s.ok(&["blocked"]);
+    assert!(
+        blocked.contains("demo/C2  todo   demo/C1 (todo)"),
+        "{blocked}"
+    );
+    assert!(blocked.contains("No card is in progress"), "{blocked}");
+
+    owner_status(&s, "C1", json!({"to": "doing", "todo": ["Check the wall"]}));
+    let blocked = s.ok(&["blocked"]);
+    assert!(blocked.contains("demo/C1      doing"), "{blocked}");
+    let inbox: Value = serde_json::from_str(&s.ok(&["--json", "inbox"])).unwrap();
+    let item = &inbox["items"][0];
+    assert_eq!(item["text"], "Check the wall", "{inbox}");
+    assert!(s.ok(&["inbox"]).contains("Check the wall"));
+    let id = item["id"].to_string();
+    let done = s.ok(&["inbox", "done", &id]);
+    assert!(
+        done.starts_with(&format!("Inbox item {id} handled at ")),
+        "{done}"
+    );
+    assert_eq!(s.ok(&["inbox"]), "The inbox is empty\n");
+
+    assert_eq!(
+        s.ok(&["prompt", "demo/C1"]),
+        "Work on demo/C1.\tThen report."
+    );
+    let prompt: Value = serde_json::from_str(&s.ok(&["--json", "prompt", "C1"])).unwrap();
+    assert_eq!(
+        prompt,
+        json!({"ref": "demo/C1", "prompt": "Work on demo/C1.\tThen report."})
+    );
+    // No clipboard program on PATH: the copy fails and says so. (Windows finds clip
+    // whatever PATH says.)
+    #[cfg(not(windows))]
+    {
+        let out = s.cli_with(&["prompt", "C1", "--copy"], &[("PATH", "")]);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("no clipboard program took the text"),
+            "{out:?}"
+        );
+    }
+    assert_eq!(s.cli(&["next", "--phase="]).status.code(), Some(2));
+    // A clipboard program that fails gives way to the next one.
+    #[cfg(target_os = "linux")]
+    {
+        let bin = s.dir.0.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let copied = s.dir.0.join("copied.txt");
+        for (name, script) in [
+            ("wl-copy", "#!/bin/sh\nexit 1\n".to_owned()),
+            (
+                "xclip",
+                format!("#!/bin/sh\nexec /bin/cat > '{}'\n", path(&copied)),
+            ),
+        ] {
+            let file = bin.join(name);
+            std::fs::write(&file, script).unwrap();
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // The stubs come first; the system's own programs (cat) after them.
+        let search = format!(
+            "{}:{}",
+            path(&bin),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let vars = [
+            ("PATH", search.as_str()),
+            ("WAYLAND_DISPLAY", "wayland-0"),
+            ("DISPLAY", ":0"),
+        ];
+        let out = s.cli_with(&["--json", "prompt", "C1", "--copy"], &vars);
+        assert!(out.status.success(), "{out:?}");
+        let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(answer, json!({"ref": "demo/C1", "copied": true}));
+        assert_eq!(
+            std::fs::read_to_string(&copied).unwrap(),
+            "Work on demo/C1.\tThen report."
+        );
+    }
+}
