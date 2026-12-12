@@ -633,3 +633,40 @@ fn status_texts_may_start_with_a_hyphen() {
     assert_eq!(r.fields["todo"], json!(["-check"]));
     assert_eq!(r.fields["ask"], json!(["-why"]));
 }
+
+#[test]
+fn an_answer_behind_the_kept_versions_changes_no_claim() {
+    let k = kept(Some(5), None);
+    let first = resolved(&["status", "C1", "doing"], None);
+    send(&scripted(vec![unknown()]), &k.1, &first).unwrap_err();
+    // A prime since keeps a later version and drops the claim.
+    k.1.update(|st| {
+        st.versions.insert("workflow".into(), 9);
+    })
+    .unwrap();
+    let api = scripted(vec![ok(
+        json!({"versions": {"workflow": 6}, "claimId": "old"}),
+    )]);
+    let mut again = rerun_args(&first, 5, None);
+    again.push(format!("--write-id={}", first.write_id));
+    let words: Vec<&str> = again.iter().map(String::as_str).collect();
+    send(&api, &k.1, &resolved(&words, None)).unwrap();
+    let st = k.1.read().unwrap();
+    assert_eq!(
+        (
+            st.pending.as_ref(),
+            st.claim_id.as_deref(),
+            st.versions["workflow"]
+        ),
+        (None, None, 9)
+    );
+}
+
+#[test]
+fn a_kept_write_that_clears_the_pr_says_so() {
+    let r = resolved(&["status", "C1", "doing", "--clear-pr"], None);
+    assert_eq!(
+        session::summary(&summary(&r)),
+        "status to doing, PR removed"
+    );
+}

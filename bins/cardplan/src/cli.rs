@@ -9,8 +9,8 @@ use std::path::PathBuf;
 ///
 /// Exit codes: 0 success, 1 error, 2 the command line does not parse, 3 a status or
 /// note write still to be sent went first and this command was not run, 4 a write's
-/// outcome is unknown (the command to rerun it is printed; a status or note write is
-/// also kept and sent again first).
+/// outcome is unknown (the command to rerun it is printed, or, for a status or note
+/// write, it stays kept and is sent again first).
 #[derive(Debug, Parser)]
 #[command(name = "cardplan", version = cardplan_core::VERSION, about)]
 pub struct Cli {

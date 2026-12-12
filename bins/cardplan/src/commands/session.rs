@@ -498,8 +498,10 @@ pub fn summary(pending: &Value) -> String {
     if let Some(to) = pending["to"].as_str() {
         parts[0] = format!("{} to {}", parts[0], output::cell(&Value::from(to)));
     }
-    if !pending["pr"].is_null() {
-        parts.push(format!("PR {}", at(pending, "/pr")));
+    match pending.get("pr") {
+        Some(Value::Null) => parts.push("PR removed".to_owned()),
+        Some(_) => parts.push(format!("PR {}", at(pending, "/pr"))),
+        None => {}
     }
     if let Some(note) = pending["note"].as_str() {
         parts.push(format!("note \"{}\"", output::cell(&Value::from(note))));

@@ -429,28 +429,24 @@ fn settle(
                 .as_str()
                 .or(sent["claimId"].as_str())
                 .map(str::to_owned);
-            let behind = file.update(|st| {
+            file.update(|st| {
                 if !owns(st, pending) {
-                    return Vec::new();
+                    return;
                 }
+                // An answer behind what is kept comes from the write's receipt (a resend,
+                // or a rerun line run once the write was settled): its claim id may be
+                // stale, and it proves no rollback, so it changes nothing but the write.
                 let behind = st.merge_versions(versions);
-                if claim.is_some() {
-                    st.claim_id = claim;
-                }
-                if to.is_some_and(|to| !stays_active(st, to)) {
-                    st.claim_id = None;
+                if behind.is_empty() {
+                    if claim.is_some() {
+                        st.claim_id = claim;
+                    }
+                    if to.is_some_and(|to| !stays_active(st, to)) {
+                        st.claim_id = None;
+                    }
                 }
                 st.pending = None;
-                behind
             })?;
-            // A resend is answered from the first answer's receipt, which may be older
-            // than what a prime kept since: no rollback to warn about.
-            for b in behind.into_iter().filter(|_| !resend) {
-                eprintln!(
-                    "warning: {}",
-                    session::rollback_warning(&b.key, b.answered, b.kept, card)
-                );
-            }
             Ok(Ok(value))
         }
         403 | 409 if status == 403 || code == "claim_lost" => {
