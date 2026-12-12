@@ -50,6 +50,63 @@ pub enum Command {
     /// done only once TO is).
     #[command(subcommand)]
     Link(LinkCommand),
+    /// Print a card's opening prompt, composed by the server: exactly as sent when
+    /// piped, and on a terminal with hidden characters shown as `?` and a final line
+    /// break.
+    Prompt {
+        /// PROJECT/CODE, or CODE in the default project.
+        card: CardArg,
+        /// Put the prompt on the clipboard instead of printing it.
+        #[arg(long)]
+        copy: bool,
+    },
+    /// The cards that can start in every active plan: plan by plan, then by lane,
+    /// then by how many cards each would unlock.
+    Next {
+        /// Only the cards for you (types without the PR-on-review behaviour) or for an
+        /// agent (types with it).
+        #[arg(long, value_enum)]
+        who: Option<Who>,
+        /// Only the cards of this phase.
+        #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        phase: Option<String>,
+    },
+    /// The cards that wait, with the cards they wait on, and the cards in progress.
+    Blocked,
+    /// What sessions left for you: things to do and questions to answer.
+    Inbox {
+        #[command(subcommand)]
+        command: Option<InboxCommand>,
+    },
+}
+
+/// Who `next` lists cards for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Who {
+    You,
+    Agent,
+}
+
+impl Who {
+    /// The value the API takes.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Who::You => "you",
+            Who::Agent => "agent",
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum InboxCommand {
+    /// Mark an inbox item handled (owner).
+    Done {
+        /// The item's id, as `cardplan inbox` lists it.
+        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+        id: i64,
+        #[command(flatten)]
+        write: WriteOpts,
+    },
 }
 
 impl Cli {

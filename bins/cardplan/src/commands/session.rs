@@ -1,0 +1,564 @@
+//! What a session and the owner read across plans (`next`, `blocked`, `inbox`), a card's
+//! opening prompt, and settling an inbox item.
+
+use super::card::{View, not_cardplan};
+use super::{Get, Prepared};
+use crate::cli::{Command, InboxCommand};
+use crate::client::{Api, Failure, Method};
+use crate::output;
+use crate::target;
+use crate::write::Write;
+use serde_json::Value;
+use std::io::Write as _;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// `next`, `blocked` and `inbox`; `None` for any other command.
+pub fn view(command: &Command, get: &mut Get<'_>) -> Result<Option<View>, Failure> {
+    let view = match command {
+        Command::Next { who, phase } => {
+            let listed = get(&next_path(*who, phase.as_deref()))?;
+            let cards = list(&listed, "cards")?;
+            View {
+                text: next_table(cards),
+                json: listed,
+            }
+        }
+        Command::Blocked => {
+            let listed = get("/api/v1/blocked")?;
+            let text = blocked_text(list(&listed, "waiting")?, list(&listed, "active")?, now());
+            View { text, json: listed }
+        }
+        Command::Inbox { command: None } => {
+            let listed = get("/api/v1/inbox")?;
+            View {
+                text: inbox_table(list(&listed, "items")?),
+                json: listed,
+            }
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(view))
+}
+
+/// The path `next` reads.
+fn next_path(who: Option<crate::cli::Who>, phase: Option<&str>) -> String {
+    let mut query = Vec::new();
+    if let Some(who) = who {
+        query.push(format!("who={}", who.as_str()));
+    }
+    if let Some(phase) = phase {
+        query.push(format!("phase={}", super::card::encode(phase)));
+    }
+    if query.is_empty() {
+        "/api/v1/next".to_owned()
+    } else {
+        format!("/api/v1/next?{}", query.join("&"))
+    }
+}
+
+/// The list `key` of a listing, every item an object; anything else is not cardplan's
+/// answer.
+fn list<'a>(listed: &'a Value, key: &str) -> Result<&'a [Value], Failure> {
+    match listed[key].as_array() {
+        Some(items) if items.iter().all(Value::is_object) => Ok(items),
+        _ => Err(not_cardplan()),
+    }
+}
+
+fn at(item: &Value, pointer: &str) -> String {
+    output::cell(item.pointer(pointer).unwrap_or(&Value::Null))
+}
+
+fn next_table(cards: &[Value]) -> String {
+    if cards.is_empty() {
+        return "No card can start\n".into();
+    }
+    let rows: Vec<Vec<String>> = cards
+        .iter()
+        .map(|c| {
+            let mut kind = at(c, "/type");
+            if c["decide"] == true {
+                kind.push_str(" (to decide)");
+            }
+            vec![
+                at(c, "/ref"),
+                at(c, "/plan"),
+                at(c, "/lane"),
+                at(c, "/phase"),
+                kind,
+                at(c, "/who"),
+                at(c, "/unlocks"),
+                at(c, "/title"),
+            ]
+        })
+        .collect();
+    output::table(
+        &[
+            "CARD", "PLAN", "LANE", "PHASE", "TYPE", "FOR", "UNLOCKS", "TITLE",
+        ],
+        &rows,
+    )
+}
+
+/// The cards that wait, then the cards in progress, `now` seconds after the epoch.
+fn blocked_text(waiting: &[Value], active: &[Value], now: Option<i64>) -> String {
+    let mut out = String::new();
+    if waiting.is_empty() {
+        out.push_str("No card waits\n");
+    } else {
+        let rows: Vec<Vec<String>> = waiting
+            .iter()
+            .map(|c| {
+                let on: Vec<String> = c["waits_on"]
+                    .as_array()
+                    .map_or(&[][..], Vec::as_slice)
+                    .iter()
+                    .map(|w| {
+                        if w["hidden"] == true {
+                            "(a card you cannot read)".to_owned()
+                        } else {
+                            format!("{} ({})", at(w, "/ref"), at(w, "/state"))
+                        }
+                    })
+                    .collect();
+                let on = if on.is_empty() {
+                    "-".to_owned()
+                } else {
+                    on.join(", ")
+                };
+                vec![at(c, "/ref"), at(c, "/state"), on, at(c, "/title")]
+            })
+            .collect();
+        out.push_str(&output::table(
+            &["WAITING", "STATE", "WAITS ON", "TITLE"],
+            &rows,
+        ));
+    }
+    out.push('\n');
+    if active.is_empty() {
+        out.push_str("No card is in progress\n");
+    } else {
+        let rows: Vec<Vec<String>> = active
+            .iter()
+            .map(|c| {
+                let claimed = if c["claimed"] == true && c["claimed_at"].is_null() {
+                    "claimed".to_owned()
+                } else if c["claimed"] == true {
+                    let since = at(c, "/claimed_at");
+                    match c["claimed_at"].as_str().and_then(|t| elapsed(t, now?)) {
+                        Some(took) => format!("{took} (since {since})"),
+                        None => format!("since {since}"),
+                    }
+                } else {
+                    "not claimed".to_owned()
+                };
+                vec![at(c, "/ref"), at(c, "/state"), claimed, at(c, "/title")]
+            })
+            .collect();
+        out.push_str(&output::table(
+            &["IN PROGRESS", "STATE", "CLAIMED", "TITLE"],
+            &rows,
+        ));
+    }
+    out
+}
+
+fn inbox_table(items: &[Value]) -> String {
+    if items.is_empty() {
+        return "The inbox is empty\n".into();
+    }
+    let rows: Vec<Vec<String>> = items
+        .iter()
+        .map(|i| {
+            vec![
+                at(i, "/id"),
+                at(i, "/kind"),
+                at(i, "/card/ref"),
+                at(i, "/pr"),
+                at(i, "/created_at"),
+                at(i, "/text"),
+                at(i, "/note"),
+            ]
+        })
+        .collect();
+    output::table(
+        &["ID", "KIND", "CARD", "PR", "ADDED", "TEXT", "NOTE"],
+        &rows,
+    )
+}
+
+/// Seconds since the epoch now, if the clock reads after it.
+fn now() -> Option<i64> {
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    i64::try_from(secs).ok()
+}
+
+/// How long ago the UTC time `at` (`2026-12-11T06:06:04.123Z`) was, as `3d 4h`, `2h 5m`
+/// or `7m`; `None` when `at` does not read as one.
+fn elapsed(at: &str, now: i64) -> Option<String> {
+    let secs = (now - epoch_seconds(at)?).max(0);
+    let (d, h, m) = (secs / 86_400, secs % 86_400 / 3_600, secs % 3_600 / 60);
+    Some(match (d, h) {
+        (0, 0) => format!("{m}m"),
+        (0, _) => format!("{h}h {m}m"),
+        _ => format!("{d}d {h}h"),
+    })
+}
+
+/// Seconds since the epoch of a UTC time `YYYY-MM-DDTHH:MM:SS[.fff]Z`.
+fn epoch_seconds(at: &str) -> Option<i64> {
+    let b = at.as_bytes();
+    let shape = b.len() >= 20
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[10] == b'T'
+        && b[13] == b':'
+        && b[16] == b':'
+        && b[b.len() - 1] == b'Z';
+    // Whole seconds, or a fraction of digits, then `Z`.
+    if !shape {
+        return None;
+    }
+    let fraction = match b[19] {
+        b'Z' => b.len() == 20,
+        b'.' => b.len() > 21 && b[20..b.len() - 1].iter().all(u8::is_ascii_digit),
+        _ => false,
+    };
+    if !fraction {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| -> Option<i64> {
+        let s = at.get(r)?;
+        s.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| s.parse().ok())?
+    };
+    let (y, mo, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (h, mi, s) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let month_days = match mo {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if !(1..=12).contains(&mo) || !(1..=month_days).contains(&d) || h > 23 || mi > 59 || s > 60 {
+        return None;
+    }
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let y = if mo <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (mo + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + h * 3_600 + mi * 60 + s)
+}
+
+/// The opening prompt of `card`, as the server composes it.
+pub fn prompt(api: &dyn Api, card: &target::CardRef) -> Result<String, Failure> {
+    api.get_text(&format!("{}/prompt", super::card::card_path(card)))
+}
+
+/// `text` as a terminal shows it safely: line breaks (CRLF read as LF) and tabs kept,
+/// every other character that moves or hides text shown as `?`, and a final line break.
+pub fn printable(text: &str) -> String {
+    let mut out = clean(text);
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+/// `text` with line breaks (CRLF read as LF) and tabs kept and every other character
+/// that moves or hides text, such as an escape sequence that would end a terminal's
+/// bracketed paste, shown as `?`.
+pub fn clean(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .split('\n')
+        .map(|line| {
+            line.split('\t')
+                .map(|part| output::cell(&Value::from(part)))
+                .collect::<Vec<_>>()
+                .join("\t")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A clipboard program: its name, its arguments, and the environment it needs to be
+/// worth trying.
+struct Clipboard {
+    program: &'static str,
+    args: &'static [&'static str],
+    needs: Option<&'static str>,
+}
+
+/// The clipboard programs tried in order.
+fn clipboards() -> &'static [Clipboard] {
+    const MACOS: &[Clipboard] = &[Clipboard {
+        program: "pbcopy",
+        args: &[],
+        needs: None,
+    }];
+    const WINDOWS: &[Clipboard] = &[Clipboard {
+        program: "clip",
+        args: &[],
+        needs: None,
+    }];
+    const OTHERS: &[Clipboard] = &[
+        Clipboard {
+            program: "wl-copy",
+            args: &[],
+            needs: Some("WAYLAND_DISPLAY"),
+        },
+        Clipboard {
+            program: "xclip",
+            args: &["-selection", "clipboard"],
+            needs: Some("DISPLAY"),
+        },
+        Clipboard {
+            program: "xsel",
+            args: &["--clipboard", "--input"],
+            needs: Some("DISPLAY"),
+        },
+    ];
+    if cfg!(target_os = "macos") {
+        MACOS
+    } else if cfg!(windows) {
+        WINDOWS
+    } else {
+        OTHERS
+    }
+}
+
+/// The bytes `program` reads `text` from: UTF-16LE with a byte order mark for
+/// Windows' `clip`, which reads other input in the console's code page; UTF-8 otherwise.
+fn clipboard_bytes(program: &str, text: &str) -> Vec<u8> {
+    if program == "clip" {
+        let mut out = vec![0xFF, 0xFE];
+        out.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        out
+    } else {
+        text.as_bytes().to_vec()
+    }
+}
+
+/// Puts `text` on the clipboard through the first clipboard program that takes it.
+pub fn copy(text: &str, env: &crate::settings::Env) -> Result<(), Failure> {
+    let mut failed = Vec::new();
+    for clip in clipboards() {
+        if clip.needs.is_some_and(|var| env.var(var).is_none()) {
+            failed.push(format!(
+                "{} (no {})",
+                clip.program,
+                clip.needs.unwrap_or("")
+            ));
+            continue;
+        }
+        let mut command = std::process::Command::new(clip.program);
+        if clip.program == "pbcopy" {
+            // pbcopy reads UTF-8 only under a UTF-8 locale, and LC_ALL wins over LC_CTYPE.
+            command.env_remove("LC_ALL").env("LC_CTYPE", "UTF-8");
+        }
+        let child = command
+            .args(clip.args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        let mut child = match child {
+            Ok(child) => child,
+            Err(e) => {
+                failed.push(format!("{} ({e})", clip.program));
+                continue;
+            }
+        };
+        let bytes = clipboard_bytes(clip.program, text);
+        let written = child.stdin.take().map(|mut stdin| stdin.write_all(&bytes));
+        match (written, child.wait()) {
+            (Some(Ok(())), Ok(status)) if status.success() => return Ok(()),
+            (Some(Err(e)), _) => failed.push(format!("{} ({e})", clip.program)),
+            (_, Ok(status)) => failed.push(format!("{} ({status})", clip.program)),
+            (_, Err(e)) => failed.push(format!("{} ({e})", clip.program)),
+        }
+    }
+    Err(Failure::Local(format!(
+        "no clipboard program took the text: {}; run without --copy and copy it yourself",
+        failed.join(", ")
+    )))
+}
+
+/// `inbox done`; `None` for any other command.
+pub fn prepare(command: &Command) -> Result<Option<Prepared>, Failure> {
+    let Command::Inbox {
+        command: Some(InboxCommand::Done { id, write }),
+    } = command
+    else {
+        return Ok(None);
+    };
+    let w = Write {
+        method: Method::Post,
+        path: format!("/api/v1/inbox/{id}/done"),
+        body: b"{}".to_vec(),
+        rerun: vec!["inbox".into(), "done".into(), id.to_string()],
+        content: false,
+    };
+    Ok(Some(Prepared::new(w, write)?))
+}
+
+/// The line printed after `inbox done`.
+pub fn done_line(response: &Value) -> String {
+    format!(
+        "Inbox item {} handled at {}",
+        output::cell(&response["id"]),
+        output::cell(&response["handled_at"])
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn utc_times_read_as_seconds_since_the_epoch() {
+        assert_eq!(epoch_seconds("1970-01-01T00:00:00.000Z"), Some(0));
+        assert_eq!(epoch_seconds("2000-03-01T00:00:00Z"), Some(951_868_800));
+        assert_eq!(
+            epoch_seconds("2026-12-11T06:06:04.123Z"),
+            Some(1_796_969_164)
+        );
+        for bad in [
+            "",
+            "2026-12-11",
+            "2026-13-01T00:00:00Z",
+            "2026-12-11T06:06:04+08:00",
+        ] {
+            assert_eq!(epoch_seconds(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn elapsed_time_is_short() {
+        let at = "2026-12-11T06:00:00.000Z";
+        let t = epoch_seconds(at).unwrap();
+        assert_eq!(elapsed(at, t + 7 * 60).as_deref(), Some("7m"));
+        assert_eq!(elapsed(at, t + 2 * 3600 + 300).as_deref(), Some("2h 5m"));
+        assert_eq!(
+            elapsed(at, t + 3 * 86_400 + 4 * 3600).as_deref(),
+            Some("3d 4h")
+        );
+        // A clock behind the server's shows no negative time.
+        assert_eq!(elapsed(at, t - 60).as_deref(), Some("0m"));
+    }
+
+    #[test]
+    fn next_sends_its_filters_encoded() {
+        use crate::cli::Who;
+        assert_eq!(next_path(None, None), "/api/v1/next");
+        assert_eq!(
+            next_path(Some(Who::Agent), Some("m v&p")),
+            "/api/v1/next?who=agent&phase=m%20v%26p"
+        );
+    }
+
+    #[test]
+    fn next_lists_each_card_with_who_it_is_for() {
+        let cards = [
+            json!({"ref": "demo/C2", "plan": "demo/r", "title": "Build", "lane": "1", "phase": null,
+                   "type": "code", "who": "agent", "decide": false, "unlocks": 2}),
+            json!({"ref": "demo/D1", "plan": "demo/r", "title": "Pick", "lane": null, "phase": "mvp",
+                   "type": "decide", "who": "you", "decide": true, "unlocks": 0}),
+        ];
+        assert_eq!(
+            next_table(&cards),
+            "CARD     PLAN    LANE  PHASE  TYPE                FOR    UNLOCKS  TITLE\n\
+             demo/C2  demo/r  1     -      code                agent  2        Build\n\
+             demo/D1  demo/r  -     mvp    decide (to decide)  you    0        Pick\n"
+        );
+        assert_eq!(next_table(&[]), "No card can start\n");
+    }
+
+    #[test]
+    fn blocked_shows_what_each_card_waits_on_and_how_long_cards_are_claimed() {
+        let waiting = [json!({"ref": "demo/C3", "title": "Wait", "state": "todo",
+            "waits_on": [{"ref": "demo/C2", "state": "review"}, {"hidden": true}]})];
+        let active = [
+            json!({"ref": "demo/C2", "title": "Build", "state": "review", "claimed": true,
+                   "claimed_at": "2026-12-11T06:00:00.000Z"}),
+            json!({"ref": "demo/C4", "title": "Left", "state": "doing", "claimed": false,
+                   "claimed_at": null}),
+        ];
+        let now = epoch_seconds("2026-12-11T08:30:00Z");
+        let text = blocked_text(&waiting, &active, now);
+        assert!(
+            text.contains("demo/C3  todo   demo/C2 (review), (a card you cannot read)  Wait"),
+            "{text}"
+        );
+        assert!(
+            text.contains("demo/C2      review  2h 30m (since 2026-12-11T06:00:00.000Z)  Build"),
+            "{text}"
+        );
+        assert!(text.contains("demo/C4      doing   not claimed"), "{text}");
+        let untimed = [json!({"ref": "demo/C6", "title": "T", "state": "doing",
+            "claimed": true, "claimed_at": null})];
+        assert!(blocked_text(&[], &untimed, now).contains("demo/C6      doing  claimed  T"));
+        let unknown = [json!({"ref": "demo/C5", "title": "Odd", "state": "todo", "waits_on": []})];
+        assert!(blocked_text(&unknown, &[], now).contains("demo/C5  todo   -         Odd"));
+        assert_eq!(
+            blocked_text(&[], &[], now),
+            "No card waits\n\nNo card is in progress\n"
+        );
+    }
+
+    #[test]
+    fn the_inbox_lists_items_with_their_card() {
+        let items = [json!({"id": 7, "kind": "ask", "text": "Which wall?",
+            "created_at": "2026-12-11T06:00:00.000Z",
+            "card": {"ref": "demo/C2", "code": "C2", "title": "Build"},
+            "plan": "demo/r", "pr": 118, "note": "PR #118"})];
+        assert_eq!(
+            inbox_table(&items),
+            "ID  KIND  CARD     PR   ADDED                     TEXT         NOTE\n\
+             7   ask   demo/C2  118  2026-12-11T06:00:00.000Z  Which wall?  PR #118\n"
+        );
+        assert_eq!(inbox_table(&[]), "The inbox is empty\n");
+    }
+
+    #[test]
+    fn a_listing_without_its_list_is_not_cardplans_answer() {
+        assert!(list(&json!({"cards": [1]}), "cards").is_err());
+        assert!(list(&json!({}), "cards").is_err());
+        assert!(list(&json!({"cards": []}), "cards").is_ok());
+    }
+
+    #[test]
+    fn a_printed_prompt_keeps_its_lines_and_tabs_only() {
+        assert_eq!(printable("a\tb\r\nc\x1b[2Jd\r"), "a\tb\nc?[2Jd?\n");
+        assert_eq!(printable("done\n"), "done\n");
+        assert_eq!(clean("a\x1b[201~\nb"), "a?[201~\nb");
+    }
+
+    #[test]
+    fn windows_clip_reads_utf16_with_a_byte_order_mark() {
+        assert_eq!(
+            clipboard_bytes("clip", "示a"),
+            [0xFF, 0xFE, 0x3A, 0x79, 0x61, 0x00]
+        );
+        assert_eq!(clipboard_bytes("pbcopy", "示"), "示".as_bytes());
+    }
+
+    #[test]
+    fn inbox_done_reruns_with_the_item_id() {
+        let cli = crate::cli::Cli::parse_args(["cardplan", "inbox", "done", "7"]).unwrap();
+        let p = prepare(&cli.command).unwrap().unwrap();
+        assert_eq!(p.write.path, "/api/v1/inbox/7/done");
+        assert_eq!(p.write.body, b"{}");
+        assert_eq!(p.write.rerun, ["inbox", "done", "7"]);
+        for bad in ["x", "0", "9223372036854775808"] {
+            assert!(crate::cli::Cli::parse_args(["cardplan", "inbox", "done", bad]).is_err());
+        }
+    }
+}
