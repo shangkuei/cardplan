@@ -227,7 +227,8 @@ pub async fn prompt<S: ReadStore>(
 }
 
 /// The server's public base URL, which page links start with: `http://` or `https://`
-/// (written lowercase), a host (an IPv6 one in brackets) with an optional numeric port, and
+/// (written lowercase), a host (ASCII letters, digits, dots and hyphens, or an IPv6 address
+/// in brackets) with an optional port from 1 to 65535, and
 /// an optional path, with no query, fragment or user info, and no trailing slash.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublicUrl(String);
@@ -266,11 +267,17 @@ fn public_url(raw: &str) -> Option<String> {
             None => (authority, None, 0),
         },
     };
-    let port_ok =
-        port.is_none_or(|p| p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok());
+    let port_ok = port.is_none_or(|p| {
+        p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n != 0)
+    });
+    // A name host is ASCII letters, digits, dots and hyphens (an IDN in its xn-- form).
+    let host_ok = brackets == 2
+        || host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
     let clean = |c: char| c.is_ascii_graphic() && !"?#@\"<>\\^`{|}".contains(c);
     let only_host_brackets = rest.matches(['[', ']']).count() == brackets;
-    (!host.is_empty() && port_ok && only_host_brackets && rest.chars().all(clean))
+    (!host.is_empty() && host_ok && port_ok && only_host_brackets && rest.chars().all(clean))
         .then(|| format!("{scheme}://{}", rest.trim_end_matches('/')))
 }
 
@@ -490,6 +497,10 @@ mod tests {
             "https://a[b",
             "http://[zz]",
             "http://[::1]/[x]",
+            "https://a'b",
+            "https://%zz",
+            "https://x:0",
+            "https://例え.jp",
         ] {
             assert_eq!(public_url(bad), None, "{bad}");
         }

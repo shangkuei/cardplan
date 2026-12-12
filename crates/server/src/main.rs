@@ -73,7 +73,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
             public_url: public_url
                 .map(|raw| {
                     PublicUrl::parse(&raw).ok_or(
-                        "--public-url must be an http:// or https:// URL with a host and no query, fragment or user info",
+                        "--public-url must be an http:// or https:// URL with a host (letters, digits, dots and hyphens, or an IPv6 address in brackets), an optional port from 1 to 65535, and no query, fragment or user info",
                     )
                 })
                 .transpose()?,
