@@ -376,7 +376,8 @@ fn field_type(
 /// `value` as JSON of the scalar type `ty`.
 fn typed(value: &str, ty: ScalarType, path: &str) -> Result<Value, String> {
     let bad = || format!("{path}: `{value}` is not of type {}", ty.as_str());
-    // Numbers keep the digits given: serde's number, not a round trip through f64.
+    // Integers keep their digits (serde's number, not a round trip through f64);
+    // other numbers go through f64, as on the server.
     let number = || {
         if value.trim() != value {
             return Err(bad());
@@ -387,7 +388,11 @@ fn typed(value: &str, ty: ScalarType, path: &str) -> Result<Value, String> {
         ScalarType::String => Value::from(value),
         ScalarType::Integer => {
             let n = number()?;
-            if !(n.is_i64() || n.is_u64()) {
+            // Whole numbers written as 1.0 or 1e2 count, as the server counts them.
+            let whole = n
+                .as_f64()
+                .is_some_and(|f| f.fract() == 0.0 && f >= -(2f64.powi(63)) && f < 2f64.powi(64));
+            if !(n.is_i64() || n.is_u64() || whole) {
                 return Err(bad());
             }
             Value::Number(n)

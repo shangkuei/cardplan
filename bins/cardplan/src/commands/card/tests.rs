@@ -428,6 +428,9 @@ fn numbers_keep_the_digits_given() {
         "18446744073709551615"
     );
     assert_eq!(typed("1.5", ScalarType::Number, "p").unwrap(), json!(1.5));
+    for whole in ["1.0", "1e2"] {
+        assert!(typed(whole, ScalarType::Integer, "p").is_ok(), "{whole}");
+    }
     for (bad, ty) in [
         ("1.5", ScalarType::Integer),
         (" 1", ScalarType::Integer),
