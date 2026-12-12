@@ -15,7 +15,6 @@ use sqlx::{Connection, Row, Sqlite, SqliteConnection, Transaction};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-use std::time::Instant;
 use tokio::sync::{Mutex, MutexGuard};
 
 /// The least time to wait for a pool connection, whether for a free one or for opening a new
@@ -31,21 +30,10 @@ const MIN_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
 /// stay short: a long-running read does not belong in a request.
 pub const MAX_CONNECTIONS: u32 = 16;
 
-/// A pooled connection in its store's write turn, from [`SqliteStore::write_slot`]. Dropped
-/// without [`SqliteStore::end_write`] (a cancelled request, say), it closes the connection,
-/// whose lock wait was shortened, instead of returning it to the pool.
+/// A pooled connection in its store's write turn, from [`SqliteStore::write_slot`].
 pub(super) struct WriteSlot<'a> {
     pub(super) conn: PoolConnection<Sqlite>,
     _turn: MutexGuard<'a, ()>,
-    restored: bool,
-}
-
-impl Drop for WriteSlot<'_> {
-    fn drop(&mut self) {
-        if !self.restored {
-            self.conn.close_on_drop();
-        }
-    }
 }
 
 /// A store backed by one SQLite file.
@@ -53,7 +41,7 @@ impl Drop for WriteSlot<'_> {
 pub struct SqliteStore {
     pub(super) pool: SqlitePool,
     /// Write transactions of this store (and its clones), `execute` and `rebuild_index`,
-    /// take this in turn before SQLite's write lock, first come first served: SQLite's own
+    /// take this in turn before SQLite's write lock, in the order they asked: SQLite's own
     /// lock wait polls with growing sleeps, so a write that has waited a while can be
     /// overtaken and stall for tens of milliseconds. A new write transaction must take it
     /// too. `migrate` and `bootstrap_token` run from the command line, and writers in other
@@ -89,33 +77,26 @@ impl SqliteStore {
     }
 
     /// Takes a pooled connection, then this store's turn to write, waiting up to the busy
-    /// timeout for the turn. SQLite's own lock wait (for writers of other processes) gets
-    /// what is left of that timeout, so the two waits share one deadline. End the write
-    /// transaction on the slot's connection, then pass the slot to [`Self::end_write`]. The
-    /// connection comes first so that a write waiting for one does not hold up the writes
-    /// behind it.
+    /// timeout for the turn. SQLite's own lock wait (for writers of other processes) then
+    /// still uses the full busy timeout. End the write transaction on the slot's
+    /// connection, then pass the slot to [`Self::end_write`]. The connection comes first so
+    /// that a write waiting for one does not hold up the writes behind it; writes take the
+    /// turn in the order they got their connection.
     pub(super) async fn write_slot(&self) -> Result<WriteSlot<'_>, StoreError> {
         let conn = self.pool.acquire().await.map_err(db)?;
-        let started = Instant::now();
         let turn = tokio::time::timeout(self.busy_timeout, self.writer.lock())
             .await
             .map_err(|_| StoreError::Busy)?;
-        // From here the slot closes its connection unless `end_write` restores it.
-        let mut slot = WriteSlot {
-            conn,
-            _turn: turn,
-            restored: false,
-        };
-        let left = self.busy_timeout.saturating_sub(started.elapsed());
-        lock_wait(&mut slot.conn, left).await?;
-        Ok(slot)
+        Ok(WriteSlot { conn, _turn: turn })
     }
 
-    /// Gives the slot's connection back its full lock wait and returns it to the pool;
-    /// `clean` says its transaction ended (a failed commit or rollback leaves it unknown).
-    /// An unclean connection, or one whose lock wait could not be restored, is closed.
+    /// Ends a write slot: `clean` says its transaction ended (a failed commit or rollback
+    /// leaves it unknown), and an unclean connection is closed instead of going back to
+    /// the pool.
     pub(super) async fn end_write(&self, mut slot: WriteSlot<'_>, clean: bool) {
-        slot.restored = clean && lock_wait(&mut slot.conn, self.busy_timeout).await.is_ok();
+        if !clean {
+            slot.conn.close_on_drop();
+        }
     }
 
     /// The connection pool. A write transaction through it skips the store's write turn.
@@ -722,14 +703,4 @@ async fn rebuild(
             (Err(e), clean)
         }
     }
-}
-
-/// Sets how long SQLite waits on this connection for a lock held elsewhere.
-async fn lock_wait(conn: &mut SqliteConnection, wait: Duration) -> Result<(), StoreError> {
-    let sql = format!("PRAGMA busy_timeout = {}", wait.as_millis());
-    sqlx::query(sqlx::AssertSqlSafe(sql))
-        .execute(conn)
-        .await
-        .map_err(db)?;
-    Ok(())
 }
