@@ -150,7 +150,7 @@ pub fn dataset(seed: u64, cards: usize) -> Dataset {
     // The two measured plans are active, and every seventh plan after them up to the
     // active count.
     let active: Vec<bool> = (0..PLANS)
-        .map(|i| i < 2 || (i % 7 == 0 && i / 7 < ACTIVE_PLANS - 1))
+        .map(|i| i < 2 || (i.is_multiple_of(7) && i / 7 < ACTIVE_PLANS - 1))
         .collect();
     let mut next_code = [1usize; PROJECTS.len()];
     let mut per_project = [0usize; PROJECTS.len()];
@@ -162,7 +162,11 @@ pub fn dataset(seed: u64, cards: usize) -> Dataset {
             let project = if i < 2 { 0 } else { i % PROJECTS.len() };
             per_project[project] += 1;
             let slug = format!("p{:02}", per_project[project]);
-            let workflow = if i % 2 == 0 { "deferrable" } else { "merge" };
+            let workflow = if i.is_multiple_of(2) {
+                "deferrable"
+            } else {
+                "merge"
+            };
             let mut plan = PlanSpec {
                 project,
                 slug,
@@ -212,7 +216,7 @@ fn card(rng: &mut Rng, code: String, k: usize, size: usize, active: bool) -> Car
     // still to do; an archived plan is all done.
     let progress = match (active, k * 10 / size.max(1)) {
         (false, _) | (true, 0..=4) => Progress::Done,
-        (true, 5) if k % 2 == 0 => Progress::Doing,
+        (true, 5) if k.is_multiple_of(2) => Progress::Doing,
         (true, 5) => Progress::Review,
         _ => Progress::Todo,
     };
@@ -269,6 +273,21 @@ pub fn schema(backfill: bool) -> Value {
         props[BACKFILL_FIELD]["x-indexed"] = Value::Bool(true);
     }
     json!({ "properties": props })
+}
+
+/// The x-indexed paths of [`schema`] as `spec.field`, sorted, the way the server lists
+/// a card's x-indexed paths.
+pub fn indexed_paths(backfill: bool) -> Vec<String> {
+    let schema = schema(backfill);
+    let mut paths: Vec<String> = schema["properties"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, def)| def["x-indexed"] == true)
+        .map(|(name, _)| format!("{SCHEMA}.{name}"))
+        .collect();
+    paths.sort();
+    paths
 }
 
 /// Loads `data` into the empty store behind `client` through the REST API, then moves
@@ -463,6 +482,16 @@ mod tests {
             .filter(|c| c.data["area"] == "a07")
             .count();
         assert!((3..=20).contains(&hits), "{hits}");
+    }
+
+    #[test]
+    fn the_schema_marks_three_fields_and_the_backfill_one_more() {
+        assert_eq!(
+            indexed_paths(false),
+            ["spec.area", "spec.owner", "spec.priority"]
+        );
+        assert_eq!(indexed_paths(true).len(), 4);
+        assert!(indexed_paths(true).contains(&format!("{SCHEMA}.{BACKFILL_FIELD}")));
     }
 
     #[test]

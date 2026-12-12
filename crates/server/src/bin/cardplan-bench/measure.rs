@@ -74,6 +74,19 @@ pub async fn all(
         data.small().slug
     );
     let n = |count: usize| format!("{} cards", count);
+    // A read that answers fast with the wrong content would pass, so check once what
+    // each measured plan read returns before timing it.
+    for (uri, plan) in [(&big_uri, big), (&small_uri, data.small())] {
+        let answer = client.get(uri).await;
+        let cards = answer.body["cards"].as_array().map_or(0, Vec::len);
+        if answer.status != 200 || cards != plan.cards.len() {
+            return Err(format!(
+                "GET {uri}: {} with {cards} cards, expected {}",
+                answer.status,
+                plan.cards.len()
+            ));
+        }
+    }
     let mut items = Vec::new();
 
     let reads = [
@@ -109,6 +122,10 @@ pub async fn all(
     );
 
     let filter = |i: usize| format!("{big_uri}/cards?f.{SCHEMA}.area=a{:02}", i % fixture::AREAS);
+    let hits = client.get(&filter(7)).await;
+    if hits.status != 200 || hits.body["cards"].as_array().is_none_or(Vec::is_empty) {
+        return Err(format!("GET {}: {} with no cards", filter(7), hits.status));
+    }
     items.push(
         read(
             client,
@@ -149,6 +166,7 @@ pub async fn all(
 
     let mut concurrent = Item::new("SetStatus, 4 at once", 99.0, 100);
     let per_writer = runs.iterations.div_ceil(4);
+    let warmup = runs.warmup.div_ceil(4);
     let writers: Vec<_> = toggles
         .into_iter()
         .enumerate()
@@ -156,12 +174,12 @@ pub async fn all(
             let client = client.clone();
             tokio::spawn(async move {
                 let mut answers = Vec::new();
-                for i in 0..per_writer {
-                    answers.push(
-                        toggle
-                            .step(&client, &format!("bench-concurrent-{w}-{i}"))
-                            .await,
-                    );
+                for i in 0..warmup + per_writer {
+                    let key = format!("bench-concurrent-{w}-{i}");
+                    let answer = toggle.step(&client, &key).await;
+                    if i >= warmup {
+                        answers.push(answer);
+                    }
                 }
                 answers
             })
@@ -199,14 +217,16 @@ struct Toggle {
 impl Toggle {
     async fn new(client: &Client, project: &str, code: &str) -> Result<Self, String> {
         let card = client.get(&format!("/api/v1/cards/{project}/{code}")).await;
-        let state = card.body["fields"]["workflow"]["state"]
-            .as_str()
-            .ok_or_else(|| format!("card {code} has no state: {}", card.body))?;
-        Ok(Self {
-            uri: format!("/api/v1/cards/{project}/{code}/status"),
-            state: state.to_owned(),
-            version: card.body["versions"]["workflow"].as_u64().unwrap_or(1),
-        })
+        let state = card.body["fields"]["workflow"]["state"].as_str();
+        let version = card.body["versions"]["workflow"].as_u64();
+        match (card.status, state, version) {
+            (200, Some(state), Some(version)) => Ok(Self {
+                uri: format!("/api/v1/cards/{project}/{code}/status"),
+                state: state.to_owned(),
+                version,
+            }),
+            _ => Err(format!("card {code}: {} {}", card.status, card.body)),
+        }
     }
 
     async fn step(&mut self, client: &Client, key: &str) -> Answer {
@@ -249,12 +269,15 @@ async fn backfill(client: &Client, data: &Dataset, runs: Runs) -> Result<Item, S
         }
         Ok(answer)
     };
-    for _ in 0..runs.heavy {
+    // The first round warms up and is not kept.
+    for round in 0..=runs.heavy {
         let mut took = Duration::ZERO;
         for project in 0..PROJECTS.len() {
             took += put(project, true).await?.took;
         }
-        item.samples.push(took);
+        if round > 0 {
+            item.samples.push(took);
+        }
         for project in 0..PROJECTS.len() {
             put(project, false).await?;
         }
@@ -265,21 +288,18 @@ async fn backfill(client: &Client, data: &Dataset, runs: Runs) -> Result<Item, S
 /// Rebuilds the derived index of every card from its fields.
 async fn rebuild(store: &SqliteStore, runs: Runs) -> Result<Item, String> {
     let mut item = Item::new("index rebuild", 95.0, 10_000);
-    let indexed = |_: &CardHead| {
-        let mut paths: Vec<String> = ["area", "owner", "priority"]
-            .iter()
-            .map(|f| format!("{SCHEMA}.{f}"))
-            .collect();
-        paths.sort();
-        paths
-    };
-    for _ in 0..runs.heavy {
+    let paths = fixture::indexed_paths(false);
+    let indexed = |_: &CardHead| paths.clone();
+    // The first rebuild warms up and is not kept.
+    for round in 0..=runs.heavy {
         let started = Instant::now();
         store
             .rebuild_index(&indexed)
             .await
             .map_err(|e| format!("rebuild: {e}"))?;
-        item.samples.push(started.elapsed());
+        if round > 0 {
+            item.samples.push(started.elapsed());
+        }
     }
     Ok(item)
 }

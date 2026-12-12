@@ -23,8 +23,19 @@ use std::time::{Duration, Instant};
 const USAGE: &str = "usage: cardplan-bench --db PATH [--seed N] [--cards N] [--iterations N]
                       [--heavy N] [--warmup N] [--json FILE]
 
-Creates the database at PATH (which must not exist), loads the seeded data set and
-measures each item. Exits 1 when an item misses its limit.";
+Creates the database at PATH (which must not exist), loads the seeded data set of
+--cards cards (default 10000) and measures each item --iterations times (default 1000)
+after --warmup untimed runs (default 50); the backfill and the index rebuild, which
+each touch every card, run --heavy times (default 5) after one untimed run. Prints the
+results table and writes it as JSON to --json. Exits 1 when an item misses its limit,
+2 on an error.";
+
+/// The build profile, which the report names: only a release build gives comparable times.
+const PROFILE: &str = if cfg!(debug_assertions) {
+    "debug"
+} else {
+    "release"
+};
 
 /// The server's own busy timeout.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -51,15 +62,12 @@ fn parse(args: &[String]) -> Result<Args, String> {
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
         let value = rest.next().ok_or_else(|| format!("{flag} needs a value"))?;
-        let number = || {
-            value
-                .parse::<usize>()
-                .map_err(|_| format!("{flag} needs a whole number, not {value}"))
-        };
+        let whole = || format!("{flag} needs a whole number, not {value}");
+        let number = || value.parse::<usize>().map_err(|_| whole());
         match flag.as_str() {
             "--db" => db = Some(PathBuf::from(value)),
             "--json" => json = Some(PathBuf::from(value)),
-            "--seed" => seed = number()? as u64,
+            "--seed" => seed = value.parse::<u64>().map_err(|_| whole())?,
             "--cards" => cards = number()?,
             "--iterations" => runs.iterations = number()?,
             "--heavy" => runs.heavy = number()?,
@@ -109,7 +117,11 @@ async fn run(args: Args) -> Result<bool, String> {
     if args.db.exists() {
         return Err(format!("{} already exists", args.db.display()));
     }
-    eprintln!("{}", limits());
+    let limits = limits();
+    eprintln!("{limits}; {PROFILE} build on {}", std::env::consts::ARCH);
+    if cfg!(debug_assertions) {
+        eprintln!("cardplan-bench: a debug build; its times are not comparable to the limits");
+    }
     let store = SqliteStore::open(&args.db, BUSY_TIMEOUT)
         .await
         .map_err(|e| e.to_string())?;
@@ -147,7 +159,12 @@ async fn run(args: Args) -> Result<bool, String> {
         let report = serde_json::json!({
             "seed": args.seed,
             "cards": data.cards(),
-            "limits": limits(),
+            "limits": limits,
+            "profile": PROFILE,
+            "arch": std::env::consts::ARCH,
+            "iterations": args.runs.iterations,
+            "heavy": args.runs.heavy,
+            "warmup": args.runs.warmup,
             "items": measure::json(&items),
         });
         std::fs::write(path, format!("{report:#}\n"))
