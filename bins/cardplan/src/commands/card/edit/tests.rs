@@ -63,6 +63,26 @@ impl Server {
     }
 }
 
+/// An editor that runs `edit` on the original, or one that is not set.
+struct Fake<F> {
+    set: bool,
+    edit: F,
+}
+
+impl<F: FnMut(&Value) -> Result<Saved, Failure>> Editor for Fake<F> {
+    fn ready(&self) -> Result<(), Failure> {
+        if self.set {
+            Ok(())
+        } else {
+            Err(Failure::Local("EDITOR is not set".into()))
+        }
+    }
+
+    fn edit(&mut self, original: &Value) -> Result<Saved, Failure> {
+        (self.edit)(original)
+    }
+}
+
 /// What `edit_with` saw: the result, what the editor showed, and its file.
 struct Run {
     result: Result<Edited, Failure>,
@@ -76,15 +96,20 @@ fn edit_with(server: &Server, args: &[&str], edited: Option<Value>) -> Run {
     let mut get = |path: &str| server.get(path);
     let shown = RefCell::new(None);
     let file = RefCell::new(None);
-    let mut editor = |original: &Value| -> Result<Saved, Failure> {
+    let edit = |original: &Value| -> Result<Saved, Failure> {
         *shown.borrow_mut() = Some(original.clone());
         let value = edited.clone().expect("no editor expected");
         let path = temp_file(&serde_json::to_vec(&value).unwrap());
         *file.borrow_mut() = Some(path.clone());
         Ok(Saved { value, file: path })
     };
-    let result =
-        prepare(&cli.command, Some("demo"), &mut get, &mut editor).map(|e| e.expect("card edit"));
+    let result = prepare(
+        &cli.command,
+        Some("demo"),
+        &mut get,
+        &mut Fake { set: true, edit },
+    )
+    .map(|e| e.expect("card edit"));
     Run {
         result,
         shown: shown.into_inner(),
@@ -257,7 +282,10 @@ fn a_rerun_sends_the_saved_request_without_reads() {
     let words: Vec<&str> = words[1..].iter().map(String::as_str).collect();
     let cli = Cli::parse_args([&["cardplan"][..], &words].concat()).unwrap();
     let mut no_reads = |path: &str| -> Result<Value, Failure> { panic!("unexpected read {path}") };
-    let mut no_editor = |_: &Value| -> Result<Saved, Failure> { panic!("no editor on a rerun") };
+    let mut no_editor = Fake {
+        set: true,
+        edit: |_: &Value| -> Result<Saved, Failure> { panic!("no editor on a rerun") },
+    };
     let Some(Edited::Write(again)) = prepare(
         &cli.command,
         Some("elsewhere"),
@@ -583,8 +611,14 @@ fn force_with_no_change_is_refused() {
         &["card", "edit", "C4", "--force"],
         Some(projected()),
     );
-    let m = refused_edit(run);
-    assert!(m.contains("--force goes with"), "{m}");
+    let Err(Failure::Local(m)) = run.result else {
+        panic!("--force with no change is refused")
+    };
+    assert!(
+        m.contains("--force goes with") && !m.contains("kept"),
+        "{m}"
+    );
+    assert!(!run.file.unwrap().exists(), "an unchanged edit is kept");
 }
 
 #[test]
@@ -600,4 +634,29 @@ fn numbers_of_a_data_schema_go_back_as_the_server_wrote_them() {
     let p = flags(&server, &["--set=demo.count=2"]).unwrap();
     let sent = String::from_utf8(p.write.body.clone()).unwrap();
     assert!(sent.contains("985.6906946328695"), "{sent}");
+}
+
+#[test]
+fn no_editor_is_refused_before_any_read() {
+    let server = Server::card();
+    let cli = parse(&["card", "edit", "C4"]);
+    let mut get = |path: &str| server.get(path);
+    let mut unset = Fake {
+        set: false,
+        edit: |_: &Value| -> Result<Saved, Failure> { panic!("no editor to open") },
+    };
+    let result = prepare(&cli.command, Some("demo"), &mut get, &mut unset);
+    assert!(matches!(result, Err(Failure::Local(m)) if m.contains("EDITOR")));
+    assert!(server.asked.borrow().is_empty());
+}
+
+#[test]
+fn a_data_schema_shown_as_null_is_left_out() {
+    let mut odd = primed();
+    odd["card"]["fields"]["demo"] = Value::Null;
+    let server = Server::new(vec![(PRIME, odd)]);
+    let mut expected = projected();
+    expected["fields"].as_object_mut().unwrap().remove("demo");
+    let run = edit_with(&server, &["card", "edit", "C4"], Some(expected.clone()));
+    assert_eq!(run.shown, Some(expected));
 }

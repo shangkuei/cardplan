@@ -14,20 +14,26 @@ pub struct Saved {
     pub file: PathBuf,
 }
 
-/// Writes `value` to a private temporary file, opens `$EDITOR` on it and returns the
-/// JSON saved. The file is removed when the editor fails; when what was saved is not
-/// JSON the error names the file instead.
-pub fn edit(env: &Env, value: &Value) -> Result<Saved, Failure> {
-    let editor = env
-        .var("EDITOR")
+/// The editor command EDITOR names; an error when it names none.
+pub fn program(env: &Env) -> Result<&str, Failure> {
+    env.var("EDITOR")
         .filter(|e| !e.trim().is_empty())
         .ok_or_else(|| {
             Failure::Local(
                 "EDITOR is not set (cardplan reads EDITOR only): set it, or name the changes with --title, --set, --unset, --merged-into or --unmerge".into(),
             )
-        })?;
+        })
+}
+
+/// Writes `value` to a private temporary file, opens `$EDITOR` on it and returns the
+/// JSON saved. The file is removed when the editor fails; when what was saved is not
+/// JSON the error names the file instead.
+pub fn edit(env: &Env, value: &Value) -> Result<Saved, Failure> {
+    let editor = program(env)?;
     let path = temp_path(env);
     write_new(&path, value)?;
+    // As git does: an editor that returns at once leaves the file unchanged.
+    eprintln!("Waiting for your editor to close the file...");
     let outcome = match command(editor, &path).status() {
         Err(e) => Err(format!("cannot run the editor `{editor}`: {e}")),
         Ok(s) if !s.success() => Err(format!("the editor `{editor}` exited with {s}")),
@@ -79,9 +85,12 @@ fn command(editor: &str, path: &Path) -> std::process::Command {
 
 /// A new file name in the temporary directory (`TMPDIR` when the environment sets it).
 fn temp_path(env: &Env) -> PathBuf {
+    // Only an absolute TMPDIR: a relative one would put the card in the working tree.
     let dir = env
         .var("TMPDIR")
-        .map_or_else(std::env::temp_dir, PathBuf::from);
+        .map(PathBuf::from)
+        .filter(|d| d.is_absolute())
+        .unwrap_or_else(std::env::temp_dir);
     dir.join(format!("cardplan-edit-{}.json", uuid::Uuid::now_v7()))
 }
 
@@ -95,8 +104,10 @@ fn write_new(path: &Path, value: &Value) -> Result<(), Failure> {
     let mut file = options
         .open(path)
         .map_err(|e| Failure::Local(format!("cannot create {}: {e}", path.display())))?;
-    file.write_all(text.as_bytes())
-        .map_err(|e| Failure::Local(format!("cannot write {}: {e}", path.display())))
+    file.write_all(text.as_bytes()).map_err(|e| {
+        remove(path);
+        Failure::Local(format!("cannot write {}: {e}", path.display()))
+    })
 }
 
 /// Removes the file an edit was in.

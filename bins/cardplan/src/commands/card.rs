@@ -673,7 +673,7 @@ pub fn done_line(command: &Command, response: &Value, default: Option<&str>) -> 
 
 mod edit;
 
-pub use edit::{Edited, prepare as prepare_edit};
+pub use edit::{Edited, Editor, prepare as prepare_edit};
 
 #[cfg(test)]
 mod tests;

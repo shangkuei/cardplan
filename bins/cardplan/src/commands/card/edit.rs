@@ -24,8 +24,13 @@ pub enum Edited {
     Unchanged(String),
 }
 
-/// Opens an editor on a JSON value and returns what was saved.
-pub type Editor<'a> = dyn FnMut(&Value) -> Result<Saved, Failure> + 'a;
+/// The user's editor.
+pub trait Editor {
+    /// Fails when no editor is set, before anything is read.
+    fn ready(&self) -> Result<(), Failure>;
+    /// Opens the editor on a JSON value and returns what was saved.
+    fn edit(&mut self, original: &Value) -> Result<Saved, Failure>;
+}
 
 /// Schemas the server keeps: a PATCH that names one is refused.
 const SERVER_KEPT: [&str; 2] = ["workflow", "audit"];
@@ -35,7 +40,7 @@ pub fn prepare(
     command: &Command,
     default: Option<&str>,
     get: &mut Get<'_>,
-    editor: &mut Editor<'_>,
+    editor: &mut dyn Editor,
 ) -> Result<Option<Edited>, Failure> {
     let Command::Card(CardCommand::Edit {
         card,
@@ -52,6 +57,7 @@ pub fn prepare(
     else {
         return Ok(None);
     };
+    // A bad --write-id is refused before any read.
     write::write_id(write.write_id.as_deref())?;
     let card = target::card(card, default)?;
     let flags = title.is_some() || !set.is_empty() || !unset.is_empty();
@@ -83,10 +89,16 @@ pub fn prepare(
                     "--if-version goes with --title, --set, --unset, --merged-into or --unmerge; the editor takes the versions of the card it opens".into(),
                 ));
             }
+            editor.ready()?;
             let current = Current::read(get, &card)?;
             let original = projection(&current)?;
-            let saved = editor(&original)?;
+            let saved = editor.edit(&original)?;
             let patched = match patch(&original, &saved.value, &current, &card.code, *force) {
+                // Nothing to keep when the editor changed nothing.
+                Err(Failure::Local(m)) if saved.value == original => {
+                    editor::remove(&saved.file);
+                    return Err(Failure::Local(m));
+                }
                 Err(Failure::Local(m)) => {
                     return Err(Failure::Local(format!(
                         "{m}; your edit is kept in {}",
@@ -220,6 +232,7 @@ fn from_flags(
     {
         refuse_schema(path)?;
     }
+    // `set_fields` checks them again, after the read the data fields need.
     check_sets(edit.set, false)?;
     let unsets = edit
         .unset
@@ -379,6 +392,10 @@ fn projection(current: &Current) -> Result<Value, Failure> {
     let mut fields = Map::new();
     for (name, value) in &current.fields {
         if SERVER_KEPT.contains(&name.as_str()) {
+            continue;
+        }
+        // A data schema with no values, as `Current::data` reads it.
+        if value.is_null() && builtin_schema(name).is_none() {
             continue;
         }
         let Some(values) = value.as_object() else {

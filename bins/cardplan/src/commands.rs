@@ -65,7 +65,7 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 }
                 return Ok(());
             }
-            let mut editor = |original: &Value| crate::editor::edit(env, original);
+            let mut editor = EnvEditor(env);
             let mut prepared = match card::prepare_edit(command, default, &mut get, &mut editor)? {
                 Some(card::Edited::Write(p)) => p,
                 Some(card::Edited::Unchanged(card)) => {
@@ -109,6 +109,19 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
             }
             Ok(())
         }
+    }
+}
+
+/// The editor EDITOR names.
+struct EnvEditor<'a>(&'a Env);
+
+impl card::Editor for EnvEditor<'_> {
+    fn ready(&self) -> Result<(), Failure> {
+        crate::editor::program(self.0).map(|_| ())
+    }
+
+    fn edit(&mut self, original: &Value) -> Result<crate::editor::Saved, Failure> {
+        crate::editor::edit(self.0, original)
     }
 }
 
