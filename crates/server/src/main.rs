@@ -1,5 +1,6 @@
 use cardplan_server::api;
 use cardplan_server::app::plugins;
+use cardplan_server::app::prime::PublicUrl;
 use cardplan_server::app::secret::Secret;
 use cardplan_server::app::token;
 use cardplan_server::app::write::App;
@@ -10,7 +11,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-const USAGE: &str = "usage: cardplan-server serve --db PATH --listen ADDR
+const USAGE: &str = "usage: cardplan-server serve --db PATH --listen ADDR [--public-url URL]
        cardplan-server migrate --db PATH
        cardplan-server token bootstrap --db PATH [--actor NAME]";
 
@@ -23,9 +24,18 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Version,
-    Serve { db: PathBuf, listen: String },
-    Migrate { db: PathBuf },
-    Bootstrap { db: PathBuf, actor: String },
+    Serve {
+        db: PathBuf,
+        listen: String,
+        public_url: Option<PublicUrl>,
+    },
+    Migrate {
+        db: PathBuf,
+    },
+    Bootstrap {
+        db: PathBuf,
+        actor: String,
+    },
 }
 
 fn parse(args: &[String]) -> Result<Command, String> {
@@ -37,13 +47,14 @@ fn parse(args: &[String]) -> Result<Command, String> {
         ["token", "bootstrap", rest @ ..] => ("bootstrap", rest),
         _ => return Err("unknown command".into()),
     };
-    let (mut db, mut actor, mut listen) = (None, None, None);
+    let (mut db, mut actor, mut listen, mut public_url) = (None, None, None, None);
     let mut it = flags.iter();
     while let Some(flag) = it.next() {
         let slot = match (*flag, command) {
             ("--db", _) => &mut db,
             ("--actor", "bootstrap") => &mut actor,
             ("--listen", "serve") => &mut listen,
+            ("--public-url", "serve") => &mut public_url,
             _ => return Err(format!("unknown option {flag}")),
         };
         let value = it
@@ -59,6 +70,13 @@ fn parse(args: &[String]) -> Result<Command, String> {
         "serve" => Command::Serve {
             db,
             listen: listen.ok_or("--listen is required")?,
+            public_url: public_url
+                .map(|raw| {
+                    PublicUrl::parse(&raw).ok_or(
+                        "--public-url must be an http:// or https:// URL whose host is dot-separated labels of letters, digits and hyphens (none starting or ending with a hyphen) or an IPv6 address in brackets, with an optional port from 1 to 65535, `%` only before two hex digits, and no spaces, non-ASCII or any of ?#@\"<>\\^`{|}",
+                    )
+                })
+                .transpose()?,
         },
         "migrate" => Command::Migrate { db },
         _ => {
@@ -115,14 +133,20 @@ fn shutdown() -> std::io::Result<impl std::future::Future<Output = std::io::Resu
 async fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
     match command {
         Command::Version => println!("cardplan-server {}", cardplan_core::VERSION),
-        Command::Serve { db, listen } => {
+        Command::Serve {
+            db,
+            listen,
+            public_url,
+        } => {
             // The secret comes first: without it the server does not start.
             let secret = Secret::from_env()?;
             existing(&db)?;
             let store = SqliteStore::open(&db, BUSY_TIMEOUT).await?;
             // Plugins named like a stored data schema or field stop the start.
             let registry = plugins::registry(&store.read().await?, plugins::enabled()).await?;
-            let app = Arc::new(App::with_registry(store, secret, registry));
+            let relative = public_url.is_none();
+            let app = App::with_registry(store, secret, registry).with_public_url(public_url);
+            let app = Arc::new(app);
             let listener = tokio::net::TcpListener::bind(&listen).await?;
             let stop = shutdown()?;
             let (stopping_tx, mut stopping_rx) = tokio::sync::oneshot::channel();
@@ -131,6 +155,9 @@ async fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 listener.local_addr()?,
                 db.display()
             );
+            if relative {
+                eprintln!("cardplan-server: no --public-url; page links in prompts are paths only");
+            }
             let serve = axum::serve(listener, api::router(app))
                 .with_graceful_shutdown(async move {
                     let _ = stopping_tx.send(stop.await);
@@ -213,7 +240,24 @@ mod tests {
             parse_words(&["serve", "--listen", "0.0.0.0:9000", "--db", "a.db"]),
             Ok(Command::Serve {
                 db: "a.db".into(),
-                listen: "0.0.0.0:9000".into()
+                listen: "0.0.0.0:9000".into(),
+                public_url: None,
+            })
+        );
+        assert_eq!(
+            parse_words(&[
+                "serve",
+                "--listen",
+                "x:1",
+                "--db",
+                "a.db",
+                "--public-url",
+                "https://plan.example.com/"
+            ]),
+            Ok(Command::Serve {
+                db: "a.db".into(),
+                listen: "x:1".into(),
+                public_url: PublicUrl::parse("https://plan.example.com"),
             })
         );
         assert_eq!(
@@ -247,6 +291,16 @@ mod tests {
             &["serve", "--db", "a", "--listen"],
             &["serve", "--db", "a"],
             &["token", "bootstrap", "--token", "x"],
+            &[
+                "serve",
+                "--db",
+                "a",
+                "--listen",
+                "x",
+                "--public-url",
+                "plan.example.com",
+            ],
+            &["migrate", "--db", "a", "--public-url", "https://x"],
             &["token", "bootstrap", "--db", "a", "--actor", " "],
             &["token"],
         ] {

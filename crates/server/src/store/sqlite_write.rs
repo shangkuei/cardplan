@@ -550,6 +550,17 @@ fn replay(row: &SqliteRow, request: &WriteRequest) -> Result<Outcome, Failure> {
     }))
 }
 
+/// The workflow of the plan `plan`, for reads.
+pub(super) async fn read_workflow(
+    conn: &mut SqliteConnection,
+    plan: i64,
+) -> Result<WorkflowRows, StoreError> {
+    workflow(conn, plan).await.map_err(|f| match f {
+        Failure::Store(e) => e,
+        Failure::Conflict(c) => StoreError::Internal(format!("reading a workflow: {c:?}")),
+    })
+}
+
 async fn workflow(tx: &mut SqliteConnection, plan: i64) -> Result<WorkflowRows, Failure> {
     let states = q!("workflow_states").bind(plan).fetch_all(&mut *tx).await?;
     let name: String = states

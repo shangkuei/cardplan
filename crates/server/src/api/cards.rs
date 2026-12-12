@@ -4,12 +4,15 @@ use super::{
     ApiError, Shared, Store, body, json_response, query, reader, write_request, writer, written,
 };
 use crate::app::card::{self, Filters};
-use crate::app::{archive as archive_card, create, edit as edit_card};
+use crate::app::{
+    archive as archive_card, create, edit as edit_card, prime as session_read,
+    status as status_write,
+};
 use crate::store::Route;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, Method, Uri};
+use axum::http::{HeaderMap, Method, Uri, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -236,6 +239,8 @@ enum CardOp {
     Archive(bool),
     /// Add (`true`) or remove a link.
     Link(bool),
+    /// A status or note write.
+    Status,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -266,8 +271,84 @@ async fn card_op<S: Store>(
                 archive_card::archive(&app, registry, &request, archived).await
             }
             CardOp::Link(add) => edit_card::link(&app, registry, &request, add).await,
+            CardOp::Status => status_write::write(&app, registry, &request).await,
         };
         Ok::<_, ApiError>(written(outcome))
+    };
+    run.await.unwrap_or_else(IntoResponse::into_response)
+}
+
+/// `POST /api/v1/cards/{project}/{code}/status`: moves the card or changes its note or
+/// PR (`to` omitted), through the status write.
+pub async fn status<S: Store>(
+    State(app): State<Shared<S>>,
+    Path((project, code)): Path<(String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    params: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    raw: Result<Bytes, BytesRejection>,
+) -> Response {
+    let op = CardOp::Status;
+    card_op(app, project, code, method, uri, headers, params, raw, op).await
+}
+
+/// The header a session sends its claim id in, so that prime can tell whether it holds
+/// an active card.
+pub const CLAIM_ID: &str = "claim-id";
+
+/// The `claim-id` header, if sent once as visible ASCII.
+fn claim_id(headers: &HeaderMap) -> Result<Option<&str>, ApiError> {
+    let mut values = headers.get_all(CLAIM_ID).iter();
+    let refused = |reason: &str| {
+        ApiError::new(422, "field_invalid")
+            .with_detail(json!({"path": "header claim-id", "reason": reason}))
+    };
+    match (values.next(), values.next()) {
+        (None, _) => Ok(None),
+        (Some(_), Some(_)) => Err(refused("repeated header")),
+        (Some(v), None) => v
+            .to_str()
+            .map(Some)
+            .map_err(|_| refused("not visible ASCII")),
+    }
+}
+
+/// `GET /api/v1/cards/{project}/{code}/prime`: what a session needs to start on the card;
+/// a session that holds an active card sends its claim id in the `claim-id` header.
+pub async fn prime<S: Store>(
+    State(app): State<Shared<S>>,
+    Path((project, code)): Path<(String, String)>,
+    raw: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    headers: HeaderMap,
+) -> Response {
+    let run = async {
+        let (read, caller) = reader(&app, &headers).await?;
+        query(raw, &[])?;
+        let claim = claim_id(&headers)?;
+        let prime = session_read::prime(&read, app.registry(), &caller, &project, &code, claim)
+            .await?
+            .map_err(ApiError::from)?;
+        Ok::<_, ApiError>(json_response(200, &prime))
+    };
+    run.await.unwrap_or_else(IntoResponse::into_response)
+}
+
+/// `GET /api/v1/cards/{project}/{code}/prompt`: the card's opening prompt as plain text.
+pub async fn prompt<S: Store>(
+    State(app): State<Shared<S>>,
+    Path((project, code)): Path<(String, String)>,
+    raw: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    headers: HeaderMap,
+) -> Response {
+    let run = async {
+        let (read, caller) = reader(&app, &headers).await?;
+        query(raw, &[])?;
+        let text = session_read::prompt(&read, &caller, &project, &code, app.public_url())
+            .await?
+            .map_err(ApiError::from)?;
+        let kind = [(header::CONTENT_TYPE, "text/plain; charset=utf-8")];
+        Ok::<_, ApiError>((kind, text).into_response())
     };
     run.await.unwrap_or_else(IntoResponse::into_response)
 }
