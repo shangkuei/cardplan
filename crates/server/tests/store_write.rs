@@ -84,6 +84,7 @@ fn request(write_id: &str, token: Option<i64>, card: Option<&str>) -> WriteReque
             project: Some("demo".into()),
             card: card.map(Into::into),
             plan: None,
+            inbox: None,
         },
         request_hash: vec![7; 32],
         body: b"{}".to_vec(),

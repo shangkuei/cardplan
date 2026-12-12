@@ -6,8 +6,8 @@ mod common;
 use cardplan_core::module::Registry;
 use cardplan_server::app::{card, prime, token};
 use cardplan_server::store::{
-    CardHead, Edge, IndexRow, PlanRow, ProjectRow, ProjectSchemas, ReadStore, Reads, SqliteRead,
-    SqliteStore, StoreError, TokenRow, WorkflowRows,
+    CardHead, Edge, InboxRow, IndexRow, PlanRow, ProjectRow, ProjectSchemas, ReadStore, Reads,
+    SqliteRead, SqliteStore, StoreError, TokenRow, WorkflowRows,
 };
 use common::server;
 use serde_json::json;
@@ -117,6 +117,9 @@ impl ReadStore for Interleaving {
     }
     async fn lanes(&self, plan: i64) -> Result<Vec<String>, StoreError> {
         self.inner.lanes(plan).await
+    }
+    async fn inbox(&self) -> Result<Vec<InboxRow>, StoreError> {
+        self.inner.inbox().await
     }
 }
 

@@ -1,8 +1,8 @@
 //! SQLite store.
 
 use super::{
-    AdminStore, CardHead, Edge, IndexRow, PlanRow, ProjectRow, ProjectSchemas, ReadStore, Reads,
-    SchemaRow, StoreError, Target, TokenRow, WorkflowRows, index_rows,
+    AdminStore, CardHead, Edge, InboxRow, IndexRow, PlanRow, ProjectRow, ProjectSchemas, ReadStore,
+    Reads, SchemaRow, StoreError, Target, TokenRow, WorkflowRows, index_rows,
 };
 use serde_json::Value;
 use sqlx::sqlite::{
@@ -427,6 +427,30 @@ impl ReadStore for SqliteRead {
             .map_err(db)?
             .iter()
             .map(|r| r.try_get(0))
+            .collect::<Result<_, sqlx::Error>>()
+            .map_err(db)
+    }
+
+    async fn inbox(&self) -> Result<Vec<InboxRow>, StoreError> {
+        q!("inbox_open")
+            .fetch_all(&mut **self.tx.lock().await)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(|r| {
+                Ok(InboxRow {
+                    id: r.try_get(0)?,
+                    kind: r.try_get(1)?,
+                    text: r.try_get(2)?,
+                    created_at: r.try_get(3)?,
+                    code: r.try_get(4)?,
+                    title: r.try_get(5)?,
+                    project: r.try_get(6)?,
+                    plan: r.try_get(7)?,
+                    pr: r.try_get(8)?,
+                    note: r.try_get(9)?,
+                })
+            })
             .collect::<Result<_, sqlx::Error>>()
             .map_err(db)
     }

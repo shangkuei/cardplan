@@ -24,6 +24,9 @@ pub struct Route {
     pub card: Option<String>,
     /// Plan slug inside the project, for writes into a plan such as adding a card.
     pub plan: Option<String>,
+    /// Inbox item, for settling it; the write's project is the item's card's. Only
+    /// owners and web writes reach items.
+    pub inbox: Option<i64>,
 }
 
 /// A write as the store receives it: route and raw body, decoded by the logic only when
@@ -115,6 +118,19 @@ pub struct WorkflowRows {
     pub transitions: Vec<TransitionRow>,
 }
 
+/// The route's inbox item, read after the write lock was taken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboxItem {
+    /// Item id.
+    pub id: i64,
+    /// Its card.
+    pub card_id: i64,
+    /// The card's plan.
+    pub plan_id: i64,
+    /// When it was handled; `None` while open.
+    pub handled_at: Option<String>,
+}
+
 /// What the store reads before asking the logic for its read plan.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Base {
@@ -124,11 +140,14 @@ pub struct Base {
     pub card: Option<CardHead>,
     /// The route's plan id, for writes into a plan.
     pub plan: Option<i64>,
-    /// Whether the route card's plan (or the route's plan) is archived. Read after the
-    /// receipt, so replays still answer; the logic refuses after its own scope checks.
+    /// Whether the route card's plan (or the route's plan, or the plan of the route inbox
+    /// item's card) is archived. Read after the receipt, so replays still answer; the
+    /// logic refuses after its own scope checks.
     pub plan_archived: bool,
     /// Schema rows of the project and of the route card's plan (or the route's plan).
     pub schemas: Vec<SchemaRow>,
+    /// The route's inbox item.
+    pub inbox: Option<InboxItem>,
 }
 
 /// Extra reads the logic asks for. The store limits cards, reachable edges and plans to
@@ -408,6 +427,13 @@ pub enum Change {
     ReopenDecisions {
         /// Card.
         card: i64,
+    },
+    /// Mark an open inbox item of the route's project handled at the write's server time.
+    /// An item already handled is an internal error: the logic answers those without a
+    /// change.
+    HandleInbox {
+        /// Item id.
+        id: i64,
     },
     /// Add an inbox item to the n-th event of this write.
     Inbox {
