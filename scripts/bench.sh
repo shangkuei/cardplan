@@ -49,7 +49,7 @@ done
 mkdir -p "$out" || fail "cannot create $out"
 # A run that fails leaves no report, rather than the last run's.
 rm -f "$out/report.json"
-run=(docker run --rm --cpus "$cpus" --memory "$memory" --memory-swap "$memory"
+run=(docker run --rm --init --cpus "$cpus" --memory "$memory" --memory-swap "$memory"
   --mount type=volume,dst=/work --mount "type=bind,src=$out,dst=/out")
 
 if [[ -n "$binary" ]]; then

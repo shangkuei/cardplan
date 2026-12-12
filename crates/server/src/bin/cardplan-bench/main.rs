@@ -155,7 +155,8 @@ async fn run(args: Args) -> Result<bool, String> {
     );
 
     let items = measure::all(&client, &store, &data, args.runs).await?;
-    print!("{}", measure::table(&items));
+    let rows = measure::json(&items);
+    print!("{}", measure::table(&rows));
     if let Some(path) = &args.json {
         let report = serde_json::json!({
             "seed": args.seed,
@@ -166,7 +167,7 @@ async fn run(args: Args) -> Result<bool, String> {
             "iterations": args.runs.iterations,
             "heavy": args.runs.heavy,
             "warmup": args.runs.warmup,
-            "items": measure::json(&items),
+            "items": rows,
         });
         std::fs::write(path, format!("{report:#}\n"))
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
@@ -247,7 +248,7 @@ mod tests {
         let items = report["items"].as_array().unwrap();
         assert_eq!(items.len(), 9);
         for item in items {
-            assert_eq!(item["failures"], serde_json::json!([]), "{item}");
+            assert_eq!(item["failures"], serde_json::json!({}), "{item}");
             assert!(item["runs"].as_u64().unwrap() >= 1, "{item}");
         }
         assert_eq!(report["cards"], 1_000);

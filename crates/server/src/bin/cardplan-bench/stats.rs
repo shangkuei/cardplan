@@ -14,11 +14,6 @@ pub fn percentile(samples: &[Duration], p: f64) -> Option<Duration> {
     Some(sorted[rank.clamp(1, sorted.len()) - 1])
 }
 
-/// Milliseconds with two decimals.
-pub fn ms(d: Duration) -> String {
-    format!("{:.2}", d.as_secs_f64() * 1_000.0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -45,10 +40,5 @@ mod tests {
         assert_eq!(percentile(&samples, 95.0), Some(Duration::from_millis(30)));
         assert_eq!(percentile(&samples, 0.0), Some(Duration::from_millis(10)));
         assert_eq!(percentile(&[], 95.0), None);
-    }
-
-    #[test]
-    fn milliseconds_show_two_decimals() {
-        assert_eq!(ms(Duration::from_micros(12_346)), "12.35");
     }
 }

@@ -2,7 +2,8 @@
 //! every time, so the report can give its percentiles.
 
 use crate::client::{Answer, Client};
-use crate::fixture::{self, Dataset, PROJECTS, Progress, SCHEMA};
+use crate::fixture::{self, Dataset, PROJECTS, PlanSpec, Progress, SCHEMA};
+use crate::stats::percentile;
 use cardplan_server::store::{AdminStore, CardHead, SqliteStore};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -56,7 +57,7 @@ impl Item {
 
     /// The measured value at the item's percentile.
     pub fn value(&self) -> Option<Duration> {
-        crate::stats::percentile(&self.samples, self.percentile)
+        percentile(&self.samples, self.percentile)
     }
 
     /// Met: every answer succeeded and the percentile is within the limit.
@@ -72,65 +73,40 @@ pub async fn all(
     data: &Dataset,
     runs: Runs,
 ) -> Result<Vec<Item>, String> {
-    let big = data.big();
+    let (big, small) = (data.big(), data.small());
     let project = PROJECTS[big.project];
-    let big_uri = format!("/api/v1/plans/{project}/{}", big.slug);
-    let small_uri = format!(
-        "/api/v1/plans/{}/{}",
-        PROJECTS[data.small().project],
-        data.small().slug
-    );
-    let n = |count: usize| format!("{} cards", count);
+    let plan_uri = |p: &PlanSpec| format!("/api/v1/plans/{}/{}", PROJECTS[p.project], p.slug);
+    let (big_uri, small_uri) = (plan_uri(big), plan_uri(small));
     // A read that answers fast with the wrong content would pass, so check once what
-    // each measured plan read returns before timing it.
-    for (uri, plan) in [(&big_uri, big), (&small_uri, data.small())] {
-        let answer = client.get(uri).await;
-        let cards = answer.body["cards"].as_array().map_or(0, Vec::len);
-        if answer.status != 200 || cards != plan.cards.len() {
-            return Err(format!(
-                "GET {uri}: {} with {cards} cards, expected {}",
-                answer.status,
-                plan.cards.len()
-            ));
-        }
-    }
-    let next = client.get("/api/v1/next").await;
-    if next.status != 200 || next.body["cards"].as_array().is_none_or(Vec::is_empty) {
-        return Err(format!("GET /api/v1/next: {} with no cards", next.status));
-    }
+    // each measured read returns before timing it.
+    check(client, &big_uri, Some(big.cards.len())).await?;
+    check(client, &small_uri, Some(small.cards.len())).await?;
+    check(client, "/api/v1/next", None).await?;
+    let board = |plan: &PlanSpec| format!("plan board, {} cards", plan.cards.len());
     let mut items = Vec::new();
-
     let reads = [
-        (
-            format!("plan board, {}", n(big.cards.len())),
-            150,
-            big_uri.clone(),
-        ),
-        (
-            format!("plan board, {}", n(data.small().cards.len())),
-            30,
-            small_uri,
-        ),
+        (board(big), 150, big_uri.clone()),
+        (board(small), 30, small_uri),
         ("next".to_owned(), 150, "/api/v1/next".to_owned()),
     ];
     for (name, limit, uri) in reads {
         items.push(read(client, runs, Item::new(name, 95.0, limit), |_| uri.clone()).await);
     }
 
-    let ready = client
-        .get(&format!("{big_uri}/cards?readiness=ready&state=todo"))
-        .await;
-    let primed = ready.body["cards"][0]["code"]
-        .as_str()
-        .ok_or_else(|| format!("no ready card to prime: {}", ready.body))?
-        .to_owned();
-    let prime = format!("/api/v1/cards/{project}/{primed}/prime");
-    let primed_answer = client.get(&prime).await;
-    if primed_answer.status != 200 || !primed_answer.body.to_string().contains(&primed) {
-        return Err(format!(
-            "GET {prime}: {} without the card",
-            primed_answer.status
-        ));
+    let ready = check(
+        client,
+        &format!("{big_uri}/cards?readiness=ready&state=todo"),
+        None,
+    )
+    .await?;
+    let primed = ready.body["cards"][0]["code"].clone();
+    let prime = format!(
+        "/api/v1/cards/{project}/{}/prime",
+        primed.as_str().unwrap_or_default()
+    );
+    let answer = client.get(&prime).await;
+    if answer.status != 200 || answer.body["card"]["code"] != primed {
+        return Err(format!("GET {prime}: {} without the card", answer.status));
     }
     items.push(
         read(client, runs, Item::new("prime", 95.0, 50), |_| {
@@ -139,19 +115,15 @@ pub async fn all(
         .await,
     );
 
-    let filter = |i: usize| format!("{big_uri}/cards?f.{SCHEMA}.area=a{:02}", i % fixture::AREAS);
     // Checked on the first card's area, which matches at least that card.
-    let area = big.cards[0].data["area"].as_str().unwrap_or_default();
-    let uri = format!("{big_uri}/cards?f.{SCHEMA}.area={area}");
-    let hits = client.get(&uri).await;
-    let got = hits.body["cards"].as_array().map_or(0, Vec::len);
-    let expected = big.cards.iter().filter(|c| c.data["area"] == area).count();
-    if hits.status != 200 || got != expected {
-        return Err(format!(
-            "GET {uri}: {} with {got} cards, expected {expected}",
-            hits.status
-        ));
-    }
+    let area = &big.cards[0].data["area"];
+    let hits = big.cards.iter().filter(|c| c.data["area"] == *area).count();
+    let uri = format!(
+        "{big_uri}/cards?f.{SCHEMA}.area={}",
+        area.as_str().unwrap_or_default()
+    );
+    check(client, &uri, Some(hits)).await?;
+    let filter = |i: usize| format!("{big_uri}/cards?f.{SCHEMA}.area=a{:02}", i % fixture::AREAS);
     items.push(
         read(
             client,
@@ -228,6 +200,19 @@ pub async fn all(
     items.push(backfill(client, data, runs).await?);
     items.push(rebuild(store, runs).await?);
     Ok(items)
+}
+
+/// GETs `uri` and checks that it answers 200 with `cards` cards, or at least one.
+async fn check(client: &Client, uri: &str, cards: Option<usize>) -> Result<Answer, String> {
+    let answer = client.get(uri).await;
+    let got = answer.body["cards"].as_array().map_or(0, Vec::len);
+    if answer.status == 200 && cards.map_or(got > 0, |n| got == n) {
+        return Ok(answer);
+    }
+    Err(format!(
+        "GET {uri}: {} with {got} cards, expected {cards:?}",
+        answer.status
+    ))
 }
 
 /// Runs the GETs `uri(i)` after a warm-up.
@@ -340,67 +325,58 @@ async fn rebuild(store: &SqliteStore, runs: Runs) -> Result<Item, String> {
     Ok(item)
 }
 
-/// The measured items as a Markdown table.
-pub fn table(items: &[Item]) -> String {
+/// The measured items as JSON, one object each, times in milliseconds.
+pub fn json(items: &[Item]) -> Vec<Value> {
+    let at = |i: &Item, p: f64| percentile(&i.samples, p).map(|d| d.as_secs_f64() * 1_000.0);
+    let mut counts = std::collections::BTreeMap::new();
+    items
+        .iter()
+        .map(|i| {
+            counts.clear();
+            i.failures
+                .iter()
+                .for_each(|s| *counts.entry(s.to_string()).or_insert(0) += 1);
+            json!({
+                "item": i.name, "runs": i.samples.len(), "percentile": i.percentile,
+                "limit_ms": i.limit.as_millis() as u64, "p50_ms": at(i, 50.0),
+                "p95_ms": at(i, 95.0), "p99_ms": at(i, 99.0), "max_ms": at(i, 100.0),
+                "failures": counts, "met": i.met(),
+            })
+        })
+        .collect()
+}
+
+/// The JSON items as a Markdown table.
+pub fn table(items: &[Value]) -> String {
     let mut out = String::from(
         "| Item | Runs | p50 ms | p95 ms | p99 ms | Max ms | Limit | Failures | Met |\n\
          | --- | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |\n",
     );
-    for item in items {
-        let at = |p: f64| {
-            crate::stats::percentile(&item.samples, p).map_or("-".to_owned(), crate::stats::ms)
+    for i in items {
+        let ms = |key: &str| {
+            i[key]
+                .as_f64()
+                .map_or("-".to_owned(), |v| format!("{v:.2}"))
         };
+        let failures = i["failures"].as_object().into_iter().flatten();
+        let failures: Vec<String> = failures.map(|(s, n)| format!("{n}× {s}")).collect();
         out.push_str(&format!(
             "| {} | {} | {} | {} | {} | {} | p{} ≤ {} ms | {} | {} |\n",
-            item.name,
-            item.samples.len(),
-            at(50.0),
-            at(95.0),
-            at(99.0),
-            at(100.0),
-            item.percentile,
-            item.limit.as_millis(),
-            failures(&item.failures),
-            if item.met() { "yes" } else { "no" },
+            i["item"].as_str().unwrap_or_default(),
+            i["runs"],
+            ms("p50_ms"),
+            ms("p95_ms"),
+            ms("p99_ms"),
+            ms("max_ms"),
+            i["percentile"],
+            i["limit_ms"],
+            if failures.is_empty() {
+                "none".to_owned()
+            } else {
+                failures.join(", ")
+            },
+            if i["met"] == true { "yes" } else { "no" },
         ));
     }
     out
-}
-
-fn failures(statuses: &[u16]) -> String {
-    if statuses.is_empty() {
-        return "none".to_owned();
-    }
-    let mut counts = std::collections::BTreeMap::new();
-    statuses
-        .iter()
-        .for_each(|s| *counts.entry(*s).or_insert(0) += 1);
-    counts
-        .iter()
-        .map(|(s, n)| format!("{n}× {s}"))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// The items as JSON, for tools that compare runs.
-pub fn json(items: &[Item]) -> Value {
-    let ms = |d: Option<Duration>| d.map(|d| d.as_secs_f64() * 1_000.0);
-    Value::Array(
-        items
-            .iter()
-            .map(|i| {
-                json!({
-                    "item": i.name,
-                    "runs": i.samples.len(),
-                    "percentile": i.percentile,
-                    "value_ms": ms(i.value()),
-                    "limit_ms": i.limit.as_millis() as u64,
-                    "p50_ms": ms(crate::stats::percentile(&i.samples, 50.0)),
-                    "max_ms": ms(crate::stats::percentile(&i.samples, 100.0)),
-                    "failures": i.failures,
-                    "met": i.met(),
-                })
-            })
-            .collect(),
-    )
 }
