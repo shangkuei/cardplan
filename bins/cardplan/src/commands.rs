@@ -42,7 +42,11 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 Ok(cell.get_or_init(|| c))
             };
             let mut get = |path: &str| client()?.get(path);
-            if let Some(view) = card::view(command, default, &mut get)? {
+            let view = match card::view(command, default, &mut get)? {
+                Some(view) => Some(view),
+                None => plan::view(command, default, &mut get)?,
+            };
+            if let Some(view) = view {
                 if cli.json {
                     output::json(&view.json);
                 } else {
@@ -66,7 +70,11 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 return Ok(());
             }
             let mut editor = EnvEditor(env);
-            let mut prepared = match card::prepare_edit(command, default, &mut get, &mut editor)? {
+            let edited = match card::prepare_edit(command, default, &mut get, &mut editor)? {
+                Some(edited) => Some(edited),
+                None => plan::prepare(command, default, &mut get, &mut editor)?,
+            };
+            let mut prepared = match edited {
                 Some(card::Edited::Write(p)) => p,
                 Some(card::Edited::Unchanged(card)) => {
                     if cli.json {
@@ -389,9 +397,11 @@ pub fn prepare(
                 ..Prepared::new(w, write)?
             }
         }
-        Command::Plan(PlanCommand::Ls { .. }) | Command::Schema(SchemaCommand::Ls { .. }) => {
+        Command::Plan(PlanCommand::Ls { .. } | PlanCommand::Show { .. })
+        | Command::Schema(SchemaCommand::Ls { .. }) => {
             unreachable!("run handles reads first")
         }
+        Command::Plan(PlanCommand::Edit(_)) => unreachable!("plan::prepare handles it"),
         Command::Card(_) | Command::Link(_) => unreachable!("card::prepare handles these"),
         Command::Login | Command::Use { .. } => unreachable!("run handles these first"),
     };
@@ -480,13 +490,14 @@ fn done_line(command: &Command, response: &Value, default: Option<&str>) -> Stri
         return line;
     }
     match command {
-        Command::Plan(PlanCommand::Ls { .. })
+        Command::Plan(PlanCommand::Ls { .. } | PlanCommand::Show { .. })
         | Command::Schema(SchemaCommand::Ls { .. })
         | Command::Card(_)
         | Command::Link(_) => {
             unreachable!("run handles reads first, and card::done_line card writes")
         }
         Command::Project(_) => format!("Added project {}", output::cell(&response["slug"])),
+        Command::Plan(PlanCommand::Edit(e)) => plan::done_line(&e.plan, response, default),
         Command::Plan(_) => format!(
             "Added plan {}/{}",
             output::cell(&response["project"]),
@@ -507,6 +518,7 @@ fn done_line(command: &Command, response: &Value, default: Option<&str>) -> Stri
 }
 
 mod card;
+mod plan;
 
 #[cfg(test)]
 mod tests;

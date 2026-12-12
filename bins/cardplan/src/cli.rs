@@ -160,6 +160,74 @@ pub enum PlanCommand {
         #[arg(long, value_name = "PROJECT")]
         project: Option<String>,
     },
+    /// Show a plan: its settings, lanes, phases, links, milestones, decisions and cards.
+    Show {
+        /// PROJECT/PLAN, or PLAN in the default project.
+        plan: String,
+    },
+    /// Edit a plan's settings (owner). With no setting flags, opens $EDITOR on the
+    /// settings a PATCH can write and sends what changed. A rerun sends a saved
+    /// request: the plan and `--from-file` only.
+    Edit(Box<PlanEdit>),
+}
+
+/// The arguments of `plan edit`.
+#[derive(Debug, Args)]
+pub struct PlanEdit {
+    /// PROJECT/PLAN, or PLAN in the default project.
+    pub plan: String,
+    #[arg(long)]
+    pub title: Option<String>,
+    #[arg(long)]
+    pub kicker: Option<String>,
+    #[arg(long)]
+    pub lede: Option<String>,
+    #[arg(long)]
+    pub revision: Option<String>,
+    /// A built-in workflow; it cannot change once the plan has cards.
+    #[arg(long)]
+    pub workflow: Option<String>,
+    /// What the plan calls its lanes.
+    #[arg(long)]
+    pub lane_label: Option<String>,
+    /// Read the plan's preamble from FILE.
+    #[arg(long, value_name = "FILE")]
+    pub preamble_file: Option<PathBuf>,
+    /// Read the plan's op preamble from FILE.
+    #[arg(long, value_name = "FILE")]
+    pub op_preamble_file: Option<PathBuf>,
+    /// A lane, KEY=TITLE. Repeat it for each lane: the lanes given replace the
+    /// plan's lanes, in order, and a lane kept by key keeps its note.
+    #[arg(long = "lane", value_name = "KEY=TITLE")]
+    pub lanes: Vec<String>,
+    /// A phase, KEY=TITLE; as --lane.
+    #[arg(long = "phase", value_name = "KEY=TITLE")]
+    pub phases: Vec<String>,
+    /// A header link, LABEL=URL. Repeat it for each link: the links given replace
+    /// the plan's links, in order.
+    #[arg(long = "link", value_name = "LABEL=URL")]
+    pub links: Vec<String>,
+    /// Clear a setting: kicker, lede, revision, preamble or op_preamble, or empty
+    /// a list: lanes, phases or links. Repeat it for each.
+    #[arg(long, value_name = "KEY")]
+    pub unset: Vec<String>,
+    /// The plan's version; read from the server when left out.
+    #[arg(long, value_name = "V")]
+    pub if_version: Option<u64>,
+    /// Send this request body as it is (what a rerun line names).
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "write_id",
+        conflicts_with_all = [
+            "title", "kicker", "lede", "revision", "workflow", "lane_label",
+            "preamble_file", "op_preamble_file", "lanes", "phases", "links", "unset",
+            "if_version",
+        ]
+    )]
+    pub from_file: Option<PathBuf>,
+    #[command(flatten)]
+    pub write: WriteOpts,
 }
 
 /// Which layer a schema command reads or writes: a project's, or one plan's.
