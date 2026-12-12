@@ -7,7 +7,7 @@ use crate::store::index::{card_ref, normalize};
 use crate::store::{
     CardHead, ProjectSchemas, ReadStore, Reject, Rejection, SchemaRow, Scope, StoreError,
 };
-use cardplan_core::module::{BUILTIN_ORDER, LinkEnd, blocks};
+use cardplan_core::module::{BUILTIN_ORDER, Blocked, LinkEnd, blocks};
 use cardplan_core::readiness::{CardStatus, LinkTarget, Readiness, readiness};
 use cardplan_core::schema::{FieldType, ScalarType};
 use cardplan_core::workflow::StateClass;
@@ -168,7 +168,7 @@ pub async fn plan_cards<S: ReadStore>(
     let mut cards = Vec::new();
     for head in &heads {
         // One card with bad stored data does not take the listing down with it.
-        let (ready, card) = match card_json(head, &others, readable.as_deref()) {
+        let (ready, card) = match card_json(head, &others, readable.as_deref(), false) {
             Ok(found) => found,
             Err(e) => {
                 bad_card(head, &e);
@@ -183,20 +183,20 @@ pub async fn plan_cards<S: ReadStore>(
     Ok(Ok(json!({ "cards": cards })))
 }
 
-/// One card of `project` as clients see it, with the cards it blocks and the behaviours
-/// its type turns on.
-pub async fn card<S: ReadStore>(
+/// The card `code` of `project` with the project's plans and schemas and the plans the
+/// caller reads (`None` for all), when `caller` may read it. A session cannot tell a
+/// missing card from one outside its plans.
+pub(super) async fn load<S: ReadStore>(
     store: &S,
     caller: &Caller,
     project: &str,
     code: &str,
-) -> Result<Result<Value, Rejection>, StoreError> {
+) -> Result<Result<(ProjectSchemas, Option<Vec<i64>>, CardHead), Rejection>, StoreError> {
     let (set, _) = match reach(store, caller, project, None).await? {
         Ok(found) => found,
         Err(r) => return Ok(Err(r)),
     };
     let readable = readable(caller, project, &set);
-    // A session cannot tell a missing card from one outside its plans.
     let Some(head) = store.card(project, code).await? else {
         return Ok(Err(if caller.scope == Scope::Owner {
             Rejection::NotFound
@@ -210,59 +210,36 @@ pub async fn card<S: ReadStore>(
     {
         return Ok(Err(Rejection::OutOfScope));
     }
-    let heads = std::slice::from_ref(&head);
-    let mut others = targets(store, heads).await?;
-    let edges = store.incoming(head.id).await?;
-    let missing: Vec<i64> = edges
-        .iter()
-        .map(|e| e.from)
-        .filter(|id| !others.contains_key(id))
-        .collect();
-    for other in store.cards_by_ids(head.project_id, &missing).await? {
-        others.insert(other.id, other);
-    }
-    let (_, mut out) =
-        card_json(&head, &others, readable.as_deref()).map_err(StoreError::Internal)?;
+    Ok(Ok((set, readable, head)))
+}
+
+/// One card of `project` as clients see it, with the cards it blocks and the behaviours
+/// its type turns on.
+pub async fn card<S: ReadStore>(
+    store: &S,
+    caller: &Caller,
+    project: &str,
+    code: &str,
+) -> Result<Result<Value, Rejection>, StoreError> {
+    let (set, readable, head) = match load(store, caller, project, code).await? {
+        Ok(found) => found,
+        Err(r) => return Ok(Err(r)),
+    };
     let rows: Vec<&SchemaRow> = set.rows.iter().collect();
-    let decided = match store.valid_decision(head.id).await? {
-        true => vec![head.id],
-        false => vec![],
-    };
-    // Bad stored data on this card or a source leaves it out of `blocks`, logged.
-    let incoming: Vec<_> = edges
-        .iter()
-        .filter_map(|e| {
-            edge_of(e)
-                .map_err(|m| eprintln!("cardplan-server: link from card {} skipped: {m}", e.from))
-                .ok()
-        })
-        .collect();
-    let sources: Vec<LinkEnd> = edges
-        .iter()
-        .filter_map(|e| others.get(&e.from))
-        .filter_map(|h| end_of(h, &rows, &[]).map_err(|m| bad_card(h, &m)).ok())
-        .collect();
-    // `null` when this card's own stored data leaves what it blocks unknown.
-    let blocked = match end_of(&head, &rows, &decided) {
-        Ok(this) => Some(blocks(&this, &incoming, &sources)),
-        Err(m) => {
-            bad_card(&head, &m);
-            None
-        }
-    };
-    let blocks = blocked.map(|blocked| {
+    let around = around(store, &head, &rows).await?;
+    let (_, mut out) = card_json(&head, &around.others, readable.as_deref(), false)
+        .map_err(StoreError::Internal)?;
+    let blocks = around.blocked.as_ref().map(|blocked| {
         blocked
             .iter()
             .filter_map(|b| {
-                let from = others.get(&b.card)?;
-                let hidden = readable
-                    .as_ref()
-                    .is_some_and(|p| !p.contains(&from.plan_id));
-                Some(if hidden {
-                    json!({"hidden": true, "kind": b.kind.as_str()})
-                } else {
-                    json!({"ref": format!("{project}/{}", from.code), "kind": b.kind.as_str()})
-                })
+                let from = around.others.get(&b.card)?;
+                Some(link_json(
+                    project,
+                    from,
+                    readable.as_deref(),
+                    Some(b.kind.as_str()),
+                ))
             })
             .collect::<Vec<Value>>()
     });
@@ -284,6 +261,84 @@ pub async fn card<S: ReadStore>(
     out["blocks"] = json!(blocks);
     out["behaviours"] = json!(behaviours);
     Ok(Ok(out))
+}
+
+/// What a single read needs around a card: the cards its links and merge name and the
+/// cards that link to it (with the card itself), by id, and the cards it blocks (`None`
+/// when its own stored data leaves that unknown).
+pub(super) struct Around {
+    pub(super) others: HashMap<i64, CardHead>,
+    pub(super) blocked: Option<Vec<Blocked>>,
+    /// Whether a card linking to it was left out (logged) for bad stored data.
+    pub(super) bad_source: bool,
+}
+
+/// Loads [`Around`] for `head`; `rows` are its project's schema definitions.
+pub(super) async fn around<S: ReadStore>(
+    store: &S,
+    head: &CardHead,
+    rows: &[&SchemaRow],
+) -> Result<Around, StoreError> {
+    let mut others = targets(store, std::slice::from_ref(head)).await?;
+    let edges = store.incoming(head.id).await?;
+    let missing: Vec<i64> = edges
+        .iter()
+        .map(|e| e.from)
+        .filter(|id| !others.contains_key(id))
+        .collect();
+    for other in store.cards_by_ids(head.project_id, &missing).await? {
+        others.insert(other.id, other);
+    }
+    let decided = match store.valid_decision(head.id).await? {
+        true => vec![head.id],
+        false => vec![],
+    };
+    // Bad stored data on this card or a source leaves it out of `blocks`, logged.
+    let incoming: Vec<_> = edges
+        .iter()
+        .filter_map(|e| {
+            edge_of(e)
+                .map_err(|m| eprintln!("cardplan-server: link from card {} skipped: {m}", e.from))
+                .ok()
+        })
+        .collect();
+    let loaded: Vec<&CardHead> = edges.iter().filter_map(|e| others.get(&e.from)).collect();
+    let sources: Vec<LinkEnd> = loaded
+        .iter()
+        .filter_map(|h| end_of(h, rows, &[]).map_err(|m| bad_card(h, &m)).ok())
+        .collect();
+    let bad_source = sources.len() != loaded.len() || incoming.len() != edges.len();
+    let blocked = match end_of(head, rows, &decided) {
+        Ok(this) => Some(blocks(&this, &incoming, &sources)),
+        Err(m) => {
+            bad_card(head, &m);
+            None
+        }
+    };
+    Ok(Around {
+        others,
+        blocked,
+        bad_source,
+    })
+}
+
+/// A linked card as `{ref, kind}` (no `kind` when `None`), or `{hidden: true, kind}` when
+/// it is in a plan outside `readable`.
+pub(super) fn link_json(
+    project: &str,
+    card: &CardHead,
+    readable: Option<&[i64]>,
+    kind: Option<&str>,
+) -> Value {
+    let mut out = if readable.is_some_and(|p| !p.contains(&card.plan_id)) {
+        json!({"hidden": true})
+    } else {
+        json!({"ref": format!("{project}/{}", card.code)})
+    };
+    if let Some(kind) = kind {
+        out["kind"] = Value::from(kind);
+    }
+    out
 }
 
 /// The index value a filter on `path` looks up, from the client's `raw` text: a card
@@ -370,7 +425,7 @@ async fn index_value<S: ReadStore>(
 
 /// The cards of the project of `heads` (all in one project) that `heads` reference
 /// through links or merges, with `heads` themselves, by id.
-async fn targets<S: ReadStore>(
+pub(super) async fn targets<S: ReadStore>(
     store: &S,
     heads: &[CardHead],
 ) -> Result<HashMap<i64, CardHead>, StoreError> {
@@ -407,21 +462,21 @@ async fn targets<S: ReadStore>(
     Ok(known)
 }
 
-fn merged(head: &CardHead) -> bool {
+pub(super) fn merged(head: &CardHead) -> bool {
     head.fields
         .pointer("/lifecycle/merged_into")
         .is_some_and(|v| !v.is_null())
 }
 
 /// Logs stored data that a read had to leave out.
-fn bad_card(head: &CardHead, reason: &str) {
+pub(super) fn bad_card(head: &CardHead, reason: &str) {
     eprintln!(
         "cardplan-server: card {} read without part of its data: {reason}",
         head.id
     );
 }
 
-fn class(head: &CardHead) -> Result<StateClass, String> {
+pub(super) fn class(head: &CardHead) -> Result<StateClass, String> {
     head.class
         .as_deref()
         .and_then(StateClass::parse)
@@ -430,11 +485,13 @@ fn class(head: &CardHead) -> Result<StateClass, String> {
 
 /// A card as clients see it, with its readiness: card references as codes (a card in a
 /// plan outside `readable` as `{"hidden": true}`, a missing one as null), no claim hash but whether it is
-/// claimed, no `_v` keys and no tombstones (their versions stay in `versions`).
-fn card_json(
+/// claimed, no `_v` keys unless `keep_versions` and no tombstones (their versions stay in
+/// `versions`).
+pub(super) fn card_json(
     head: &CardHead,
     others: &HashMap<i64, CardHead>,
     readable: Option<&[i64]>,
+    keep_versions: bool,
 ) -> Result<(Option<Readiness>, Value), String> {
     let target = |v: &Value| card_ref(v).and_then(|id| others.get(&id));
     let hidden = |t: &CardHead| readable.is_some_and(|p| !p.contains(&t.plan_id));
@@ -452,7 +509,9 @@ fn card_json(
                 continue;
             }
             let mut value = value.clone();
-            if let Value::Object(m) = &mut value {
+            if let Value::Object(m) = &mut value
+                && !keep_versions
+            {
                 m.remove("_v");
             }
             match name.as_str() {

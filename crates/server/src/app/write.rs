@@ -87,6 +87,7 @@ pub struct App<S> {
     secret: Secret,
     registry: Registry,
     committed: broadcast::Sender<Committed>,
+    public_url: Option<String>,
 }
 
 impl<S: std::fmt::Debug> std::fmt::Debug for App<S> {
@@ -118,12 +119,24 @@ impl<S: WriteStore> App<S> {
             secret,
             registry,
             committed: broadcast::channel(PUBLISH_CAPACITY).0,
+            public_url: None,
         }
     }
 
     /// The registered modules.
     pub fn registry(&self) -> &Registry {
         &self.registry
+    }
+
+    /// This app with the server's public base URL, which page links start with.
+    pub fn with_public_url(mut self, url: Option<String>) -> Self {
+        self.public_url = url;
+        self
+    }
+
+    /// The server's public base URL, without a trailing slash; `None` when not set.
+    pub fn public_url(&self) -> Option<&str> {
+        self.public_url.as_deref()
     }
 
     /// The store.

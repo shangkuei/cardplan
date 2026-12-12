@@ -1,0 +1,515 @@
+//! What a session reads about its card: `prime` and the composed opening prompt.
+
+use super::card::{Around, around, bad_card, card_json, class, link_json, load, merged};
+use super::status::{card_of, data_schemas, end_of, types_of, workflow_from};
+use super::token::Caller;
+use crate::store::index::card_ref;
+use crate::store::{CardHead, PlanRow, ReadStore, Rejection, SchemaRow, Scope, StoreError};
+use cardplan_core::module::{
+    DECISION_ON_DONE, Link, LinkKind, Preamble, ReadView, Registry, TypeDef, gates_open,
+};
+use cardplan_core::prompt::{Placeholders, PreambleKind, Preambles, compose};
+use cardplan_core::readiness::{CardStatus, LinkTarget, Readiness, readiness};
+use cardplan_core::schema::DataSchema;
+use cardplan_core::workflow::{StateClass, Workflow};
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+/// Everything a session needs to start on the card `code` of `project`, in the shape of
+/// `cardplan prime --json` without the CLI's `pending`.
+pub async fn prime<S: ReadStore>(
+    store: &S,
+    registry: &Registry,
+    caller: &Caller,
+    project: &str,
+    code: &str,
+) -> Result<Result<Value, Rejection>, StoreError> {
+    let (set, readable, head) = match load(store, caller, project, code).await? {
+        Ok(found) => found,
+        Err(r) => return Ok(Err(r)),
+    };
+    let readable = readable.as_deref();
+    let rows: Vec<&SchemaRow> = set.rows.iter().collect();
+    let plan = plan_of(store, project, head.plan_id).await?;
+    let workflow = workflow_from(&store.workflow(head.plan_id).await?).map_err(internal)?;
+    let card = card_of(&head).map_err(internal)?;
+    let Around {
+        mut others,
+        blocked,
+        bad_source,
+    } = around(store, &head, &rows).await?;
+    // The start targets of the cards this one blocks, to tell which it unlocks.
+    let sources: Vec<CardHead> = blocked
+        .iter()
+        .flatten()
+        .filter_map(|b| others.get(&b.card).cloned())
+        .collect();
+    let wanted: Vec<i64> = sources
+        .iter()
+        .flat_map(|s| link_targets(s, LinkKind::Start))
+        .filter(|id| !others.contains_key(id))
+        .collect();
+    for other in store.cards_by_ids(head.project_id, &wanted).await? {
+        others.insert(other.id, other);
+    }
+    let (ready, out) = card_json(&head, &others, readable, true).map_err(internal)?;
+    let types = types_of(&rows, Some(head.plan_id));
+    let def = types
+        .as_ref()
+        .map_err(|m| bad_card(&head, m))
+        .ok()
+        .and_then(|t| t.get(&head.type_name).cloned());
+    let merged_schemas = applied_schemas(&rows, &head, def.as_ref());
+    let schemas_ok = merged_schemas.is_ok();
+    let schemas = merged_schemas.unwrap_or_default();
+    let roles: Map<String, Value> = card
+        .roles(&schemas.iter().collect::<Vec<_>>())
+        .into_iter()
+        .map(|(role, value)| (role.as_str().to_owned(), value))
+        .collect();
+
+    let mut seen = BTreeSet::new();
+    let waits_on: Vec<Value> = ready
+        .as_ref()
+        .map_or(&[][..], Readiness::waits_on)
+        .iter()
+        .filter(|c| seen.insert(c.as_str()))
+        .filter_map(|c| {
+            let t = link_targets(&head, LinkKind::Start)
+                .filter_map(|id| others.get(&id))
+                .find(|t| t.code == *c)?;
+            Some(with_state(link_json(project, t, readable, None), t))
+        })
+        .collect();
+    let (gates, unknown) = open_gates(store, &head, &others, &rows).await?;
+    let gates_json: Vec<Value> = gates
+        .iter()
+        .map(|t| with_state(link_json(project, t, readable, Some("finish")), t))
+        .collect();
+    let blocks: Value = match &blocked {
+        Some(blocked) => blocked
+            .iter()
+            .filter_map(|b| {
+                let from = others.get(&b.card)?;
+                Some(link_json(project, from, readable, Some(b.kind.as_str())))
+            })
+            .collect(),
+        None => Value::Null,
+    };
+    let unlocks: Vec<Value> = match ready {
+        None | Some(Readiness::Closed) => vec![],
+        _ => blocked
+            .iter()
+            .flatten()
+            .filter(|b| b.kind == LinkKind::Start)
+            .filter_map(|b| others.get(&b.card))
+            .filter(|s| unlocked_by(s, head.id, &others))
+            .map(|s| link_json(project, s, readable, None))
+            .collect(),
+    };
+    let mut reserved: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (namespace, value) in store.reserved(head.id).await? {
+        reserved.entry(namespace).or_default().push(value);
+    }
+    let decisions: Vec<Value> = store
+        .decisions(head.plan_id)
+        .await?
+        .into_iter()
+        .map(|(title, body)| json!({"title": title, "body": body}))
+        .collect();
+    // Bad stored data on the card's type settings or a linked card makes every status
+    // write answer 500, so no move is offered.
+    let bad_start = link_targets(&head, LinkKind::Start)
+        .filter_map(|id| others.get(&id))
+        .any(|t| end_of(t, &rows, &[]).map_err(|m| bad_card(t, &m)).is_err());
+    let sound = types.is_ok() && schemas_ok && !unknown && !bad_source && !bad_start;
+    let writable = sound && !head.archived && !merged(&head) && plan.status != "archived";
+    // A session writes to an active card only with its claim; an unclaimed one is not its.
+    let session = caller.scope == Scope::Session;
+    let unclaimed = head
+        .fields
+        .pointer("/workflow/claim_hash")
+        .is_none_or(Value::is_null);
+    let active = class(&head).is_ok_and(|c| c == StateClass::Active);
+    let theirs = !(session && active && unclaimed);
+    let allowed_next = match (&ready, writable && theirs) {
+        (Some(ready), true) => {
+            allowed_next(&workflow, &head.state, ready, !gates.is_empty(), session)
+        }
+        _ => vec![],
+    };
+
+    let mut prime = json!({
+        "ref": format!("{project}/{}", head.code),
+        "plan": {
+            "project": project,
+            "plan": plan.slug,
+            "workflow": plan.workflow,
+            "done_state": workflow.done_state(),
+        },
+        "card": {"code": out["code"], "title": out["title"], "fields": out["fields"]},
+        "versions": card.versions(),
+        "behaviours": def.as_ref().map(|d| d.behaviours.clone()).unwrap_or_default(),
+        "roles": roles,
+        "readiness": ready.as_ref().map(Readiness::as_str),
+        "waits_on": waits_on,
+        "gates_open": gates_json,
+        "blocks": blocks,
+        "unlocks": unlocks,
+        "reserved": reserved,
+        "decisions": decisions,
+        "allowed_next": allowed_next,
+    });
+    let modules: Map<String, Value> = registry
+        .modules()
+        .filter_map(|m| Some((m.name().to_owned(), m.decorate(&ReadView { card: &card })?)))
+        .collect();
+    if !modules.is_empty() {
+        prime["modules"] = Value::Object(modules);
+    }
+    Ok(Ok(prime))
+}
+
+/// The opening prompt of the card `code` of `project`: the shared text its type selects,
+/// the item line and the card's own prompt, with placeholders filled in. `{PAGE_URL}`
+/// is the card page, `/cards/{project}/{code}`, under `public_url` (the path alone when
+/// `None`).
+pub async fn prompt<S: ReadStore>(
+    store: &S,
+    caller: &Caller,
+    project: &str,
+    code: &str,
+    public_url: Option<&str>,
+) -> Result<Result<String, Rejection>, StoreError> {
+    let (set, _, head) = match load(store, caller, project, code).await? {
+        Ok(found) => found,
+        Err(r) => return Ok(Err(r)),
+    };
+    let rows: Vec<&SchemaRow> = set.rows.iter().collect();
+    let plan = plan_of(store, project, head.plan_id).await?;
+    let workflow = workflow_from(&store.workflow(head.plan_id).await?).map_err(internal)?;
+    let card = card_of(&head).map_err(internal)?;
+    // Type settings that do not parse leave the prompt without a preamble or roles.
+    let types = types_of(&rows, Some(head.plan_id))
+        .map_err(|m| bad_card(&head, &m))
+        .ok();
+    let def = types.as_ref().and_then(|t| t.get(&head.type_name));
+    let schemas = applied_schemas(&rows, &head, def).unwrap_or_default();
+    let (preamble, op_preamble) = store.preambles(head.plan_id).await?;
+    let preambles = Preambles {
+        preamble: preamble.as_deref(),
+        op_preamble: op_preamble.as_deref(),
+    };
+    let kind = def.and_then(|d| d.preamble).map(|p| match p {
+        Preamble::Preamble => PreambleKind::Preamble,
+        Preamble::OpPreamble => PreambleKind::OpPreamble,
+    });
+    let page_url = format!(
+        "{}/cards/{project}/{}",
+        public_url.unwrap_or_default(),
+        head.code
+    );
+    let places = Placeholders {
+        project,
+        plan: &plan.slug,
+        page_url: &page_url,
+        done_state: workflow.done_state(),
+    };
+    let text = compose(
+        &card,
+        &schemas.iter().collect::<Vec<_>>(),
+        preambles.select(kind),
+        &places,
+    );
+    Ok(Ok(text))
+}
+
+/// A public base URL as `serve --public-url` takes it: `http://` or `https://`, a host,
+/// and an optional path, with no query or fragment. Trailing slashes are dropped.
+pub fn public_url(raw: &str) -> Option<String> {
+    let rest = raw
+        .strip_prefix("https://")
+        .or_else(|| raw.strip_prefix("http://"))?;
+    let host = rest.split('/').next().unwrap_or_default();
+    let clean = |c: char| c.is_ascii_graphic() && !matches!(c, '?' | '#' | '@');
+    (!host.is_empty() && raw.chars().all(clean)).then(|| raw.trim_end_matches('/').to_owned())
+}
+
+fn internal(message: impl ToString) -> StoreError {
+    StoreError::Internal(message.to_string())
+}
+
+/// The plan `id` of `project`.
+async fn plan_of<S: ReadStore>(store: &S, project: &str, id: i64) -> Result<PlanRow, StoreError> {
+    store
+        .plans(Some(project))
+        .await?
+        .into_iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| internal(format!("no plan {id} in project {project}")))
+}
+
+/// The data schemas the card's type applies, merged in its plan; `Err` (logged) when
+/// they do not merge.
+fn applied_schemas(
+    rows: &[&SchemaRow],
+    head: &CardHead,
+    def: Option<&TypeDef>,
+) -> Result<Vec<DataSchema>, ()> {
+    let names = def.map(|d| d.schemas.clone()).unwrap_or_default();
+    data_schemas(rows, Some(head.plan_id), &names).map_err(|m| bad_card(head, &m))
+}
+
+/// The ids `head` links to with `kind`, in link order.
+fn link_targets(head: &CardHead, kind: LinkKind) -> impl Iterator<Item = i64> + '_ {
+    head.fields
+        .pointer("/links/items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(move |item| item.get("kind").and_then(Value::as_str) == Some(kind.as_str()))
+        .filter_map(|item| item.get("to").and_then(card_ref))
+}
+
+/// `link` with the linked card's state, unless it is hidden.
+fn with_state(mut link: Value, card: &CardHead) -> Value {
+    if link.get("hidden").is_none() {
+        link["state"] = Value::from(card.state.clone());
+    }
+    link
+}
+
+/// The finish-link targets of `head` whose gate is not met yet, in link order, and
+/// whether a target was left out (logged) because it is missing or its stored data is
+/// bad.
+async fn open_gates<'a, S: ReadStore>(
+    store: &S,
+    head: &CardHead,
+    others: &'a HashMap<i64, CardHead>,
+    rows: &[&SchemaRow],
+) -> Result<(Vec<&'a CardHead>, bool), StoreError> {
+    let links: Vec<Link> = link_targets(head, LinkKind::Finish)
+        .map(|to| Link {
+            to,
+            kind: LinkKind::Finish,
+        })
+        .collect();
+    let mut ends = Vec::new();
+    let mut unknown = false;
+    for link in &links {
+        let Some(target) = others.get(&link.to) else {
+            eprintln!(
+                "cardplan-server: card {} has a finish link to no card of the project",
+                head.id
+            );
+            unknown = true;
+            continue;
+        };
+        let records = types_of(rows, Some(target.plan_id)).is_ok_and(|t| {
+            t.get(&target.type_name)
+                .is_some_and(|d| d.behaviours.iter().any(|b| b == DECISION_ON_DONE))
+        });
+        let decided = match records && store.valid_decision(target.id).await? {
+            true => vec![target.id],
+            false => vec![],
+        };
+        match end_of(target, rows, &decided) {
+            Ok(end) => ends.push(end),
+            Err(m) => {
+                bad_card(target, &m);
+                unknown = true;
+            }
+        }
+    }
+    let open = gates_open(&links, &ends)
+        .iter()
+        .filter_map(|c| others.get(&c.card))
+        .collect();
+    Ok((open, unknown))
+}
+
+/// Whether `source`, which waits on the card `this`, turns ready once `this` closes: it
+/// is not started and every other start target is closed.
+fn unlocked_by(source: &CardHead, this: i64, others: &HashMap<i64, CardHead>) -> bool {
+    let Ok(own) = class(source) else {
+        return false;
+    };
+    let mut start = Vec::new();
+    for id in link_targets(source, LinkKind::Start) {
+        if id == this {
+            continue;
+        }
+        let Some(target) = others.get(&id) else {
+            return false;
+        };
+        let Ok(class) = class(target) else {
+            return false;
+        };
+        start.push(LinkTarget {
+            code: target.code.clone(),
+            class,
+            merged: merged(target),
+            valid_decision: None,
+        });
+    }
+    let status = CardStatus {
+        class: own,
+        merged: merged(source),
+    };
+    readiness(status, &start) == Readiness::Ready
+}
+
+/// The states a status write may move the card to from `state` without force: the
+/// workflow's transitions, less a move into the active class unless the card is ready,
+/// a move into the done class while gates are open (or unknown), and, for a session,
+/// the moves its claim rule refuses (from outside the active class only a claim or a
+/// move between the open and parked classes); in the workflow's state order. A card
+/// that waits on others may make no move, as the shape of `prime` sets out. A session is
+/// assumed to hold the claim of an active card, and module checks such as
+/// `pr_required` are not reflected: a move into `review` may need `pr` in the same write.
+fn allowed_next(
+    workflow: &Workflow,
+    state: &str,
+    ready: &Readiness,
+    gated: bool,
+    session: bool,
+) -> Vec<String> {
+    use StateClass::{Active, Done, Open, Parked};
+    let Some(from) = workflow.class_of(state) else {
+        return vec![];
+    };
+    if matches!(ready, Readiness::Wait(_)) {
+        return vec![];
+    }
+    workflow
+        .states()
+        .iter()
+        .filter(|s| {
+            workflow
+                .transitions()
+                .iter()
+                .any(|t| t.from == state && t.to == s.key && t.session_ok)
+        })
+        .filter(|s| !(s.class == Active && from != Active && *ready != Readiness::Ready))
+        .filter(|s| !(gated && s.class == Done && from != Done))
+        .filter(|s| {
+            !session
+                || from == Active
+                || s.class == Active
+                || matches!((from, s.class), (Open, Parked) | (Parked, Open))
+        })
+        .map(|s| s.key.clone())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cardplan_core::workflow::{StateDef, TransitionDef, WorkflowDef};
+
+    #[test]
+    fn public_urls_are_http_with_a_host() {
+        assert_eq!(
+            public_url("https://plan.example.com/").as_deref(),
+            Some("https://plan.example.com")
+        );
+        assert_eq!(
+            public_url("http://localhost:9000/cp").as_deref(),
+            Some("http://localhost:9000/cp")
+        );
+        for bad in [
+            "",
+            "plan.example.com",
+            "ftp://x",
+            "https://",
+            "https:///x",
+            "https://a b",
+            "https://x/?q=1",
+            "https://x/#f",
+            "https://u@x",
+        ] {
+            assert_eq!(public_url(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_waiting_card_may_make_no_move() {
+        let wf = Workflow::deferrable();
+        let wait = Readiness::Wait(vec!["A1".into()]);
+        assert!(allowed_next(&wf, "todo", &wait, false, true).is_empty());
+        assert!(allowed_next(&wf, "todo", &wait, false, false).is_empty());
+        assert_eq!(
+            allowed_next(&wf, "todo", &Readiness::Ready, false, true),
+            ["doing", "deferred"]
+        );
+        assert_eq!(
+            allowed_next(&wf, "review", &Readiness::Doing, true, true),
+            ["doing"]
+        );
+        assert_eq!(
+            allowed_next(&wf, "review", &Readiness::Doing, false, true),
+            ["doing", "done"]
+        );
+        assert!(allowed_next(&wf, "nowhere", &Readiness::Ready, false, true).is_empty());
+    }
+
+    /// A custom workflow with session moves from open to done and between done states.
+    fn custom() -> Workflow {
+        let state = |key: &str, class| StateDef {
+            key: key.into(),
+            label: key.into(),
+            class,
+        };
+        let move_ = |from: &str, to: &str| TransitionDef {
+            from: from.into(),
+            to: to.into(),
+            session_ok: true,
+        };
+        Workflow::new(WorkflowDef {
+            name: "custom".into(),
+            states: vec![
+                state("todo", StateClass::Open),
+                state("doing", StateClass::Active),
+                state("done", StateClass::Done),
+                state("released", StateClass::Done),
+            ],
+            initial: "todo".into(),
+            transitions: vec![
+                move_("todo", "doing"),
+                move_("todo", "done"),
+                move_("done", "released"),
+                move_("done", "todo"),
+            ],
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_session_gets_only_what_its_claim_rule_allows() {
+        let wf = custom();
+        let ready = Readiness::Ready;
+        assert_eq!(allowed_next(&wf, "todo", &ready, false, true), ["doing"]);
+        assert_eq!(
+            allowed_next(&wf, "todo", &ready, false, false),
+            ["doing", "done"]
+        );
+        assert!(allowed_next(&wf, "done", &Readiness::Closed, false, true).is_empty());
+        assert_eq!(
+            allowed_next(&wf, "done", &Readiness::Closed, false, false),
+            ["todo", "released"]
+        );
+    }
+
+    #[test]
+    fn gates_only_hold_back_a_move_into_the_done_class() {
+        let wf = custom();
+        assert_eq!(
+            allowed_next(&wf, "done", &Readiness::Closed, true, false),
+            ["todo", "released"]
+        );
+        assert_eq!(
+            allowed_next(&wf, "todo", &Readiness::Ready, true, false),
+            ["doing"]
+        );
+    }
+}

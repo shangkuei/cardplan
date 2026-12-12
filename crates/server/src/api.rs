@@ -73,6 +73,18 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
             post(cards::unarchive::<S>),
         )
         .route(
+            "/api/v1/cards/{project}/{code}/status",
+            post(cards::status::<S>),
+        )
+        .route(
+            "/api/v1/cards/{project}/{code}/prime",
+            get(cards::prime::<S>),
+        )
+        .route(
+            "/api/v1/cards/{project}/{code}/prompt",
+            get(cards::prompt::<S>),
+        )
+        .route(
             "/api/v1/cards/{project}/{code}/links",
             post(cards::add_link::<S>).delete(cards::remove_link::<S>),
         )
