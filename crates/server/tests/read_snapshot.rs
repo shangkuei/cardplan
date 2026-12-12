@@ -115,7 +115,7 @@ impl ReadStore for Interleaving {
     async fn reserved(&self, card: i64) -> Result<Vec<(String, String)>, StoreError> {
         self.inner.reserved(card).await
     }
-    async fn lanes(&self, plan: i64) -> Result<Vec<(String, i64)>, StoreError> {
+    async fn lanes(&self, plan: i64) -> Result<Vec<String>, StoreError> {
         self.inner.lanes(plan).await
     }
 }

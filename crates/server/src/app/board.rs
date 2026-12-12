@@ -136,14 +136,14 @@ async fn sweep<S: ReadStore>(store: &S, caller: &Caller) -> Result<Sweep, StoreE
                     plan.id
                 ),
             }
-            let order = store.lanes(plan.id).await?.into_iter().collect();
+            let order = (store.lanes(plan.id).await?.into_iter()).zip(0..).collect();
             lanes.insert(plan.id, order);
             heads.extend(cards);
         }
         // `targets` looks up missing cards in the project of its first card.
-        let own: Vec<CardHead> = heads[first..].to_vec();
+        let own = &heads[first..];
         if let Some(head) = own.first() {
-            others.insert(head.project_id, targets(store, &own).await?);
+            others.insert(head.project_id, targets(store, own).await?);
         }
         first = heads.len();
     }
@@ -233,11 +233,15 @@ pub async fn next<S: ReadStore>(
     let sweep = sweep(store, caller).await?;
     let seen = sweep.seen();
     // The cards each card is a start target of, among the cards shown, each once.
-    let mut sources: HashMap<i64, Vec<&CardHead>> = HashMap::new();
+    // Keyed by project too: a link resolves only within its card's project.
+    let mut sources: HashMap<(i64, i64), Vec<&CardHead>> = HashMap::new();
     for s in &seen {
         let to: BTreeSet<i64> = link_targets(s.head, LinkKind::Start).collect();
         for id in to {
-            sources.entry(id).or_default().push(s.head);
+            sources
+                .entry((s.head.project_id, id))
+                .or_default()
+                .push(s.head);
         }
     }
     let has = |s: &Seen, b: &str| s.behaviours.map(|on| on.iter().any(|x| x == b));
@@ -247,11 +251,13 @@ pub async fn next<S: ReadStore>(
         .filter(|s| phase.is_none_or(|p| s.phase() == Some(p)))
         .map(|s| {
             let to = has(s, PR_ON_REVIEW).map(|agent| if agent { Who::Agent } else { Who::You });
-            let unlocks = sources.get(&s.head.id).map_or(0, |list| {
-                list.iter()
-                    .filter(|src| unlocked_by(src, s.head.id, sweep.others_of(src)))
-                    .count()
-            });
+            let unlocks = sources
+                .get(&(s.head.project_id, s.head.id))
+                .map_or(0, |list| {
+                    list.iter()
+                        .filter(|src| unlocked_by(src, s.head.id, sweep.others_of(src)))
+                        .count()
+                });
             (s, to, unlocks)
         })
         // A card whose type is unknown goes to no one in particular.

@@ -301,10 +301,19 @@ async fn a_plan_with_bad_type_settings_sends_its_cards_to_no_one() {
 async fn a_link_to_a_card_of_another_project_resolves_to_nothing() {
     let s = setup().await;
     // X1 (project `other`) is in the sweep; A5 names its id in a start link.
-    for statement in
-        [card(21, "X1", 3, "code", "merged", "{}")
-            .replace("\"project_id\": 1", "\"project_id\": 2")]
-    {
+    // X3 (project `other`) names A1's id in a start link: it does not count for A1.
+    for statement in [
+        card(21, "X1", 3, "code", "merged", "{}").replace("\"project_id\": 1", "\"project_id\": 2"),
+        card(
+            23,
+            "X3",
+            3,
+            "code",
+            "todo",
+            r#"{"links": {"items": [{"to": 1, "kind": "start"}]}}"#,
+        )
+        .replace("\"project_id\": 1", "\"project_id\": 2"),
+    ] {
         let statement = format!("INSERT INTO card (id, code, title, fields) VALUES {statement}");
         sqlx::query(AssertSqlSafe(statement))
             .execute(s.store.pool())
@@ -326,6 +335,7 @@ async fn a_link_to_a_card_of_another_project_resolves_to_nothing() {
         ["A4", "O1", "A1", "D1", "B1"],
         "{next}"
     );
+    assert_eq!(next["cards"][2]["unlocks"], 2, "A3 and B2, not X3: {next}");
 }
 
 #[tokio::test]
@@ -341,4 +351,20 @@ async fn a_card_of_a_type_its_settings_do_not_define_goes_to_no_one() {
     assert_eq!(next["cards"][1]["who"], Value::Null, "{next}");
     let (_, you) = s.get("/api/v1/next?who=you", &s.owner).await;
     assert_eq!(codes(&you["cards"]), ["D1"]);
+}
+
+#[tokio::test]
+async fn a_lane_the_plan_does_not_define_sorts_last() {
+    let s = setup().await;
+    sqlx::query(r#"UPDATE card SET fields = json_set(fields, '$.plan.lane', 'zzz') WHERE id = 6"#)
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    s.store.rebuild_index(&|_| vec![]).await.unwrap();
+    let (_, next) = s.get("/api/v1/next", &s.owner).await;
+    assert_eq!(
+        codes(&next["cards"]),
+        ["O1", "A1", "A5", "A4", "D1", "B1"],
+        "{next}"
+    );
 }
