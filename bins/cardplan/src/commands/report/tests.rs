@@ -295,6 +295,17 @@ fn a_lost_scope_drops_the_write_and_says_it_cannot_be_checked() {
     let Err(Failure::Local(e)) = send(&api, &k.1, &resolved(&["note", "C1", "a"], None)) else {
         panic!("refused")
     };
+    assert!(e.contains("the write was not applied"), "{e}");
+    send(
+        &scripted(vec![unknown()]),
+        &k.1,
+        &resolved(&["note", "C1", "a"], None),
+    )
+    .unwrap_err();
+    let api = scripted(vec![refused(403, "out_of_scope")]);
+    let Err(Failure::Local(e)) = send(&api, &k.1, &resolved(&["note", "C1", "b"], None)) else {
+        panic!("refused")
+    };
     assert!(
         e.contains("ask the owner to check the card's events and inbox"),
         "{e}"
@@ -599,4 +610,17 @@ fn the_same_write_id_with_other_arguments_sends_the_kept_write_alone() {
     let out = send(&api, &k.1, &other).unwrap();
     assert!(matches!(out, Reported::Replayed(_)), "{out:?}");
     assert_eq!(last_sent(&api).0["note"], "x");
+}
+
+#[test]
+fn status_texts_may_start_with_a_hyphen() {
+    let r = resolved(
+        &[
+            "status", "C1", "review", "--note", "-1 flaky", "--todo", "-check", "--ask", "-why",
+        ],
+        None,
+    );
+    assert_eq!(r.fields["note"], "-1 flaky");
+    assert_eq!(r.fields["todo"], json!(["-check"]));
+    assert_eq!(r.fields["ask"], json!(["-why"]));
 }

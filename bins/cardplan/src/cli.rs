@@ -232,7 +232,7 @@ pub struct StatusArgs {
     /// The state to move to.
     pub state: String,
     /// The note (at most 200 characters).
-    #[arg(long, value_name = "TEXT")]
+    #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
     pub note: Option<String>,
     /// The pull request number.
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(i64).range(1..))]
@@ -241,10 +241,10 @@ pub struct StatusArgs {
     #[arg(long, conflicts_with = "pr")]
     pub clear_pr: bool,
     /// Something left for the owner to do; repeat for more.
-    #[arg(long = "todo", value_name = "TEXT")]
+    #[arg(long = "todo", value_name = "TEXT", allow_hyphen_values = true)]
     pub todo: Vec<String>,
     /// A question for the owner; repeat for more.
-    #[arg(long = "ask", value_name = "QUESTION")]
+    #[arg(long = "ask", value_name = "QUESTION", allow_hyphen_values = true)]
     pub ask: Vec<String>,
     /// The card's workflow version; the version the CLI kept when left out (read from
     /// the server when it kept none).

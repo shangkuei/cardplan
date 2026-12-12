@@ -443,7 +443,9 @@ fn settle(
                 st.pending = None;
                 behind
             })?;
-            for b in behind {
+            // A resend is answered from the first answer's receipt, which may be older
+            // than what a prime kept since: no rollback to warn about.
+            for b in behind.into_iter().filter(|_| !resend) {
                 eprintln!(
                     "warning: {}",
                     session::rollback_warning(&b.key, b.answered, b.kept, card)
@@ -458,6 +460,12 @@ fn settle(
                 return Err(Failure::Local(format!(
                     "{} refused this write ({status} {code}): only the owner may use --force or --ignore-gates",
                     api.server().as_str()
+                )));
+            }
+            if !resend {
+                return Err(Failure::Local(format!(
+                    "the token does not reach {} ({status} {code}): the write was not applied",
+                    card.full()
                 )));
             }
             Err(Failure::Local(format!(
