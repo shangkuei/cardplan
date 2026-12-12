@@ -10,9 +10,9 @@ mod stats;
 use cardplan_server::api;
 use cardplan_server::app::plugins;
 use cardplan_server::app::secret::Secret;
+use cardplan_server::app::start;
 use cardplan_server::app::token;
-use cardplan_server::app::write::App;
-use cardplan_server::store::{AdminStore, BUSY_TIMEOUT, Reads, SqliteStore};
+use cardplan_server::store::{AdminStore, BUSY_TIMEOUT, SqliteStore};
 use client::Client;
 use measure::Runs;
 use std::path::PathBuf;
@@ -110,13 +110,12 @@ async fn run(args: Args) -> Result<bool, String> {
         .map_err(text)?;
     store.migrate().await.map_err(text)?;
     let owner = token::bootstrap(&store, "bench").await.map_err(text)?.token;
-    let read = store.read().await.map_err(text)?;
-    let registry = plugins::registry(&read, plugins::enabled())
+    // The app as `cardplan-server serve` builds it over the same database.
+    let secret = Secret::new("bench-secret-".repeat(4)).ok_or("the bench secret is too short")?;
+    let app = start::sqlite(&args.db, BUSY_TIMEOUT, secret, plugins::enabled())
         .await
         .map_err(text)?;
-    drop(read);
-    let secret = Secret::new("bench-secret-".repeat(4)).ok_or("the bench secret is too short")?;
-    let app = Arc::new(App::with_registry(store.clone(), secret, registry));
+    let app = Arc::new(app);
     let client = Client {
         router: api::router(app),
         token: owner,
