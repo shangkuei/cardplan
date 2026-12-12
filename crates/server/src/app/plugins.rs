@@ -9,6 +9,8 @@ use std::fmt;
 /// Why the server cannot register its plugins.
 #[derive(Debug)]
 pub enum PluginError {
+    /// Listing the projects failed.
+    Projects(StoreError),
     /// Reading the stored data schemas of a project failed.
     Store { project: String, error: StoreError },
     /// The plugins conflict with each other, with the built-ins, or with stored names.
@@ -31,14 +33,13 @@ struct Layer {
 impl Stored {
     /// Where the data schema `name` is stored, holding the field `field` when given.
     fn places(&self, name: &str, field: Option<&str>) -> String {
-        let mut places: Vec<&str> = self
+        let places: BTreeSet<&str> = self
             .0
             .iter()
             .filter(|l| l.name == name && field.is_none_or(|f| l.fields.contains(f)))
             .map(|l| l.at.as_str())
             .collect();
-        places.dedup();
-        places.join(", ")
+        Vec::from_iter(places).join(", ")
     }
 
     fn describe(&self, conflict: &RegistryError) -> String {
@@ -74,6 +75,10 @@ impl Stored {
 impl fmt::Display for PluginError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Projects(error) => write!(
+                f,
+                "listing projects to check plugin names: {error} (has migrate run?)"
+            ),
             Self::Store { project, error } => {
                 write!(f, "reading the data schemas of project {project}: {error}")
             }
@@ -105,10 +110,7 @@ pub async fn registry<S: ReadStore>(
     plugins: Vec<Box<dyn CardModule>>,
 ) -> Result<Registry, PluginError> {
     let mut stored = Stored::default();
-    for project in store.projects().await.map_err(|error| PluginError::Store {
-        project: "(list)".into(),
-        error,
-    })? {
+    for project in store.projects().await.map_err(PluginError::Projects)? {
         let read = store.schemas(&project.slug).await;
         let read = read.map_err(|error| PluginError::Store {
             project: project.slug.clone(),

@@ -204,6 +204,24 @@ async fn type_settings_may_not_list_a_plugins_name() {
 }
 
 #[tokio::test]
+async fn plan_type_settings_may_not_list_a_plugins_name() {
+    let s = server_with(vec![plugin("shout")]).await;
+    let (status, err) = s
+        .put(
+            "/api/v1/schemas/demo/p1/type",
+            &s.owner,
+            "w1",
+            json!({"definition": {"types": {"loud": {"schemas": ["shout"]}}}, "ifVersion": 0}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    let issue = &err["detail"]["issues"][0];
+    assert_eq!(issue["reason"], "reserved_name", "{err}");
+    assert_eq!(issue["path"], "/types/loud/schemas/0", "{err}");
+    assert!(s.events().await.is_empty());
+}
+
+#[tokio::test]
 async fn other_names_still_write_with_a_plugin_registered() {
     let s = server_with(vec![plugin("shout")]).await;
     let (status, answer) = s

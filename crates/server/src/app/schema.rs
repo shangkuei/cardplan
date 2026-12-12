@@ -405,12 +405,13 @@ impl PutLogic<'_> {
                     .map(|changes| self.applied(snapshot, plan_id, current, changes)),
             );
         }
-        // Stored layers hold no plugin names either: the server refuses to start
-        // with a plugin named like a stored schema or field.
-        let parse_layer = |v: &Value, layer| SchemaDef::parse(v, layer, &plugins);
+        // Only the new definition is checked against the plugin names: stored layers
+        // were checked when written, and against the plugins at start.
+        let parse_new = |v: &Value, layer| SchemaDef::parse(v, layer, &plugins);
+        let parse_layer = |v: &Value, layer| SchemaDef::parse(v, layer, &[]);
         match plan_id {
             None => {
-                let new = match parse_layer(&body.definition, Layer::Project) {
+                let new = match parse_new(&body.definition, Layer::Project) {
                     Ok(def) => def,
                     Err(e) => return refuse(e),
                 };
@@ -433,7 +434,7 @@ impl PutLogic<'_> {
                 }
             }
             Some(plan) => {
-                let new = match parse_layer(&body.definition, Layer::Plan) {
+                let new = match parse_new(&body.definition, Layer::Plan) {
                     Ok(def) => def,
                     Err(e) => return refuse(with_plan(e, Some(plan))),
                 };
