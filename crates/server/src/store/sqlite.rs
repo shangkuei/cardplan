@@ -10,7 +10,7 @@ use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteRow,
     SqliteSynchronous,
 };
-use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
+use sqlx::{Connection, Row, Sqlite, SqliteConnection, Transaction};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,10 +33,12 @@ pub const MAX_CONNECTIONS: u32 = 16;
 #[derive(Clone, Debug)]
 pub struct SqliteStore {
     pub(super) pool: SqlitePool,
-    /// Writes of this store (and its clones) take this in turn before SQLite's write lock,
-    /// first come first served: SQLite's own lock wait polls with growing sleeps, so a
-    /// write that has waited a while can be overtaken and stall for tens of milliseconds.
-    /// Writers in other processes still meet only SQLite's lock wait.
+    /// Write transactions of this store (and its clones), `execute` and `rebuild_index`,
+    /// take this in turn before SQLite's write lock, first come first served: SQLite's own
+    /// lock wait polls with growing sleeps, so a write that has waited a while can be
+    /// overtaken and stall for tens of milliseconds. A new write transaction must take it
+    /// too. `migrate` and `bootstrap_token` run from the command line, and writers in other
+    /// processes meet only SQLite's lock wait.
     writer: Arc<Mutex<()>>,
     busy_timeout: Duration,
 }
@@ -68,14 +70,15 @@ impl SqliteStore {
     }
 
     /// Waits for this store's turn to write, up to the busy timeout; hold the guard until
-    /// the write transaction ends.
+    /// the write transaction ends. Take the pooled connection first. SQLite's lock wait
+    /// (for writers of other processes) comes after it, with a busy timeout of its own.
     pub(super) async fn write_turn(&self) -> Result<MutexGuard<'_, ()>, StoreError> {
         tokio::time::timeout(self.busy_timeout, self.writer.lock())
             .await
             .map_err(|_| StoreError::Busy)
     }
 
-    /// The connection pool.
+    /// The connection pool. A write transaction through it skips the store's write turn.
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
     }
@@ -638,8 +641,9 @@ impl AdminStore for SqliteStore {
         &self,
         indexed: &(dyn Fn(&CardHead) -> Vec<String> + Sync),
     ) -> Result<(), StoreError> {
+        let mut conn = self.pool.acquire().await.map_err(db)?;
         let _turn = self.write_turn().await?;
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = conn.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
         let cards = q!("cards_all")
             .fetch_all(&mut *tx)
             .await

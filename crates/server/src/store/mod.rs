@@ -214,8 +214,9 @@ pub struct ProjectSchemas {
 /// Failures that are not answers to the request.
 #[derive(Debug)]
 pub enum StoreError {
-    /// 503: the write lock did not come free within the busy timeout, or no pooled connection
-    /// was ready within the pool's acquire timeout.
+    /// 503: no pooled connection was ready within the pool's acquire timeout, the store's
+    /// write turn did not come within the busy timeout, or SQLite's write lock (held by
+    /// another process) did not come free within the busy timeout.
     Busy,
     /// 500: anything else.
     Internal(String),

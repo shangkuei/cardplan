@@ -797,7 +797,8 @@ async fn waiting_writes_take_the_lock_in_the_order_they_asked() {
     let first = {
         let order = order.clone();
         Logic::new(move |_| {
-            // Holds the write lock until released.
+            // Holds the write lock until released, blocking one of the four workers. The
+            // queued writes wait about half a second in all, within the store's timeout.
             held.lock().unwrap().recv().unwrap();
             order.lock().unwrap().push("first");
             ok(vec![])
@@ -833,13 +834,17 @@ async fn waiting_writes_take_the_lock_in_the_order_they_asked() {
 }
 
 /// A write of the same store that waits for its turn longer than the busy timeout answers
-/// busy without running its logic.
+/// busy without running its logic. (SQLite's own lock wait answered busy here before the
+/// store had a write turn; this keeps that answer.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_write_waiting_for_its_turn_too_long_answers_busy() {
     let path = temp_db();
     store_at(&path).await;
     let store = SqliteStore::open(&path, LOCK_WAIT).await.unwrap();
-    let slow = Logic::new(|_| {
+    let (running, started_slow) = std::sync::mpsc::channel::<()>();
+    let running = Mutex::new(running);
+    let slow = Logic::new(move |_| {
+        running.lock().unwrap().send(()).unwrap();
         std::thread::sleep(LOCK_WAIT * 4);
         ok(vec![])
     });
@@ -849,7 +854,10 @@ async fn a_write_waiting_for_its_turn_too_long_answers_busy() {
         let (store, req) = (store.clone(), req.clone());
         tokio::spawn(async move { store.execute(&req, &slow).await })
     };
-    tokio::time::sleep(LOCK_WAIT / 2).await;
+    // The first write holds the turn from here on.
+    tokio::task::spawn_blocking(move || started_slow.recv().unwrap())
+        .await
+        .unwrap();
     let logic = Logic::new(|_| ok(vec![]));
     req.write_id = "w2".into();
     let started = Instant::now();

@@ -9,7 +9,7 @@ use super::{
 };
 use serde_json::{Map, Value};
 use sqlx::sqlite::SqliteRow;
-use sqlx::{Row, SqliteConnection};
+use sqlx::{Connection, Row, SqliteConnection};
 use std::collections::HashSet;
 
 /// Cards reindexed per statement: their fields are held in memory together.
@@ -84,8 +84,11 @@ async fn run(
     request: &WriteRequest,
     logic: &dyn WriteLogic,
 ) -> Result<Outcome, Failure> {
+    // The connection first: a write waiting for a pooled connection does not hold up the
+    // writes queued behind it.
+    let mut conn = store.pool.acquire().await?;
     let _turn = store.write_turn().await?;
-    let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
     let (auth, card_id, route_plan, inbox) = match authorize(&mut tx, request).await? {
         Ok(found) => found,
         Err(rejection) => return Ok(Outcome::Rejected(rejection)),
