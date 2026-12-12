@@ -27,8 +27,13 @@ async fn index_and_fields<B: Backend>(
     let (mut stored, mut computed) = (vec![], vec![]);
     for code_ in codes {
         let card = read.card("demo", code_).await.unwrap().unwrap();
-        stored.push(read.index_of(card.id).await.unwrap());
-        computed.push(index_rows(&card.fields, &indexed(&card)));
+        // Sorted here, so the case does not depend on how a store orders its rows.
+        let mut rows = read.index_of(card.id).await.unwrap();
+        rows.sort();
+        stored.push(rows);
+        let mut rows = index_rows(&card.fields, &indexed(&card));
+        rows.sort();
+        computed.push(rows);
     }
     (stored, computed)
 }
@@ -67,6 +72,15 @@ pub async fn the_index_matches_the_fields_and_a_rebuild_from_them<B: Backend>() 
         stored[3]
     );
 
+    // A rebuild rewrites the rows: one without the x-indexed paths drops them, and one
+    // with them brings back what the writes stored.
+    w.backend.store().rebuild_index(&|_| vec![]).await.unwrap();
+    let (without, _) = index_and_fields(&w, &codes).await;
+    assert!(
+        !without[2].iter().any(|r| r.path == "extra.model"),
+        "{:?}",
+        without[2]
+    );
     w.backend.store().rebuild_index(&indexed).await.unwrap();
     let (rebuilt, _) = index_and_fields(&w, &codes).await;
     assert_eq!(rebuilt, stored);

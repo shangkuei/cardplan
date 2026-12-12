@@ -89,7 +89,7 @@ pub async fn one_write_id_sent_twice_at_once_applies_once<B: Backend>() {
     let (w, session) = setup::<B>().await;
     let w = Arc::new(w);
     let body = json!({"to": "doing", "ifVersion": {"workflow": 1}, "todo": ["flash it"], "ask": ["which port?"]});
-    let events = w.backend.count(Table::Event).await;
+    let before = rows(&w).await;
     let (s1, b1, s2, b2) = (session.clone(), body.clone(), session, body);
     let (a, b) = at_once(
         &w,
@@ -100,7 +100,11 @@ pub async fn one_write_id_sent_twice_at_once_applies_once<B: Backend>() {
     assert_eq!(a.0, StatusCode::OK, "{}", a.1);
     assert_eq!(a, b);
     assert!(a.1["claimId"].is_string(), "{}", a.1);
-    assert_eq!(w.backend.count(Table::Event).await, events + 1);
+    // One event, one receipt, the two items.
+    assert_eq!(
+        rows(&w).await,
+        [before[0] + 1, before[1] + 1, before[2] + 2]
+    );
     let mut texts: Vec<_> = w.inbox().await.iter().map(|i| i["text"].clone()).collect();
     texts.sort_by_key(ToString::to_string);
     assert_eq!(texts, [json!("flash it"), json!("which port?")]);
@@ -301,14 +305,16 @@ pub async fn active_to_active_and_notes_keep_the_claim<B: Backend>() {
         json!({"note": "n", "ifVersion": {"workflow": 3}, "claimId": id}),
     ))
     .await;
-    // Still the same claim.
-    w.ok(w.status(
-        &session,
-        "A1",
-        "c4",
-        json!({"to": "doing", "ifVersion": {"workflow": 4}, "claimId": id}),
-    ))
-    .await;
+    // Still the same claim, and moving back issues none.
+    let back = w
+        .ok(w.status(
+            &session,
+            "A1",
+            "c4",
+            json!({"to": "doing", "ifVersion": {"workflow": 4}, "claimId": id}),
+        ))
+        .await;
+    assert_eq!(back.get("claimId"), None, "{back}");
     let card = w.card("A1").await;
     assert_eq!(card["fields"]["workflow"]["claimed"], true, "{card}");
 }

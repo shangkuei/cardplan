@@ -36,7 +36,7 @@ pub async fn a_held_write_lock_answers_busy<B: Backend>() {
 }
 
 /// When storing the event, an inbox item or the receipt fails, the whole write rolls
-/// back: the card, its index, and every row the write added.
+/// back: the card keeps its state, and no row is added to any table.
 pub async fn a_failed_event_inbox_or_receipt_insert_rolls_the_write_back<B: Backend>() {
     let body = json!({"to": "doing", "force": true, "ask": ["why?"], "ifVersion": {"workflow": 1}});
     // Without a failing insert the same write applies and adds an inbox item.

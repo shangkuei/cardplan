@@ -19,7 +19,8 @@ pub struct SqliteFile {
     path: PathBuf,
     /// A connection of its own, for setup and the suite's checks.
     store: SqliteStore,
-    /// Declared last: removes the database's folder once the pool above is dropped.
+    /// Declared last: removes the database's folder after the pool above is dropped (its
+    /// connections, and the app's, close in the background).
     _dir: Dir,
 }
 
@@ -74,18 +75,15 @@ impl Backend for SqliteFile {
         let app = start::sqlite(&self.path, busy, secret, plugins::enabled())
             .await
             .unwrap();
-        // The database is in WAL mode (kept in the file, so set by whichever open came
-        // first), and the start path's connections have foreign keys on.
+        // Foreign keys are set per connection: the start path's own are checked here. WAL
+        // is kept in the file, so it is checked where a store opens a new file
+        // (store_sqlite.rs).
         let mut conn = app.store().pool().acquire().await.unwrap();
-        let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
-            .fetch_one(&mut *conn)
-            .await
-            .unwrap();
         let keys: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
             .fetch_one(&mut *conn)
             .await
             .unwrap();
-        assert_eq!((mode.as_str(), keys), ("wal", 1));
+        assert_eq!(keys, 1);
         drop(conn);
         app
     }
