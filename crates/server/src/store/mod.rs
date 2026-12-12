@@ -99,6 +99,31 @@ pub struct PlanRow {
     pub updated_at: String,
 }
 
+/// An inbox item not handled yet, with its card and the event it came with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboxRow {
+    /// Item id.
+    pub id: i64,
+    /// `todo` or `ask`.
+    pub kind: String,
+    /// Text.
+    pub text: String,
+    /// Creation time.
+    pub created_at: String,
+    /// Card code.
+    pub code: String,
+    /// Card title.
+    pub title: String,
+    /// Project slug.
+    pub project: String,
+    /// Plan slug.
+    pub plan: String,
+    /// The card's pull request, when it holds a whole number.
+    pub pr: Option<i64>,
+    /// The note of the write that added the item.
+    pub note: Option<String>,
+}
+
 /// The schema definitions of a project, read together.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectSchemas {
@@ -210,6 +235,8 @@ pub trait ReadStore: Send + Sync {
     ) -> impl Future<Output = Result<Vec<(String, String)>, StoreError>> + Send;
     /// The lane keys of the plan `plan`, in board order.
     fn lanes(&self, plan: i64) -> impl Future<Output = Result<Vec<String>, StoreError>> + Send;
+    /// Every inbox item not handled yet, newest first.
+    fn inbox(&self) -> impl Future<Output = Result<Vec<InboxRow>, StoreError>> + Send;
     /// The card's reservations that are not released, as `(namespace, value)`, by
     /// namespace and then in the order they were reserved.
     fn reserved(

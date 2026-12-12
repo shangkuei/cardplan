@@ -3,6 +3,7 @@
 mod board;
 mod cards;
 mod error;
+mod inbox;
 mod projects;
 mod schemas;
 
@@ -49,6 +50,8 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
         )
         .route("/api/v1/next", get(board::next::<S>))
         .route("/api/v1/blocked", get(board::blocked::<S>))
+        .route("/api/v1/inbox", get(inbox::list::<S>))
+        .route("/api/v1/inbox/{id}/done", post(inbox::done::<S>))
         .route("/api/v1/schemas/{project}", get(schemas::of_project::<S>))
         // One segment after the project names a plan on GET and a schema on PUT.
         .route(

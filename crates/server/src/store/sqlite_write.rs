@@ -2,9 +2,9 @@
 
 use super::sqlite::{Tokens, db, head, reachable, token_rows, write_index};
 use super::{
-    Auth, Base, CardHead, CardRef, Change, Constraint, Decision, Edge, Identity, Outcome, Receipt,
-    Rejection, Resolved, SchemaRow, Scope, Snapshot, SqliteStore, StateRow, StoreError,
-    TransitionRow, WorkflowRows, WriteLogic, WriteRequest, WriteStore,
+    Auth, Base, CardHead, CardRef, Change, Constraint, Decision, Edge, Identity, InboxItem,
+    Outcome, Receipt, Rejection, Resolved, SchemaRow, Scope, Snapshot, SqliteStore, StateRow,
+    StoreError, TransitionRow, WorkflowRows, WriteLogic, WriteRequest, WriteStore,
 };
 use serde_json::{Map, Value};
 use sqlx::sqlite::SqliteRow;
@@ -81,7 +81,7 @@ async fn run(
     logic: &dyn WriteLogic,
 ) -> Result<Outcome, Failure> {
     let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let (auth, card_id, route_plan) = match authorize(&mut tx, request).await? {
+    let (auth, card_id, route_plan, inbox) = match authorize(&mut tx, request).await? {
         Ok(found) => found,
         Err(rejection) => return Ok(Outcome::Rejected(rejection)),
     };
@@ -120,6 +120,7 @@ async fn run(
         plan: route_plan,
         plan_archived,
         schemas: base_schemas,
+        inbox,
     };
     let mut plan = logic.plan_reads(&base, request);
     for ids in [
@@ -404,8 +405,9 @@ async fn run(
     })
 }
 
-/// The authorization, the route card's id and the route plan's id.
-type Authorized = Result<(Auth, Option<i64>, Option<i64>), Rejection>;
+/// The authorization, the route card's id, the route plan's id and the route's inbox
+/// item.
+type Authorized = Result<(Auth, Option<i64>, Option<i64>, Option<InboxItem>), Rejection>;
 
 /// Token validity, project scope, then the card and its plan scope, all inside the lock.
 async fn authorize(
@@ -446,11 +448,33 @@ async fn authorize(
         plans: None,
         now,
     };
+    if let Some(id) = request.route.inbox {
+        let route = &request.route;
+        if route.project.is_some() || route.card.is_some() || route.plan.is_some() {
+            return Err(internal("inbox route with a project, card or plan"));
+        }
+        // Items are the owner's: a session learns nothing about them, not even whether
+        // one exists.
+        if scope == Scope::Session {
+            return Ok(Err(Rejection::OutOfScope));
+        }
+        let Some(row) = q!("inbox_item").bind(id).fetch_optional(&mut *tx).await? else {
+            return Ok(Err(Rejection::NotFound));
+        };
+        auth.project_id = Some(row.try_get(1)?);
+        let item = InboxItem {
+            id,
+            card_id: row.try_get(0)?,
+            plan_id: row.try_get(2)?,
+            handled_at: row.try_get(3)?,
+        };
+        return Ok(Ok((auth, None, None, Some(item))));
+    }
     let Some(slug) = &request.route.project else {
         if request.route.card.is_some() || request.route.plan.is_some() {
             return Err(internal("card or plan route without a project"));
         }
-        return Ok(Ok((auth, None, None)));
+        return Ok(Ok((auth, None, None, None)));
     };
     let row = q!("project_scope")
         .bind(token)
@@ -507,7 +531,7 @@ async fn authorize(
         }
     };
     let Some(code) = &request.route.card else {
-        return Ok(Ok((auth, None, plan)));
+        return Ok(Ok((auth, None, plan, None)));
     };
     let Some(row) = q!("card_scope")
         .bind(token)
@@ -527,7 +551,7 @@ async fn authorize(
     if !row.try_get::<bool, _>(1)? {
         return Ok(Err(Rejection::OutOfScope));
     }
-    Ok(Ok((auth, Some(row.try_get(0)?), plan)))
+    Ok(Ok((auth, Some(row.try_get(0)?), plan, None)))
 }
 
 /// A receipt answers only the same identity and the same request bytes.
@@ -1052,6 +1076,24 @@ async fn write(
                     .fetch_all(&mut *tx)
                     .await?;
                 bump_plans(tx, plan_ids(&reopened)?, &auth.now).await?;
+            }
+            Change::HandleInbox { id } => {
+                admin("settle inbox items")?;
+                let Some(row) = q!("inbox_item").bind(id).fetch_optional(&mut *tx).await? else {
+                    return Err(internal(format!("no inbox item {id}")));
+                };
+                in_project(Some(row.try_get(1)?), &format!("inbox item {id}"))?;
+                let handled: String = q!("handle_inbox")
+                    .bind(id)
+                    .bind(&auth.now)
+                    .fetch_one(&mut *tx)
+                    .await?
+                    .try_get(0)?;
+                // The logic settles only open items; under the write lock nothing else
+                // settles one in between.
+                if handled != auth.now {
+                    return Err(internal(format!("inbox item {id} was already handled")));
+                }
             }
             Change::Inbox {
                 event,
