@@ -210,11 +210,7 @@ async fn targets_outside_the_swept_plans_are_found_in_every_project() {
     let s = setup().await;
     // Project `other`: X1 (active plan x) waits on X0, in an archived plan of `other`.
     let rows = [
-        format!(
-            "{}",
-            card(20, "X0", 5, "code", "todo", "{}")
-                .replace("\"project_id\": 1", "\"project_id\": 2")
-        ),
+        card(20, "X0", 5, "code", "todo", "{}").replace("\"project_id\": 1", "\"project_id\": 2"),
         card(
             21,
             "X1",
