@@ -56,14 +56,17 @@ fn settings(
         // The error names only where the file breaks: its text could hold a secret
         // someone put there by mistake.
         let table: toml::Table = toml::from_str(&text).map_err(|e| {
-            let at = e.span().map_or(0, |span| span.start).min(text.len());
-            let line = text.as_bytes()[..at]
-                .iter()
-                .filter(|b| **b == b'\n')
-                .count()
-                + 1;
+            let at = e.span().map(|span| {
+                let line = text.as_bytes()[..span.start.min(text.len())]
+                    .iter()
+                    .filter(|b| **b == b'\n')
+                    .count()
+                    + 1;
+                format!(" line {line}:")
+            });
             format!(
-                "config file {shown}: line {line}: {}",
+                "config file {shown}:{} {}",
+                at.unwrap_or_default(),
                 e.message().lines().next().unwrap_or("not TOML")
             )
         })?;

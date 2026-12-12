@@ -215,9 +215,15 @@ fn serve_reads_its_settings_from_a_config_file() {
     // A secret in the file stops the start, even with the secret set where it belongs,
     // and so does a missing setting: both are usage errors.
     std::fs::write(&config, "secret = \"x\"\nlisten = \"127.0.0.1:0\"\n").unwrap();
-    for args in [
-        &["serve", "--config", config.to_str().unwrap()][..],
-        &["serve", "--db", db.to_str().unwrap()],
+    for (args, says) in [
+        (
+            &["serve", "--config", config.to_str().unwrap()][..],
+            "never from a file",
+        ),
+        (
+            &["serve", "--db", db.to_str().unwrap()],
+            "--listen (or listen in the config file) is required",
+        ),
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_cardplan-server"))
             .args(args)
@@ -227,10 +233,7 @@ fn serve_reads_its_settings_from_a_config_file() {
         assert_eq!(out.status.code(), Some(2), "{out:?}");
         let stderr = String::from_utf8(out.stderr).unwrap();
         assert!(stderr.contains("usage:"), "{stderr}");
-        assert!(
-            stderr.contains("never from a file") || stderr.contains("--listen"),
-            "{stderr}"
-        );
+        assert!(stderr.contains(says), "{stderr}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
