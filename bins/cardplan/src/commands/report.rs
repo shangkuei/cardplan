@@ -28,6 +28,9 @@ pub struct Report {
     pub write_id: String,
     /// The rerun arguments before the version.
     pub rerun: Vec<String>,
+    /// A note's text: last on the rerun line, after `--`, so no text reads back as a
+    /// flag.
+    pub text: Option<String>,
 }
 
 /// How a report ended.
@@ -58,12 +61,13 @@ pub fn resolve(
             let mut fields = Map::new();
             fields.insert("note".into(), Value::from(text.as_str()));
             Report {
-                rerun: vec!["note".into(), card.full(), text.clone()],
+                rerun: vec!["note".into(), card.full()],
+                text: Some(text.clone()),
                 card,
                 op: "note",
                 fields,
                 if_version: *if_version,
-                claim: claim.clone().or(claim_env.map(str::to_owned)),
+                claim: claim_given(claim.as_deref(), claim_env)?,
                 write_id: write::write_id(write.write_id.as_deref())?,
             }
         }
@@ -112,10 +116,39 @@ fn status(
         op: "status",
         fields,
         if_version: args.if_version,
-        claim: args.claim.clone().or(claim_env.map(str::to_owned)),
+        claim: claim_given(args.claim.as_deref(), claim_env)?,
         write_id: write::write_id(args.write.write_id.as_deref())?,
         rerun,
+        text: None,
     })
+}
+
+/// The claim id given: `--claim`, else `CARDPLAN_CLAIM`; refused unless it can be sent.
+fn claim_given(flag: Option<&str>, env: Option<&str>) -> Result<Option<String>, Failure> {
+    let (claim, from) = match (flag, env) {
+        (Some(claim), _) => (claim, "--claim"),
+        (None, Some(claim)) => (claim, "CARDPLAN_CLAIM"),
+        (None, None) => return Ok(None),
+    };
+    if !session::is_claim_id(claim) {
+        return Err(Failure::Local(format!(
+            "{from} is not a claim id: it may hold only visible ASCII characters"
+        )));
+    }
+    Ok(Some(claim.to_owned()))
+}
+
+/// The arguments that run `report` again with `version` and `claim`, as it was sent.
+fn rerun_args(report: &Report, version: u64, claim: Option<&str>) -> Vec<String> {
+    let mut rerun = report.rerun.clone();
+    rerun.push(format!("--if-version={version}"));
+    if let Some(claim) = claim {
+        rerun.push(format!("--claim={claim}"));
+    }
+    if let Some(text) = &report.text {
+        rerun.extend(["--".to_owned(), text.clone()]);
+    }
+    rerun
 }
 
 /// Sends `report`, unless a report for the card is still to be sent: that one goes
@@ -123,7 +156,7 @@ fn status(
 pub fn send(api: &dyn Api, file: &CardFile, report: &Report) -> Result<Reported, Failure> {
     let mut kept = file.read()?;
     if let Some(pending) = kept.pending.take() {
-        return replay(api, file, &pending);
+        return kept_first(api, file, report, &pending);
     }
     let version = match report.if_version.or(kept.versions.get(WORKFLOW).copied()) {
         Some(v) => v,
@@ -155,8 +188,7 @@ pub fn send(api: &dyn Api, file: &CardFile, report: &Report) -> Result<Reported,
         body.insert("claimId".into(), Value::from(claim.as_str()));
     }
     let body = Value::Object(body).to_string();
-    let mut rerun = report.rerun.clone();
-    rerun.push(format!("--if-version={version}"));
+    let rerun = rerun_args(report, version, claim.as_deref());
     let pending = Pending {
         write_id: report.write_id.clone(),
         method: Method::Post.as_str().to_owned(),
@@ -173,8 +205,39 @@ pub fn send(api: &dyn Api, file: &CardFile, report: &Report) -> Result<Reported,
         }
     })?;
     if let Some(other) = raced {
-        return replay(api, file, &other);
+        return kept_first(api, file, report, &other);
     }
+    deliver(api, file, report, &pending, rerun)
+}
+
+/// Sends the kept report `kept` before `report`: as `report` itself when it has the
+/// same write id (its rerun line, run where the state is still kept), else alone.
+fn kept_first(
+    api: &dyn Api,
+    file: &CardFile,
+    report: &Report,
+    kept: &Pending,
+) -> Result<Reported, Failure> {
+    if kept.write_id != report.write_id {
+        return replay(api, file, kept);
+    }
+    let sent: Value = serde_json::from_str(&kept.body).unwrap_or(Value::Null);
+    let version = sent
+        .pointer("/ifVersion/workflow")
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
+    let rerun = rerun_args(report, version, sent["claimId"].as_str());
+    deliver(api, file, report, kept, rerun)
+}
+
+/// Sends `pending`, kept already, as `report`; `rerun` runs it again.
+fn deliver(
+    api: &dyn Api,
+    file: &CardFile,
+    report: &Report,
+    pending: &Pending,
+    rerun: Vec<String>,
+) -> Result<Reported, Failure> {
     let write = Write {
         method: Method::Post,
         path: pending.path.clone(),
@@ -188,7 +251,7 @@ pub fn send(api: &dyn Api, file: &CardFile, report: &Report) -> Result<Reported,
         Some(pending.body.as_bytes()),
         Some(&pending.write_id),
     );
-    match settle(api, file, &pending, &report.card, answer, Some(&write))? {
+    match settle(api, file, pending, &report.card, answer, Some(&write))? {
         Ok(value) => Ok(Reported::Sent(value)),
         Err((status, body)) => Err(Failure::Api { status, body }),
     }
@@ -294,8 +357,9 @@ fn card_of(path: &str) -> Result<CardRef, Failure> {
 
 /// Settles `pending` by `answer`, in the card's lock: a success keeps the versions and
 /// the claim id and drops the report; a refusal that proves it was not applied drops
-/// it; anything else keeps it for the card's next report. `write` is the report as
-/// first sent, for its rerun line; a replay has none.
+/// it, but for 401 and 429, which keep it like an unknown outcome, as does a resend
+/// that did not get out; anything else keeps it for the card's next report. `write` is
+/// the report as first sent, for its rerun line; a replay has none.
 fn settle(
     api: &dyn Api,
     file: &CardFile,
@@ -351,11 +415,11 @@ fn settle(
                 .as_str()
                 .or(sent["claimId"].as_str())
                 .map(str::to_owned);
-            file.update(|st| {
+            let behind = file.update(|st| {
                 if !owns(st, pending) {
-                    return;
+                    return Vec::new();
                 }
-                st.merge_versions(versions);
+                let behind = st.merge_versions(versions);
                 if claim.is_some() {
                     st.claim_id = claim;
                 }
@@ -363,11 +427,25 @@ fn settle(
                     st.claim_id = None;
                 }
                 st.pending = None;
+                behind
             })?;
+            for b in behind {
+                eprintln!(
+                    "warning: {}",
+                    session::rollback_warning(&b.key, b.answered, b.kept, card)
+                );
+            }
             Ok(Ok(value))
         }
         403 => {
             drop_pending(file, pending, false)?;
+            let sent: Value = serde_json::from_str(&pending.body).unwrap_or(Value::Null);
+            if sent["force"] == true || sent["ignoreGates"] == true {
+                return Err(Failure::Local(format!(
+                    "{} refused this write ({status} {code}): only the owner may use --force or --ignore-gates",
+                    api.server().as_str()
+                )));
+            }
             Err(Failure::Local(format!(
                 "the token no longer reaches {} ({status} {code}), so whether this write was applied cannot be checked: ask the owner to check the card's events and inbox",
                 card.full()

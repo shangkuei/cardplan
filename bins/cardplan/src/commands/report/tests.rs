@@ -264,7 +264,7 @@ fn a_replay_that_is_refused_ends_it_and_a_replay_that_times_out_keeps_it() {
 
 #[test]
 fn sign_in_and_rate_limit_answers_keep_the_write() {
-    for (status, code) in [(401, "unauthorized"), (429, "rate_limited")] {
+    for (status, code) in [(401, "token_invalid"), (429, "rate_limited")] {
         let k = kept(Some(2), None);
         let api = scripted(vec![refused(status, code)]);
         let out = send(&api, &k.1, &resolved(&["note", "C1", "a"], None));
@@ -364,7 +364,7 @@ fn a_kept_write_that_could_not_be_sent_again_stays_kept() {
 
 #[test]
 fn a_replay_answered_by_sign_in_or_rate_limit_keeps_the_write_and_fails() {
-    for (status, code) in [(401, "unauthorized"), (429, "rate_limited")] {
+    for (status, code) in [(401, "token_invalid"), (429, "rate_limited")] {
         let k = kept(Some(2), None);
         send(
             &scripted(vec![unknown()]),
@@ -478,8 +478,91 @@ fn the_rerun_arguments_resolve_to_the_same_write() {
     assert_eq!((back.fields, back.write_id), (r.fields, r.write_id));
     let cleared = resolved(&["status", "C1", "doing", "--clear-pr"], None);
     assert_eq!(cleared.fields["pr"], Value::Null);
-    let note = resolved(&["note", "C1", "-x"], None);
-    let mut again: Vec<&str> = note.rerun.iter().map(String::as_str).collect();
-    again.extend(["--write-id", &note.write_id]);
-    assert_eq!(resolved(&again, None).fields, note.fields);
+}
+
+/// The body and write id a request went out with.
+fn last_sent(api: &Scripted) -> (Value, Option<String>) {
+    let sent = api.sent.borrow();
+    let (_, _, body, id) = sent.last().unwrap().clone();
+    (body, id)
+}
+
+#[test]
+fn the_rerun_line_sends_the_same_bytes_where_the_state_is_gone() {
+    for args in [
+        &["note", "C1", "--", "-h"][..],
+        &["status", "C1", "review", "--pr=4", "--note=--json"][..],
+    ] {
+        let k = kept(Some(5), Some("c1"));
+        let api = scripted(vec![unknown()]);
+        let first = resolved(args, None);
+        send(&api, &k.1, &first).unwrap_err();
+        let (body, id) = last_sent(&api);
+        let pending = k.1.read().unwrap().pending.unwrap();
+        let write = Write {
+            method: Method::Post,
+            path: pending.path.clone(),
+            body: Vec::new(),
+            rerun: rerun_args(&first, 5, Some("c1")),
+            content: false,
+        };
+        let line = write::rerun_line("https://plan.example", &write, &first.write_id, None);
+        // The line's words, unquoted, without the program name and the server flag.
+        let words: Vec<String> = line
+            .split(' ')
+            .skip(1)
+            .map(|w| w.trim_matches('\'').to_owned())
+            .filter(|w| !w.starts_with("--server="))
+            .collect();
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        let fresh = kept(None, None);
+        let api = scripted(vec![ok(json!({"versions": {"workflow": 6}}))]);
+        send(&api, &fresh.1, &resolved(&words, None)).unwrap();
+        assert_eq!(last_sent(&api), (body, id), "{line}");
+    }
+}
+
+#[test]
+fn the_rerun_line_run_where_its_write_is_kept_settles_it_as_itself() {
+    let k = kept(Some(5), Some("c1"));
+    let first = resolved(&["note", "C1", "x"], None);
+    send(&scripted(vec![unknown()]), &k.1, &first).unwrap_err();
+    let mut again: Vec<String> = rerun_args(&first, 5, Some("c1"));
+    // `--` ends the flags: the write id goes before it.
+    let at = again.iter().position(|a| a == "--").unwrap();
+    again.insert(at, format!("--write-id={}", first.write_id));
+    let words: Vec<&str> = again.iter().map(String::as_str).collect();
+    let api = scripted(vec![ok(json!({"versions": {"workflow": 6}}))]);
+    let out = send(&api, &k.1, &resolved(&words, None)).unwrap();
+    assert!(matches!(out, Reported::Sent(_)), "{out:?}");
+    assert_eq!(k.1.read().unwrap().pending, None);
+}
+
+#[test]
+fn a_session_refused_force_is_told_only_the_owner_may_use_it() {
+    let k = kept(Some(2), Some("c1"));
+    let api = scripted(vec![refused(403, "out_of_scope")]);
+    let Err(Failure::Local(e)) = send(
+        &api,
+        &k.1,
+        &resolved(&["status", "C1", "done", "--force"], None),
+    ) else {
+        panic!("refused")
+    };
+    assert!(e.contains("only the owner may use --force"), "{e}");
+    assert_eq!(k.1.read().unwrap().pending, None);
+}
+
+#[test]
+fn a_claim_id_that_cannot_be_sent_is_refused_before_anything_goes() {
+    let cli = crate::cli::Cli::parse_args(["cardplan", "note", "C1", "x", "--claim=a b"]).unwrap();
+    let Err(Failure::Local(e)) = resolve(&cli.command, Some("demo"), None) else {
+        panic!("refused")
+    };
+    assert!(e.starts_with("--claim is not a claim id"), "{e}");
+    let cli = crate::cli::Cli::parse_args(["cardplan", "note", "C1", "x"]).unwrap();
+    let Err(Failure::Local(e)) = resolve(&cli.command, Some("demo"), Some("")) else {
+        panic!("refused")
+    };
+    assert!(e.starts_with("CARDPLAN_CLAIM is not a claim id"), "{e}");
 }

@@ -262,7 +262,13 @@ fn save(path: &Path, body: &[u8]) -> Result<bool, String> {
 /// the write id, and the body file for content writes. It never carries the token.
 pub fn rerun_line(server: &str, write: &Write, write_id: &str, file: Option<&Path>) -> String {
     let mut args: Vec<String> = vec!["cardplan".into()];
-    args.extend(write.rerun.iter().cloned());
+    // Arguments after a `--` stay last, after the flags added here.
+    let split = write
+        .rerun
+        .iter()
+        .position(|a| a == "--")
+        .unwrap_or(write.rerun.len());
+    args.extend(write.rerun[..split].iter().cloned());
     // `--key=value`, so a value starting with `-` reads back as a value.
     args.extend([
         format!("--server={server}"),
@@ -273,6 +279,7 @@ pub fn rerun_line(server: &str, write: &Write, write_id: &str, file: Option<&Pat
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         args.push(format!("--from-file={}", path.display()));
     }
+    args.extend(write.rerun[split..].iter().cloned());
     args.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ")
 }
 
