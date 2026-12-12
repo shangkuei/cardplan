@@ -56,8 +56,9 @@ const VS16: char = '\u{FE0F}';
 /// Terminal columns `s` takes, cluster by cluster: East Asian wide characters and
 /// emoji take two, and the characters that join or modify the one before take none:
 /// combining marks, joiners and what they join, variation selectors, skin tones, tag
-/// characters, and the second regional indicator of a flag. A character drawn as
-/// text that `VS16` asks to draw as emoji takes two.
+/// characters, and the second regional indicator of a flag. A pictograph drawn as
+/// text that `VS16` or a skin tone asks to draw as emoji takes two, and so does a skin
+/// tone on its own.
 fn width(s: &str) -> usize {
     let mut total = 0;
     let mut last = 0; // the width of the cluster's base character
