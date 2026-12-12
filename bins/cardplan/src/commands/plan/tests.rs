@@ -412,6 +412,7 @@ fn show_prints_the_plan_for_people() {
         assert!(text.contains(part), "missing {part:?} in\n{text}");
     }
     assert!(!text.contains("revision:"), "{text}");
+    assert!(!text.contains("could not place"), "{text}");
 }
 
 #[test]

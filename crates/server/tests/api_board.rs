@@ -413,7 +413,49 @@ async fn plans_count_their_cards_by_readiness() {
         .map(|p| &p["stats"])
         .collect();
     assert_eq!(stats[..2], [&p1, &p2]);
-    // A session counts every card of a plan it reads, whatever it can read elsewhere.
+    // A session reading p1 gets the same counts.
     let (_, list) = s.get("/api/v1/plans?project=demo", SESSION).await;
     assert_eq!(list["plans"][0]["stats"], p1, "{list}");
+}
+
+#[tokio::test]
+async fn bad_stored_data_counts_as_unknown_and_bad_type_settings_as_ready() {
+    let s = setup().await;
+    // A state outside the workflow and a start link to no card of the project.
+    let rows = [
+        card(13, "X1", 1, "code", "nowhere", "{}"),
+        card(
+            14,
+            "X2",
+            1,
+            "code",
+            "todo",
+            r#"{"links": {"items": [{"to": 999, "kind": "start"}]}}"#,
+        ),
+    ];
+    let statement = format!(
+        "INSERT INTO card (id, code, title, fields) VALUES {}",
+        rows.join(", ")
+    );
+    sqlx::query(AssertSqlSafe(statement))
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let (_, plan) = s.get("/api/v1/plans/demo/p1", &s.owner).await;
+    assert_eq!(plan["stats"]["unknown"], 2, "{plan}");
+    assert_eq!(plan["stats"]["to_decide"], 1, "{plan}");
+    // Type settings for p1 that do not parse: D1 is no longer known as a decision.
+    sqlx::query(
+        "INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at)
+           VALUES (1, 1, 'type', '{\"types\": 3}', 1, 't')",
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (_, plan) = s.get("/api/v1/plans/demo/p1", &s.owner).await;
+    assert_eq!(
+        (&plan["stats"]["to_decide"], &plan["stats"]["ready"]),
+        (&json!(0), &json!(5)),
+        "{plan}"
+    );
 }

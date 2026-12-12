@@ -1,5 +1,5 @@
 //! A plan's statistics: how many of its cards are in each readiness, the counts the
-//! plan listing, the plan read and the board share.
+//! plan listing and the plan read share.
 
 use super::card::{bad_card, card_json, merged, targets};
 use super::project::plan_json;
@@ -67,6 +67,8 @@ pub async fn stats<S: ReadStore>(
         .ok();
     let mut out = Stats::default();
     for head in heads.iter().filter(|h| !h.archived) {
+        // A merged card whose stored data leaves its readiness unknown counts as unknown,
+        // as the listing shows it.
         let ready = match card_json(head, &others, None, false) {
             // `card_json` logs a readiness it cannot tell.
             Ok((ready, _)) => ready,
@@ -112,11 +114,13 @@ pub async fn with_stats<S: ReadStore>(
         let mut plan = plan_json(row);
         plan["stats"] = match &sets[row.project.as_str()] {
             Some(set) => stats(store, set, row.id).await?.json(),
+            // Not expected in one read transaction; the other plans still list.
             None => {
-                return Err(StoreError::Internal(format!(
-                    "no schemas for project {}",
-                    row.project
-                )));
+                eprintln!(
+                    "cardplan-server: plan {} listed without stats: its project has no schemas",
+                    row.id
+                );
+                Value::Null
             }
         };
         out.push(plan);

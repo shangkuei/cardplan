@@ -183,6 +183,7 @@ pub fn read(command: &Command, default: Option<&str>) -> Result<Option<Read>, Fa
                     ("LATER", "/stats/later"),
                     ("DONE", "/stats/done"),
                     ("MERGED", "/stats/merged"),
+                    ("UNKNOWN", "/stats/unknown"),
                 ],
             }
         }

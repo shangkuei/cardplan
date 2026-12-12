@@ -376,10 +376,10 @@ fn plan_ls_prints_each_plans_counts() {
         [
             vec![
                 "PLAN", "TITLE", "WORKFLOW", "STATUS", "OPEN", "READY", "DECIDE", "WAIT", "DOING",
-                "LATER", "DONE", "MERGED"
+                "LATER", "DONE", "MERGED", "UNKNOWN"
             ],
             vec![
-                "r1", "Round", "merge", "active", "7", "4", "1", "2", "1", "0", "1", "1"
+                "r1", "Round", "merge", "active", "7", "4", "1", "2", "1", "0", "1", "1", "0"
             ],
         ]
     );

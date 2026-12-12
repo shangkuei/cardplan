@@ -205,11 +205,14 @@ fn show(plan: &PlanRef, shown: &Value) -> String {
             n("done"),
             n("merged"),
         ));
-        if shown["stats"]["unknown"].as_u64().is_some_and(|u| u > 0) {
-            out.push_str(&format!(
-                "{} cards the server could not place (bad stored data; the server logs them)\n",
-                n("unknown")
-            ));
+        match shown["stats"]["unknown"].as_u64() {
+            None | Some(0) => {}
+            Some(1) => out.push_str(
+                "1 card the server could not place (bad stored data; the server logs it)\n",
+            ),
+            Some(u) => out.push_str(&format!(
+                "{u} cards the server could not place (bad stored data; the server logs them)\n"
+            )),
         }
     }
     if !cards.is_empty() {
