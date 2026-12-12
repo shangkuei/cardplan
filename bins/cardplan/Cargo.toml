@@ -20,3 +20,10 @@ reqwest.workspace = true
 rpassword.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
+
+# A real server for the round-trip tests only; dev edges are outside the boundary
+# that scripts/check-cli-deps.sh checks, so the CLI itself still links nothing of it.
+[dev-dependencies]
+axum.workspace = true
+cardplan-server = { path = "../../crates/server" }
+tokio.workspace = true
