@@ -638,11 +638,11 @@ fn status_texts_may_start_with_a_hyphen() {
 }
 
 #[test]
-fn an_answer_behind_the_kept_versions_changes_no_claim() {
-    let k = kept(Some(5), None);
+fn an_answer_behind_the_kept_versions_overwrites_no_kept_claim() {
+    let k = kept(Some(5), Some("c2"));
     let first = resolved(&["status", "C1", "doing"], None);
     send(&scripted(vec![unknown()]), &k.1, &first).unwrap_err();
-    // A prime since keeps a later version and drops the claim.
+    // A prime since keeps a later version; the kept claim id is the session's own.
     k.1.update(|st| {
         st.versions.insert("workflow".into(), 9);
     })
@@ -661,7 +661,7 @@ fn an_answer_behind_the_kept_versions_changes_no_claim() {
             st.claim_id.as_deref(),
             st.versions["workflow"]
         ),
-        (None, None, 9)
+        (None, Some("c2"), 9)
     );
 }
 
@@ -754,4 +754,45 @@ fn a_replay_shows_a_removed_pr_and_no_pr_when_untouched() {
         let text = text(&replayed, "note", &c1());
         assert_eq!(text.contains("PR removed"), expected.is_some(), "{text}");
     }
+}
+
+#[test]
+fn a_resend_behind_the_kept_versions_keeps_its_claim_id_when_none_is_kept() {
+    let k = kept(Some(5), None);
+    send(
+        &scripted(vec![unknown()]),
+        &k.1,
+        &resolved(&["status", "C1", "doing"], None),
+    )
+    .unwrap_err();
+    k.1.update(|st| {
+        st.versions.insert("workflow".into(), 9);
+    })
+    .unwrap();
+    let api = scripted(vec![ok(
+        json!({"versions": {"workflow": 6}, "claimId": "c1"}),
+    )]);
+    send(&api, &k.1, &resolved(&["note", "C1", "x"], None)).unwrap();
+    assert_eq!(k.1.read().unwrap().claim_id.as_deref(), Some("c1"));
+}
+
+#[test]
+fn a_given_write_id_answered_by_sign_in_is_kept_and_a_page_in_front_drops_a_first_send() {
+    let k = kept(Some(5), None);
+    let given = resolved(&["note", "C1", "x", "--write-id=w9"], None);
+    send(&scripted(vec![refused(401, "token_invalid")]), &k.1, &given).unwrap_err();
+    assert!(k.1.read().unwrap().pending.is_some());
+
+    let k = kept(Some(5), None);
+    let html = Answer::Definite {
+        status: 403,
+        body: b"<html>sign in</html>".to_vec(),
+    };
+    let out = send(
+        &scripted(vec![html]),
+        &k.1,
+        &resolved(&["note", "C1", "x"], None),
+    );
+    assert!(matches!(out, Err(Failure::Local(_))), "{out:?}");
+    assert_eq!(k.1.read().unwrap().pending, None);
 }

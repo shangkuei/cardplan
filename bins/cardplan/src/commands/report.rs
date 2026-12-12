@@ -441,7 +441,12 @@ fn settle(
     };
     let value: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     if !value.is_object() {
-        eprintln!("{kept_line}");
+        // A first send refused by something in front of cardplan was not applied.
+        if !resend && !(200..300).contains(&status) {
+            drop_pending(file, pending, false)?;
+        } else {
+            eprintln!("{kept_line}");
+        }
         return Err(Failure::Local(format!(
             "{} answered {status} without cardplan's JSON, so this is not cardplan's answer: check the server address",
             api.server().as_str()
@@ -475,6 +480,9 @@ fn settle(
                     if to.is_some_and(|to| !stays_active(st, to)) {
                         st.claim_id = None;
                     }
+                } else if st.claim_id.is_none() {
+                    // Stale or not, the receipt's claim id is the only one there is.
+                    st.claim_id = claim;
                 }
                 st.pending = None;
             })?;
