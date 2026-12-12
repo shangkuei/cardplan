@@ -596,8 +596,9 @@ pub(super) fn reindex(
             &defined(rows, &def.schemas),
         )?))
     };
+    // Per plan and type: the cards to reindex and their new paths, in first-seen order.
+    let mut groups: Vec<(Vec<i64>, Vec<String>)> = Vec::new();
     let mut moved: HashMap<(i64, &str), Option<usize>> = HashMap::new();
-    let mut changes = Vec::new();
     for head in cards {
         if plan.is_some_and(|p| p != head.plan_id) {
             continue;
@@ -607,20 +608,18 @@ pub(super) fn reindex(
             let old = indexed(before, key.0, key.1)?;
             let new = indexed(after, key.0, key.1)?;
             slot.insert((old != new).then(|| {
-                changes.push(Change::Reindex {
-                    ids: vec![],
-                    indexed: new,
-                });
-                changes.len() - 1
+                groups.push((vec![], new));
+                groups.len() - 1
             }));
         }
-        if let Some(&Some(n)) = moved.get(&key)
-            && let Change::Reindex { ids, .. } = &mut changes[n]
-        {
-            ids.push(head.id);
+        if let Some(&Some(n)) = moved.get(&key) {
+            groups[n].0.push(head.id);
         }
     }
-    Ok(changes)
+    Ok(groups
+        .into_iter()
+        .map(|(ids, indexed)| Change::Reindex { ids, indexed })
+        .collect())
 }
 
 /// The names among `names` that have a project layer in `rows`. Stored type settings

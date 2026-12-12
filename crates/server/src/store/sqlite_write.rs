@@ -1024,8 +1024,12 @@ async fn write(
                         return Err(internal(format!("card {id} not found")));
                     }
                     q!("delete_index_of").bind(&list).execute(&mut *tx).await?;
-                    let rows = serde_json::to_string(&rows).map_err(|e| internal(e.to_string()))?;
-                    q!("insert_index_rows").bind(rows).execute(&mut *tx).await?;
+                    let rows_json =
+                        serde_json::to_string(&rows).map_err(|e| internal(e.to_string()))?;
+                    q!("insert_index_rows")
+                        .bind(rows_json)
+                        .execute(&mut *tx)
+                        .await?;
                 }
             }
             Change::InsertPlan {
