@@ -215,7 +215,17 @@ fn valid_key(key: &str) -> bool {
     !key.is_empty() && key.chars().count() <= MAX_KEY && !key.chars().any(hidden)
 }
 
-/// A whole list of lanes or phases at `path`; keys in `stored` are taken as they are.
+/// Whether the optional text `value` (absent or null for `None`) is `stored`.
+fn same_text(value: Option<&Value>, stored: Option<&str>) -> bool {
+    match (value, stored) {
+        (None | Some(Value::Null), None) => true,
+        (Some(Value::String(v)), Some(s)) => v == s,
+        _ => false,
+    }
+}
+
+/// A whole list of lanes or phases at `path`. A key in `stored` is taken as it is,
+/// and an item equal to a stored one is kept unchecked, so stored data round-trips.
 fn sections_of(value: &Value, path: &str, stored: &[Section]) -> Result<Vec<Section>, Reject> {
     let Value::Array(items) = value else {
         return Err(invalid(path, "expected a list"));
@@ -234,6 +244,18 @@ fn sections_of(value: &Value, path: &str, stored: &[Section]) -> Result<Vec<Sect
             .find(|k| !["key", "title", "note"].contains(&k.as_str()))
         {
             return Err(invalid(&format!("{at}/{}", pointer(k)), "unknown field"));
+        }
+        let kept = stored.iter().find(|s| {
+            same_text(m.get("key"), Some(&s.key))
+                && same_text(m.get("title"), Some(&s.title))
+                && same_text(m.get("note"), s.note.as_deref())
+        });
+        if let Some(s) = kept {
+            if out.iter().any(|o| o.key == s.key) {
+                return Err(invalid(&format!("{at}/key"), "given twice"));
+            }
+            out.push(s.clone());
+            continue;
         }
         let key = match m.get("key") {
             Some(Value::String(k)) if valid_key(k) || stored.iter().any(|s| &s.key == k) => {
@@ -273,10 +295,21 @@ fn valid_url(url: &str) -> bool {
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let (host, port) = match authority.strip_prefix('[') {
-        // An IPv6 literal: `[address]` with an optional `:port` after it.
+        // An IPv6 literal: `[address]` with an optional `:port` right after it.
         Some(inner) => match inner.split_once(']') {
-            Some((address, after)) if !address.is_empty() => {
-                (address, after.strip_prefix(':').map(Some).unwrap_or(None))
+            Some((address, after))
+                if !address.is_empty()
+                    && address
+                        .chars()
+                        .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.') =>
+            {
+                match after {
+                    "" => (address, None),
+                    _ => match after.strip_prefix(':') {
+                        Some(port) => (address, Some(port)),
+                        None => return false,
+                    },
+                }
             }
             _ => return false,
         },
@@ -289,12 +322,18 @@ fn valid_url(url: &str) -> bool {
         && url.chars().count() <= MAX_URL
         && !authority.contains('@')
         && !host.is_empty()
-        && port.is_none_or(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        && !host.contains(['[', ']'])
+        && port.is_none_or(|p| p.parse::<u16>().is_ok())
         && !url.chars().any(hidden)
 }
 
-/// A whole list of header links at `path`.
-fn links_of(value: &Value, path: &str) -> Result<Vec<(String, String)>, Reject> {
+/// A whole list of header links at `path`; a link equal to a stored one is kept
+/// unchecked, so stored data round-trips.
+fn links_of(
+    value: &Value,
+    path: &str,
+    stored: &[(String, String)],
+) -> Result<Vec<(String, String)>, Reject> {
     let Value::Array(items) = value else {
         return Err(invalid(path, "expected a list"));
     };
@@ -309,6 +348,12 @@ fn links_of(value: &Value, path: &str) -> Result<Vec<(String, String)>, Reject> 
         };
         if let Some(k) = m.keys().find(|k| !["label", "url"].contains(&k.as_str())) {
             return Err(invalid(&format!("{at}/{}", pointer(k)), "unknown field"));
+        }
+        if let Some(link) = stored.iter().find(|(label, url)| {
+            same_text(m.get("label"), Some(label)) && same_text(m.get("url"), Some(url))
+        }) {
+            out.push(link.clone());
+            continue;
         }
         let label = short_text(
             m.get("label").unwrap_or(&Value::Null),
@@ -411,7 +456,7 @@ impl WriteLogic for PlanLogic {
                 },
                 "lanes" => next.lanes = Some(sections_of(value, &path, &stored.lanes)?),
                 "phases" => next.phases = Some(sections_of(value, &path, &stored.phases)?),
-                "links" => next.links = Some(links_of(value, &path)?),
+                "links" => next.links = Some(links_of(value, &path, &stored.links)?),
                 _ => {}
             }
         }

@@ -255,6 +255,14 @@ async fn bad_values_are_refused() {
             "/links/0/url",
         ),
         (
+            json!({"links": [{"label": "L", "url": "https://x.test:99999/"}]}),
+            "/links/0/url",
+        ),
+        (
+            json!({"links": [{"label": "L", "url": "http://[::1]evil.test/"}]}),
+            "/links/0/url",
+        ),
+        (
             json!({"links": [{"label": "L", "url": "https://[::1"}]}),
             "/links/0/url",
         ),
@@ -408,16 +416,17 @@ async fn only_the_owner_edits_an_active_plan() {
 #[tokio::test]
 async fn stored_lists_come_back_unchanged_and_links_are_rewritten() {
     let s = server().await;
-    // A key stored before these rules (with a space) still round-trips.
+    // Items stored before these rules (a key with a space, an untrimmed title, a
+    // relative URL) still round-trip.
     exec(
         &s,
-        "INSERT INTO lane (plan_id, key, title, note, ord) VALUES (1, 'wave 1', 'W1', NULL, 1)",
+        "INSERT INTO lane (plan_id, key, title, note, ord) VALUES (1, 'wave 1', ' W1 ', NULL, 1)",
     )
     .await;
     exec(
         &s,
         "INSERT INTO plan_link (plan_id, ord, label, url) VALUES
-           (1, 1, 'One', 'https://example.com/1'), (1, 2, 'Two', 'https://example.com/2')",
+           (1, 1, 'One', '/docs/1'), (1, 2, 'Two', 'https://example.com/2')",
     )
     .await;
     let (status, answer) = patch(
@@ -425,8 +434,8 @@ async fn stored_lists_come_back_unchanged_and_links_are_rewritten() {
         P1,
         "w1",
         json!({"ifVersion": {"plan": 1}, "title": "New",
-               "lanes": [{"key": "wave 1", "title": "W1"}],
-               "links": [{"label": "One", "url": "https://example.com/1"},
+               "lanes": [{"key": "wave 1", "title": " W1 "}],
+               "links": [{"label": "One", "url": "/docs/1"},
                          {"label": "Two", "url": "https://example.com/2"}]}),
     )
     .await;
