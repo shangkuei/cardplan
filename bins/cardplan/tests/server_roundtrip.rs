@@ -269,4 +269,25 @@ fn card_edit_writes_from_flags_and_from_the_editor() {
         0,
         "the edit file is left"
     );
+
+    // A write the server refuses keeps the edit, and says where.
+    std::fs::write(
+        &script,
+        "sed 's/\"order\": null/\"order\": \"soon\"/' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n",
+    )
+    .unwrap();
+    let out = s.cli_with(
+        &["card", "edit", "C1"],
+        &[("EDITOR", &editor), ("TMPDIR", path(&tmp))],
+    );
+    assert!(!out.status.success(), "{out:?}");
+    let err = String::from_utf8(out.stderr).unwrap();
+    let kept: Vec<_> = std::fs::read_dir(&tmp).unwrap().collect();
+    assert_eq!(kept.len(), 1, "{err}");
+    let kept = kept[0].as_ref().unwrap().path();
+    assert!(
+        err.contains(&format!("Your edit is kept in {}", path(&kept))),
+        "{err}"
+    );
+    assert!(std::fs::read_to_string(&kept).unwrap().contains("\"soon\""));
 }

@@ -85,12 +85,18 @@ fn command(editor: &str, path: &Path) -> std::process::Command {
 
 /// A new file name in the temporary directory (`TMPDIR` when the environment sets it).
 fn temp_path(env: &Env) -> PathBuf {
-    // Only an absolute TMPDIR: a relative one would put the card in the working tree.
+    // Only an absolute directory: a relative one would put the card in the working
+    // tree. The standard library's answer comes from the same TMPDIR on Unix.
     let dir = env
         .var("TMPDIR")
         .map(PathBuf::from)
         .filter(|d| d.is_absolute())
         .unwrap_or_else(std::env::temp_dir);
+    let dir = if dir.is_absolute() {
+        dir
+    } else {
+        PathBuf::from("/tmp")
+    };
     dir.join(format!("cardplan-edit-{}.json", uuid::Uuid::now_v7()))
 }
 

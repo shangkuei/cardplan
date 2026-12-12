@@ -60,8 +60,10 @@ pub fn prepare(
     // A bad --write-id is refused before any read.
     write::write_id(write.write_id.as_deref())?;
     let card = target::card(card, default)?;
-    let flags = title.is_some() || !set.is_empty() || !unset.is_empty();
-    let flags = flags || merged_into.is_some() || *unmerge;
+    let flags = [title.is_some(), !set.is_empty(), !unset.is_empty()]
+        .into_iter()
+        .chain([merged_into.is_some(), *unmerge])
+        .any(|given| given);
     let mut edit_file = None;
     let bytes = match from_file {
         Some(file) => read_body_file(file)?,
@@ -346,7 +348,9 @@ fn refuse_schema(path: &str) -> Result<(), Failure> {
     let why = match schema {
         "workflow" => "the workflow changes through status writes",
         "audit" => "the server keeps audit",
-        "lifecycle" => "use --merged-into or --unmerge; archive and unarchive archive",
+        "lifecycle" => {
+            "use --merged-into or --unmerge, and card archive or card unarchive to archive"
+        }
         "links" => "use link add or link rm, or the editor",
         _ => return Ok(()),
     };
@@ -591,7 +595,7 @@ fn patch(
             .and_then(|l| l.get("merged_into"))
             .is_some_and(|m| !m.is_null());
         if !merges {
-            return Err(bad("merges into no card, which --force goes with"));
+            return Err(bad("merges into no card; --force goes with a merge"));
         }
     }
     if named.is_empty() {
