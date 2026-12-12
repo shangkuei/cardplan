@@ -324,7 +324,9 @@ impl Settings {
         };
         let default_project = match env.var("CARDPLAN_PROJECT") {
             Some(p) => Some(p.to_owned()),
-            None => env.saved_project()?,
+            // Login never uses it, so an unreadable config.toml cannot stop a login.
+            None if use_saved => env.saved_project()?,
+            None => None,
         };
         Ok(Settings {
             server,

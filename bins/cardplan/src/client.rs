@@ -218,8 +218,8 @@ impl Api for Client {
             Err(e) if e.is_builder() => Answer::NotSent {
                 reason: format!("the request could not be built: {e}"),
             },
-            // A connection that never opened carried nothing (a timeout may have).
-            Err(e) if e.is_connect() && !e.is_timeout() => Answer::NotSent {
+            // A connection that never opened, even by timing out, carried nothing.
+            Err(e) if e.is_connect() => Answer::NotSent {
                 reason: format!("cannot reach the server: {e}"),
             },
             Err(e) if e.is_timeout() => Answer::Unknown {

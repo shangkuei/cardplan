@@ -26,8 +26,9 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
         Command::Login => login(env, &Settings::for_login(env, cli.server.as_deref())?),
         command => {
             let settings = Settings::resolve(env, cli.server.as_deref())?;
-            let client = Client::new(&settings)?;
+            // The arguments first, so a mistake in them is the error reported.
             let mut prepared = prepare(command, settings.default_project.as_deref())?;
+            let client = Client::new(&settings)?;
             if cli.json {
                 // The rerun prints what the original command would have.
                 prepared.write.rerun.insert(0, "--json".into());

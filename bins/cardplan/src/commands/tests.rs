@@ -204,12 +204,13 @@ fn the_printed_rerun_line_parses_back_into_the_same_write() {
         "--workflow",
         "merge",
     ];
+    // A write id may start with `-`.
     let first = prepared(&args, Some("demo"));
-    let line = crate::write::rerun_line("https://plan.example", &first.write, "id-9");
+    let line = crate::write::rerun_line("https://plan.example", &first.write, "-id-9");
     let words = shell_words(&line);
     assert_eq!(words[0], "cardplan");
     let words: Vec<&str> = words[1..].iter().map(String::as_str).collect();
     let again = prepared(&words, None);
     assert_eq!(again.write, first.write);
-    assert_eq!(again.write_id.as_deref(), Some("id-9"));
+    assert_eq!(again.write_id.as_deref(), Some("-id-9"));
 }

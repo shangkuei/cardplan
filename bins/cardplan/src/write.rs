@@ -67,11 +67,10 @@ pub fn send(api: &dyn Api, write: &Write, write_id: &str) -> Result<Value, Failu
 pub fn rerun_line(server: &str, write: &Write, write_id: &str) -> String {
     let mut args: Vec<String> = vec!["cardplan".into()];
     args.extend(write.rerun.iter().cloned());
+    // `--key=value`, so a write id starting with `-` reads back as a value.
     args.extend([
-        "--server".into(),
-        server.into(),
-        "--write-id".into(),
-        write_id.into(),
+        format!("--server={server}"),
+        format!("--write-id={write_id}"),
     ]);
     args.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ")
 }
@@ -171,7 +170,7 @@ mod tests {
     fn a_rerun_line_pins_the_server_and_the_write_id() {
         assert_eq!(
             rerun_line("https://plan.example", &project_write(), "id-1"),
-            "cardplan project add demo '--name=示範 計畫' --server https://plan.example --write-id id-1"
+            "cardplan project add demo '--name=示範 計畫' --server=https://plan.example --write-id=id-1"
         );
     }
 
