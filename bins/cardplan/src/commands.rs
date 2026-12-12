@@ -1,14 +1,18 @@
 //! The commands. Each write resolves into a fixed [`Write`] first (see
 //! [`crate::write`]).
 
-use crate::cli::{Cli, Command, PlanCommand, ProjectCommand, WriteOpts};
+use crate::cli::{
+    Cli, Command, PlanCommand, ProjectCommand, SchemaCommand, SchemaScope, WriteOpts,
+};
 use crate::client::{Api, Client, Failure, Method};
 use crate::output;
 use crate::settings::{Credentials, Env, Settings};
-use crate::target;
-use crate::write::{self, Write};
+use crate::target::{self, PlanRef};
+use crate::write::{self, BodyFiles, Write};
 use serde_json::{Map, Value, json};
+use std::cell::OnceCell;
 use std::io::{BufRead as _, IsTerminal as _};
+use std::path::Path;
 
 /// Runs the command line.
 pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
@@ -26,15 +30,42 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
         Command::Login => login(env, &Settings::for_login(env, cli.server.as_deref())?),
         command => {
             let settings = Settings::resolve(env, cli.server.as_deref())?;
-            // The arguments before the client, so a mistake in them is reported before a
-            // missing token.
-            let mut prepared = prepare(command, settings.default_project.as_deref())?;
-            let client = Client::new(&settings)?;
+            let default = settings.default_project.as_deref();
+            // The client is built once something is sent, so a mistake in the arguments
+            // is reported before a missing token.
+            let cell = OnceCell::new();
+            let client = || -> Result<&Client, Failure> {
+                if let Some(c) = cell.get() {
+                    return Ok(c);
+                }
+                let c = Client::new(&settings)?;
+                Ok(cell.get_or_init(|| c))
+            };
+            if let Some(read) = read(command, default)? {
+                let listed = client()?.get(&read.path)?;
+                if !listed[read.list].is_array() {
+                    return Err(Failure::Local(format!(
+                        "{} answered without cardplan's JSON, so this is not cardplan's answer: check the server address",
+                        settings.server.as_str()
+                    )));
+                }
+                if cli.json {
+                    output::json(&listed);
+                } else {
+                    print!("{}", read.table(&listed));
+                }
+                return Ok(());
+            }
+            let mut prepared = prepare(command, default, &mut |path| client()?.get(path))?;
             if cli.json {
                 // The rerun prints what the original command would have.
                 prepared.write.rerun.insert(0, "--json".into());
             }
-            let response = prepared.send(&client)?;
+            let files = BodyFiles {
+                dir: env.body_dir(),
+                from_file: prepared.from_file.clone(),
+            };
+            let response = prepared.send(client()?, &files)?;
             if cli.json {
                 output::json(&response);
             } else {
@@ -43,6 +74,71 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
             Ok(())
         }
     }
+}
+
+/// A listing: the path to read and the columns it prints.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Read {
+    pub path: String,
+    /// The list's key in the answer.
+    list: &'static str,
+    /// Column header and the item's key, in order.
+    columns: &'static [(&'static str, &'static str)],
+}
+
+impl Read {
+    fn table(&self, listed: &Value) -> String {
+        let rows: Vec<Vec<String>> = listed[self.list]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|item| {
+                self.columns
+                    .iter()
+                    .map(|(_, key)| output::cell(&item[*key]))
+                    .collect()
+            })
+            .collect();
+        let headers: Vec<&str> = self.columns.iter().map(|(h, _)| *h).collect();
+        output::table(&headers, &rows)
+    }
+}
+
+/// The listing a read command makes, resolved; `None` for a write.
+pub fn read(command: &Command, default: Option<&str>) -> Result<Option<Read>, Failure> {
+    let read = match command {
+        Command::Plan(PlanCommand::Ls { project }) => {
+            let project = target::project(project.as_deref(), default)?;
+            Read {
+                path: format!("/api/v1/plans?project={project}"),
+                list: "plans",
+                columns: &[
+                    ("PLAN", "slug"),
+                    ("TITLE", "title"),
+                    ("WORKFLOW", "workflow"),
+                    ("STATUS", "status"),
+                ],
+            }
+        }
+        Command::Schema(SchemaCommand::Ls { scope, raw }) => {
+            let scope = Scope::resolve(scope, default)?;
+            Read {
+                path: if *raw {
+                    format!("{}?raw=1", scope.path())
+                } else {
+                    scope.path()
+                },
+                list: "schemas",
+                columns: if *raw {
+                    &[("NAME", "name"), ("KIND", "kind"), ("VERSION", "version")]
+                } else {
+                    &[("NAME", "name"), ("KIND", "kind")]
+                },
+            }
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(read))
 }
 
 /// `cardplan login`: checks a token against the server, then saves both.
@@ -104,11 +200,13 @@ fn read_token() -> Result<String, String> {
     Ok(token)
 }
 
-/// A resolved write and its write id: the one given, checked, or a new one.
+/// A resolved write, its write id (the one given, checked, or a new one), and the body
+/// file it was read from, for a rerun.
 #[derive(Debug)]
 pub struct Prepared {
     pub write: Write,
     pub write_id: String,
+    pub from_file: Option<std::path::PathBuf>,
 }
 
 impl Prepared {
@@ -116,13 +214,17 @@ impl Prepared {
         Ok(Prepared {
             write,
             write_id: write::write_id(opts.write_id.as_deref())?,
+            from_file: None,
         })
     }
 
-    fn send(&self, api: &dyn Api) -> Result<Value, Failure> {
-        write::send(api, &self.write, &self.write_id)
+    fn send(&self, api: &dyn Api, files: &BodyFiles) -> Result<Value, Failure> {
+        write::send(api, &self.write, &self.write_id, files)
     }
 }
+
+/// A read the resolution of a write needs, such as a version left out.
+pub type Get<'a> = dyn FnMut(&str) -> Result<Value, Failure> + 'a;
 
 fn body(value: &Value) -> Vec<u8> {
     serde_json::to_vec(value).expect("a JSON value serializes")
@@ -133,7 +235,11 @@ fn args(words: &[&str]) -> Vec<String> {
 }
 
 /// The write a command makes, resolved; a bare plan slug takes the `default` project.
-pub fn prepare(command: &Command, default: Option<&str>) -> Result<Prepared, Failure> {
+pub fn prepare(
+    command: &Command,
+    default: Option<&str>,
+    get: &mut Get<'_>,
+) -> Result<Prepared, Failure> {
     let prepared = match command {
         Command::Project(ProjectCommand::Add {
             slug,
@@ -157,6 +263,7 @@ pub fn prepare(command: &Command, default: Option<&str>) -> Result<Prepared, Fai
                 path: "/api/v1/projects".into(),
                 body: body(&Value::Object(b)),
                 rerun,
+                content: false,
             };
             Prepared::new(w, write)?
         }
@@ -180,23 +287,153 @@ pub fn prepare(command: &Command, default: Option<&str>) -> Result<Prepared, Fai
                     format!("--title={title}"),
                     format!("--workflow={workflow}"),
                 ],
+                content: false,
             };
             Prepared::new(w, write)?
+        }
+        Command::Schema(SchemaCommand::Put {
+            name,
+            scope,
+            file,
+            from_file,
+            if_version,
+            write,
+        }) => {
+            if !target::valid_name(name) {
+                return Err(Failure::Local(format!("`{name}` is not a schema name")));
+            }
+            // Before the version is read, so a bad id costs no request.
+            write::write_id(write.write_id.as_deref())?;
+            let scope = Scope::resolve(scope, default)?;
+            let body = match (from_file, file) {
+                (Some(path), _) => std::fs::read(path).map_err(|e| {
+                    let message = format!("cannot read {}: {e}", path.display());
+                    let saved = std::path::absolute(path).is_ok_and(|p| {
+                        p.parent()
+                            .is_some_and(|d| d.ends_with(Path::new("cardplan").join("writes")))
+                    });
+                    if e.kind() == std::io::ErrorKind::NotFound && saved {
+                        format!(
+                            "{message}; the CLI removes its saved request once the server has answered it: if this line already got an answer, the write is settled"
+                        )
+                    } else {
+                        message
+                    }
+                })?,
+                (None, Some(path)) => {
+                    let text = read_file(path)?;
+                    let definition: Value = serde_json::from_slice(&text)
+                        .map_err(|e| format!("{} is not JSON: {e}", path.display()))?;
+                    let version = match if_version {
+                        Some(v) => *v,
+                        None => layer_version(get, &scope, name)?,
+                    };
+                    body(&json!({"definition": definition, "ifVersion": version}))
+                }
+                (None, None) => unreachable!("clap requires -f or --from-file"),
+            };
+            let mut rerun = args(&["schema", "put", name]);
+            rerun.push(scope.flag());
+            let w = Write {
+                method: Method::Put,
+                path: format!("{}/{name}", scope.path()),
+                body,
+                rerun,
+                content: true,
+            };
+            Prepared {
+                from_file: from_file.clone(),
+                ..Prepared::new(w, write)?
+            }
+        }
+        Command::Plan(PlanCommand::Ls { .. }) | Command::Schema(SchemaCommand::Ls { .. }) => {
+            unreachable!("run handles reads first")
         }
         Command::Login | Command::Use { .. } => unreachable!("run handles these first"),
     };
     Ok(prepared)
 }
 
+/// The layer a schema command names.
+#[derive(Debug)]
+enum Scope {
+    Project(String),
+    Plan(PlanRef),
+}
+
+impl Scope {
+    /// `--plan`, else `--project`, else the default project.
+    fn resolve(scope: &SchemaScope, default: Option<&str>) -> Result<Scope, String> {
+        match &scope.plan {
+            Some(plan) => Ok(Scope::Plan(target::plan(plan, default)?)),
+            None => Ok(Scope::Project(target::project(
+                scope.project.as_deref(),
+                default,
+            )?)),
+        }
+    }
+
+    /// The API path of the layer's schemas.
+    fn path(&self) -> String {
+        match self {
+            Scope::Project(p) => format!("/api/v1/schemas/{p}"),
+            Scope::Plan(p) => format!("/api/v1/schemas/{}/{}", p.project, p.plan),
+        }
+    }
+
+    /// The flag that names this layer in a rerun line.
+    fn flag(&self) -> String {
+        match self {
+            Scope::Project(p) => format!("--project={p}"),
+            Scope::Plan(p) => format!("--plan={}", p.full()),
+        }
+    }
+}
+
+/// The version of the layer `name` in `scope`, 0 when it has none yet.
+fn layer_version(get: &mut Get<'_>, scope: &Scope, name: &str) -> Result<u64, Failure> {
+    let listed = get(&format!("{}?raw=1", scope.path()))?;
+    let Some(schemas) = listed["schemas"].as_array() else {
+        return Err(Failure::Local(
+            "the schema listing has no `schemas` list; pass --if-version".into(),
+        ));
+    };
+    match schemas.iter().find(|s| s["name"] == name) {
+        None => Ok(0),
+        Some(layer) => layer["version"].as_u64().ok_or_else(|| {
+            Failure::Local(format!(
+                "the schema listing names {name} without a whole-number version; pass --if-version"
+            ))
+        }),
+    }
+}
+
+fn read_file(path: &Path) -> Result<Vec<u8>, String> {
+    std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
+}
+
 /// The line printed after a write succeeds.
 fn done_line(command: &Command, response: &Value) -> String {
     match command {
+        Command::Plan(PlanCommand::Ls { .. }) | Command::Schema(SchemaCommand::Ls { .. }) => {
+            unreachable!("run handles reads first")
+        }
         Command::Project(_) => format!("Added project {}", output::cell(&response["slug"])),
         Command::Plan(_) => format!(
             "Added plan {}/{}",
             output::cell(&response["project"]),
             output::cell(&response["slug"])
         ),
+        Command::Schema(SchemaCommand::Put { name, .. }) => {
+            let layer = match &response["plan"] {
+                Value::Null => String::new(),
+                plan => format!(" in plan {}", output::cell(plan)),
+            };
+            format!(
+                "Schema {name}{layer} is at version {}",
+                output::cell(&response["version"])
+            )
+        }
         Command::Login | Command::Use { .. } => unreachable!("run handles these first"),
     }
 }
