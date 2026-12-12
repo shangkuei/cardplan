@@ -131,11 +131,7 @@ pub fn session(env: &Env) -> Result<String, String> {
     let Some(name) = env.var("CARDPLAN_SESSION") else {
         return Ok(DEFAULT_SESSION.to_owned());
     };
-    let stem = name.split('.').next().unwrap_or_default();
-    let device = matches!(stem, "con" | "prn" | "aux" | "nul")
-        || (stem.len() == 4
-            && (stem.starts_with("com") || stem.starts_with("lpt"))
-            && stem.as_bytes()[3].is_ascii_digit());
+    let device = is_device(name);
     let ok = (1..=MAX_SESSION_CHARS).contains(&name.len())
         && !name.starts_with('.')
         && !device
@@ -148,6 +144,30 @@ pub fn session(env: &Env) -> Result<String, String> {
         Err(format!(
             "CARDPLAN_SESSION=`{name}` is not a session name (1 to 64 lowercase ASCII letters, digits, - _ ., not starting with . and not a Windows device name such as con or nul)"
         ))
+    }
+}
+
+/// Whether Windows keeps `name` for a device (`con`, `NUL.txt`, `com1`), whatever its
+/// case and extension. `com10` is an ordinary name.
+fn is_device(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
+        || (stem.len() == 4
+            && (stem.starts_with("com") || stem.starts_with("lpt"))
+            && stem.as_bytes()[3].is_ascii_digit())
+}
+
+/// A project slug or card code as a directory name: as is, or with `_` after a
+/// Windows device name. Neither slugs nor codes hold `_`, so no two names meet.
+fn dir_name(name: &str) -> String {
+    if is_device(name) {
+        format!("{name}_")
+    } else {
+        name.to_owned()
     }
 }
 
@@ -219,7 +239,10 @@ impl Local {
 
     /// The state file of `card`.
     pub fn card(&self, card: &CardRef) -> CardFile {
-        let dir = self.root.join(&card.project).join(&card.code);
+        let dir = self
+            .root
+            .join(dir_name(&card.project))
+            .join(dir_name(&card.code));
         CardFile {
             json: dir.join(format!("{}.json", self.session)),
             lock: dir.join(format!("{}.lock", self.session)),
@@ -333,7 +356,7 @@ pub fn clear(env: &Env, server: &Server, project: Option<&str>) -> Result<usize,
     let mut removed = 0;
     for token in dirs(&root)? {
         for project_dir in dirs(&token)? {
-            if project.is_some_and(|p| project_dir.file_name() != Some(p.as_ref())) {
+            if project.is_some_and(|p| project_dir.file_name() != Some(dir_name(p).as_ref())) {
                 continue;
             }
             for card in dirs(&project_dir)? {
@@ -344,11 +367,15 @@ pub fn clear(env: &Env, server: &Server, project: Option<&str>) -> Result<usize,
                     // A state file, or a temporary file a crashed write left.
                     let (session, counted) = match name.strip_suffix(".json") {
                         Some(session) => (session, true),
-                        None if name.ends_with(".tmp") => match name.split_once(".json.") {
+                        // `<session>.json.<uuid>.tmp`: the uuid holds no `.`, and the
+                        // session may hold `.json.`, so split at the last one.
+                        None => match name
+                            .strip_suffix(".tmp")
+                            .and_then(|n| n.rsplit_once(".json."))
+                        {
                             Some((session, _)) => (session, false),
                             None => continue,
                         },
-                        None => continue,
                     };
                     let _lock = lock(&card.join(format!("{session}.lock")))?;
                     match fs::remove_file(&entry) {
@@ -455,6 +482,30 @@ mod tests {
         let (x, y) = (long("x"), long("y"));
         assert!(x.len() <= 100, "{x}");
         assert_ne!(x, y);
+    }
+
+    #[test]
+    fn a_card_or_project_named_like_a_windows_device_gets_a_safe_directory() {
+        let s = scratch(None);
+        let local = Local::new(&s.1, &server(), "t").unwrap();
+        let con = CardRef {
+            project: "nul".into(),
+            code: "CON".into(),
+        };
+        let file = local.card(&con);
+        assert!(
+            file.json.ends_with("nul_/CON_/default.json"),
+            "{}",
+            file.json.display()
+        );
+        assert!(
+            local
+                .card(&card("COM10"))
+                .json
+                .ends_with("demo/COM10/default.json")
+        );
+        file.update(|st| st.claim_id = Some("c".into())).unwrap();
+        assert_eq!(clear(&s.1, &server(), Some("nul")).unwrap(), 1);
     }
 
     #[test]
@@ -590,8 +641,14 @@ mod tests {
         let c1 = local.card(&card("C1"));
         let tmp = c1.dir.join("default.json.0192.tmp");
         fs::write(&tmp, "{}").unwrap();
+        // A session named `a.json.x` locks its own lock file, not `a.lock`.
+        let odd = c1.dir.join("a.json.x.json.0193.tmp");
+        fs::write(&odd, "{}").unwrap();
         assert_eq!(clear(&s.1, &server(), Some("demo")).unwrap(), 2);
         assert!(!tmp.exists());
+        assert!(!odd.exists());
+        assert!(c1.dir.join("a.json.x.lock").exists());
+        assert!(!c1.dir.join("a.lock").exists());
         assert_eq!(
             local.card(&card("C1")).read().unwrap(),
             CardState::default()

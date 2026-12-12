@@ -278,7 +278,7 @@ pub fn prime(
         Some((claim, source)) => {
             if !is_claim_id(claim) {
                 return Err(Failure::Local(format!(
-                    "{source} is not a claim id: it may hold only visible ASCII characters"
+                    "{source} is not a claim id: it may hold only visible ASCII characters; set CARDPLAN_CLAIM to the right one, or run `cardplan cache clear` to forget the kept one"
                 )));
             }
             api.get_claimed(&path, claim)?

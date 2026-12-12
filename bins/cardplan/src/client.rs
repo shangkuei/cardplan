@@ -101,10 +101,13 @@ pub trait Api {
     }
 
     /// A read that sends `claim_id` in the `claim-id` header, so the server can tell the
-    /// card's holder. Only the real client sends it; stand-ins read without it.
+    /// card's holder. Only the real client sends it; stand-ins refuse, so none reads
+    /// without the claim by mistake.
     fn get_claimed(&self, path: &str, claim_id: &str) -> Result<Value, Failure> {
         let _ = claim_id;
-        self.get(path)
+        Err(Failure::Local(format!(
+            "cannot read {path} with a claim id"
+        )))
     }
 
     /// A read: the JSON body of a 2xx answer, or the failure.
