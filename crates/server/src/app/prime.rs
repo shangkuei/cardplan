@@ -342,7 +342,7 @@ fn applied_schemas(
 }
 
 /// The ids `head` links to with `kind`, in link order.
-fn link_targets(head: &CardHead, kind: LinkKind) -> impl Iterator<Item = i64> + '_ {
+pub(super) fn link_targets(head: &CardHead, kind: LinkKind) -> impl Iterator<Item = i64> + '_ {
     head.fields
         .pointer("/links/items")
         .and_then(Value::as_array)
@@ -411,7 +411,7 @@ async fn open_gates<'a, S: ReadStore>(
 
 /// Whether `source`, which waits on the card `this`, turns ready once `this` closes: it
 /// is not started and every other start target is closed.
-fn unlocked_by(source: &CardHead, this: i64, others: &HashMap<i64, CardHead>) -> bool {
+pub(super) fn unlocked_by(source: &CardHead, this: i64, others: &HashMap<i64, CardHead>) -> bool {
     let Ok(own) = class(source) else {
         return false;
     };

@@ -208,6 +208,11 @@ pub trait ReadStore: Send + Sync {
         &self,
         plan: i64,
     ) -> impl Future<Output = Result<Vec<(String, String)>, StoreError>> + Send;
+    /// The lanes of the plan `plan`, as `(key, order)`, in board order.
+    fn lanes(
+        &self,
+        plan: i64,
+    ) -> impl Future<Output = Result<Vec<(String, i64)>, StoreError>> + Send;
     /// The card's reservations that are not released, as `(namespace, value)`, by
     /// namespace and then in the order they were reserved.
     fn reserved(
