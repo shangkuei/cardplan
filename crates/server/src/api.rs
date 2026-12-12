@@ -82,7 +82,7 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
 }
 
 /// The read transaction of a read request and its caller. The bearer token is checked
-/// first: a request without a usable one is refused before it takes a connection. The
+/// first: a request without a bearer header is refused before it takes a connection. The
 /// token lookup and every later query of the request run on the returned read, so its
 /// answer is one state of the store.
 pub async fn reader<S: Store>(
