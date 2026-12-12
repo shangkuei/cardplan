@@ -373,12 +373,17 @@ fn sync_dir(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Deletes the state files kept for `server`, every token and session, of `project` or
-/// of every project, each inside its card's lock, with any temporary file a crashed
+/// Deletes the state files kept for `server`, every token and session, of one card,
+/// of `project` or of every project, each inside its card's lock, with any temporary file a crashed
 /// write left; the lock files stay. A run whose request was out meanwhile finds no
 /// pending write to settle, though a prime keeps the versions it was answered.
 /// Answers how many files went.
-pub fn clear(env: &Env, server: &Server, project: Option<&str>) -> Result<usize, String> {
+pub fn clear(env: &Env, server: &Server, only: Only<'_>) -> Result<usize, String> {
+    let (project, code) = match only {
+        Only::All => (None, None),
+        Only::Project(p) => (Some(p), None),
+        Only::Card(c) => (Some(c.project.as_str()), Some(c.code.as_str())),
+    };
     let state = state_root(env)?;
     let root = state.join(server_dir(server));
     // Clearing never leaves the cache, so a linked state or server directory is refused.
@@ -397,6 +402,9 @@ pub fn clear(env: &Env, server: &Server, project: Option<&str>) -> Result<usize,
                 continue;
             }
             for card in dirs(&project_dir)? {
+                if code.is_some_and(|c| card.file_name() != Some(dir_name(c).as_ref())) {
+                    continue;
+                }
                 for entry in entries(&card)? {
                     let Some(name) = entry.file_name().and_then(|n| n.to_str()) else {
                         continue;
@@ -436,6 +444,14 @@ fn entries(dir: &Path) -> Result<Vec<PathBuf>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(format!("cannot read {}: {e}", dir.display())),
     }
+}
+
+/// What `clear` deletes.
+#[derive(Clone, Copy, Debug)]
+pub enum Only<'a> {
+    All,
+    Project(&'a str),
+    Card(&'a CardRef),
 }
 
 /// The directories in `dir`, not following links, so clearing never leaves the cache.
@@ -550,7 +566,7 @@ mod tests {
                 .ends_with("demo/COM10/default.json")
         );
         file.update(|st| st.claim_id = Some("c".into())).unwrap();
-        assert_eq!(clear(&s.1, &server(), Some("nul")).unwrap(), 1);
+        assert_eq!(clear(&s.1, &server(), Only::Project("nul")).unwrap(), 1);
     }
 
     #[test]
@@ -699,6 +715,17 @@ mod tests {
             .card(&other)
             .update(|st| st.claim_id = Some("c".into()))
             .unwrap();
+        // One card's state goes alone.
+        assert_eq!(clear(&s.1, &server(), Only::Card(&card("C2"))).unwrap(), 1);
+        assert_eq!(
+            local.card(&card("C2")).read().unwrap(),
+            CardState::default()
+        );
+        assert!(local.card(&card("C1")).read().unwrap().claim_id.is_some());
+        local
+            .card(&card("C2"))
+            .update(|st| st.claim_id = Some("c".into()))
+            .unwrap();
         // A crashed write's temporary file goes too, without counting as a state file.
         let c1 = local.card(&card("C1"));
         let tmp = c1.dir.join("default.json.0192.tmp");
@@ -706,7 +733,7 @@ mod tests {
         // A session named `a.json.x` locks its own lock file, not `a.lock`.
         let odd = c1.dir.join("a.json.x.json.0193.tmp");
         fs::write(&odd, "{}").unwrap();
-        assert_eq!(clear(&s.1, &server(), Some("demo")).unwrap(), 2);
+        assert_eq!(clear(&s.1, &server(), Only::Project("demo")).unwrap(), 2);
         assert!(!tmp.exists());
         assert!(!odd.exists());
         assert!(c1.dir.join("a.json.x.lock").exists());
@@ -727,8 +754,8 @@ mod tests {
         );
         assert!(local.card(&card("C1")).lock.exists());
         assert!(local.card(&other).read().unwrap().claim_id.is_some());
-        assert_eq!(clear(&s.1, &server(), None).unwrap(), 1);
-        assert_eq!(clear(&s.1, &server(), None).unwrap(), 0);
+        assert_eq!(clear(&s.1, &server(), Only::All).unwrap(), 1);
+        assert_eq!(clear(&s.1, &server(), Only::All).unwrap(), 0);
         #[cfg(unix)]
         {
             assert!(outside.join("C1/default.json").exists());
@@ -737,7 +764,7 @@ mod tests {
             fs::remove_dir_all(&server_root).unwrap();
             std::os::unix::fs::symlink(&outside, &server_root).unwrap();
             assert!(
-                clear(&s.1, &server(), None)
+                clear(&s.1, &server(), Only::All)
                     .unwrap_err()
                     .contains("is a link")
             );

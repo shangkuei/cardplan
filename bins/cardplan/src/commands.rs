@@ -41,12 +41,22 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 let c = Client::new(&settings)?;
                 Ok(cell.get_or_init(|| c))
             };
-            if let Command::Cache(CacheCommand::Clear { project }) = command {
-                let project = project
-                    .as_deref()
-                    .map(|p| target::project(Some(p), None))
-                    .transpose()?;
-                let removed = crate::state::clear(env, &settings.server, project.as_deref())?;
+            if let Command::Cache(CacheCommand::Clear { target: which }) = command {
+                use crate::state::Only;
+                let card = match which.as_deref() {
+                    Some(arg) if arg.contains('/') => Some(target::card(arg, None)?),
+                    _ => None,
+                };
+                let project = match (&card, which.as_deref()) {
+                    (None, Some(p)) => Some(target::project(Some(p), None)?),
+                    _ => None,
+                };
+                let only = match (&card, &project) {
+                    (Some(c), _) => Only::Card(c),
+                    (None, Some(p)) => Only::Project(p),
+                    (None, None) => Only::All,
+                };
+                let removed = crate::state::clear(env, &settings.server, only)?;
                 if cli.json {
                     output::json(&json!({ "removed": removed }));
                 } else {

@@ -658,11 +658,39 @@ fn prime_keeps_versions_per_token_and_session_and_cache_clear_drops_them() {
     s.ok(&["prime", "C1"]);
     assert_eq!(state_files(&s).len(), 3, "{:?}", state_files(&s));
 
+    // A kept version above the server's reads as a reset or rolled back server: prime
+    // warns on stderr and keeps stdout's JSON whole.
+    let root = s.dir.0.join("cache").join("cardplan").join("state");
+    let owner_file = state_files(&s)
+        .into_iter()
+        .map(|f| root.join(f))
+        .find(|f| {
+            f.ends_with("demo/C1/default.json")
+                && std::fs::read_to_string(f)
+                    .unwrap()
+                    .contains("\"workflow\": \"")
+        })
+        .unwrap();
+    let mut kept: Value =
+        serde_json::from_str(&std::fs::read_to_string(&owner_file).unwrap()).unwrap();
+    kept["versions"]["workflow"] = json!(999);
+    std::fs::write(&owner_file, kept.to_string()).unwrap();
+    let out = s.cli(&["--json", "prime", "C1"]);
+    assert!(out.status.success(), "{out:?}");
+    serde_json::from_slice::<Value>(&out.stdout).unwrap();
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("lower than the 999 kept here"), "{err}");
+    assert!(err.contains("`cardplan cache clear demo/C1`"), "{err}");
+
     let out = s.cli(&["cache", "clear", "other"]);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(state_files(&s).len(), 3);
     assert_eq!(
-        s.ok(&["cache", "clear", "demo"]),
+        s.ok(&["cache", "clear", "demo/C2"]),
+        format!("Removed 0 state file(s) kept for {}\n", s.url)
+    );
+    assert_eq!(
+        s.ok(&["cache", "clear", "demo/C1"]),
         format!("Removed 3 state file(s) kept for {}\n", s.url)
     );
     assert!(state_files(&s).is_empty());

@@ -100,8 +100,8 @@ pub enum CacheCommand {
     /// writes), for every token and session, each card inside its lock. Stop the CLI's
     /// other runs on this machine first.
     Clear {
-        /// Only this project's cards.
-        project: Option<String>,
+        /// Only this project's cards (PROJECT), or only one card (PROJECT/CODE).
+        target: Option<String>,
     },
 }
 

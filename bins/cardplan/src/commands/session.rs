@@ -269,7 +269,10 @@ pub fn prime(
     claim: Option<&str>,
 ) -> Result<(Value, Vec<String>), Failure> {
     let path = format!("{}/prime", super::card::card_path(card));
-    let kept = file.read()?.claim_id;
+    // What was kept before the request: an answer is compared with this, not with
+    // what another run stored while the request was out.
+    let before = file.read()?;
+    let kept = before.claim_id.clone();
     let sent = match (claim, &kept) {
         (Some(claim), _) => Some((
             claim,
@@ -279,8 +282,8 @@ pub fn prime(
         (None, Some(kept)) => Some((
             kept.as_str(),
             format!(
-                "the claim id kept for this card is not a claim id: it may hold only visible ASCII characters; set CARDPLAN_CLAIM to the right one, or run `cardplan cache clear {}` to forget the project's kept state",
-                card.project
+                "the claim id kept for this card is not a claim id: it may hold only visible ASCII characters; set CARDPLAN_CLAIM to the right one, or run `cardplan cache clear {}/{}` to forget this card's kept state",
+                card.project, card.code
             ),
         )),
         (None, None) => None,
@@ -320,17 +323,19 @@ pub fn prime(
     primed["pending"] = pending.unwrap_or(Value::Null);
     let warnings = behind
         .iter()
+        .filter(|b| before.versions.get(&b.key).is_some_and(|v| b.answered < *v))
         .map(|b| {
             format!(
                 "the server answered {} version {} for {}/{}, lower than the {} kept here: \
                  its data may have been reset or rolled back; once you have checked, run \
-                 `cardplan cache clear {}`",
+                 `cardplan cache clear {}/{}`",
                 output::cell(&Value::from(b.key.as_str())),
                 b.answered,
                 card.project,
                 card.code,
-                b.kept,
-                card.project
+                before.versions[&b.key],
+                card.project,
+                card.code
             )
         })
         .collect();
@@ -394,10 +399,10 @@ pub fn prime_text(primed: &Value) -> String {
         }
     ));
     let claimed = if primed.pointer("/card/fields/workflow/claimed") == Some(&Value::Bool(true)) {
-        format!(
-            "claimed since {}",
-            field("/card/fields/workflow/claimed_at")
-        )
+        match primed.pointer("/card/fields/workflow/claimed_at") {
+            Some(at) if !at.is_null() => format!("claimed since {}", output::cell(at)),
+            _ => "claimed".into(),
+        }
     } else {
         "not claimed".into()
     };
@@ -836,9 +841,34 @@ mod tests {
             [
                 "the server answered workflow version 2 for demo/C1, lower than the 7 kept here: \
               its data may have been reset or rolled back; once you have checked, run \
-              `cardplan cache clear demo`"
+              `cardplan cache clear demo/C1`"
             ]
         );
+    }
+
+    #[test]
+    fn prime_does_not_warn_about_a_version_stored_while_its_read_was_out() {
+        let k = kept(None);
+        let file = k.1.clone();
+        let api = priming(true, move || {
+            file.update(|st| {
+                st.versions.insert("workflow".into(), 3);
+            })
+            .unwrap();
+        });
+        let (_, warnings) = prime(&api, &k.1, &c1(), None).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(k.1.read().unwrap().versions["workflow"], 3);
+    }
+
+    #[test]
+    fn a_claim_with_no_time_reads_claimed() {
+        let primed = json!({
+            "card": {"fields": {"workflow": {"state": "doing", "claimed": true, "claimed_at": null}}},
+            "pending": null,
+        });
+        let text = prime_text(&primed);
+        assert!(text.contains("  claimed\n"), "{text}");
     }
 
     #[test]
@@ -893,7 +923,7 @@ mod tests {
             e.starts_with("the claim id kept for this card is not"),
             "{e}"
         );
-        assert!(e.contains("cardplan cache clear demo"), "{e}");
+        assert!(e.contains("cardplan cache clear demo/C1"), "{e}");
         assert!(api.sent.borrow().is_empty());
     }
 
