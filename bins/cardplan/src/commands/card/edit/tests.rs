@@ -63,28 +63,39 @@ impl Server {
     }
 }
 
+/// What `edit_with` saw: the result, what the editor showed, and its file.
+struct Run {
+    result: Result<Edited, Failure>,
+    shown: Option<Value>,
+    file: Option<std::path::PathBuf>,
+}
+
 /// Prepares `args` against `server`, with `edited` as what the editor saves.
-fn edit_with(
-    server: &Server,
-    args: &[&str],
-    edited: Option<Value>,
-) -> (Result<Edited, Failure>, Option<Value>) {
+fn edit_with(server: &Server, args: &[&str], edited: Option<Value>) -> Run {
     let cli = parse(args);
     let mut get = |path: &str| server.get(path);
     let shown = RefCell::new(None);
-    let mut editor = |original: &Value| -> Result<Value, Failure> {
+    let file = RefCell::new(None);
+    let mut editor = |original: &Value| -> Result<Saved, Failure> {
         *shown.borrow_mut() = Some(original.clone());
-        Ok(edited.clone().expect("no editor expected"))
+        let value = edited.clone().expect("no editor expected");
+        let path = temp_file(&serde_json::to_vec(&value).unwrap());
+        *file.borrow_mut() = Some(path.clone());
+        Ok(Saved { value, file: path })
     };
     let result =
         prepare(&cli.command, Some("demo"), &mut get, &mut editor).map(|e| e.expect("card edit"));
-    (result, shown.into_inner())
+    Run {
+        result,
+        shown: shown.into_inner(),
+        file: file.into_inner(),
+    }
 }
 
 fn flags(server: &Server, args: &[&str]) -> Result<Prepared, Failure> {
     let mut all = vec!["card", "edit", "C4"];
     all.extend_from_slice(args);
-    match edit_with(server, &all, None).0? {
+    match edit_with(server, &all, None).result? {
         Edited::Write(p) => Ok(p),
         Edited::Unchanged(_) => panic!("flags always write"),
     }
@@ -246,7 +257,7 @@ fn a_rerun_sends_the_saved_request_without_reads() {
     let words: Vec<&str> = words[1..].iter().map(String::as_str).collect();
     let cli = Cli::parse_args([&["cardplan"][..], &words].concat()).unwrap();
     let mut no_reads = |path: &str| -> Result<Value, Failure> { panic!("unexpected read {path}") };
-    let mut no_editor = |_: &Value| -> Result<Value, Failure> { panic!("no editor on a rerun") };
+    let mut no_editor = |_: &Value| -> Result<Saved, Failure> { panic!("no editor on a rerun") };
     let Some(Edited::Write(again)) = prepare(
         &cli.command,
         Some("elsewhere"),
@@ -280,8 +291,12 @@ fn from_file_takes_no_content_flags() {
         ];
         assert!(Cli::parse_args(all).is_err(), "{flag} was taken");
     }
-    let force_alone = ["cardplan", "card", "edit", "C4", "--force"];
-    assert!(Cli::parse_args(force_alone).is_err());
+    let force_unmerge = ["cardplan", "card", "edit", "C4", "--force", "--unmerge"];
+    assert!(Cli::parse_args(force_unmerge).is_err());
+    let server = Server::card();
+    let m = local_error(flags(&server, &["--force", "--title=t"]));
+    assert!(m.contains("--force goes with --merged-into"), "{m}");
+    assert!(server.asked.borrow().is_empty());
 }
 
 /// The editor's view of [`primed`].
@@ -298,15 +313,37 @@ fn projected() -> Value {
     })
 }
 
-fn in_editor(edited: Value) -> (Result<Edited, Failure>, Option<Value>) {
+fn in_editor(edited: Value) -> Run {
     edit_with(&Server::card(), &["card", "edit", "C4"], Some(edited))
+}
+
+/// The patch an accepted edit sends; its file is gone.
+fn sent(run: Run) -> Value {
+    let Ok(Edited::Write(p)) = run.result else {
+        panic!("a change writes, got {:?}", run.result)
+    };
+    assert!(!run.file.unwrap().exists(), "the edit's file is left");
+    body_of(&p)
+}
+
+/// The refusal of an edit; its file is kept and named.
+fn refused_edit(run: Run) -> String {
+    let Err(Failure::Local(m)) = run.result else {
+        panic!("expected a refusal, got {:?}", run.result)
+    };
+    let file = run.file.expect("the editor ran");
+    assert!(file.exists(), "the refused edit's file is gone");
+    assert!(m.contains(&file.display().to_string()), "{m}");
+    std::fs::remove_file(file).unwrap();
+    m
 }
 
 #[test]
 fn the_editor_shows_the_writable_fields_only() {
-    let (result, shown) = in_editor(projected());
-    assert_eq!(shown, Some(projected()));
-    let Ok(Edited::Unchanged(card)) = result else {
+    let run = in_editor(projected());
+    assert_eq!(run.shown, Some(projected()));
+    assert!(!run.file.unwrap().exists());
+    let Ok(Edited::Unchanged(card)) = run.result else {
         panic!("an unchanged card sends nothing")
     };
     assert_eq!(card, "demo/C4");
@@ -322,12 +359,13 @@ fn the_patch_is_computed_from_the_original() {
     edited["fields"].as_object_mut().unwrap().remove("links");
     edited["fields"].as_object_mut().unwrap().remove("demo");
     edited["fields"]["lifecycle"] = json!({"merged_into": "C3"});
-    let (result, _) = in_editor(edited);
-    let Ok(Edited::Write(p)) = result else {
+    let run = in_editor(edited);
+    let Ok(Edited::Write(p)) = &run.result else {
         panic!("a change writes")
     };
+    assert_eq!(p.write.rerun, vec!["card", "edit", "demo/C4"]);
     assert_eq!(
-        body_of(&p),
+        sent(run),
         json!({
             "title": "Rewire it",
             "fields": {
@@ -339,7 +377,6 @@ fn the_patch_is_computed_from_the_original() {
             "ifVersion": {"title": 6, "plan": 2, "links": 5, "demo": 3, "lifecycle": 1}
         })
     );
-    assert_eq!(p.write.rerun, vec!["card", "edit", "demo/C4"]);
 }
 
 #[test]
@@ -347,12 +384,8 @@ fn a_new_data_schema_starts_at_version_zero() {
     let mut edited = projected();
     edited["fields"]["notes"] = json!({"text": "hi"});
     edited["fields"]["plan"]["lane"] = Value::Null;
-    let (result, _) = in_editor(edited);
-    let Ok(Edited::Write(p)) = result else {
-        panic!("a change writes")
-    };
     assert_eq!(
-        body_of(&p),
+        sent(in_editor(edited)),
         json!({
             "fields": {"notes": {"text": "hi"}, "plan": {"lane": null}},
             "ifVersion": {"notes": 0, "plan": 2}
@@ -363,11 +396,8 @@ fn a_new_data_schema_starts_at_version_zero() {
 #[test]
 fn the_editor_refuses_what_it_cannot_send() {
     let refused = |edited: Value, says: &str| {
-        let (result, _) = in_editor(edited);
-        match result {
-            Err(Failure::Local(m)) => assert!(m.contains(says), "{m}"),
-            other => panic!("expected a refusal with {says}, got {other:?}"),
-        }
+        let m = refused_edit(in_editor(edited));
+        assert!(m.contains(says), "{m}");
     };
     let mut no_type = projected();
     no_type["fields"].as_object_mut().unwrap().remove("type");
@@ -382,17 +412,26 @@ fn the_editor_refuses_what_it_cannot_send() {
     let mut no_title = projected();
     no_title["title"] = Value::Null;
     refused(no_title, "no title");
+    let mut links = projected();
+    links["fields"]["links"] = json!({"item": []});
+    refused(links, "links other than");
+    let mut links = projected();
+    links["fields"]["links"] = json!([]);
+    refused(links, "links other than");
+    let mut links = projected();
+    links["fields"]["links"] = json!({"items": null});
+    refused(links, "without an items list");
 }
 
 #[test]
 fn the_editor_takes_no_versions_and_no_hidden_links() {
     let server = Server::card();
-    let (result, _) = edit_with(
+    let run = edit_with(
         &server,
         &["card", "edit", "C4", "--if-version=demo=1"],
         None,
     );
-    let Err(Failure::Local(m)) = result else {
+    let Err(Failure::Local(m)) = run.result else {
         panic!("--if-version alone is refused")
     };
     assert!(m.contains("the editor takes the versions"), "{m}");
@@ -401,12 +440,95 @@ fn the_editor_takes_no_versions_and_no_hidden_links() {
     let mut hidden = primed();
     hidden["card"]["fields"]["links"]["items"] = json!([{"hidden": true, "kind": "start"}]);
     let server = Server::new(vec![(PRIME, hidden)]);
-    let (result, shown) = edit_with(&server, &["card", "edit", "C4"], Some(projected()));
-    let Err(Failure::Local(m)) = result else {
+    let run = edit_with(&server, &["card", "edit", "C4"], Some(projected()));
+    let Err(Failure::Local(m)) = run.result else {
         panic!("a hidden link is refused")
     };
     assert!(m.contains("cannot read"), "{m}");
-    assert!(shown.is_none(), "the editor opened");
+    assert!(run.shown.is_none(), "the editor opened");
+}
+
+#[test]
+fn a_link_to_no_card_shows_and_can_be_deleted() {
+    let mut dangling = primed();
+    dangling["card"]["fields"]["links"]["items"] =
+        json!([{"to": null, "kind": "start"}, {"to": "C3", "kind": "finish"}]);
+    let server = || Server::new(vec![(PRIME, dangling.clone())]);
+    let mut original = projected();
+    original["fields"]["links"]["items"] =
+        json!([{"to": null, "kind": "start"}, {"to": "C3", "kind": "finish"}]);
+
+    // Left as it is, the rest of the card can change.
+    let mut retitled = original.clone();
+    retitled["title"] = json!("Rewire it");
+    let run = edit_with(&server(), &["card", "edit", "C4"], Some(retitled));
+    assert_eq!(run.shown.as_ref(), Some(&original));
+    assert_eq!(
+        sent(run),
+        json!({"title": "Rewire it", "ifVersion": {"title": 6}})
+    );
+
+    let mut dropped = original.clone();
+    dropped["fields"]["links"]["items"] = json!([{"to": "C3", "kind": "finish"}]);
+    let run = edit_with(&server(), &["card", "edit", "C4"], Some(dropped));
+    assert_eq!(
+        sent(run)["fields"],
+        json!({"links": {"items": [{"to": "C3", "kind": "finish"}]}})
+    );
+
+    // Changing the links while keeping it would send it back.
+    let mut kept = original.clone();
+    kept["fields"]["links"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"to": "C5", "kind": "start"}));
+    let m = refused_edit(edit_with(&server(), &["card", "edit", "C4"], Some(kept)));
+    assert!(m.contains("to: null"), "{m}");
+}
+
+#[test]
+fn force_in_the_editor_goes_with_a_merge() {
+    let mut merging = projected();
+    merging["fields"]["lifecycle"]["merged_into"] = json!("C3");
+    let run = edit_with(
+        &Server::card(),
+        &["card", "edit", "C4", "--force"],
+        Some(merging),
+    );
+    assert_eq!(
+        sent(run),
+        json!({
+            "fields": {"lifecycle": {"merged_into": "C3"}},
+            "ifVersion": {"lifecycle": 1},
+            "force": true
+        })
+    );
+    let mut retitled = projected();
+    retitled["title"] = json!("Rewire it");
+    let m = refused_edit(edit_with(
+        &Server::card(),
+        &["card", "edit", "C4", "--force"],
+        Some(retitled),
+    ));
+    assert!(m.contains("--force goes with"), "{m}");
+}
+
+#[test]
+fn bad_flags_are_refused_before_any_read() {
+    for args in [
+        &["--set=plan.order=abc"][..],
+        &["--set=plan.order"],
+        &["--unset=demo.model", "--unset=demo.model"],
+    ] {
+        let server = Server::card();
+        local_error(flags(&server, args));
+        assert!(server.asked.borrow().is_empty(), "{args:?} read the card");
+    }
+    let m = local_error(flags(
+        &Server::card(),
+        &["--unset=demo.model", "--unset=demo.model"],
+    ));
+    assert!(m.contains("given twice"), "{m}");
 }
 
 #[test]

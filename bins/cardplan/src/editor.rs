@@ -6,24 +6,29 @@ use serde_json::Value;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+/// What the editor saved, and the file it is in: the caller removes the file once it
+/// takes the edit, or names it when it refuses the edit, so the edit is not lost.
+#[derive(Debug)]
+pub struct Saved {
+    pub value: Value,
+    pub file: PathBuf,
+}
+
 /// Writes `value` to a private temporary file, opens `$EDITOR` on it and returns the
-/// JSON saved. The file is removed afterwards, except when what was saved is not JSON:
-/// then the error names the file, so the edit is not lost.
-pub fn edit(env: &Env, value: &Value) -> Result<Value, Failure> {
-    let editor = env.var("EDITOR").ok_or_else(|| {
-        Failure::Local(
-            "EDITOR is not set: set it, or name the changes with --title, --set, --unset, --merged-into or --unmerge".into(),
-        )
-    })?;
-    let mut words = editor.split_whitespace();
-    let program = words.next().expect("EDITOR is not empty");
+/// JSON saved. The file is removed when the editor fails; when what was saved is not
+/// JSON the error names the file instead.
+pub fn edit(env: &Env, value: &Value) -> Result<Saved, Failure> {
+    let editor = env
+        .var("EDITOR")
+        .filter(|e| !e.trim().is_empty())
+        .ok_or_else(|| {
+            Failure::Local(
+                "EDITOR is not set: set it, or name the changes with --title, --set, --unset, --merged-into or --unmerge".into(),
+            )
+        })?;
     let path = temp_path(env);
     write_new(&path, value)?;
-    let status = std::process::Command::new(program)
-        .args(words)
-        .arg(&path)
-        .status();
-    let outcome = match status {
+    let outcome = match command(editor, &path).status() {
         Err(e) => Err(format!("cannot run the editor `{editor}`: {e}")),
         Ok(s) if !s.success() => Err(format!("the editor `{editor}` exited with {s}")),
         Ok(_) => Ok(()),
@@ -33,19 +38,35 @@ pub fn edit(env: &Env, value: &Value) -> Result<Value, Failure> {
         return Err(Failure::Local(format!("{m}; nothing was sent")));
     }
     let text = std::fs::read(&path)
-        .map_err(|e| Failure::Local(format!("cannot read {}: {e}", path.display())));
-    let parsed = text.and_then(|t| {
-        serde_json::from_slice(&t).map_err(|e| {
-            Failure::Local(format!(
-                "{} is not JSON ({e}); nothing was sent, and your edit is kept in that file",
-                path.display()
-            ))
-        })
-    });
-    if parsed.is_ok() {
-        remove(&path);
+        .map_err(|e| Failure::Local(format!("cannot read {}: {e}", path.display())))?;
+    match serde_json::from_slice(&text) {
+        Ok(value) => Ok(Saved { value, file: path }),
+        Err(e) => Err(Failure::Local(format!(
+            "{} is not JSON ({e}); nothing was sent, and your edit is kept in that file",
+            path.display()
+        ))),
     }
-    parsed
+}
+
+/// The editor run on `path`: through `sh` as git does, so EDITOR may quote a path with
+/// spaces or carry arguments.
+#[cfg(unix)]
+fn command(editor: &str, path: &Path) -> std::process::Command {
+    let mut c = std::process::Command::new("sh");
+    c.arg("-c")
+        .arg(format!("{editor} \"$@\""))
+        .arg("sh")
+        .arg(path);
+    c
+}
+
+/// The editor run on `path`: its words, then the path.
+#[cfg(not(unix))]
+fn command(editor: &str, path: &Path) -> std::process::Command {
+    let mut words = editor.split_whitespace();
+    let mut c = std::process::Command::new(words.next().expect("EDITOR is not blank"));
+    c.args(words).arg(path);
+    c
 }
 
 /// A new file name in the temporary directory (`TMPDIR` when the environment sets it).
@@ -70,7 +91,8 @@ fn write_new(path: &Path, value: &Value) -> Result<(), Failure> {
         .map_err(|e| Failure::Local(format!("cannot write {}: {e}", path.display())))
 }
 
-fn remove(path: &Path) {
+/// Removes the file an edit was in.
+pub fn remove(path: &Path) {
     // A file left behind holds only what the server already showed.
     let _ = std::fs::remove_file(path);
 }
@@ -86,7 +108,7 @@ mod tests {
         let script = dir.join("editor.sh");
         std::fs::write(&script, format!("{body}\n")).unwrap();
         // `sh SCRIPT`: running a file just written can fail while another test thread
-        // forks with it open (ETXTBSY); `sh` only reads it. It also takes EDITOR apart.
+        // forks with it open (ETXTBSY); `sh` only reads it.
         let vars = BTreeMap::from([
             ("EDITOR".to_owned(), format!("sh {}", script.display())),
             ("TMPDIR".to_owned(), dir.display().to_string()),
@@ -115,7 +137,7 @@ mod tests {
     }
 
     #[test]
-    fn returns_what_the_editor_saved_and_removes_the_file() {
+    fn returns_what_the_editor_saved_and_its_file() {
         let dir = scratch("saved");
         // The script checks the file is private, then rewrites it.
         let env = env_with(
@@ -125,7 +147,10 @@ grep -q '"title": "Wire it"' "$1" || exit 4
 printf '{"title": "Rewire it"}' > "$1""#,
         );
         let saved = edit(&env, &json!({"title": "Wire it"})).unwrap();
-        assert_eq!(saved, json!({"title": "Rewire it"}));
+        assert_eq!(saved.value, json!({"title": "Rewire it"}));
+        // The caller removes the file once it takes the edit.
+        assert_eq!(left_files(&dir).len(), 1);
+        remove(&saved.file);
         assert!(left_files(&dir).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }

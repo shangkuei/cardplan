@@ -273,8 +273,9 @@ pub enum CardCommand {
         /// Merge the card into another card of the project.
         #[arg(long, value_name = "CODE", conflicts_with = "unmerge")]
         merged_into: Option<String>,
-        /// Merge an active card too, dropping its claim.
-        #[arg(long, requires = "merged_into")]
+        /// Merge an active card too, dropping its claim: with --merged-into, or in
+        /// the editor when the edit merges the card.
+        #[arg(long, conflicts_with = "unmerge")]
         force: bool,
         /// Undo the card's merge.
         #[arg(long)]

@@ -4,10 +4,11 @@
 //! replaces the list), data schemas are replaced whole (`{}` clears one), so the PATCH
 //! sends a data schema whole: the card's values with the edit applied.
 
-use super::{card_path, not_cardplan, set_fields};
+use super::{card_path, check_sets, not_cardplan, set_fields};
 use crate::cli::{CardCommand, Command};
 use crate::client::{Failure, Method};
 use crate::commands::{Get, Prepared, args, body, read_body_file};
+use crate::editor::{self, Saved};
 use crate::target::{self, CardRef};
 use crate::write::{self, Write};
 use cardplan_core::module::builtin_schema;
@@ -23,8 +24,8 @@ pub enum Edited {
     Unchanged(String),
 }
 
-/// Opens an editor on a JSON value and returns the value saved.
-pub type Editor<'a> = dyn FnMut(&Value) -> Result<Value, Failure> + 'a;
+/// Opens an editor on a JSON value and returns what was saved.
+pub type Editor<'a> = dyn FnMut(&Value) -> Result<Saved, Failure> + 'a;
 
 /// Schemas the server keeps: a PATCH that names one is refused.
 const SERVER_KEPT: [&str; 2] = ["workflow", "audit"];
@@ -58,6 +59,9 @@ pub fn prepare(
     let body = match from_file {
         Some(file) => read_body_file(file)?,
         None if flags => {
+            if *force && merged_into.is_none() {
+                return Err(Failure::Local("--force goes with --merged-into".into()));
+            }
             let given = given_versions(if_version)?;
             let edit = FlagEdit {
                 title: title.as_deref(),
@@ -80,8 +84,18 @@ pub fn prepare(
             }
             let current = Current::read(get, &card)?;
             let original = projection(&current)?;
-            let edited = editor(&original)?;
-            match patch(&original, &edited, &current.versions)? {
+            let saved = editor(&original)?;
+            let patched = match patch(&original, &saved.value, &current.versions, *force) {
+                Err(Failure::Local(m)) => {
+                    return Err(Failure::Local(format!(
+                        "{m}; your edit is kept in {}",
+                        saved.file.display()
+                    )));
+                }
+                other => other?,
+            };
+            editor::remove(&saved.file);
+            match patched {
                 Some(b) => body(&b),
                 None => return Ok(Some(Edited::Unchanged(card.full()))),
             }
@@ -211,11 +225,18 @@ fn from_flags(
     {
         refuse_schema(path)?;
     }
+    check_sets(edit.set, false)?;
     let unsets = edit
         .unset
         .iter()
         .map(|u| unset_path(u))
         .collect::<Result<Vec<_>, _>>()?;
+    let mut seen = std::collections::HashSet::new();
+    if let Some((schema, field)) = unsets.iter().find(|u| !seen.insert(**u)) {
+        return Err(Failure::Local(format!(
+            "--unset {schema}.{field} is given twice"
+        )));
+    }
     if let Some(Some(code)) = edit.merge {
         if !target::valid_code(code) {
             return Err(Failure::Local(format!(
@@ -401,8 +422,9 @@ fn projection(current: &Current) -> Result<Value, Failure> {
     Ok(json!({ "title": current.title, "fields": fields }))
 }
 
-/// Keeps `to` and `kind` of each link; refuses a link to a card the token cannot read
-/// or to no card of the project, which the CLI could not send back.
+/// Keeps `to` and `kind` of each link. A link to no card of the project shows with
+/// `to: null`, so it can be deleted; a link to a card the token cannot read is refused,
+/// since the CLI could not send it back.
 fn links_projection(values: &mut Map<String, Value>) -> Result<(), Failure> {
     let items = values
         .get("items")
@@ -410,10 +432,15 @@ fn links_projection(values: &mut Map<String, Value>) -> Result<(), Failure> {
         .ok_or_else(not_cardplan)?;
     let mut kept = Vec::new();
     for item in items {
-        let (Some(to), Some(kind)) = (item["to"].as_str(), item["kind"].as_str()) else {
-            return Err(Failure::Local(
-                "the card links to a card you cannot read or to no card of the project; edit its links with link add and link rm".into(),
-            ));
+        let kind = item["kind"].as_str().ok_or_else(not_cardplan)?;
+        let to = match &item["to"] {
+            _ if item["hidden"] == true => {
+                return Err(Failure::Local(
+                    "the card links to a card you cannot read, so the CLI cannot send its links back; edit them with link add and link rm".into(),
+                ));
+            }
+            to @ (Value::String(_) | Value::Null) => to.clone(),
+            _ => return Err(not_cardplan()),
         };
         kept.push(json!({"to": to, "kind": kind}));
     }
@@ -429,6 +456,7 @@ fn patch(
     original: &Value,
     edited: &Value,
     versions: &Map<String, Value>,
+    force: bool,
 ) -> Result<Option<Value>, Failure> {
     let bad = |m: &str| Failure::Local(format!("the edited card {m}; nothing was sent"));
     let Some(top) = edited.as_object() else {
@@ -477,14 +505,24 @@ fn patch(
         let sent = match (name.as_str(), builtin_schema(name)) {
             ("links", _) => {
                 let items = match new {
+                    // Deleting links clears them.
                     None => json!([]),
-                    Some(v) => match v.get("items") {
-                        None | Some(Value::Null) => json!([]),
-                        Some(items) => items.clone(),
-                    },
+                    Some(Value::Object(o)) if o.keys().all(|k| k == "items") => {
+                        match o.get("items") {
+                            Some(items @ Value::Array(_)) => items.clone(),
+                            _ => return Err(bad("has links without an items list")),
+                        }
+                    }
+                    Some(_) => return Err(bad("has links other than {\"items\": [...]}")),
                 };
                 if old.and_then(|o| o.get("items")) == Some(&items) {
                     continue;
+                }
+                let dangling = items.as_array().into_iter().flatten();
+                if dangling.into_iter().any(|i| i["to"].is_null()) {
+                    return Err(bad(
+                        "keeps a link to no card of the project (to: null); delete that link to clear it",
+                    ));
                 }
                 json!({ "items": items })
             }
@@ -535,10 +573,23 @@ fn patch(
         };
         if_version.insert(key, Value::from(v));
     }
+    if force {
+        // The owner's force lets an active card merge; it means nothing else.
+        let merges = fields
+            .get("lifecycle")
+            .and_then(|l| l.get("merged_into"))
+            .is_some_and(|m| !m.is_null());
+        if !merges {
+            return Err(bad("merges into no card, which --force goes with"));
+        }
+    }
     if !fields.is_empty() {
         b.insert("fields".into(), Value::Object(fields));
     }
     b.insert("ifVersion".into(), Value::Object(if_version));
+    if force {
+        b.insert("force".into(), Value::Bool(true));
+    }
     Ok(Some(Value::Object(b)))
 }
 

@@ -402,16 +402,9 @@ fn typed(value: &str, ty: ScalarType, path: &str) -> Result<Value, String> {
     })
 }
 
-/// The `fields` that `--set` assignments make: repeated assignments to a list field
-/// append, a repeated scalar is refused. `card add` (`add`) takes the type from `--type`
-/// instead.
-fn set_fields(
-    sets: &[String],
-    merged: &mut dyn FnMut() -> Result<Value, Failure>,
-    add: bool,
-) -> Result<Map<String, Value>, Failure> {
-    // Every argument, and every built-in field's value, is checked before the
-    // schemas are read.
+/// Checks every `--set` argument, and every built-in field's value, before any schema is
+/// read: `card add` (`add`) takes the type from `--type` instead.
+fn check_sets(sets: &[String], add: bool) -> Result<(), Failure> {
     let mut scalars = std::collections::HashSet::new();
     for set in sets {
         let (path, value) = assignment(set)?;
@@ -432,6 +425,18 @@ fn set_fields(
             }
         }
     }
+    Ok(())
+}
+
+/// The `fields` that `--set` assignments make: repeated assignments to a list field
+/// append, a repeated scalar is refused. `card add` (`add`) takes the type from `--type`
+/// instead.
+fn set_fields(
+    sets: &[String],
+    merged: &mut dyn FnMut() -> Result<Value, Failure>,
+    add: bool,
+) -> Result<Map<String, Value>, Failure> {
+    check_sets(sets, add)?;
     let mut fields = Map::new();
     for set in sets {
         let (path, value) = assignment(set)?;

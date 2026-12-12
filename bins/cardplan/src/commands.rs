@@ -69,7 +69,13 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
             let mut prepared = match card::prepare_edit(command, default, &mut get, &mut editor)? {
                 Some(card::Edited::Write(p)) => p,
                 Some(card::Edited::Unchanged(card)) => {
-                    println!("No changes to {card}; nothing was sent");
+                    // Under --json, stdout carries the server's JSON only.
+                    let line = format!("No changes to {card}; nothing was sent");
+                    if cli.json {
+                        eprintln!("{line}");
+                    } else {
+                        println!("{line}");
+                    }
                     return Ok(());
                 }
                 None => prepare(command, default, &mut get)?,
