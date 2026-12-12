@@ -50,6 +50,13 @@ fn settings(
     read: impl Fn(&Path) -> std::io::Result<String>,
 ) -> Result<Settings, String> {
     let mut file = ServeArgs::default();
+    if args
+        .config
+        .as_deref()
+        .is_some_and(|p| p.as_os_str().to_string_lossy().trim().is_empty())
+    {
+        return Err("--config must not be empty".to_string());
+    }
     if let Some(path) = &args.config {
         let shown = path.display();
         let text = read(path).map_err(|e| format!("cannot read config file {shown}: {e}"))?;
@@ -93,8 +100,8 @@ fn settings(
             let toml::Value::String(value) = value else {
                 return Err(format!("config file {shown}: {key} must be a string"));
             };
-            if value.trim().is_empty() {
-                return Err(format!("config file {shown}: {key} must not be empty"));
+            if let Some(problem) = blank(&value) {
+                return Err(format!("config file {shown}: {key} {problem}"));
             }
             *slot = Some(value);
         }
@@ -104,7 +111,7 @@ fn settings(
             .as_deref()
             .is_some_and(|raw| PublicUrl::parse(raw).is_none())
         {
-            return Err(PUBLIC_URL_RULE.to_string());
+            return Err(format!("config file {shown}: {PUBLIC_URL_RULE}"));
         }
         if let (Some(db), Some(dir)) = (&file.db, path.parent())
             && Path::new(db).is_relative()
@@ -117,8 +124,8 @@ fn settings(
         ("--listen", &args.listen),
         ("--public-url", &args.public_url),
     ] {
-        if value.as_deref().is_some_and(|v| v.trim().is_empty()) {
-            return Err(format!("{flag} must not be empty"));
+        if let Some(problem) = value.as_deref().and_then(blank) {
+            return Err(format!("{flag} {problem}"));
         }
     }
     let db = args
@@ -139,6 +146,18 @@ fn settings(
         listen,
         public_url,
     })
+}
+
+/// Why a setting's value is refused for its spaces, if it is: a value that is blank, or
+/// that starts or ends with whitespace, would only fail later and less clearly.
+fn blank(value: &str) -> Option<&'static str> {
+    if value.trim().is_empty() {
+        Some("must not be empty")
+    } else if value.trim() != value {
+        Some("must not start or end with whitespace")
+    } else {
+        None
+    }
 }
 
 /// What a public URL must look like.
@@ -552,7 +571,7 @@ listen = "x:1""#;
             overridden,
             "db = \"a\"\nlisten = \"x\"\npublic_url = \"ftp://x\"",
         );
-        assert!(url.unwrap_err().contains("public_url"));
+        assert!(url.unwrap_err().starts_with("config file c.toml: "));
         // The secret is named before any other problem in the file.
         let first = settings_of(at, "db = 5\napi = \"k\"\nsecret = \"s\"").unwrap_err();
         assert!(first.contains("CARDPLAN_SECRET"), "{first}");
@@ -570,6 +589,18 @@ listen = "x:1""#;
         }
         let err = settings_of(&["--db", "", "--listen", "x"], "").unwrap_err();
         assert!(err.contains("--db must not be empty"), "{err}");
+        let err = settings_of(&["--config", " "], "").unwrap_err();
+        assert!(err.contains("--config must not be empty"), "{err}");
+        let err = settings_of(at, "listen = \"127.0.0.1:1 \"").unwrap_err();
+        assert!(
+            err.contains("listen must not start or end with whitespace"),
+            "{err}"
+        );
+        let err = settings_of(&["--db", " a", "--listen", "x"], "").unwrap_err();
+        assert!(
+            err.contains("--db must not start or end with whitespace"),
+            "{err}"
+        );
         let missing = settings(serve(at), |_| Err(std::io::ErrorKind::NotFound.into()));
         assert!(
             missing
