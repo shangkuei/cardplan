@@ -411,11 +411,11 @@ pub enum Change {
         /// Its new version.
         version: i64,
     },
-    /// Rewrite a card's derived index rows from its stored fields, with these x-indexed
-    /// data field paths.
+    /// Rewrite the derived index rows of these cards from their stored fields, with these
+    /// x-indexed data field paths.
     Reindex {
-        /// Card id.
-        id: i64,
+        /// Card ids.
+        ids: Vec<i64>,
         /// x-indexed data field paths.
         indexed: Vec<String>,
     },
