@@ -16,6 +16,7 @@ use crate::store::{
 use cardplan_core::workflow::Workflow;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
+use std::net::Ipv6Addr;
 
 /// The plan `plan` of `project` as clients see it, when `caller` may read it. Scope and
 /// missing plans answer as the plan's card listing does.
@@ -293,37 +294,41 @@ fn valid_url(url: &str) -> bool {
     let Some((scheme, rest)) = url.split_once("://") else {
         return false;
     };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let (host, port) = match authority.strip_prefix('[') {
+    // Browsers read `\` as `/` in http(s) URLs, so it ends the authority too.
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or("");
+    let port = match authority.strip_prefix('[') {
         // An IPv6 literal: `[address]` with an optional `:port` right after it.
         Some(inner) => match inner.split_once(']') {
-            Some((address, after))
-                if !address.is_empty()
-                    && address
-                        .chars()
-                        .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.') =>
-            {
-                match after {
-                    "" => (address, None),
-                    _ => match after.strip_prefix(':') {
-                        Some(port) => (address, Some(port)),
-                        None => return false,
-                    },
-                }
-            }
+            Some((address, after)) if address.parse::<Ipv6Addr>().is_ok() => match after {
+                "" => None,
+                _ => match after.strip_prefix(':') {
+                    Some(port) => Some(port),
+                    None => return false,
+                },
+            },
             _ => return false,
         },
-        None => match authority.split_once(':') {
-            Some((host, port)) => (host, Some(port)),
-            None => (authority, None),
-        },
+        None => {
+            let (host, port) = match authority.split_once(':') {
+                Some((host, port)) => (host, Some(port)),
+                None => (authority, None),
+            };
+            // A name or an IPv4 address: letters (any script), digits, `-`, `.`, `_`.
+            if host.is_empty()
+                || !host
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '.' | '_'))
+            {
+                return false;
+            }
+            port
+        }
     };
     (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
         && url.chars().count() <= MAX_URL
-        && !authority.contains('@')
-        && !host.is_empty()
-        && !host.contains(['[', ']'])
-        && port.is_none_or(|p| p.parse::<u16>().is_ok())
+        && port.is_none_or(|p| {
+            !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok()
+        })
         && !url.chars().any(hidden)
 }
 
@@ -433,6 +438,21 @@ impl WriteLogic for PlanLogic {
             links: None,
         };
         for (key, value) in &b {
+            // A text setting equal to the stored one is no change, checked or not, so
+            // stored data round-trips.
+            let same = match key.as_str() {
+                "title" => same_text(Some(value), Some(&stored.row.title)),
+                "lane_label" => same_text(Some(value), Some(&stored.lane_label)),
+                "kicker" => same_text(Some(value), stored.kicker.as_deref()),
+                "revision" => same_text(Some(value), stored.revision.as_deref()),
+                "lede" => same_text(Some(value), stored.lede.as_deref()),
+                "preamble" => same_text(Some(value), stored.preamble.as_deref()),
+                "op_preamble" => same_text(Some(value), stored.op_preamble.as_deref()),
+                _ => false,
+            };
+            if same {
+                continue;
+            }
             let path = format!("/{key}");
             match key.as_str() {
                 "title" => next.title = short_text(value, &path, false)?.unwrap_or_default(),

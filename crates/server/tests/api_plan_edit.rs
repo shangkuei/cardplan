@@ -267,6 +267,33 @@ async fn bad_values_are_refused() {
             "/links/0/url",
         ),
         (
+            json!({"links": [{"label": "L", "url": "https://x.test:+80/"}]}),
+            "/links/0/url",
+        ),
+        (
+            json!({"links": [{"label": "L", "url": "http://[:]/"}]}),
+            "/links/0/url",
+        ),
+        (
+            json!({"links": [{"label": "L", "url": "http://[1.2.3]/"}]}),
+            "/links/0/url",
+        ),
+        (
+            json!({"links": [{"label": "L", "url": "https://a<b.test/"}]}),
+            "/links/0/url",
+        ),
+        (
+            json!({"links": [{"label": "L", "url": "https://user@x.test/"}]}),
+            "/links/0/url",
+        ),
+        (json!({"links": ["https://x.test/"]}), "/links/0"),
+        (json!({"lanes": [3]}), "/lanes/0"),
+        (json!({"workflow": 3}), "/workflow"),
+        (
+            json!({"lanes": [{"key": "a", "title": "A", "n~o": 1}]}),
+            "/lanes/0/n~0o",
+        ),
+        (
             json!({"phases": (0..201).map(|i| json!({"key": i.to_string(), "title": "T"})).collect::<Vec<_>>()}),
             "/phases",
         ),
@@ -407,6 +434,12 @@ async fn only_the_owner_edits_an_active_plan() {
     let (status, err) = patch(&s, "/api/v1/plans/demo/nope", "w2", body.clone()).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{err}");
     exec(&s, "UPDATE plan SET status = 'archived' WHERE id = 1").await;
+    // A session is refused before the archived plan is.
+    let (status, err) = s
+        .send("PATCH", P1, Some(SESSION), Some("w4"), Some(body.clone()))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{err}");
+    assert_eq!(err["code"], "out_of_scope");
     let (status, err) = patch(&s, P1, "w3", body).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
     assert_eq!(err["code"], "plan_archived");
@@ -518,4 +551,51 @@ async fn checks_run_in_order() {
     let (status, err) = patch(&s, P1, "w4", json!({"title": 3})).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
     assert_eq!(err["code"], "plan_archived");
+}
+
+#[tokio::test]
+async fn stored_settings_come_back_unchanged() {
+    let s = server().await;
+    // Settings stored before these rules (an untrimmed title, a kicker with a
+    // newline) are no change when sent back.
+    exec(
+        &s,
+        "UPDATE plan SET title = ' P1 ', kicker = 'a
+b' WHERE id = 1",
+    )
+    .await;
+    let (status, answer) = patch(
+        &s,
+        P1,
+        "w1",
+        json!({"ifVersion": {"plan": 1}, "title": " P1 ", "kicker": "a\nb"}),
+    )
+    .await;
+    assert_eq!((status, answer), (StatusCode::OK, json!({"version": 1})));
+    assert_eq!(event_count(&s).await, 0);
+    // A new value still goes through the rules.
+    let (status, err) = patch(
+        &s,
+        P1,
+        "w2",
+        json!({"ifVersion": {"plan": 1}, "kicker": "c\nd"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    assert_eq!(err["detail"]["path"], "/kicker");
+}
+
+#[tokio::test]
+async fn links_end_their_host_where_a_browser_does() {
+    let s = server().await;
+    let (status, _) = patch(
+        &s,
+        P1,
+        "w1",
+        json!({"ifVersion": {"plan": 1},
+               "links": [{"label": "L", "url": "https://x.test\\path"},
+                         {"label": "M", "url": "http://[::1]:8080/"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
 }
