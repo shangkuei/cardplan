@@ -2,7 +2,7 @@
 //! [`crate::write`]).
 
 use crate::cli::{
-    Cli, Command, PlanCommand, ProjectCommand, SchemaCommand, SchemaScope, WriteOpts,
+    CacheCommand, Cli, Command, PlanCommand, ProjectCommand, SchemaCommand, SchemaScope, WriteOpts,
 };
 use crate::client::{Api, Client, Failure, Method};
 use crate::output;
@@ -41,6 +41,36 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 let c = Client::new(&settings)?;
                 Ok(cell.get_or_init(|| c))
             };
+            if let Command::Cache(CacheCommand::Clear { project }) = command {
+                let project = project
+                    .as_deref()
+                    .map(|p| target::project(Some(p), None))
+                    .transpose()?;
+                let removed = crate::state::clear(env, &settings.server, project.as_deref())?;
+                if cli.json {
+                    output::json(&json!({ "removed": removed }));
+                } else {
+                    println!(
+                        "Removed {removed} state file(s) kept for {}",
+                        settings.server.as_str()
+                    );
+                }
+                return Ok(());
+            }
+            if let Command::Prime { card } = command {
+                let card = target::card(card, default)?;
+                let api = client()?;
+                let token = settings.token.as_deref().expect("a client has a token");
+                let local = crate::state::Local::new(env, &settings.server, token)?;
+                let primed =
+                    session::prime(api, &local.card(&card), &card, env.var("CARDPLAN_CLAIM"))?;
+                if cli.json {
+                    output::json(&primed);
+                } else {
+                    print!("{}", session::prime_text(&primed));
+                }
+                return Ok(());
+            }
             if let Command::Prompt { card, copy } = command {
                 let card = target::card(card, default)?;
                 let text = session::prompt(client()?, &card)?;
@@ -448,7 +478,9 @@ pub fn prepare(
         | Command::Prompt { .. }
         | Command::Next { .. }
         | Command::Blocked
-        | Command::Inbox { command: None } => unreachable!("run handles these first"),
+        | Command::Inbox { command: None }
+        | Command::Prime { .. }
+        | Command::Cache(_) => unreachable!("run handles these first"),
     };
     Ok(prepared)
 }
@@ -564,7 +596,9 @@ fn done_line(command: &Command, response: &Value, default: Option<&str>) -> Stri
         | Command::Prompt { .. }
         | Command::Next { .. }
         | Command::Blocked
-        | Command::Inbox { command: None } => unreachable!("run handles these first"),
+        | Command::Inbox { command: None }
+        | Command::Prime { .. }
+        | Command::Cache(_) => unreachable!("run handles these first"),
     }
 }
 

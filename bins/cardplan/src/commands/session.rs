@@ -6,6 +6,7 @@ use super::{Get, Prepared};
 use crate::cli::{Command, InboxCommand};
 use crate::client::{Api, Failure, Method};
 use crate::output;
+use crate::state::CardFile;
 use crate::target;
 use crate::write::Write;
 use serde_json::Value;
@@ -254,6 +255,197 @@ fn epoch_seconds(at: &str) -> Option<i64> {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
     Some(days * 86_400 + h * 3_600 + mi * 60 + s)
+}
+
+/// Primes `card`: reads it with the claim id kept for it (`claim` wins when given), keeps
+/// the versions and the plan's workflow it answers, and drops the kept claim id once the
+/// card is no longer claimed. Answers the server's JSON plus `pending`: the summary of
+/// the write still to be sent again for this card, or null.
+pub fn prime(
+    api: &dyn Api,
+    file: &CardFile,
+    card: &target::CardRef,
+    claim: Option<&str>,
+) -> Result<Value, Failure> {
+    let path = format!("{}/prime", super::card::card_path(card));
+    let kept = file.read()?.claim_id;
+    let mut primed = match claim.map(str::to_owned).or(kept) {
+        Some(claim) => api.get_claimed(&path, &claim)?,
+        None => api.get(&path)?,
+    };
+    let Some(versions) = primed["versions"].as_object().cloned() else {
+        return Err(not_cardplan());
+    };
+    if !primed["card"].is_object() {
+        return Err(not_cardplan());
+    }
+    let workflow = primed.pointer("/plan/workflow").and_then(Value::as_str);
+    let claimed = primed
+        .pointer("/card/fields/workflow/claimed")
+        .and_then(Value::as_bool);
+    let pending = file.update(|st| {
+        st.merge_versions(&versions);
+        if let Some(w) = workflow {
+            st.workflow = Some(w.to_owned());
+        }
+        // Only a card no longer claimed drops the claim id: while it is held, a claim
+        // taken over shows on the next write as `already_claimed`.
+        if claimed == Some(false) {
+            st.claim_id = None;
+        }
+        st.pending.as_ref().map(|p| p.summary.clone())
+    })?;
+    primed["pending"] = pending.unwrap_or(Value::Null);
+    Ok(primed)
+}
+
+/// A primed card for people.
+pub fn prime_text(primed: &Value) -> String {
+    let field = |p: &str| at(primed, p);
+    let list = |p: &str| -> Vec<&Value> {
+        primed
+            .pointer(p)
+            .and_then(Value::as_array)
+            .map(|a| a.iter().collect())
+            .unwrap_or_default()
+    };
+    let refs = |p: &str| -> String {
+        let items: Vec<String> = list(p)
+            .iter()
+            .map(|c| {
+                if c["hidden"] == true {
+                    "(a card you cannot read)".to_owned()
+                } else {
+                    let mut out = at(c, "/ref");
+                    for key in ["state", "kind"] {
+                        if let Some(v) = c.get(key).filter(|v| !v.is_null()) {
+                            out.push_str(&format!(" ({})", output::cell(v)));
+                        }
+                    }
+                    out
+                }
+            })
+            .collect();
+        if items.is_empty() {
+            "-".into()
+        } else {
+            items.join(", ")
+        }
+    };
+    let mut out = format!("{}  {}\n", field("/ref"), field("/card/title"));
+    out.push_str(&format!(
+        "plan: {}/{} (workflow {}, done state {})\n",
+        field("/plan/project"),
+        field("/plan/plan"),
+        field("/plan/workflow"),
+        field("/plan/done_state")
+    ));
+    let behaviours: Vec<String> = list("/behaviours").into_iter().map(output::cell).collect();
+    out.push_str(&format!(
+        "type: {}  behaviours: {}\n",
+        field("/card/fields/type/name"),
+        if behaviours.is_empty() {
+            "-".into()
+        } else {
+            behaviours.join(", ")
+        }
+    ));
+    let claimed = if primed.pointer("/card/fields/workflow/claimed") == Some(&Value::Bool(true)) {
+        format!(
+            "claimed since {}",
+            field("/card/fields/workflow/claimed_at")
+        )
+    } else {
+        "not claimed".into()
+    };
+    out.push_str(&format!(
+        "state: {}  readiness: {}  {claimed}\n",
+        field("/card/fields/workflow/state"),
+        field("/readiness")
+    ));
+    for (label, pointer) in [
+        ("waits on", "/waits_on"),
+        ("gates open", "/gates_open"),
+        ("blocks", "/blocks"),
+        ("unlocks", "/unlocks"),
+    ] {
+        out.push_str(&format!("{label}: {}\n", refs(pointer)));
+    }
+    let next: Vec<String> = list("/allowed_next")
+        .into_iter()
+        .map(output::cell)
+        .collect();
+    out.push_str(&format!(
+        "allowed next: {}\n",
+        if next.is_empty() {
+            "-".into()
+        } else {
+            next.join(", ")
+        }
+    ));
+    if let Some(roles) = primed["roles"].as_object().filter(|r| !r.is_empty()) {
+        out.push_str("roles:\n");
+        for (role, value) in roles {
+            let role = output::cell(&Value::from(role.as_str()));
+            match value.as_array() {
+                Some(items) => {
+                    out.push_str(&format!("  {role}:\n"));
+                    for item in items {
+                        out.push_str(&format!("    - {}\n", output::cell(item)));
+                    }
+                }
+                None => out.push_str(&format!("  {role}: {}\n", output::cell(value))),
+            }
+        }
+    }
+    let decisions = list("/decisions");
+    if !decisions.is_empty() {
+        out.push_str("decisions:\n");
+        for d in decisions {
+            out.push_str(&format!("  - {}: {}\n", at(d, "/title"), at(d, "/body")));
+        }
+    }
+    if let Some(versions) = primed["versions"].as_object() {
+        let all: Vec<String> = versions
+            .iter()
+            .map(|(k, v)| {
+                format!(
+                    "{}={}",
+                    output::cell(&Value::from(k.as_str())),
+                    output::cell(v)
+                )
+            })
+            .collect();
+        out.push_str(&format!("versions: {}\n", all.join(" ")));
+    }
+    match &primed["pending"] {
+        Value::Null => {}
+        pending => out.push_str(&format!(
+            "pending: {} (the next write to this card sends it again first)\n",
+            summary(pending)
+        )),
+    }
+    out
+}
+
+/// A pending write's summary in one line: `status to review, PR 118, note "…"`.
+pub fn summary(pending: &Value) -> String {
+    let mut parts = vec![at(pending, "/op")];
+    if let Some(to) = pending["to"].as_str() {
+        parts[0] = format!("{} to {}", parts[0], output::cell(&Value::from(to)));
+    }
+    if !pending["pr"].is_null() && pending.get("pr").is_some() {
+        parts.push(format!("PR {}", at(pending, "/pr")));
+    }
+    if let Some(note) = pending["note"].as_str() {
+        parts.push(format!("note \"{}\"", output::cell(&Value::from(note))));
+    }
+    for (key, label) in [("todo", "todo"), ("ask", "ask")] {
+        if let Some(n) = pending[key].as_array().map(Vec::len).filter(|n| *n > 0) {
+            parts.push(format!("{n} {label}"));
+        }
+    }
+    parts.join(", ")
 }
 
 /// The opening prompt of `card`, as the server composes it.
@@ -548,6 +740,20 @@ mod tests {
             [0xFF, 0xFE, 0x3A, 0x79, 0x61, 0x00]
         );
         assert_eq!(clipboard_bytes("pbcopy", "示"), "示".as_bytes());
+    }
+
+    #[test]
+    fn a_pending_write_reads_in_one_line() {
+        let pending = json!({"op": "status", "to": "review", "pr": 118, "note": "PR #118",
+            "todo": ["a", "b"], "ask": []});
+        assert_eq!(
+            summary(&pending),
+            "status to review, PR 118, note \"PR #118\", 2 todo"
+        );
+        assert_eq!(
+            summary(&json!({"op": "note", "note": "x"})),
+            "note, note \"x\""
+        );
     }
 
     #[test]

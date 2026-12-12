@@ -16,6 +16,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// The header that carries a write's id.
 pub const IDEMPOTENCY_KEY: &str = "Idempotency-Key";
 
+/// The header a session sends its claim id in on reads.
+pub const CLAIM_ID: &str = "claim-id";
+
 /// An HTTP method the API uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
@@ -95,6 +98,13 @@ pub trait Api {
     /// Only the real client reads plain text; stand-ins refuse.
     fn get_text(&self, path: &str) -> Result<String, Failure> {
         Err(Failure::Local(format!("cannot read {path} as plain text")))
+    }
+
+    /// A read that sends `claim_id` in the `claim-id` header, so the server can tell the
+    /// card's holder. Only the real client sends it; stand-ins read without it.
+    fn get_claimed(&self, path: &str, claim_id: &str) -> Result<Value, Failure> {
+        let _ = claim_id;
+        self.get(path)
     }
 
     /// A read: the JSON body of a 2xx answer, or the failure.
@@ -211,6 +221,7 @@ impl Client {
         body: Option<&[u8]>,
         write_id: Option<&str>,
         accept: &str,
+        claim_id: Option<&str>,
     ) -> (Answer, Option<String>) {
         let mut request = self
             .http
@@ -233,6 +244,19 @@ impl Client {
         }
         if let Some(id) = write_id {
             request = request.header(IDEMPOTENCY_KEY, id);
+        }
+        if let Some(claim) = claim_id {
+            // Marked sensitive: a claim id lets its holder write the card.
+            match reqwest::header::HeaderValue::from_str(claim) {
+                Ok(mut value) => {
+                    value.set_sensitive(true);
+                    request = request.header(CLAIM_ID, value);
+                }
+                Err(_) => {
+                    let reason = "the claim id cannot go in a header".into();
+                    return (Answer::NotSent { reason }, None);
+                }
+            }
         }
         if let Some(body) = body {
             request = request
@@ -287,7 +311,7 @@ impl Api for Client {
         body: Option<&[u8]>,
         write_id: Option<&str>,
     ) -> Answer {
-        self.exchange(method, path, body, write_id, "application/json")
+        self.exchange(method, path, body, write_id, "application/json", None)
             .0
     }
 
@@ -295,8 +319,19 @@ impl Api for Client {
         &self.server
     }
 
+    fn get_claimed(&self, path: &str, claim_id: &str) -> Result<Value, Failure> {
+        let accept = "application/json";
+        match self
+            .exchange(Method::Get, path, None, None, accept, Some(claim_id))
+            .0
+        {
+            Answer::Definite { status, body } => parse(status, &body),
+            Answer::Unknown { reason } | Answer::NotSent { reason } => Err(Failure::Local(reason)),
+        }
+    }
+
     fn get_text(&self, path: &str) -> Result<String, Failure> {
-        let (answer, kind) = self.exchange(Method::Get, path, None, None, "text/plain");
+        let (answer, kind) = self.exchange(Method::Get, path, None, None, "text/plain", None);
         let (status, body) = match answer {
             Answer::Definite { status, body } => (status, body),
             Answer::Unknown { reason } | Answer::NotSent { reason } => {

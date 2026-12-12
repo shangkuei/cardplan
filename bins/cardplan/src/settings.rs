@@ -122,6 +122,12 @@ impl Env {
     /// `$XDG_CACHE_HOME/cardplan/writes`, `~/.cache/cardplan/writes`, or, on Windows
     /// without either, `%LOCALAPPDATA%\\cardplan\\writes`.
     pub fn body_dir(&self) -> Option<PathBuf> {
+        self.cache_dir().map(|d| d.join("writes"))
+    }
+
+    /// The CLI's cache directory: `$XDG_CACHE_HOME/cardplan`, `~/.cache/cardplan`, or,
+    /// on Windows without either, `%LOCALAPPDATA%\\cardplan`.
+    pub fn cache_dir(&self) -> Option<PathBuf> {
         // A relative XDG_CACHE_HOME is ignored, as the XDG spec says.
         self.vars
             .get("XDG_CACHE_HOME")
@@ -140,7 +146,7 @@ impl Env {
                     .map(PathBuf::from)
                     .filter(|d| d.is_absolute())
             })
-            .map(|d| d.join("cardplan").join("writes"))
+            .map(|d| d.join("cardplan"))
     }
 
     /// The variable `name`, unless unset or empty.

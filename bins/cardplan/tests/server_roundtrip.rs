@@ -5,7 +5,7 @@ use cardplan_server::api;
 use cardplan_server::app::secret::Secret;
 use cardplan_server::app::write::App;
 use cardplan_server::app::{plugins, token};
-use cardplan_server::store::{AdminStore, Reads, SqliteStore};
+use cardplan_server::store::{AdminStore, Outcome, Reads, Route, SqliteStore, WriteRequest};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -24,7 +24,8 @@ impl Drop for TempDir {
 /// A migrated store served on a loopback port, with the owner's token. The runtime is
 /// declared first, so the server stops before its directory goes.
 struct Served {
-    _runtime: tokio::runtime::Runtime,
+    runtime: tokio::runtime::Runtime,
+    store: SqliteStore,
     url: String,
     token: String,
     dir: TempDir,
@@ -40,7 +41,7 @@ fn serve() -> Served {
     std::fs::create_dir_all(&dir.0).unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let db = dir.0.join("plan.db");
-    let (url, token) = runtime.block_on(async {
+    let (url, token, store) = runtime.block_on(async {
         let store = SqliteStore::open(&db, Duration::from_secs(5))
             .await
             .unwrap();
@@ -50,14 +51,15 @@ fn serve() -> Served {
             .await
             .unwrap();
         let secret = Secret::new("s".repeat(32)).unwrap();
-        let app = Arc::new(App::with_registry(store, secret, registry));
+        let app = Arc::new(App::with_registry(store.clone(), secret, registry));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, api::router(app)).await });
-        (url, token)
+        (url, token, store)
     });
     Served {
-        _runtime: runtime,
+        runtime,
+        store,
         url,
         token,
         dir,
@@ -65,6 +67,29 @@ fn serve() -> Served {
 }
 
 impl Served {
+    /// Issues a session token bound to `plans`, as the owner; answers its secret.
+    fn session_token(&self, plans: &[&str]) -> String {
+        self.runtime.block_on(async {
+            let owner = token::authenticate(&self.store.read().await.unwrap(), &self.token)
+                .await
+                .unwrap()
+                .unwrap();
+            let app = App::new(self.store.clone(), Secret::new("s".repeat(32)).unwrap());
+            let body = json!({"actor": "agent", "scope": "session", "plans": plans});
+            let request = WriteRequest {
+                write_id: uuid::Uuid::now_v7().to_string(),
+                identity: owner.identity("cli"),
+                route: Route::default(),
+                request_hash: b"issue".to_vec(),
+                body: body.to_string().into_bytes(),
+            };
+            match token::issue(&app, &request).await.unwrap() {
+                Outcome::Applied { response, .. } => response["token"].as_str().unwrap().into(),
+                other => panic!("{other:?}"),
+            }
+        })
+    }
+
     /// Runs the CLI with this server, its token and the `demo` project as defaults, and
     /// a config directory of its own.
     fn cli(&self, args: &[&str]) -> Output {
@@ -386,18 +411,7 @@ fn plan_edit_writes_from_flags_and_from_the_editor_and_plan_show_reads_it() {
 /// Sends one status write to `card` of the `demo` project as the owner, with the card's
 /// current workflow version.
 fn owner_status(s: &Served, card: &str, body: Value) {
-    let shown: Value = serde_json::from_str(&s.ok(&["--json", "card", "show", card])).unwrap();
-    let mut body = body;
-    body["ifVersion"] = json!({"workflow": shown["versions"]["workflow"]});
-    let answer = reqwest::blocking::Client::new()
-        .post(format!("{}/api/v1/cards/demo/{card}/status", s.url))
-        .bearer_auth(&s.token)
-        .header("Idempotency-Key", uuid::Uuid::now_v7().to_string())
-        .header("content-type", "application/json")
-        .body(body.to_string())
-        .send()
-        .unwrap();
-    assert!(answer.status().is_success(), "{:?}", answer.text());
+    status_as(s, &s.token, card, body);
 }
 
 #[test]
@@ -535,4 +549,122 @@ fn next_blocked_inbox_and_prompt_read_what_sessions_need() {
             "Work on demo/C1.\tThen report."
         );
     }
+}
+
+/// Sends a status write to `card` of `demo` with `token` and the card's current workflow
+/// version; answers the server's JSON.
+fn status_as(s: &Served, token: &str, card: &str, mut body: Value) -> Value {
+    let shown: Value = serde_json::from_str(&s.ok(&["--json", "card", "show", card])).unwrap();
+    body["ifVersion"] = json!({"workflow": shown["versions"]["workflow"]});
+    let answer = reqwest::blocking::Client::new()
+        .post(format!("{}/api/v1/cards/demo/{card}/status", s.url))
+        .bearer_auth(token)
+        .header("Idempotency-Key", uuid::Uuid::now_v7().to_string())
+        .header("content-type", "application/json")
+        .body(body.to_string())
+        .send()
+        .unwrap();
+    assert!(answer.status().is_success(), "{:?}", answer.text());
+    serde_json::from_slice(&answer.bytes().unwrap()).unwrap()
+}
+
+/// Lists the state files under the CLI's cache, relative to it.
+fn state_files(s: &Served) -> Vec<String> {
+    fn walk(dir: &Path, root: &Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, root, out);
+            } else if path.extension().is_some_and(|e| e == "json") {
+                out.push(path.strip_prefix(root).unwrap().display().to_string());
+            }
+        }
+    }
+    let root = s.dir.0.join("cache").join("cardplan").join("state");
+    let mut out = Vec::new();
+    walk(&root, &root, &mut out);
+    out.sort();
+    out
+}
+
+#[test]
+fn prime_keeps_versions_per_token_and_session_and_cache_clear_drops_them() {
+    let s = serve();
+    s.ok(&["project", "add", "demo"]);
+    s.ok(&["plan", "add", "r", "--title=Round", "--workflow=merge"]);
+    let types = s.file(
+        "type.json",
+        &json!({"types": {"code": {"behaviours": ["pr_on_review"]}}}),
+    );
+    s.ok(&["schema", "put", "type", "--file", path(&types)]);
+    s.ok(&[
+        "card",
+        "add",
+        "C1",
+        "--plan=r",
+        "--title=Build",
+        "--type=code",
+    ]);
+    let agent = s.session_token(&["demo/*"]);
+    let as_agent = |session: &str, claim: Option<&str>, args: &[&str]| {
+        let mut vars = vec![
+            ("CARDPLAN_TOKEN", agent.as_str()),
+            ("CARDPLAN_SESSION", session),
+        ];
+        if let Some(c) = claim {
+            vars.push(("CARDPLAN_CLAIM", c));
+        }
+        s.cli_with(args, &vars)
+    };
+
+    let out = as_agent("one", None, &["--json", "prime", "demo/C1"]);
+    assert!(out.status.success(), "{out:?}");
+    let primed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(primed["pending"], Value::Null, "{primed}");
+    assert_eq!(primed["allowed_next"], json!(["doing"]), "{primed}");
+    let files = state_files(&s);
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert!(files[0].ends_with("demo/C1/one.json"), "{files:?}");
+    let kept: Value = serde_json::from_str(
+        &std::fs::read_to_string(s.dir.0.join("cache/cardplan/state").join(&files[0])).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(kept["versions"], primed["versions"], "{kept}");
+    assert_eq!(kept["workflow"], "merge", "{kept}");
+    assert!(
+        !kept.to_string().contains(&agent),
+        "the token is never kept"
+    );
+
+    // Claimed by the agent: without the claim id a session is offered no move; with it
+    // (CARDPLAN_CLAIM here) the holder sees its moves.
+    let claimed = status_as(&s, &agent, "C1", json!({"to": "doing"}));
+    let claim = claimed["claimId"].as_str().unwrap().to_owned();
+    let out = as_agent("two", None, &["--json", "prime", "C1"]);
+    let primed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(primed["allowed_next"], json!([]), "{primed}");
+    let out = as_agent("two", Some(&claim), &["--json", "prime", "C1"]);
+    let primed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(primed["allowed_next"], json!(["review"]), "{primed}");
+    let text = String::from_utf8(as_agent("two", Some(&claim), &["prime", "C1"]).stdout).unwrap();
+    assert!(text.starts_with("demo/C1  Build\n"), "{text}");
+    assert!(text.contains("allowed next: review\n"), "{text}");
+    assert!(
+        text.contains("state: doing  readiness: doing  claimed since "),
+        "{text}"
+    );
+
+    // The owner's own token keeps its own state.
+    s.ok(&["prime", "C1"]);
+    assert_eq!(state_files(&s).len(), 3, "{:?}", state_files(&s));
+
+    let out = s.cli(&["cache", "clear", "other"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(state_files(&s).len(), 3);
+    assert_eq!(
+        s.ok(&["cache", "clear", "demo"]),
+        format!("Removed 3 state file(s) kept for {}\n", s.url)
+    );
+    assert!(state_files(&s).is_empty());
+    assert_eq!(s.cli(&["cache", "clear", "Bad"]).status.code(), Some(1));
 }
