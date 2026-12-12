@@ -510,7 +510,7 @@ pub fn prepare(
                         if let Some(s) = &schemas {
                             return Ok(Value::clone(s));
                         }
-                        let s = get(&format!("/api/v1/schemas/{}/{}", plan.project, plan.plan))?;
+                        let s = get(&plan.schemas_path())?;
                         schemas = Some(s.clone());
                         Ok(s)
                     };

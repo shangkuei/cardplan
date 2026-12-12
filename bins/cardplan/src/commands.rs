@@ -377,7 +377,7 @@ impl Scope {
     fn path(&self) -> String {
         match self {
             Scope::Project(p) => format!("/api/v1/schemas/{p}"),
-            Scope::Plan(p) => format!("/api/v1/schemas/{}/{}", p.project, p.plan),
+            Scope::Plan(p) => p.schemas_path(),
         }
     }
 
