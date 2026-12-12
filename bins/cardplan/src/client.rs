@@ -21,6 +21,7 @@ pub const IDEMPOTENCY_KEY: &str = "Idempotency-Key";
 pub enum Method {
     Get,
     Post,
+    Put,
 }
 
 impl Method {
@@ -28,6 +29,7 @@ impl Method {
         match self {
             Method::Get => reqwest::Method::GET,
             Method::Post => reqwest::Method::POST,
+            Method::Put => reqwest::Method::PUT,
         }
     }
 }

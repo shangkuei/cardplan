@@ -1,4 +1,4 @@
-//! Naming projects and plans on the command line.
+//! Naming projects, plans and schemas on the command line.
 //!
 //! A plan's full reference is `PROJECT/PLAN`; a bare `PLAN` takes the default project
 //! (`CARDPLAN_PROJECT`, then `cardplan use`).
@@ -16,6 +16,14 @@ pub fn valid_slug(slug: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
         && bytes[0] != b'-'
         && bytes[bytes.len() - 1] != b'-'
+}
+
+/// A schema name's shape: a lowercase ASCII letter, then lowercase letters, digits or
+/// `_`. The server checks the rest (reserved names).
+pub fn valid_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 /// A plan, named by its project and its own slug.

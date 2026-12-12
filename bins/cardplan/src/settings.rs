@@ -118,6 +118,23 @@ impl Env {
         Env { vars, config_dir }
     }
 
+    /// The private directory content writes keep their request bodies in:
+    /// `$XDG_CACHE_HOME/cardplan/writes`, or `~/.cache/cardplan/writes`.
+    pub fn body_dir(&self) -> Option<PathBuf> {
+        // A relative XDG_CACHE_HOME is ignored, as the XDG spec says.
+        self.vars
+            .get("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .filter(|d| d.is_absolute())
+            .or_else(|| {
+                self.vars
+                    .get("HOME")
+                    .map(|h| Path::new(h).join(".cache"))
+                    .filter(|d| d.is_absolute())
+            })
+            .map(|d| d.join("cardplan").join("writes"))
+    }
+
     /// The variable `name`, unless unset or empty.
     pub fn var(&self, name: &str) -> Option<&str> {
         self.vars
@@ -597,5 +614,19 @@ mod tests {
         .unwrap();
         let s = Settings::for_login(&e, None).unwrap();
         assert_eq!(s.server.as_str(), "https://saved.example");
+    }
+
+    #[test]
+    fn request_bodies_go_under_the_cache_directory() {
+        let at = |vars: &[(&str, &str)]| Env::from_vars(env(vars, None).vars).body_dir();
+        assert_eq!(
+            at(&[("XDG_CACHE_HOME", "/c"), ("HOME", "/h")]),
+            Some(PathBuf::from("/c/cardplan/writes"))
+        );
+        assert_eq!(
+            at(&[("XDG_CACHE_HOME", "rel"), ("HOME", "/h")]),
+            Some(PathBuf::from("/h/.cache/cardplan/writes"))
+        );
+        assert_eq!(at(&[("HOME", "rel")]), None);
     }
 }
