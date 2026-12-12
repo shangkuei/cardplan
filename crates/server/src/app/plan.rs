@@ -1,11 +1,23 @@
 //! A plan read: its settings, lanes, phases, links, milestones, decisions and cards.
 
 use super::card::{Filters, listing, reach, readable};
-use super::project::plan_json;
+use super::edit::if_version_of;
+use super::project::{
+    BLANK, ZWJ, ZWNJ, body, bug, ignorable, invalid, plan_json, tag, valid_title,
+    variation_selector,
+};
+use super::status::{plan_archived, segment};
 use super::token::Caller;
-use crate::store::{CardHead, PlanDetail, ReadStore, Rejection, Section, StoreError};
+use super::write::App;
+use crate::store::{
+    Base, CardHead, Change, Decision, EventRow, Outcome, PlanDetail, PlanSettings, ReadPlan,
+    ReadStore, Reject, Rejection, Scope, Section, Snapshot, StoreError, WriteLogic, WriteRequest,
+    WriteStore,
+};
+use cardplan_core::workflow::Workflow;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
+use std::net::Ipv6Addr;
 
 /// The plan `plan` of `project` as clients see it, when `caller` may read it. Scope and
 /// missing plans answer as the plan's card listing does.
@@ -106,4 +118,454 @@ fn detail_json(detail: &PlanDetail, cards: Value, code: impl Fn(i64) -> Value) -
             .collect::<Value>(),
         "cards": cards,
     })
+}
+
+/// The most characters a lede or a preamble may hold.
+const MAX_LONG_TEXT: usize = 100_000;
+/// The most characters a lane or phase key may hold.
+const MAX_KEY: usize = 64;
+/// The most characters a lane or phase note may hold.
+const MAX_NOTE: usize = 2_000;
+/// The most characters a link URL may hold.
+const MAX_URL: usize = 2_000;
+/// The most lanes or phases a plan may hold.
+const MAX_SECTIONS: usize = 200;
+/// The most header links a plan may hold.
+const MAX_LINKS: usize = 50;
+
+/// The keys a plan edit takes besides `ifVersion`.
+const SETTINGS: [&str; 11] = [
+    "title",
+    "kicker",
+    "lede",
+    "revision",
+    "workflow",
+    "lane_label",
+    "preamble",
+    "op_preamble",
+    "lanes",
+    "phases",
+    "links",
+];
+
+/// Edits the settings of the route's plan (owner): body `{ifVersion: {plan: N}, …}` with
+/// any of [`SETTINGS`]; see [`PlanLogic`]. Answers 200 with the plan's version.
+pub async fn edit<S: WriteStore>(
+    app: &App<S>,
+    request: &WriteRequest,
+) -> Result<Outcome, StoreError> {
+    app.write(request, &PlanLogic).await
+}
+
+/// The plan edit's logic. Order: scope, archived plan, body (read against the stored
+/// plan), version, then locked workflow and lanes and phases still in use.
+pub struct PlanLogic;
+
+fn reject(status: u16, code: &str, detail: Value) -> Reject {
+    Reject {
+        status,
+        code: code.into(),
+        detail,
+    }
+}
+
+/// Text that shows (the title rule), trimmed: `Ok(None)` for null when `nullable`.
+fn short_text(value: &Value, path: &str, nullable: bool) -> Result<Option<String>, Reject> {
+    match value {
+        Value::Null if nullable => Ok(None),
+        Value::String(s) if valid_title(s) => Ok(Some(s.trim().to_owned())),
+        _ => Err(invalid(
+            path,
+            if nullable {
+                "expected 1 to 200 characters that show and hide nothing, or null"
+            } else {
+                "expected 1 to 200 characters that show and hide nothing"
+            },
+        )),
+    }
+}
+
+/// Any text of at most `max` characters, or null.
+fn long_text(value: &Value, path: &str, max: usize) -> Result<Option<String>, Reject> {
+    match value {
+        Value::Null => Ok(None),
+        Value::String(s) if s.chars().count() <= max => Ok(Some(s.clone())),
+        _ => Err(invalid(
+            path,
+            &format!("expected text of at most {max} characters, or null"),
+        )),
+    }
+}
+
+/// Whether `c` shows nothing or reshapes text: whitespace, control and format
+/// characters, joiners, variation selectors and tags.
+fn hidden(c: char) -> bool {
+    c.is_whitespace()
+        || c.is_control()
+        || ignorable(c)
+        || matches!(c, ZWJ | ZWNJ | BLANK)
+        || variation_selector(c)
+        || tag(c)
+}
+
+fn valid_key(key: &str) -> bool {
+    !key.is_empty() && key.chars().count() <= MAX_KEY && !key.chars().any(hidden)
+}
+
+/// Whether the optional text `value` (absent or null for `None`) is `stored`.
+fn same_text(value: Option<&Value>, stored: Option<&str>) -> bool {
+    match (value, stored) {
+        (None | Some(Value::Null), None) => true,
+        (Some(Value::String(v)), Some(s)) => v == s,
+        _ => false,
+    }
+}
+
+/// A whole list of lanes or phases at `path`. A key in `stored` is taken as it is,
+/// and an item equal to a stored one is kept unchecked, so stored data round-trips.
+fn sections_of(value: &Value, path: &str, stored: &[Section]) -> Result<Vec<Section>, Reject> {
+    let Value::Array(items) = value else {
+        return Err(invalid(path, "expected a list"));
+    };
+    if items.len() > MAX_SECTIONS {
+        return Err(invalid(path, "expected at most 200 items"));
+    }
+    let mut out: Vec<Section> = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        let at = format!("{path}/{i}");
+        let Value::Object(m) = item else {
+            return Err(invalid(&at, "expected {key, title, note?}"));
+        };
+        if let Some(k) = m
+            .keys()
+            .find(|k| !["key", "title", "note"].contains(&k.as_str()))
+        {
+            return Err(invalid(&format!("{at}/{}", segment(k)), "unknown field"));
+        }
+        let kept = stored.iter().find(|s| {
+            same_text(m.get("key"), Some(&s.key))
+                && same_text(m.get("title"), Some(&s.title))
+                && same_text(m.get("note"), s.note.as_deref())
+        });
+        if let Some(s) = kept {
+            if out.iter().any(|o| o.key == s.key) {
+                return Err(invalid(&format!("{at}/key"), "given twice"));
+            }
+            out.push(s.clone());
+            continue;
+        }
+        let key = match m.get("key") {
+            Some(Value::String(k)) if valid_key(k) || stored.iter().any(|s| &s.key == k) => {
+                k.clone()
+            }
+            _ => {
+                return Err(invalid(
+                    &format!("{at}/key"),
+                    "expected 1 to 64 characters that show, without spaces",
+                ));
+            }
+        };
+        if out.iter().any(|s| s.key == key) {
+            return Err(invalid(&format!("{at}/key"), "given twice"));
+        }
+        let title = short_text(
+            m.get("title").unwrap_or(&Value::Null),
+            &format!("{at}/title"),
+            false,
+        )?
+        .unwrap_or_default();
+        let note = long_text(
+            m.get("note").unwrap_or(&Value::Null),
+            &format!("{at}/note"),
+            MAX_NOTE,
+        )?;
+        out.push(Section { key, title, note });
+    }
+    Ok(out)
+}
+
+/// An absolute http or https URL with a host and no user info, of at most
+/// [`MAX_URL`] characters that show.
+fn valid_url(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    // Browsers read `\` as `/` in http(s) URLs, so it ends the authority too.
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or("");
+    let port = match authority.strip_prefix('[') {
+        // An IPv6 literal: `[address]` with an optional `:port` right after it.
+        Some(inner) => match inner.split_once(']') {
+            Some((address, after)) if address.parse::<Ipv6Addr>().is_ok() => match after {
+                "" => None,
+                _ => match after.strip_prefix(':') {
+                    Some(port) => Some(port),
+                    None => return false,
+                },
+            },
+            _ => return false,
+        },
+        None => {
+            let (host, port) = match authority.split_once(':') {
+                Some((host, port)) => (host, Some(port)),
+                None => (authority, None),
+            };
+            // A name or an IPv4 address: ASCII letters and digits, `-`, `.`, `_`, or
+            // any non-ASCII character (internationalised names; hidden ones are refused
+            // below).
+            if host.is_empty()
+                || !host.chars().all(|c| {
+                    !c.is_ascii() || c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')
+                })
+            {
+                return false;
+            }
+            port
+        }
+    };
+    (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+        && url.chars().count() <= MAX_URL
+        && port.is_none_or(|p| {
+            !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok()
+        })
+        && !url.chars().any(hidden)
+}
+
+/// A whole list of header links at `path`; a link equal to a stored one is kept
+/// unchecked, so stored data round-trips.
+fn links_of(
+    value: &Value,
+    path: &str,
+    stored: &[(String, String)],
+) -> Result<Vec<(String, String)>, Reject> {
+    let Value::Array(items) = value else {
+        return Err(invalid(path, "expected a list"));
+    };
+    if items.len() > MAX_LINKS {
+        return Err(invalid(path, "expected at most 50 items"));
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        let at = format!("{path}/{i}");
+        let Value::Object(m) = item else {
+            return Err(invalid(&at, "expected {label, url}"));
+        };
+        if let Some(k) = m.keys().find(|k| !["label", "url"].contains(&k.as_str())) {
+            return Err(invalid(&format!("{at}/{}", segment(k)), "unknown field"));
+        }
+        if let Some(link) = stored.iter().find(|(label, url)| {
+            same_text(m.get("label"), Some(label)) && same_text(m.get("url"), Some(url))
+        }) {
+            out.push(link.clone());
+            continue;
+        }
+        let label = short_text(
+            m.get("label").unwrap_or(&Value::Null),
+            &format!("{at}/label"),
+            false,
+        )?
+        .unwrap_or_default();
+        let url = match m.get("url") {
+            Some(Value::String(u)) if valid_url(u) => u.clone(),
+            _ => {
+                return Err(invalid(
+                    &format!("{at}/url"),
+                    "expected an absolute http or https URL with a host and no user info, of at most 2000 characters",
+                ));
+            }
+        };
+        out.push((label, url));
+    }
+    Ok(out)
+}
+
+/// The keys of `stored` that `edited` drops and `used` still needs, sorted.
+fn still_used(stored: &[Section], edited: &[Section], used: &[String]) -> Vec<String> {
+    stored
+        .iter()
+        .filter(|s| !edited.iter().any(|e| e.key == s.key))
+        .filter(|s| used.contains(&s.key))
+        .map(|s| s.key.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+impl WriteLogic for PlanLogic {
+    fn plan_reads(&self, base: &Base, _: &WriteRequest) -> ReadPlan {
+        // A write refused before the body needs no reads.
+        if base.auth.scope == Scope::Session || base.plan_archived {
+            return ReadPlan::default();
+        }
+        ReadPlan {
+            plan_edit: true,
+            ..ReadPlan::default()
+        }
+    }
+
+    fn decide(&self, snapshot: &Snapshot, request: &WriteRequest) -> Result<Decision, Reject> {
+        let base = &snapshot.base;
+        if base.auth.scope == Scope::Session {
+            return Err(reject(403, "out_of_scope", Value::Null));
+        }
+        if base.plan_archived {
+            return Err(plan_archived());
+        }
+        let mut allowed = SETTINGS.to_vec();
+        allowed.push("ifVersion");
+        let b = body(request, &allowed)?;
+        let stored = snapshot
+            .plan
+            .as_ref()
+            .ok_or_else(|| bug("a plan edit without its plan"))?;
+        let mut next = PlanSettings {
+            title: stored.row.title.clone(),
+            kicker: stored.kicker.clone(),
+            lede: stored.lede.clone(),
+            revision: stored.revision.clone(),
+            workflow: stored.row.workflow.clone(),
+            lane_label: stored.lane_label.clone(),
+            preamble: stored.preamble.clone(),
+            op_preamble: stored.op_preamble.clone(),
+            lanes: None,
+            phases: None,
+            links: None,
+        };
+        for (key, value) in &b {
+            // A text setting equal to the stored one is no change, checked or not, so
+            // stored data round-trips.
+            let same = match key.as_str() {
+                "title" => same_text(Some(value), Some(&stored.row.title)),
+                "lane_label" => same_text(Some(value), Some(&stored.lane_label)),
+                "kicker" => same_text(Some(value), stored.kicker.as_deref()),
+                "revision" => same_text(Some(value), stored.revision.as_deref()),
+                "lede" => same_text(Some(value), stored.lede.as_deref()),
+                "preamble" => same_text(Some(value), stored.preamble.as_deref()),
+                "op_preamble" => same_text(Some(value), stored.op_preamble.as_deref()),
+                _ => false,
+            };
+            if same {
+                continue;
+            }
+            let path = format!("/{key}");
+            match key.as_str() {
+                "title" => next.title = short_text(value, &path, false)?.unwrap_or_default(),
+                "lane_label" => {
+                    next.lane_label = short_text(value, &path, false)?.unwrap_or_default()
+                }
+                "kicker" => next.kicker = short_text(value, &path, true)?,
+                "revision" => next.revision = short_text(value, &path, true)?,
+                "lede" => next.lede = long_text(value, &path, MAX_LONG_TEXT)?,
+                "preamble" => next.preamble = long_text(value, &path, MAX_LONG_TEXT)?,
+                "op_preamble" => next.op_preamble = long_text(value, &path, MAX_LONG_TEXT)?,
+                "workflow" => match value.as_str() {
+                    // The stored workflow is no change, built in or not.
+                    Some(w)
+                        if w == stored.row.workflow
+                            || Workflow::builtins().iter().any(|b| b.name() == w) =>
+                    {
+                        next.workflow = w.to_owned();
+                    }
+                    _ => return Err(invalid(&path, "no such workflow")),
+                },
+                "lanes" => next.lanes = Some(sections_of(value, &path, &stored.lanes)?),
+                "phases" => next.phases = Some(sections_of(value, &path, &stored.phases)?),
+                "links" => next.links = Some(links_of(value, &path, &stored.links)?),
+                _ => {}
+            }
+        }
+        // As card writes answer: each version is checked first (422 `field_invalid` at
+        // its path), then unknown keys (400 `if_version_unknown`), then the missing one
+        // (400 `if_version_missing`).
+        let versions = if_version_of(b.get("ifVersion").cloned())?;
+        let unknown: Vec<&String> = versions.keys().filter(|k| *k != "plan").collect();
+        if !unknown.is_empty() {
+            return Err(reject(400, "if_version_unknown", json!({"keys": unknown})));
+        }
+        let Some(&if_version) = versions.get("plan") else {
+            return Err(reject(400, "if_version_missing", json!({"keys": ["plan"]})));
+        };
+        let current = stored.row.version;
+        if i64::try_from(if_version) != Ok(current) {
+            return Err(reject(
+                409,
+                "version_conflict",
+                json!({
+                    "mismatches": [{"key": "plan", "expected": if_version, "actual": current}],
+                    "versions": {"plan": current},
+                }),
+            ));
+        }
+        // A list equal to the stored one is no change.
+        if next.lanes.as_deref() == Some(&stored.lanes[..]) {
+            next.lanes = None;
+        }
+        if next.phases.as_deref() == Some(&stored.phases[..]) {
+            next.phases = None;
+        }
+        if next.links.as_deref() == Some(&stored.links[..]) {
+            next.links = None;
+        }
+        let mut changed: Vec<&str> = Vec::new();
+        for (key, differs) in [
+            ("title", next.title != stored.row.title),
+            ("kicker", next.kicker != stored.kicker),
+            ("lede", next.lede != stored.lede),
+            ("revision", next.revision != stored.revision),
+            ("workflow", next.workflow != stored.row.workflow),
+            ("lane_label", next.lane_label != stored.lane_label),
+            ("preamble", next.preamble != stored.preamble),
+            ("op_preamble", next.op_preamble != stored.op_preamble),
+            ("lanes", next.lanes.is_some()),
+            ("phases", next.phases.is_some()),
+            ("links", next.links.is_some()),
+        ] {
+            if differs {
+                changed.push(key);
+            }
+        }
+        changed.sort_unstable();
+        let plan_use = &snapshot.plan_use;
+        if changed.contains(&"workflow") && plan_use.has_cards {
+            return Err(reject(422, "workflow_locked", Value::Null));
+        }
+        for (path, edited, list, used) in [
+            ("/lanes", &next.lanes, &stored.lanes, &plan_use.lanes),
+            ("/phases", &next.phases, &stored.phases, &plan_use.phases),
+        ] {
+            let Some(edited) = edited else { continue };
+            let keys = still_used(list, edited, used);
+            if !keys.is_empty() {
+                return Err(reject(
+                    422,
+                    "still_referenced",
+                    json!({"path": path, "keys": keys}),
+                ));
+            }
+        }
+        if changed.is_empty() {
+            // Nothing changes: no version, no event, only the receipt.
+            return Ok(Decision {
+                changes: vec![],
+                status: 200,
+                response: json!({ "version": current }),
+                claim_hash: None,
+            });
+        }
+        let id = stored.row.id;
+        Ok(Decision {
+            changes: vec![
+                Change::EditPlan { id, settings: next },
+                Change::Event(EventRow {
+                    kind: "plan".into(),
+                    project_id: base.auth.project_id,
+                    plan_id: Some(id),
+                    payload: Some(json!({ "op": "edit", "changed": changed })),
+                    ..EventRow::default()
+                }),
+            ],
+            status: 200,
+            response: json!({ "version": current + 1 }),
+            claim_hash: None,
+        })
+    }
 }

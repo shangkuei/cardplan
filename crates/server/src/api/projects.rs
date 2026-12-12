@@ -90,6 +90,32 @@ pub async fn one<S: Store>(
     run.await.unwrap_or_else(IntoResponse::into_response)
 }
 
+/// `PATCH /api/v1/plans/{project}/{plan}`: edits the plan's settings (owner).
+pub async fn edit<S: Store>(
+    State(app): State<Shared<S>>,
+    Path((project, slug)): Path<(String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    params: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    raw: Result<Bytes, BytesRejection>,
+) -> Response {
+    let run = async {
+        let caller = writer(&app, &headers).await?;
+        query(params, &[])?;
+        let raw = body(raw)?;
+        let route = Route {
+            project: Some(project),
+            card: None,
+            plan: Some(slug),
+            inbox: None,
+        };
+        let request = write_request(&caller, route, &method, &uri, &headers, &raw)?;
+        Ok::<_, ApiError>(written(plan::edit(&app, &request).await))
+    };
+    run.await.unwrap_or_else(IntoResponse::into_response)
+}
+
 /// `POST /api/v1/plans`: adds a plan to the project the body names (owner).
 pub async fn add_plan<S: Store>(
     State(app): State<Shared<S>>,

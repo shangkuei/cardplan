@@ -109,7 +109,7 @@ fn parse(body: &[u8]) -> Result<Body, Reject> {
 }
 
 /// The body's `ifVersion`: an object of versions, null the same as leaving it out.
-fn if_version_of(value: Option<Value>) -> Result<BTreeMap<String, u64>, Reject> {
+pub(super) fn if_version_of(value: Option<Value>) -> Result<BTreeMap<String, u64>, Reject> {
     let mut if_version = BTreeMap::new();
     match value {
         None | Some(Value::Null) => {}

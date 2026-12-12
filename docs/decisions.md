@@ -32,6 +32,7 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 - Card titles follow the same rule as project names and plan titles, and are stored trimmed.
 - A plan whose status is `archived` takes no card writes: adding a card to it, and any write to one of its cards (status and note writes included), answers 422 `plan_archived`. Scope checks come first, and a write id that already has a receipt still replays it.
 - Settling an inbox item (`POST /api/v1/inbox/{id}/done`) counts as a write to its card: when the card's plan is archived it answers 422 `plan_archived`, and `GET /api/v1/inbox` leaves out the items of archived plans.
+- Editing an archived plan's settings (`PATCH /api/v1/plans/{project}/{plan}`) answers 422 `plan_archived`, after the scope check and before the body is read.
 - Adding a card that links to a card whose state has no class in its plan's workflow, or whose plan's type settings do not parse, answers 500 `internal`, as status writes do.
 - Editing a card's content (`PATCH /api/v1/cards/{project}/{code}`) is not refused because the card is archived or merged: its title, plan placement, type, links and data can still change.
 - Editing a card's content answers 500 `internal` when one of its link targets, or a card with a link to it, has a state with no class in its plan's workflow or type settings that do not parse, as status writes and adding a card do. Cards further along the link graph never cause it.
@@ -43,6 +44,7 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 - A stored link whose target is no card of the project cannot be named by `DELETE /api/v1/cards/{project}/{code}/links` (its `to` must be a card code of the project); it is cleared with `PATCH`, by replacing `links.items`.
 - A card's `allowed_next` in `GET /api/v1/cards/{project}/{code}/prime` lists every move a status write without `force` or `ignoreGates` would accept from its state, apart from refusals that depend on the write's own content (such as `pr_required` or `decision_empty`). A card waiting on others (`readiness: wait`) loses only the moves into the active class; its other moves, such as one into a parked state, stay listed.
 - A session holds an active card in `prime` only when it sends the claim id whose hash the card stores, in the `claim-id` request header; without it, or with another id, a session is offered no move on an active card. The owner needs no claim id.
+- An endpoint that reads or writes fields a plugin defines is routed only when that plugin is registered in the server; without it the route answers 404. Endpoints that use only built-in data are always routed.
 
 ## Data schemas
 

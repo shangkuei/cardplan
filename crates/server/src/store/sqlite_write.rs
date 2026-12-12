@@ -1,10 +1,10 @@
 //! SQLite write path.
 
-use super::sqlite::{Tokens, db, head, reachable, token_rows, write_index};
+use super::sqlite::{Tokens, db, head, plan_detail, reachable, token_rows, write_index};
 use super::{
     Auth, Base, CardHead, CardRef, Change, Constraint, Decision, Edge, Identity, InboxItem,
-    Outcome, Receipt, Rejection, Resolved, SchemaRow, Scope, Snapshot, SqliteStore, StateRow,
-    StoreError, TransitionRow, WorkflowRows, WriteLogic, WriteRequest, WriteStore,
+    Outcome, PlanUse, Receipt, Rejection, Resolved, SchemaRow, Scope, Snapshot, SqliteStore,
+    StateRow, StoreError, TransitionRow, WorkflowRows, WriteLogic, WriteRequest, WriteStore,
 };
 use serde_json::{Map, Value};
 use sqlx::sqlite::SqliteRow;
@@ -365,6 +365,24 @@ async fn run(
         true => Some(q!("next_plan_id").fetch_one(&mut *tx).await?.try_get(0)?),
         false => None,
     };
+    let (mut plan_row, mut plan_use) = (None, PlanUse::default());
+    if let (Some(id), true) = (base.plan, plan.plan_edit) {
+        plan_row = plan_detail(&mut tx, id).await?;
+        for row in q!("plan_use").bind(id).fetch_all(&mut *tx).await? {
+            let kind: String = row.try_get(0)?;
+            let key: Option<String> = row.try_get(1)?;
+            match (kind.as_str(), key) {
+                ("card", _) => plan_use.has_cards = true,
+                ("lane", Some(key)) => plan_use.lanes.push(key),
+                ("phase", Some(key)) => plan_use.phases.push(key),
+                _ => {}
+            }
+        }
+        plan_use.lanes.sort();
+        plan_use.lanes.dedup();
+        plan_use.phases.sort();
+        plan_use.phases.dedup();
+    }
     let snapshot = Snapshot {
         base,
         cards,
@@ -384,6 +402,8 @@ async fn run(
         next_project_id,
         plans: project_plans,
         next_plan_id,
+        plan: plan_row,
+        plan_use,
     };
     let decision = match logic.decide(&snapshot, request) {
         Ok(decision) => decision,
@@ -1010,6 +1030,67 @@ async fn write(
                     .await?;
                 if done.rows_affected() != 1 {
                     return Err(internal(format!("workflow {workflow} not found")));
+                }
+            }
+            Change::EditPlan { id, settings } => {
+                admin("edit plans")?;
+                let project = auth
+                    .project_id
+                    .ok_or_else(|| internal("a plan edit without a project route"))?;
+                let done = q!("edit_plan")
+                    .bind(id)
+                    .bind(project)
+                    .bind(&settings.title)
+                    .bind(&settings.kicker)
+                    .bind(&settings.lede)
+                    .bind(&settings.revision)
+                    .bind(&settings.workflow)
+                    .bind(&settings.lane_label)
+                    .bind(&settings.preamble)
+                    .bind(&settings.op_preamble)
+                    .bind(&auth.now)
+                    .execute(&mut *tx)
+                    .await?;
+                if done.rows_affected() != 1 {
+                    return Err(internal(format!("plan {id} not found in the project")));
+                }
+                for (list, lanes) in [(&settings.lanes, true), (&settings.phases, false)] {
+                    let Some(list) = list else { continue };
+                    let keys: Vec<&str> = list.iter().map(|s| s.key.as_str()).collect();
+                    let keys = serde_json::to_string(&keys)
+                        .map_err(|e| internal(format!("section keys: {e}")))?;
+                    let drop = if lanes {
+                        q!("drop_lanes")
+                    } else {
+                        q!("drop_phases")
+                    };
+                    drop.bind(id).bind(keys).execute(&mut *tx).await?;
+                    for (ord, section) in (1_i64..).zip(list) {
+                        let put = if lanes {
+                            q!("put_lane")
+                        } else {
+                            q!("put_phase")
+                        };
+                        put.bind(id)
+                            .bind(&section.key)
+                            .bind(&section.title)
+                            .bind(&section.note)
+                            .bind(ord)
+                            .execute(&mut *tx)
+                            .await?;
+                    }
+                }
+                if let Some(links) = &settings.links {
+                    q!("clear_plan_links").bind(id).execute(&mut *tx).await?;
+                    for (ord, (label, url)) in (1_i64..).zip(links) {
+                        q!("insert_plan_link")
+                            .bind(id)
+                            .bind(ord)
+                            .bind(label)
+                            .bind(url)
+                            .execute(&mut *tx)
+                            .await?;
+                    }
                 }
             }
             Change::InsertToken {
