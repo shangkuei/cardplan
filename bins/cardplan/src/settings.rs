@@ -99,12 +99,21 @@ impl Env {
         let vars: BTreeMap<String, String> = std::env::vars_os()
             .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
             .collect();
+        Env::from_vars(vars)
+    }
+
+    /// The environment `vars`, with the config directory they name.
+    pub fn from_vars(vars: BTreeMap<String, String>) -> Env {
         // A relative XDG_CONFIG_HOME is ignored, as the XDG spec says.
         let config_dir = vars
             .get("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .filter(|d| d.is_absolute())
-            .or_else(|| vars.get("HOME").map(|h| Path::new(h).join(".config")))
+            .or_else(|| {
+                vars.get("HOME")
+                    .map(|h| Path::new(h).join(".config"))
+                    .filter(|d| d.is_absolute())
+            })
             .map(|d| d.join("cardplan"));
         Env { vars, config_dir }
     }
@@ -272,7 +281,10 @@ impl Settings {
 
     fn build(env: &Env, server_flag: Option<&str>, use_saved: bool) -> Result<Settings, String> {
         let given = server_flag.or_else(|| env.var("CARDPLAN_SERVER"));
-        let env_token = env.var("CARDPLAN_TOKEN");
+        let env_token = env
+            .var("CARDPLAN_TOKEN")
+            .map(str::trim)
+            .filter(|t| !t.is_empty());
         let saved = if use_saved && (given.is_none() || env_token.is_none()) {
             env.credentials()?
         } else {
@@ -528,6 +540,43 @@ mod tests {
         assert!(
             !shown.contains("tok-secret") && !shown.contains("acc-secret"),
             "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_relative_or_empty_home_names_no_config_directory() {
+        let dir = |vars: &[(&str, &str)]| {
+            Env::from_vars(
+                vars.iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect(),
+            )
+            .config_dir
+        };
+        assert_eq!(dir(&[("HOME", "")]), None);
+        assert_eq!(dir(&[("HOME", "rel")]), None);
+        assert_eq!(
+            dir(&[("HOME", "/h"), ("XDG_CONFIG_HOME", "cfg")]),
+            Some(PathBuf::from("/h/.config/cardplan"))
+        );
+        assert_eq!(
+            dir(&[("XDG_CONFIG_HOME", "/x")]),
+            Some(PathBuf::from("/x/cardplan"))
+        );
+    }
+
+    #[test]
+    fn a_token_from_the_environment_is_trimmed() {
+        let e = env(
+            &[
+                ("CARDPLAN_SERVER", "https://a.example"),
+                ("CARDPLAN_TOKEN", "tok\n"),
+            ],
+            None,
+        );
+        assert_eq!(
+            Settings::resolve(&e, None).unwrap().token.as_deref(),
+            Some("tok")
         );
     }
 }

@@ -4,8 +4,8 @@ use clap::{Args, Parser, Subcommand};
 
 /// cardplan: one CLI for every card plan.
 ///
-/// Exit codes: 0 success, 1 error, 2 usage error, 4 a write's outcome is unknown (the
-/// command to rerun it is printed).
+/// Exit codes: 0 success, 1 error, 2 the command line does not parse, 4 a write's
+/// outcome is unknown (the command to rerun it is printed).
 #[derive(Debug, Parser)]
 #[command(name = "cardplan", version = cardplan_core::VERSION, about)]
 pub struct Cli {
@@ -25,7 +25,8 @@ pub struct Cli {
 pub enum Command {
     /// Save the server address and a token for it (read from the terminal or stdin).
     Login,
-    /// Set the default project for bare card codes and plan slugs.
+    /// Set the default project for bare card codes and plan slugs (saved in
+    /// config.toml, which the CLI owns).
     Use {
         /// Project slug.
         project: String,

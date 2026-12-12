@@ -24,14 +24,14 @@ pub fn cell(value: &Value) -> String {
 /// Prints a failure on stderr. An unknown outcome has already printed its rerun line.
 pub fn failure(failure: &Failure) {
     match failure {
-        Failure::Local(message) => eprintln!("錯誤：{message}"),
+        Failure::Local(message) => eprintln!("error: {message}"),
         Failure::Api { status, body } => {
             let code = body.get("code").and_then(Value::as_str).unwrap_or("error");
             let message = body.get("message").and_then(Value::as_str).unwrap_or("");
-            eprintln!("錯誤 {status} {code}：{message}");
+            eprintln!("error: {status} {code}: {message}");
             if (300..400).contains(status) {
                 eprintln!(
-                    "伺服器要求重新導向；CLI 不跟隨重新導向，請檢查伺服器位址（例如 https:// 或路徑前綴）"
+                    "the server answered with a redirect, which the CLI does not follow; check the server address (https://, or a path prefix)"
                 );
             }
             for key in ["detail", "current"] {

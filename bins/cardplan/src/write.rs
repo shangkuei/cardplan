@@ -52,7 +52,7 @@ pub fn send(api: &dyn Api, write: &Write, write_id: &str) -> Result<Value, Failu
     match api.send(write.method, &write.path, Some(&write.body), Some(write_id)) {
         Answer::Unknown { reason } => {
             eprintln!(
-                "寫入結果不明（{reason}）。請照原樣重跑這一行；伺服器若已寫入，會回原本的結果，不會多寫一筆：\n  {}",
+                "The write's outcome is unknown ({reason}). Run this exact line again; if the server already applied it, it answers with the original result and writes nothing more:\n  {}",
                 rerun_line(api.server().as_str(), write, write_id)
             );
             Err(Failure::Unknown)

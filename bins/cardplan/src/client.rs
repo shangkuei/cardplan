@@ -202,6 +202,10 @@ impl Api for Client {
             Err(e) if e.is_builder() => Answer::NotSent {
                 reason: format!("the request could not be built: {e}"),
             },
+            // A connection that never opened carried nothing (a timeout may have).
+            Err(e) if e.is_connect() && !e.is_timeout() => Answer::NotSent {
+                reason: format!("cannot reach the server: {e}"),
+            },
             Err(e) if e.is_timeout() => Answer::Unknown {
                 reason: "the request timed out".into(),
             },
@@ -377,6 +381,18 @@ mod tests {
         let answer = local(port).send(Method::Post, "/api/v1/projects", Some(b"{}"), Some("w-3"));
         assert!(matches!(answer, Answer::Unknown { .. }), "{answer:?}");
         server.join().unwrap();
+    }
+
+    #[test]
+    fn a_server_nobody_listens_on_got_nothing() {
+        // Bind and drop: the port is closed, so the connection is refused.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let answer = local(port).send(Method::Post, "/api/v1/projects", Some(b"{}"), Some("w-4"));
+        assert!(matches!(answer, Answer::NotSent { .. }), "{answer:?}");
     }
 
     #[test]

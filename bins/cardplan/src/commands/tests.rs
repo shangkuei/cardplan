@@ -94,3 +94,70 @@ fn a_value_starting_with_a_dash_survives_the_rerun_line() {
         None,
     );
 }
+
+/// An API that answers the project listing with `listing`.
+struct Listing {
+    server: crate::settings::Server,
+    listing: &'static [u8],
+}
+
+impl Api for Listing {
+    fn send(
+        &self,
+        method: Method,
+        path: &str,
+        _: Option<&[u8]>,
+        _: Option<&str>,
+    ) -> crate::client::Answer {
+        assert_eq!((method, path), (Method::Get, "/api/v1/projects"));
+        crate::client::Answer::Definite {
+            status: 200,
+            body: self.listing.to_vec(),
+        }
+    }
+
+    fn server(&self) -> &crate::settings::Server {
+        &self.server
+    }
+}
+
+fn login_env() -> (Env, Settings) {
+    let dir = std::env::temp_dir().join(format!("cardplan-login-{}", uuid::Uuid::now_v7()));
+    let env = Env {
+        vars: Default::default(),
+        config_dir: Some(dir),
+    };
+    let settings = Settings::for_login(&env, Some("https://plan.example")).unwrap();
+    (env, settings)
+}
+
+#[test]
+fn login_saves_the_token_only_once_the_server_answers_like_cardplan() {
+    let (env, settings) = login_env();
+    let html = Listing {
+        server: settings.server.clone(),
+        listing: b"<html>welcome</html>",
+    };
+    let err = check_and_save(&env, &settings, "tok".into(), &html).unwrap_err();
+    assert!(matches!(err, Failure::Local(m) if m.contains("cardplan server")));
+    assert_eq!(env.credentials().unwrap(), None, "nothing saved");
+    let api = Listing {
+        server: settings.server.clone(),
+        listing: br#"{"projects":[]}"#,
+    };
+    check_and_save(&env, &settings, "tok".into(), &api).unwrap();
+    let saved = env.credentials().unwrap().unwrap();
+    assert_eq!(
+        (saved.server.as_str(), saved.token.as_str()),
+        ("https://plan.example", "tok")
+    );
+}
+
+#[test]
+fn login_refuses_plain_http_off_loopback_before_asking_for_a_token() {
+    let env = Env::default();
+    let remote = Settings::for_login(&env, Some("http://plan.example")).unwrap();
+    assert!(token_allowed(&remote).is_err());
+    let local = Settings::for_login(&env, Some("http://127.0.0.1:8080")).unwrap();
+    assert!(token_allowed(&local).is_ok());
+}

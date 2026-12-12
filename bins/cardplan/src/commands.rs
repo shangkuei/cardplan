@@ -17,14 +17,21 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
         Command::Use { project } => {
             let slug = target::project(Some(project), None)?;
             let path = env.save_project(&slug)?;
-            println!("預設專案改為 {slug}（{}）", path.display());
+            println!("Default project is now {slug} ({})", path.display());
+            if let Some(other) = env.vars.get("CARDPLAN_PROJECT").filter(|p| **p != slug) {
+                eprintln!("warning: CARDPLAN_PROJECT={other} is set and still overrides it");
+            }
             Ok(())
         }
         Command::Login => login(env, &Settings::for_login(env, cli.server.as_deref())?),
         command => {
             let settings = Settings::resolve(env, cli.server.as_deref())?;
             let client = Client::new(&settings)?;
-            let prepared = prepare(command, settings.default_project.as_deref())?;
+            let mut prepared = prepare(command, settings.default_project.as_deref())?;
+            if cli.json {
+                // The rerun prints what the original command would have.
+                prepared.write.rerun.insert(0, "--json".into());
+            }
             let response = prepared.send(&client)?;
             if cli.json {
                 output::json(&response);
@@ -39,31 +46,47 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
 /// `cardplan login`: checks a token against the server, then saves both.
 fn login(env: &Env, settings: &Settings) -> Result<(), Failure> {
     // Refuse before the user types a token that could not be sent anyway.
-    if !settings.server.may_carry_token() {
-        return Err(Failure::Local(format!(
-            "refusing to send a token to {} over plain http://; use https:// or a loopback address",
-            settings.server.as_str()
-        )));
-    }
+    token_allowed(settings)?;
     let token = read_token()?;
     let client = Client::with_token(&settings.server, token.clone(), settings)?;
-    let listed = client.get("/api/v1/projects")?;
+    let path = check_and_save(env, settings, token, &client)?;
+    println!(
+        "Logged in to {}; credentials saved in {}",
+        settings.server.as_str(),
+        path.display()
+    );
+    Ok(())
+}
+
+/// Refuses a server that may not carry a token.
+fn token_allowed(settings: &Settings) -> Result<(), Failure> {
+    if settings.server.may_carry_token() {
+        return Ok(());
+    }
+    Err(Failure::Local(format!(
+        "refusing to send a token to {} over plain http://; use https:// or a loopback address",
+        settings.server.as_str()
+    )))
+}
+
+/// Saves the login once the server has answered the project listing with `token`.
+fn check_and_save(
+    env: &Env,
+    settings: &Settings,
+    token: String,
+    api: &dyn Api,
+) -> Result<std::path::PathBuf, Failure> {
+    let listed = api.get("/api/v1/projects")?;
     if !listed["projects"].is_array() {
         return Err(Failure::Local(format!(
             "{} does not answer like a cardplan server; check the address",
             settings.server.as_str()
         )));
     }
-    let path = env.save_credentials(&Credentials {
+    Ok(env.save_credentials(&Credentials {
         server: settings.server.as_str().to_owned(),
         token,
-    })?;
-    println!(
-        "已登入 {}；憑證存在 {}",
-        settings.server.as_str(),
-        path.display()
-    );
-    Ok(())
+    })?)
 }
 
 /// The token, from the terminal without echo, or the first line of stdin.
@@ -173,9 +196,9 @@ pub fn prepare(command: &Command, default: Option<&str>) -> Result<Prepared, Fai
 /// The line printed after a write succeeds.
 fn done_line(command: &Command, response: &Value) -> String {
     match command {
-        Command::Project(_) => format!("已新增專案 {}", output::cell(&response["slug"])),
+        Command::Project(_) => format!("Added project {}", output::cell(&response["slug"])),
         Command::Plan(_) => format!(
-            "已新增計畫 {}/{}",
+            "Added plan {}/{}",
             output::cell(&response["project"]),
             output::cell(&response["slug"])
         ),
