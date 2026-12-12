@@ -39,6 +39,7 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 - Archiving or unarchiving a card that is already as asked still checks `ifVersion.lifecycle`: a stale version answers 409 `version_conflict`, not 200.
 - Archiving, unarchiving, merging and unmerging require `ifVersion.lifecycle`; a `workflow` version sent along is checked too (409 `version_conflict` when stale), since these writes can clear the claim or move the card back to the start.
 - A stored link whose target is no card of the project cannot be named by `DELETE /api/v1/cards/{project}/{code}/links` (its `to` must be a card code of the project); it is cleared with `PATCH`, by replacing `links.items`.
+- A card's `allowed_next` in `GET /api/v1/cards/{project}/{code}/prime` lists every move a status write without force would accept from its state. A card waiting on others (`readiness: wait`) loses only the moves into the active class; its other moves, such as one into a parked state, stay listed.
 
 ## Data schemas
 
