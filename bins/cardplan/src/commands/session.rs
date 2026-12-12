@@ -395,7 +395,14 @@ pub fn prime_text(primed: &Value) -> String {
         ("blocks", "/blocks"),
         ("unlocks", "/unlocks"),
     ] {
-        out.push_str(&format!("{label}: {}\n", refs(pointer)));
+        // Null is the server saying it could not work the list out.
+        if primed.pointer(pointer).is_some_and(Value::is_null) {
+            out.push_str(&format!(
+                "{label}: unknown (the server could not work it out)\n"
+            ));
+        } else {
+            out.push_str(&format!("{label}: {}\n", refs(pointer)));
+        }
     }
     let next: Vec<String> = list("/allowed_next")
         .into_iter()
@@ -428,7 +435,17 @@ pub fn prime_text(primed: &Value) -> String {
     if !decisions.is_empty() {
         out.push_str("decisions:\n");
         for d in decisions {
-            out.push_str(&format!("  - {}: {}\n", at(d, "/title"), at(d, "/body")));
+            // A body keeps its line breaks, each line indented under the title.
+            match d["body"].as_str() {
+                Some(body) => {
+                    out.push_str(&format!("  - {}:\n", at(d, "/title")));
+                    for line in clean(body).lines() {
+                        let pad = if line.is_empty() { "" } else { "      " };
+                        out.push_str(&format!("{pad}{line}\n"));
+                    }
+                }
+                None => out.push_str(&format!("  - {}: {}\n", at(d, "/title"), at(d, "/body"))),
+            }
         }
     }
     if let Some(versions) = primed["versions"].as_object() {
@@ -741,6 +758,30 @@ mod tests {
         assert_eq!(st.claim_id.as_deref(), Some("c-kept"));
         assert_eq!(st.versions["workflow"], 2);
         assert_eq!(st.workflow.as_deref(), Some("merge"));
+    }
+
+    #[test]
+    fn prime_text_says_when_a_list_is_unknown_and_keeps_decision_lines() {
+        let primed = json!({
+            "ref": "demo/C1",
+            "plan": {"project": "demo", "plan": "r", "workflow": "merge"},
+            "card": {"title": "One", "fields": {"workflow": {"state": "todo", "claimed": false}}},
+            "waits_on": [],
+            "blocks": null,
+            "decisions": [{"title": "Storage", "body": "Use SQLite.\n\nReason:\tsmall."}],
+            "versions": {},
+            "pending": null,
+        });
+        let text = prime_text(&primed);
+        assert!(
+            text.contains("blocks: unknown (the server could not work it out)\n"),
+            "{text}"
+        );
+        assert!(text.contains("waits on: -\n"), "{text}");
+        assert!(
+            text.contains("  - Storage:\n      Use SQLite.\n\n      Reason:\tsmall.\n"),
+            "{text}"
+        );
     }
 
     #[test]

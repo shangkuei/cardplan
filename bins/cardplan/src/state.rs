@@ -361,7 +361,17 @@ fn sync_dir(path: &Path) -> std::io::Result<()> {
 /// pending write to settle, though a prime keeps the versions it was answered.
 /// Answers how many files went.
 pub fn clear(env: &Env, server: &Server, project: Option<&str>) -> Result<usize, String> {
-    let root = state_root(env)?.join(server_dir(server));
+    let state = state_root(env)?;
+    let root = state.join(server_dir(server));
+    // Clearing never leaves the cache, so a linked state or server directory is refused.
+    for dir in [&state, &root] {
+        if fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(format!(
+                "{} is a link; cache clear does not follow links",
+                dir.display()
+            ));
+        }
+    }
     let mut removed = 0;
     for token in dirs(&root)? {
         for project_dir in dirs(&token)? {
@@ -693,6 +703,18 @@ mod tests {
         assert_eq!(clear(&s.1, &server(), None).unwrap(), 1);
         assert_eq!(clear(&s.1, &server(), None).unwrap(), 0);
         #[cfg(unix)]
-        assert!(outside.join("C1/default.json").exists());
+        {
+            assert!(outside.join("C1/default.json").exists());
+            // A linked server directory is refused whole.
+            let server_root = s.0.join("cardplan/state").join(server_dir(&server()));
+            fs::remove_dir_all(&server_root).unwrap();
+            std::os::unix::fs::symlink(&outside, &server_root).unwrap();
+            assert!(
+                clear(&s.1, &server(), None)
+                    .unwrap_err()
+                    .contains("is a link")
+            );
+            assert!(outside.join("C1/default.json").exists());
+        }
     }
 }
