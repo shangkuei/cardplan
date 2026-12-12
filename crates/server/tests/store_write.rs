@@ -786,11 +786,22 @@ async fn a_held_write_lock_answers_busy() {
     held.rollback().await.unwrap();
 }
 
+async fn open_connections(store: &SqliteStore) -> Vec<sqlx::pool::PoolConnection<sqlx::Sqlite>> {
+    let mut conns = Vec::new();
+    for _ in 0..5 {
+        conns.push(store.pool().acquire().await.unwrap());
+    }
+    conns
+}
+
 /// Writes of one store that wait for the write lock take it in the order they asked, so
 /// a waiting write is not overtaken by later ones.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn waiting_writes_take_the_lock_in_the_order_they_asked() {
     let store = seeded().await;
+    // Open the writes' connections up front, so each queues for its turn at once.
+    let warm: Vec<_> = open_connections(&store).await;
+    drop(warm);
     let order = Arc::new(Mutex::new(Vec::new()));
     let (release, held) = std::sync::mpsc::channel::<()>();
     let held = Mutex::new(held);

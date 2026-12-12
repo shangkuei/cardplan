@@ -217,7 +217,7 @@ pub enum StoreError {
     /// 503: no pooled connection was ready within the pool's acquire timeout, the store's
     /// write turn did not come within the busy timeout, or SQLite's write lock (held by
     /// another process) did not come free within the busy timeout. The two busy-timeout
-    /// waits are separate, so a write can wait up to twice the busy timeout in all.
+    /// waits are separate and follow the pool's acquire wait.
     Busy,
     /// 500: anything else.
     Internal(String),

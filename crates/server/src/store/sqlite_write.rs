@@ -99,6 +99,7 @@ async fn transaction(
 ) -> (Result<Outcome, Failure>, bool) {
     let mut tx = match conn.begin_with("BEGIN IMMEDIATE").await {
         Ok(tx) => tx,
+        // No transaction opened, so the connection is clean.
         Err(e) => return (Err(e.into()), true),
     };
     let outcome = decide(&mut tx, request, logic).await;

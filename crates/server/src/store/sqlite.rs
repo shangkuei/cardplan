@@ -91,11 +91,15 @@ impl SqliteStore {
     }
 
     /// Ends a write slot: `clean` says its transaction ended (a failed commit or rollback
-    /// leaves it unknown), and an unclean connection is closed instead of going back to
-    /// the pool.
-    pub(super) async fn end_write(&self, mut slot: WriteSlot<'_>, clean: bool) {
+    /// leaves it unknown). An unclean connection is closed, before the turn passes on,
+    /// instead of going back to the pool. A write cancelled mid-transaction (a client that
+    /// went away) passes the turn on at once while its rollback is still queued; the next
+    /// write then meets SQLite's own lock wait for that moment.
+    pub(super) async fn end_write(&self, slot: WriteSlot<'_>, clean: bool) {
+        let WriteSlot { conn, _turn } = slot;
         if !clean {
-            slot.conn.close_on_drop();
+            // A failed close leaves nothing more to do: the connection is gone either way.
+            let _ = conn.close().await;
         }
     }
 
@@ -677,6 +681,7 @@ async fn rebuild(
 ) -> (Result<(), StoreError>, bool) {
     let mut tx = match conn.begin_with("BEGIN IMMEDIATE").await {
         Ok(tx) => tx,
+        // No transaction opened, so the connection is clean.
         Err(e) => return (Err(db(e)), true),
     };
     let rewrite = async |tx: &mut SqliteConnection| {
