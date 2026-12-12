@@ -399,10 +399,10 @@ fn projection(current: &Current) -> Result<Value, Failure> {
         }
         fields.insert(name.clone(), Value::Object(values));
     }
-    for name in ["plan", "lifecycle", "links"] {
-        if name == "links" && !fields.contains_key(name) {
-            fields.insert(name.into(), json!({"items": []}));
-        }
+    fields
+        .entry("links")
+        .or_insert_with(|| json!({"items": []}));
+    for name in ["plan", "lifecycle"] {
         if !fields.contains_key(name) {
             let builtin = builtin_schema(name).expect("a built-in schema");
             let values = builtin
@@ -454,7 +454,6 @@ fn patch(
     code: &str,
     force: bool,
 ) -> Result<Option<Value>, Failure> {
-    let versions = &current.versions;
     let bad = |m: &str| Failure::Local(format!("the edited card {m}; nothing was sent"));
     let Some(top) = edited.as_object() else {
         return Err(bad("is not a JSON object"));
@@ -512,6 +511,13 @@ fn patch(
                     }
                     Some(_) => return Err(bad("has links other than {\"items\": [...]}")),
                 };
+                let well_formed = |i: &Value| {
+                    let to_ok = i["to"].is_string() || i.get("to") == Some(&Value::Null);
+                    i.is_object() && to_ok && i["kind"].is_string()
+                };
+                if !items.as_array().is_some_and(|a| a.iter().all(well_formed)) {
+                    return Err(bad("has a link that is not {\"to\": CODE, \"kind\": KIND}"));
+                }
                 if old.and_then(|o| o.get("items")) == Some(&items) {
                     continue;
                 }
@@ -555,21 +561,6 @@ fn patch(
         fields.insert(name.clone(), sent);
         named.push(name.clone());
     }
-    if named.is_empty() {
-        return Ok(None);
-    }
-    let mut if_version = Map::new();
-    for key in named {
-        let v = match versions.get(&key) {
-            None => 0,
-            Some(v) => v.as_u64().ok_or_else(|| {
-                Failure::Local(format!(
-                    "the card's {key} version is not a whole number; edit it with flags and --if-version"
-                ))
-            })?,
-        };
-        if_version.insert(key, Value::from(v));
-    }
     let merge = fields.get("lifecycle").and_then(|l| l.get("merged_into"));
     if merge.and_then(Value::as_str) == Some(code) {
         return Err(bad("merges the card into itself"));
@@ -583,6 +574,13 @@ fn patch(
         if !merges {
             return Err(bad("merges into no card, which --force goes with"));
         }
+    }
+    if named.is_empty() {
+        return Ok(None);
+    }
+    let mut if_version = Map::new();
+    for key in named {
+        if_version.insert(key.clone(), Value::from(current.version(&key)?));
     }
     if !fields.is_empty() {
         b.insert("fields".into(), Value::Object(fields));

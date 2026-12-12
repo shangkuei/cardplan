@@ -69,12 +69,10 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
             let mut prepared = match card::prepare_edit(command, default, &mut get, &mut editor)? {
                 Some(card::Edited::Write(p)) => p,
                 Some(card::Edited::Unchanged(card)) => {
-                    // Under --json, stdout carries the server's JSON only.
-                    let line = format!("No changes to {card}; nothing was sent");
                     if cli.json {
-                        eprintln!("{line}");
+                        output::json(&json!({ "changed": false }));
                     } else {
-                        println!("{line}");
+                        println!("No changes to {card}; nothing was sent");
                     }
                     return Ok(());
                 }
@@ -92,7 +90,10 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
             if let Some(file) = &prepared.edit_file {
                 match &response {
                     Ok(_) => crate::editor::remove(file),
-                    Err(_) => eprintln!("Your edit is kept in {}", file.display()),
+                    Err(_) => eprintln!(
+                        "Your edit is kept in {}; once the write is settled, run card edit again and copy your changes over, or delete the file",
+                        file.display()
+                    ),
                 }
             }
             let response = response?;

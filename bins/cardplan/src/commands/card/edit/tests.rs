@@ -550,11 +550,39 @@ fn an_answer_without_the_plan_is_not_cardplans() {
 #[test]
 fn a_card_without_links_shows_an_empty_list() {
     let mut bare = primed();
-    bare["card"]["fields"].as_object_mut().unwrap().remove("links");
+    bare["card"]["fields"]
+        .as_object_mut()
+        .unwrap()
+        .remove("links");
     let server = Server::new(vec![(PRIME, bare)]);
     let mut expected = projected();
     expected["fields"]["links"] = json!({"items": []});
     let run = edit_with(&server, &["card", "edit", "C4"], Some(expected.clone()));
     assert_eq!(run.shown, Some(expected));
     assert!(matches!(run.result, Ok(Edited::Unchanged(_))));
+}
+
+#[test]
+fn a_link_item_of_the_wrong_shape_is_named() {
+    for items in [
+        json!(["C5"]),
+        json!([{"kind": "start"}]),
+        json!([{"to": "C5"}]),
+    ] {
+        let mut edited = projected();
+        edited["fields"]["links"]["items"] = items;
+        let m = refused_edit(in_editor(edited));
+        assert!(m.contains("not {\"to\": CODE"), "{m}");
+    }
+}
+
+#[test]
+fn force_with_no_change_is_refused() {
+    let run = edit_with(
+        &Server::card(),
+        &["card", "edit", "C4", "--force"],
+        Some(projected()),
+    );
+    let m = refused_edit(run);
+    assert!(m.contains("--force goes with"), "{m}");
 }

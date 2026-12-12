@@ -39,7 +39,9 @@ pub fn edit(env: &Env, value: &Value) -> Result<Saved, Failure> {
     }
     let text = std::fs::read(&path)
         .map_err(|e| Failure::Local(format!("cannot read {}: {e}", path.display())))?;
-    match serde_json::from_slice(&text) {
+    // Some Windows editors save UTF-8 with a byte order mark.
+    let text = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&text);
+    match serde_json::from_slice(text) {
         Ok(value) => Ok(Saved { value, file: path }),
         Err(e) => Err(Failure::Local(format!(
             "{} is not JSON ({e}); nothing was sent, and your edit is kept in that file",
@@ -154,6 +156,16 @@ printf '{"title": "Rewire it"}' > "$1""#,
         assert_eq!(left_files(&dir).len(), 1);
         remove(&saved.file);
         assert!(left_files(&dir).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_skipped() {
+        let dir = scratch("bom");
+        let env = env_with(&dir, r#"printf '\357\273\277{"ok": true}' > "$1""#);
+        let saved = edit(&env, &json!({})).unwrap();
+        assert_eq!(saved.value, json!({"ok": true}));
+        remove(&saved.file);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
