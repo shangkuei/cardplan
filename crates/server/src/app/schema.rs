@@ -1,7 +1,7 @@
 //! Schemas: listing what a project or plan uses, and writing a data schema layer or
 //! the type settings of a layer.
 
-use super::status::{card_of, data_schemas, indexed_paths, types_of};
+use super::status::{card_of, data_schemas, indexed_paths, segment, types_of};
 use super::token::{Caller, ReadScope};
 use super::types;
 use super::write::App;
@@ -646,7 +646,7 @@ pub(super) fn undefined_refusal(
         .filter(|(_, n)| !is_defined(rows, n))
         .map(|(i, n)| {
             json!({"reason": "unknown_schema", "detail": n,
-                   "path": format!("/types/{type_name}/schemas/{i}")})
+                   "path": format!("/types/{}/schemas/{i}", segment(type_name))})
         })
         .collect();
     (!issues.is_empty()).then(|| reject(422, "schema_incompatible", json!({ "issues": issues })))
