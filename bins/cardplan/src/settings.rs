@@ -1,6 +1,6 @@
 //! Where the CLI connects and with what: the server, the token, Cloudflare Access
 //! credentials and the default project. Environment variables override the files in the
-//! config directory; the CLI keeps no other local state.
+//! config directory. The CLI's other local state is in `crate::state`.
 
 use reqwest::Url;
 use serde_json::{Value, json};

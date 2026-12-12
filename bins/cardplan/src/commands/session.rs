@@ -270,16 +270,24 @@ pub fn prime(
     let path = format!("{}/prime", super::card::card_path(card));
     let kept = file.read()?.claim_id;
     let sent = match (claim, &kept) {
-        (Some(claim), _) => Some((claim, "CARDPLAN_CLAIM")),
-        (None, Some(kept)) => Some((kept.as_str(), "the claim id kept for this card")),
+        (Some(claim), _) => Some((
+            claim,
+            "CARDPLAN_CLAIM is not a claim id: it may hold only visible ASCII characters"
+                .to_owned(),
+        )),
+        (None, Some(kept)) => Some((
+            kept.as_str(),
+            format!(
+                "the claim id kept for this card is not a claim id: it may hold only visible ASCII characters; set CARDPLAN_CLAIM to the right one, or run `cardplan cache clear {}` to forget the project's kept state",
+                card.project
+            ),
+        )),
         (None, None) => None,
     };
     let mut primed = match sent {
-        Some((claim, source)) => {
+        Some((claim, refusal)) => {
             if !is_claim_id(claim) {
-                return Err(Failure::Local(format!(
-                    "{source} is not a claim id: it may hold only visible ASCII characters; set CARDPLAN_CLAIM to the right one, or run `cardplan cache clear` to forget the kept one"
-                )));
+                return Err(Failure::Local(refusal));
             }
             api.get_claimed(&path, claim)?
         }
@@ -452,7 +460,7 @@ pub fn summary(pending: &Value) -> String {
     if let Some(to) = pending["to"].as_str() {
         parts[0] = format!("{} to {}", parts[0], output::cell(&Value::from(to)));
     }
-    if !pending["pr"].is_null() && pending.get("pr").is_some() {
+    if !pending["pr"].is_null() {
         parts.push(format!("PR {}", at(pending, "/pr")));
     }
     if let Some(note) = pending["note"].as_str() {
@@ -736,6 +744,26 @@ mod tests {
     }
 
     #[test]
+    fn prime_shows_the_write_still_to_be_sent() {
+        let k = kept(None);
+        let summary = json!({"op": "status", "to": "review", "pr": 118});
+        k.1.update(|st| {
+            st.pending = Some(crate::state::Pending {
+                write_id: "w".into(),
+                method: "POST".into(),
+                path: "/api/v1/cards/demo/C1/status".into(),
+                body: "{}".into(),
+                summary: summary.clone(),
+            })
+        })
+        .unwrap();
+        let primed = prime(&priming(true, || {}), &k.1, &c1(), None).unwrap();
+        assert_eq!(primed["pending"], summary);
+        let text = prime_text(&primed);
+        assert!(text.contains("pending: status to review, PR 118"), "{text}");
+    }
+
+    #[test]
     fn prime_drops_the_kept_claim_id_once_the_card_is_not_claimed() {
         let k = kept(Some("c-kept"));
         prime(&priming(false, || {}), &k.1, &c1(), None).unwrap();
@@ -787,6 +815,7 @@ mod tests {
             e.starts_with("the claim id kept for this card is not"),
             "{e}"
         );
+        assert!(e.contains("cardplan cache clear demo"), "{e}");
         assert!(api.sent.borrow().is_empty());
     }
 

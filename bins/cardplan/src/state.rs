@@ -173,7 +173,12 @@ fn dir_name(name: &str) -> String {
 
 /// The first 16 hex digits of the token's SHA-256.
 pub fn fingerprint(token: &str) -> String {
-    Sha256::digest(token.as_bytes())
+    sha256_prefix(token)
+}
+
+/// The first 16 hex digits of `text`'s SHA-256.
+fn sha256_prefix(text: &str) -> String {
+    Sha256::digest(text.as_bytes())
         .iter()
         .take(8)
         .map(|b| format!("{b:02x}"))
@@ -184,8 +189,9 @@ pub fn fingerprint(token: &str) -> String {
 /// hash, well inside the 255 bytes a file name may have.
 const MAX_SERVER_DIR: usize = 100;
 
-/// `server` as one directory name: ASCII letters, digits, `.` and `-` kept, every other
-/// byte written `_` and two hex digits, so two servers never share a name. A name
+/// `server` as one directory name: lowercase ASCII letters, digits, `.` and `-` kept,
+/// every other byte written `_` and two hex digits, so two servers never share a name,
+/// even on a filesystem that ignores case. A name
 /// longer than 100 bytes keeps its first 80 and ends with `~` and the first 16 hex
 /// digits of the whole name's SHA-256.
 fn server_dir(server: &Server) -> String {
@@ -193,7 +199,7 @@ fn server_dir(server: &Server) -> String {
         .as_str()
         .bytes()
         .map(|b| {
-            if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-') {
+            if b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-') {
                 char::from(b).to_string()
             } else {
                 format!("_{b:02x}")
@@ -203,7 +209,7 @@ fn server_dir(server: &Server) -> String {
     if name.len() <= MAX_SERVER_DIR {
         name
     } else {
-        format!("{}~{}", &name[..80], fingerprint(&name))
+        format!("{}~{}", &name[..80], sha256_prefix(&name))
     }
 }
 
@@ -275,11 +281,12 @@ impl CardFile {
     }
 
     /// The card's state, read inside its lock. A card with no state yet reads empty,
-    /// and reading it creates nothing.
+    /// and reading it creates nothing; a card directory others can open is refused.
     pub fn read(&self) -> Result<CardState, String> {
         if !self.dir.is_dir() {
             return Ok(CardState::default());
         }
+        crate::write::private_dir(&self.dir)?;
         let _lock = lock(&self.lock)?;
         read(&self.json)
     }
@@ -326,12 +333,14 @@ fn write(path: &Path, state: &CardState) -> Result<(), String> {
     text.push(b'\n');
     let written = private_file(&tmp)
         .and_then(|mut file| file.write_all(&text).and_then(|()| file.sync_all()))
-        .and_then(|()| fs::rename(&tmp, path))
-        .and_then(|()| sync_dir(path));
+        .and_then(|()| fs::rename(&tmp, path));
     written.map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("cannot write {}: {e}", path.display())
-    })
+    })?;
+    // The new state is in place; a filesystem that cannot flush a directory keeps it.
+    let _ = sync_dir(path);
+    Ok(())
 }
 
 /// Flushes the directory holding `path`, so a rename survives a crash. Only Unix can
@@ -348,8 +357,8 @@ fn sync_dir(path: &Path) -> std::io::Result<()> {
 
 /// Deletes the state files kept for `server`, every token and session, of `project` or
 /// of every project, each inside its card's lock, with any temporary file a crashed
-/// write left; the lock files stay, so an answer
-/// that comes in later finds no pending write to settle and writes nothing back.
+/// write left; the lock files stay. A run whose request was out meanwhile finds no
+/// pending write to settle, though a prime keeps the versions it was answered.
 /// Answers how many files went.
 pub fn clear(env: &Env, server: &Server, project: Option<&str>) -> Result<usize, String> {
     let root = state_root(env)?.join(server_dir(server));
@@ -401,8 +410,12 @@ fn entries(dir: &Path) -> Result<Vec<PathBuf>, String> {
     }
 }
 
+/// The directories in `dir`, not following links, so clearing never leaves the cache.
 fn dirs(dir: &Path) -> Result<Vec<PathBuf>, String> {
-    Ok(entries(dir)?.into_iter().filter(|p| p.is_dir()).collect())
+    Ok(entries(dir)?
+        .into_iter()
+        .filter(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()))
+        .collect())
 }
 
 #[cfg(test)]
@@ -482,6 +495,10 @@ mod tests {
         let (x, y) = (long("x"), long("y"));
         assert!(x.len() <= 100, "{x}");
         assert_ne!(x, y);
+        // Paths differing only in case differ on a filesystem that ignores case too.
+        let path =
+            |p: &str| server_dir(&Server::parse(&format!("https://plan.example/{p}")).unwrap());
+        assert_ne!(path("Plan").to_lowercase(), path("plan").to_lowercase());
     }
 
     #[test]
@@ -514,6 +531,14 @@ mod tests {
         let file = Local::new(&s.1, &server(), "t").unwrap().card(&card("C9"));
         assert_eq!(file.read().unwrap(), CardState::default());
         assert!(!file.dir.exists(), "{}", file.dir.display());
+        // A card directory others can open is not read.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            file.update(|st| st.claim_id = Some("c".into())).unwrap();
+            fs::set_permissions(&file.dir, fs::Permissions::from_mode(0o777)).unwrap();
+            assert!(file.read().unwrap_err().contains("only you can open"));
+        }
     }
 
     #[test]
@@ -649,6 +674,16 @@ mod tests {
         assert!(!odd.exists());
         assert!(c1.dir.join("a.json.x.lock").exists());
         assert!(!c1.dir.join("a.lock").exists());
+        // A linked directory is not followed.
+        #[cfg(unix)]
+        let outside = {
+            let outside = s.0.join("outside");
+            fs::create_dir_all(outside.join("C1")).unwrap();
+            fs::write(outside.join("C1/default.json"), "{}").unwrap();
+            let token_dir = c1.dir.parent().unwrap().parent().unwrap();
+            std::os::unix::fs::symlink(&outside, token_dir.join("linked")).unwrap();
+            outside
+        };
         assert_eq!(
             local.card(&card("C1")).read().unwrap(),
             CardState::default()
@@ -657,5 +692,7 @@ mod tests {
         assert!(local.card(&other).read().unwrap().claim_id.is_some());
         assert_eq!(clear(&s.1, &server(), None).unwrap(), 1);
         assert_eq!(clear(&s.1, &server(), None).unwrap(), 0);
+        #[cfg(unix)]
+        assert!(outside.join("C1/default.json").exists());
     }
 }
