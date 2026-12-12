@@ -417,25 +417,6 @@ impl WriteLogic for PlanLogic {
         let mut allowed = SETTINGS.to_vec();
         allowed.push("ifVersion");
         let b = body(request, &allowed)?;
-        // As other writes answer: a missing version is 400 `if_version_missing`, an
-        // unknown key 400 `if_version_unknown`, a malformed one 422 `field_invalid`.
-        let malformed = || invalid("/ifVersion", "expected {\"plan\": N}");
-        let versions = match b.get("ifVersion") {
-            None | Some(Value::Null) => serde_json::Map::new(),
-            Some(Value::Object(m)) => m.clone(),
-            Some(_) => return Err(malformed()),
-        };
-        let mut unknown: Vec<&String> = versions.keys().filter(|k| *k != "plan").collect();
-        if !unknown.is_empty() {
-            unknown.sort();
-            return Err(reject(400, "if_version_unknown", json!({"keys": unknown})));
-        }
-        let if_version = match versions.get("plan") {
-            None => {
-                return Err(reject(400, "if_version_missing", json!({"keys": ["plan"]})));
-            }
-            Some(v) => v.as_i64().ok_or_else(malformed)?,
-        };
         let stored = snapshot
             .plan
             .as_ref()
@@ -496,6 +477,25 @@ impl WriteLogic for PlanLogic {
                 _ => {}
             }
         }
+        // As other writes answer: a missing version is 400 `if_version_missing`, an
+        // unknown key 400 `if_version_unknown`, a malformed one 422 `field_invalid`.
+        let malformed = || invalid("/ifVersion", "expected {\"plan\": N}");
+        let versions = match b.get("ifVersion") {
+            None | Some(Value::Null) => serde_json::Map::new(),
+            Some(Value::Object(m)) => m.clone(),
+            Some(_) => return Err(malformed()),
+        };
+        let mut unknown: Vec<&String> = versions.keys().filter(|k| *k != "plan").collect();
+        if !unknown.is_empty() {
+            unknown.sort();
+            return Err(reject(400, "if_version_unknown", json!({"keys": unknown})));
+        }
+        let if_version = match versions.get("plan") {
+            None => {
+                return Err(reject(400, "if_version_missing", json!({"keys": ["plan"]})));
+            }
+            Some(v) => v.as_i64().ok_or_else(malformed)?,
+        };
         let current = stored.row.version;
         if if_version != current {
             return Err(reject(

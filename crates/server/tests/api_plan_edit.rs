@@ -561,6 +561,10 @@ async fn checks_run_in_order() {
     let (status, err) = patch(&s, P1, "w1", json!({"ifVersion": {"plan": 9}, "title": 3})).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
     assert_eq!(err["detail"]["path"], "/title");
+    // So does a missing version.
+    let (status, err) = patch(&s, P1, "w5", json!({"title": 3})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    assert_eq!(err["detail"]["path"], "/title");
     // A stale version on an edit that would change nothing is still a conflict.
     let (status, err) = patch(&s, P1, "w2", json!({"ifVersion": {"plan": 9}})).await;
     assert_eq!(status, StatusCode::CONFLICT, "{err}");
