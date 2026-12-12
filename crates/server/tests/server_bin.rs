@@ -161,3 +161,79 @@ fn serve_starts_with_a_secret() {
     drop(child);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn serve_reads_its_settings_from_a_config_file() {
+    use std::io::{BufRead, BufReader};
+    let dir = std::env::temp_dir().join(format!("cardplan-bin-config-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("plan.db");
+    assert!(
+        server(&["migrate", "--db", db.to_str().unwrap()])
+            .status
+            .success()
+    );
+    let config = dir.join("cardplan.toml");
+    std::fs::write(
+        &config,
+        "db = \"plan.db\"\nlisten = \"127.0.0.1:0\"\npublic_url = \"https://plan.example.com\"\n",
+    )
+    .unwrap();
+
+    struct Running(std::process::Child);
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    // Started elsewhere: the relative db is found next to the config file.
+    let mut child = Running(
+        Command::new(env!("CARGO_BIN_EXE_cardplan-server"))
+            .args(["serve", "--config", config.to_str().unwrap()])
+            .current_dir(std::env::temp_dir())
+            .env("CARDPLAN_SECRET", "test-secret-".repeat(3))
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let stderr = child.0.stderr.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut lines = BufReader::new(stderr).lines();
+        let first = lines.next().and_then(Result::ok).unwrap_or_default();
+        let _ = tx.send(first);
+    });
+    let line = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(child.0.try_wait().unwrap().is_none(), "exited: {line}");
+    assert!(line.contains("ready"), "{line}");
+    assert!(line.contains(db.to_str().unwrap()), "{line}");
+
+    drop(child);
+
+    // A secret in the file stops the start, even with the secret set where it belongs,
+    // and so does a missing setting: both are usage errors.
+    std::fs::write(&config, "secret = \"x\"\nlisten = \"127.0.0.1:0\"\n").unwrap();
+    for (args, says) in [
+        (
+            &["serve", "--config", config.to_str().unwrap()][..],
+            "never from a file",
+        ),
+        (
+            &["serve", "--db", db.to_str().unwrap()],
+            "--listen (or listen in the config file) is required",
+        ),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_cardplan-server"))
+            .args(args)
+            .env("CARDPLAN_SECRET", "test-secret-".repeat(3))
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains("usage:"), "{stderr}");
+        assert!(stderr.contains(says), "{stderr}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
