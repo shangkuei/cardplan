@@ -100,8 +100,9 @@ pub enum Command {
         /// The card's workflow version; the version the CLI kept when left out.
         #[arg(long, value_name = "V")]
         if_version: Option<u64>,
-        /// The claim id to send, when the CLI kept none (or CARDPLAN_CLAIM); kept once
-        /// the write succeeds.
+        /// The claim id to send instead of the one the CLI kept (CARDPLAN_CLAIM too,
+        /// with this flag first), for when this machine's state is gone; kept once the
+        /// write succeeds.
         #[arg(long, value_name = "ID")]
         claim: Option<String>,
         #[command(flatten)]
@@ -247,8 +248,9 @@ pub struct StatusArgs {
     /// the server when it kept none).
     #[arg(long, value_name = "V")]
     pub if_version: Option<u64>,
-    /// The claim id to send, when the CLI kept none (or CARDPLAN_CLAIM); kept once the
-    /// write succeeds.
+    /// The claim id to send instead of the one the CLI kept (CARDPLAN_CLAIM too, with
+    /// this flag first), for when this machine's state is gone; kept once the write
+    /// succeeds.
     #[arg(long, value_name = "ID")]
     pub claim: Option<String>,
     /// Skip the transition table, the PR check and readiness (owner).

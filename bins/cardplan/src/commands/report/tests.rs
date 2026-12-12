@@ -333,6 +333,86 @@ fn a_write_that_could_not_be_sent_is_not_kept() {
 }
 
 #[test]
+fn a_kept_write_that_could_not_be_sent_again_stays_kept() {
+    let not_sent = || Answer::NotSent {
+        reason: "connection refused".into(),
+    };
+    for answer in [not_sent(), refused(400, "body_invalid")] {
+        let k = kept(Some(2), None);
+        send(
+            &scripted(vec![unknown()]),
+            &k.1,
+            &resolved(&["note", "C1", "a"], None),
+        )
+        .unwrap_err();
+        let first = k.1.read().unwrap().pending.unwrap();
+        let out = send(
+            &scripted(vec![answer]),
+            &k.1,
+            &resolved(&["note", "C1", "b"], None),
+        );
+        assert!(
+            matches!(
+                out,
+                Err(Failure::Local(_) | Failure::Api { status: 400, .. })
+            ),
+            "{out:?}"
+        );
+        assert_eq!(k.1.read().unwrap().pending, Some(first));
+    }
+}
+
+#[test]
+fn a_replay_answered_by_sign_in_or_rate_limit_keeps_the_write_and_fails() {
+    for (status, code) in [(401, "unauthorized"), (429, "rate_limited")] {
+        let k = kept(Some(2), None);
+        send(
+            &scripted(vec![unknown()]),
+            &k.1,
+            &resolved(&["note", "C1", "a"], None),
+        )
+        .unwrap_err();
+        let out = send(
+            &scripted(vec![refused(status, code)]),
+            &k.1,
+            &resolved(&["note", "C1", "b"], None),
+        );
+        assert!(
+            matches!(out, Err(Failure::Api { status: s, .. }) if s == status),
+            "{out:?}"
+        );
+        assert!(k.1.read().unwrap().pending.is_some(), "{status}");
+    }
+}
+
+#[test]
+fn a_replay_shows_the_kept_lists() {
+    let k = kept(Some(2), Some("c1"));
+    send(
+        &scripted(vec![unknown()]),
+        &k.1,
+        &resolved(
+            &["status", "C1", "review", "--todo=x", "--todo=y", "--ask=z"],
+            None,
+        ),
+    )
+    .unwrap_err();
+    let replayed = send(
+        &scripted(vec![ok(json!({"versions": {"workflow": 3}}))]),
+        &k.1,
+        &resolved(&["note", "C1", "b"], None),
+    )
+    .unwrap();
+    let Reported::Replayed(out) = &replayed else {
+        panic!("replayed")
+    };
+    assert_eq!(out["replayed"]["todo"], json!(["x", "y"]));
+    assert_eq!(out["replayed"]["ask"], json!(["z"]));
+    let text = text(&replayed, "note", &c1());
+    assert!(text.contains("2 todo, 1 ask"), "{text}");
+}
+
+#[test]
 fn with_no_kept_version_a_note_asks_for_prime_and_a_status_reads_it() {
     let k = kept(None, None);
     let api = scripted(vec![]);

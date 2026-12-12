@@ -121,15 +121,21 @@ fn status(
 /// Sends `report`, unless a report for the card is still to be sent: that one goes
 /// instead, alone.
 pub fn send(api: &dyn Api, file: &CardFile, report: &Report) -> Result<Reported, Failure> {
-    if let Some(kept) = file.read()?.pending {
-        return replay(api, file, &kept);
+    let mut kept = file.read()?;
+    if let Some(pending) = kept.pending.take() {
+        return replay(api, file, &pending);
     }
-    let kept = file.read()?;
     let version = match report.if_version.or(kept.versions.get(WORKFLOW).copied()) {
         Some(v) => v,
         // A status write reads the version first; the read keeps it, as prime does.
         None if report.op == "status" => {
-            let (primed, _) = session::prime(api, file, &report.card, report.claim.as_deref())?;
+            let (primed, warnings) =
+                session::prime(api, file, &report.card, report.claim.as_deref())?;
+            for warning in warnings {
+                eprintln!("warning: {warning}");
+            }
+            // The read may have kept or dropped the claim id.
+            kept = file.read()?;
             primed
                 .pointer("/versions/workflow")
                 .and_then(Value::as_u64)
@@ -220,15 +226,32 @@ fn replay(api: &dyn Api, file: &CardFile, kept: &Pending) -> Result<Reported, Fa
         Some(kept.body.as_bytes()),
         Some(&kept.write_id),
     );
-    let (status, result) = match settle(api, file, kept, &card, answer, None)? {
-        Ok(mut value) => {
+    let settled = settle(api, file, kept, &card, answer, None);
+    let not_run = || {
+        eprintln!(
+            "This command was not run: a write still to be sent for {} went first ({}).",
+            card.full(),
+            session::summary(&kept.summary)
+        );
+    };
+    let (status, result) = match settled {
+        Err(failure) => {
+            not_run();
+            return Err(failure);
+        }
+        Ok(Ok(mut value)) => {
             // No claim id or credential in what is printed for a replay.
             if let Some(obj) = value.as_object_mut() {
                 obj.remove("claimId");
             }
             (200, value)
         }
-        Err((status, body)) => (status, body),
+        // Still kept (401, 429, a body the server could not read): not settled.
+        Ok(Err((status, body))) if still_kept(file, kept)? => {
+            not_run();
+            return Err(Failure::Api { status, body });
+        }
+        Ok(Err((status, body))) => (status, body),
     };
     let mut replayed = Map::new();
     for key in ["op", "to", "pr", "note"] {
@@ -236,6 +259,12 @@ fn replay(api: &dyn Api, file: &CardFile, kept: &Pending) -> Result<Reported, Fa
             key.into(),
             kept.summary.get(key).cloned().unwrap_or(Value::Null),
         );
+    }
+    // The lists only when the report had them.
+    for key in ["todo", "ask"] {
+        if let Some(items) = kept.summary.get(key) {
+            replayed.insert(key.into(), items.clone());
+        }
     }
     replayed.insert("writeId".into(), Value::from(kept.write_id.as_str()));
     replayed.insert("status".into(), Value::from(status));
@@ -283,7 +312,7 @@ fn settle(
         Answer::Unknown { reason } => {
             match write {
                 Some(write) => eprintln!(
-                    "The write's outcome is unknown ({reason}). {kept_line} Or run this exact line again with the same token:\n  {}",
+                    "The write's outcome is unknown ({reason}). {kept_line} Where this machine's state is gone, run this exact line again with the same token instead:\n  {}",
                     write::rerun_line(api.server().as_str(), write, &pending.write_id, None)
                 ),
                 None => eprintln!("The write's outcome is still unknown ({reason}). {kept_line}"),
@@ -291,7 +320,12 @@ fn settle(
             return Err(Failure::Unknown);
         }
         Answer::NotSent { reason } => {
-            drop_pending(file, pending, false)?;
+            // A kept write that did not get out this time is still to be sent.
+            if write.is_some() {
+                drop_pending(file, pending, false)?;
+            } else {
+                eprintln!("{kept_line}");
+            }
             return Err(Failure::Local(reason));
         }
         Answer::Definite { status, body } => (status, body),
@@ -350,6 +384,11 @@ fn settle(
             eprintln!("{kept_line}");
             Ok(Err((status, value)))
         }
+        // The body did not reach the server whole: a kept write is still to be sent.
+        400 if code == "body_invalid" && write.is_none() => {
+            eprintln!("{kept_line}");
+            Ok(Err((status, value)))
+        }
         _ => {
             drop_pending(file, pending, false)?;
             Ok(Err((status, value)))
@@ -363,6 +402,11 @@ fn owns(st: &CardState, pending: &Pending) -> bool {
     st.pending
         .as_ref()
         .is_some_and(|p| p.write_id == pending.write_id)
+}
+
+/// Whether `pending` is still the card's kept report.
+fn still_kept(file: &CardFile, pending: &Pending) -> Result<bool, Failure> {
+    Ok(owns(&file.read()?, pending))
 }
 
 /// Drops `pending` if it is still the kept report, with the claim id when `claim`.
