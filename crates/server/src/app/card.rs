@@ -59,7 +59,7 @@ fn invalid(path: &str, reason: &str) -> Rejection {
 /// given), with the plan's id. A project or plan a session cannot reach is
 /// [`Rejection::OutOfScope`]; one that does not exist is [`Rejection::NotFound`] for
 /// owners.
-async fn reach<S: ReadStore>(
+pub(super) async fn reach<S: ReadStore>(
     store: &S,
     caller: &Caller,
     project: &str,
@@ -124,6 +124,18 @@ pub async fn plan_cards<S: ReadStore>(
         Err(r) => return Ok(Err(r)),
     };
     let plan_id = plan_id.ok_or_else(|| StoreError::Internal("a plan without an id".into()))?;
+    listing(store, caller, project, &set, plan_id, filters).await
+}
+
+/// [`plan_cards`] for a plan already reached: `set` is its project's schemas.
+pub(super) async fn listing<S: ReadStore>(
+    store: &S,
+    caller: &Caller,
+    project: &str,
+    set: &ProjectSchemas,
+    plan_id: i64,
+    filters: &Filters,
+) -> Result<Result<Value, Rejection>, StoreError> {
     if let Some(r) = &filters.readiness
         && !READINESS.contains(&r.as_str())
     {
@@ -133,7 +145,7 @@ pub async fn plan_cards<S: ReadStore>(
         )));
     }
     let rows: Vec<&SchemaRow> = set.rows.iter().collect();
-    let readable = readable(caller, project, &set);
+    let readable = readable(caller, project, set);
     let mut index = Vec::new();
     let mut nothing = false;
     for (path, raw) in &filters.index {

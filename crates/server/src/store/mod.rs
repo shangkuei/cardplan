@@ -99,6 +99,80 @@ pub struct PlanRow {
     pub updated_at: String,
 }
 
+/// A plan with everything a plan read shows besides its cards.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanDetail {
+    /// The plan.
+    pub row: PlanRow,
+    /// Id of its project.
+    pub project_id: i64,
+    /// Kicker line.
+    pub kicker: Option<String>,
+    /// Lede (markdown).
+    pub lede: Option<String>,
+    /// Revision label.
+    pub revision: Option<String>,
+    /// Board heading of the lanes.
+    pub lane_label: String,
+    /// Shared opening text for types that use `preamble`.
+    pub preamble: Option<String>,
+    /// Shared opening text for types that use `op_preamble`.
+    pub op_preamble: Option<String>,
+    /// Lanes in board order.
+    pub lanes: Vec<Section>,
+    /// Phases in board order.
+    pub phases: Vec<Section>,
+    /// Header links as `(label, url)`, in order.
+    pub links: Vec<(String, String)>,
+    /// Milestones in the order they were added.
+    pub milestones: Vec<MilestoneRow>,
+    /// Decisions that are not superseded, in order.
+    pub decisions: Vec<DecisionRow>,
+}
+
+/// A lane or phase of a plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Section {
+    /// Key, unique in the plan.
+    pub key: String,
+    /// Title.
+    pub title: String,
+    /// Note.
+    pub note: Option<String>,
+}
+
+/// A milestone of a plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MilestoneRow {
+    /// Code, unique in the plan.
+    pub code: String,
+    /// Title.
+    pub title: String,
+    /// Body.
+    pub body: Option<String>,
+    /// Lane key.
+    pub lane: Option<String>,
+    /// Ids of the cards it waits on, ascending.
+    pub deps: Vec<i64>,
+}
+
+/// A decision of a plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecisionRow {
+    /// Title.
+    pub title: String,
+    /// Body.
+    pub body: String,
+    /// When it was decided.
+    pub decided_at: Option<String>,
+    /// Free text reference, for decisions without a source card.
+    pub reference: Option<String>,
+    /// Id of the card it came from.
+    pub card: Option<i64>,
+    /// Whether its source card was reopened (the decision is not valid meanwhile).
+    pub reopened: bool,
+}
+
 /// An inbox item not handled yet, with its card and the event it came with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InboxRow {
@@ -233,6 +307,12 @@ pub trait ReadStore: Send + Sync {
         &self,
         plan: i64,
     ) -> impl Future<Output = Result<Vec<(String, String)>, StoreError>> + Send;
+    /// The plan `plan` with its lanes, phases, links, milestones and decisions; `None`
+    /// when there is no such plan.
+    fn plan_detail(
+        &self,
+        plan: i64,
+    ) -> impl Future<Output = Result<Option<PlanDetail>, StoreError>> + Send;
     /// The lane keys of the plan `plan`, in board order.
     fn lanes(&self, plan: i64) -> impl Future<Output = Result<Vec<String>, StoreError>> + Send;
     /// Every inbox item not handled yet in an active plan: newest write first, and the

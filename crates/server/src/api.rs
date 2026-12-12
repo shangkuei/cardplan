@@ -68,6 +68,7 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
             "/api/v1/schemas/{project}/plans/{plan}/{name}",
             put(schemas::put_plan::<S>),
         )
+        .route("/api/v1/plans/{project}/{plan}", get(projects::one::<S>))
         .route(
             "/api/v1/plans/{project}/{plan}/cards",
             get(cards::list::<S>).post(cards::add::<S>),
