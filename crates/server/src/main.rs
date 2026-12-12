@@ -1,4 +1,5 @@
 use cardplan_server::api;
+use cardplan_server::app::plugins;
 use cardplan_server::app::secret::Secret;
 use cardplan_server::app::token;
 use cardplan_server::app::write::App;
@@ -119,7 +120,9 @@ async fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             let secret = Secret::from_env()?;
             existing(&db)?;
             let store = SqliteStore::open(&db, BUSY_TIMEOUT).await?;
-            let app = Arc::new(App::new(store, secret));
+            // Plugins named like a stored data schema or field stop the start.
+            let registry = plugins::registry(&store, plugins::enabled()).await?;
+            let app = Arc::new(App::with_registry(store, secret, registry));
             let listener = tokio::net::TcpListener::bind(&listen).await?;
             let stop = shutdown()?;
             let (stopping_tx, mut stopping_rx) = tokio::sync::oneshot::channel();

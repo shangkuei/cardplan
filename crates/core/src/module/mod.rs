@@ -13,7 +13,7 @@ use crate::workflow::Workflow;
 pub use links::{
     Blocked, Edge, Link, LinkEnd, LinkGraph, LinkKind, LinkedCard, blocks, gates_open, links_of,
 };
-pub use registry::{BUILTIN_ORDER, Registry, RegistryError};
+pub use registry::{BUILTIN_ORDER, Registry, RegistryError, StoredSchema};
 pub use run::{Decided, HookError};
 pub use schema::{ModuleField, ModuleSchema, ModuleType, builtin_schema, write_builtin};
 pub use type_config::{FinishLink, Preamble, TypeConfig, TypeDef, TypeUse};

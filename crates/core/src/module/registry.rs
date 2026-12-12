@@ -26,8 +26,10 @@ pub enum RegistryError {
     DuplicateName(String),
     /// Two modules provide one behaviour.
     DuplicateBehaviour(String),
-    /// A plugin named like a data schema.
+    /// A plugin named like a stored data schema.
     SchemaNameClash(String),
+    /// A plugin named like a field of a stored data schema's layer.
+    FieldNameClash { plugin: String, schema: String },
     /// A plugin whose schema has a name other than its own.
     SchemaNotOwn(String),
     /// An index path not under the module's own `<name>.` namespace.
@@ -39,6 +41,15 @@ pub enum RegistryError {
     },
 }
 
+/// A stored data schema, as the registry checks plugin names against it: its name
+/// and the field names its layers define. A name may come more than once (one per
+/// project or layer).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredSchema<'a> {
+    pub name: &'a str,
+    pub fields: Vec<&'a str>,
+}
+
 /// The modules of a server: the built-ins in fixed order, then the plugins
 /// by name. Hooks run in this order.
 pub struct Registry {
@@ -47,11 +58,12 @@ pub struct Registry {
 }
 
 impl Registry {
-    /// Builds the registry, refusing every conflict at once. `data_schemas`
-    /// names the data schemas defined anywhere, which plugins may not share.
+    /// Builds the registry, refusing every conflict at once. `stored` holds the
+    /// data schemas defined anywhere, whose names and field names plugins may
+    /// not share.
     pub fn new(
         mut plugins: Vec<Box<dyn CardModule>>,
-        data_schemas: &[&str],
+        stored: &[StoredSchema<'_>],
     ) -> Result<Registry, Vec<RegistryError>> {
         plugins.sort_by_key(|p| p.name());
         let mut errors = Vec::new();
@@ -78,8 +90,21 @@ impl Registry {
                 }
                 continue;
             }
-            if data_schemas.contains(&name) {
+            if stored.iter().any(|s| s.name == name) {
                 errors.push(RegistryError::SchemaNameClash(name.into()));
+            }
+            let mut holders: Vec<&str> = stored
+                .iter()
+                .filter(|s| s.fields.contains(&name))
+                .map(|s| s.name)
+                .collect();
+            holders.sort_unstable();
+            holders.dedup();
+            for schema in holders {
+                errors.push(RegistryError::FieldNameClash {
+                    plugin: name.into(),
+                    schema: schema.into(),
+                });
             }
             if plugin.schema().is_some_and(|s| s.name != name) {
                 errors.push(RegistryError::SchemaNotOwn(name.into()));
@@ -123,6 +148,16 @@ impl Registry {
     /// Every module in hook order.
     pub fn modules(&self) -> impl Iterator<Item = &dyn CardModule> {
         self.modules.iter().map(|m| m.as_ref())
+    }
+
+    /// The names of the plugins, by name: the names that data schemas and their
+    /// fields may not use.
+    pub fn plugin_names(&self) -> Vec<&'static str> {
+        self.modules
+            .iter()
+            .map(|m| m.name())
+            .filter(|n| !BUILTIN_ORDER.contains(n))
+            .collect()
     }
 
     /// The module that provides `behaviour`.

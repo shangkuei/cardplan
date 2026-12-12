@@ -5,7 +5,9 @@
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use cardplan_core::module::CardModule;
 use cardplan_server::api;
+use cardplan_server::app::plugins;
 use cardplan_server::app::secret::Secret;
 use cardplan_server::app::token;
 use cardplan_server::app::write::App;
@@ -44,6 +46,24 @@ pub struct Server {
 /// `demo/p1`, project type settings where `code` applies `extra`, and cards A1 (p1) and
 /// B1 (p2) of type `code` with `extra.model` set on A1 only.
 pub async fn server() -> Server {
+    server_with(vec![]).await
+}
+
+/// [`server`], with these plugins registered the way the server registers them at start.
+pub async fn server_with(plugins: Vec<Box<dyn CardModule>>) -> Server {
+    let (store, owner) = seeded().await;
+    let registry = plugins::registry(&store, plugins).await.unwrap();
+    let secret = Secret::new("s".repeat(32)).unwrap();
+    let app = Arc::new(App::with_registry(store.clone(), secret, registry));
+    Server {
+        router: api::router(app),
+        store,
+        owner,
+    }
+}
+
+/// The store [`server`] serves, and the owner's token.
+pub async fn seeded() -> (SqliteStore, String) {
     let store = SqliteStore::open(&temp_db(), Duration::from_secs(5))
         .await
         .unwrap();
@@ -84,13 +104,7 @@ pub async fn server() -> Server {
     ] {
         sqlx::query(sql).execute(store.pool()).await.unwrap();
     }
-    let secret = Secret::new("s".repeat(32)).unwrap();
-    let app = Arc::new(App::new(store.clone(), secret));
-    Server {
-        router: api::router(app),
-        store,
-        owner,
-    }
+    (store, owner)
 }
 
 impl Server {
