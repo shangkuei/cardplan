@@ -107,6 +107,10 @@ pub enum Command {
         /// write succeeds.
         #[arg(long, value_name = "ID")]
         claim: Option<String>,
+        /// Send no claim id, not even a kept one or CARDPLAN_CLAIM (rerun lines use it
+        /// for a write first sent without one).
+        #[arg(long, conflicts_with = "claim")]
+        no_claim: bool,
         #[command(flatten)]
         write: WriteOpts,
     },
@@ -255,6 +259,10 @@ pub struct StatusArgs {
     /// succeeds.
     #[arg(long, value_name = "ID")]
     pub claim: Option<String>,
+    /// Send no claim id, not even a kept one or CARDPLAN_CLAIM (rerun lines use it for a
+    /// write first sent without one).
+    #[arg(long, conflicts_with = "claim")]
+    pub no_claim: bool,
     /// Skip the transition table, the PR check and readiness (owner).
     #[arg(long)]
     pub force: bool,

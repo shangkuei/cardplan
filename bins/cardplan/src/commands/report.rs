@@ -25,7 +25,12 @@ pub struct Report {
     pub if_version: Option<u64>,
     /// `--claim`, or `CARDPLAN_CLAIM`.
     pub claim: Option<String>,
+    /// `--no-claim`: send no claim id at all.
+    pub no_claim: bool,
     pub write_id: String,
+    /// The write id was given (`--write-id`): the server may answer from an earlier
+    /// attempt's receipt, so the answer is read as a resend's.
+    pub given_write_id: bool,
     /// The rerun arguments before the version.
     pub rerun: Vec<String>,
     /// A note's text: last on the rerun line, after `--`, so no text reads back as a
@@ -55,6 +60,7 @@ pub fn resolve(
             text,
             if_version,
             claim,
+            no_claim,
             write,
         } => {
             let card = target::card(card, default)?;
@@ -67,8 +73,10 @@ pub fn resolve(
                 op: "note",
                 fields,
                 if_version: *if_version,
-                claim: claim_given(claim.as_deref(), claim_env)?,
+                claim: claim_given(claim.as_deref(), claim_env, *no_claim)?,
+                no_claim: *no_claim,
                 write_id: write::write_id(write.write_id.as_deref())?,
+                given_write_id: write.write_id.is_some(),
             }
         }
         _ => return Ok(None),
@@ -82,6 +90,12 @@ fn status(
     claim_env: Option<&str>,
 ) -> Result<Report, Failure> {
     let card = target::card(&args.card, default)?;
+    if args.state.starts_with('-') {
+        return Err(Failure::Local(format!(
+            "{} is not a state: a state never starts with '-'",
+            args.state
+        )));
+    }
     let mut fields = Map::new();
     fields.insert("to".into(), Value::from(args.state.as_str()));
     let mut rerun = vec!["status".into(), card.full(), args.state.clone()];
@@ -116,15 +130,24 @@ fn status(
         op: "status",
         fields,
         if_version: args.if_version,
-        claim: claim_given(args.claim.as_deref(), claim_env)?,
+        claim: claim_given(args.claim.as_deref(), claim_env, args.no_claim)?,
+        no_claim: args.no_claim,
         write_id: write::write_id(args.write.write_id.as_deref())?,
+        given_write_id: args.write.write_id.is_some(),
         rerun,
         text: None,
     })
 }
 
 /// The claim id given: `--claim`, else `CARDPLAN_CLAIM`; refused unless it can be sent.
-fn claim_given(flag: Option<&str>, env: Option<&str>) -> Result<Option<String>, Failure> {
+fn claim_given(
+    flag: Option<&str>,
+    env: Option<&str>,
+    no_claim: bool,
+) -> Result<Option<String>, Failure> {
+    if no_claim {
+        return Ok(None);
+    }
     let (claim, from) = match (flag, env) {
         (Some(claim), _) => (claim, "--claim"),
         (None, Some(claim)) => (claim, "CARDPLAN_CLAIM"),
@@ -142,8 +165,9 @@ fn claim_given(flag: Option<&str>, env: Option<&str>) -> Result<Option<String>, 
 fn rerun_args(report: &Report, version: u64, claim: Option<&str>) -> Vec<String> {
     let mut rerun = report.rerun.clone();
     rerun.push(format!("--if-version={version}"));
-    if let Some(claim) = claim {
-        rerun.push(format!("--claim={claim}"));
+    match claim {
+        Some(claim) => rerun.push(format!("--claim={claim}")),
+        None => rerun.push("--no-claim".into()),
     }
     if let Some(text) = &report.text {
         rerun.extend(["--".to_owned(), text.clone()]);
@@ -181,7 +205,10 @@ pub fn send(api: &dyn Api, file: &CardFile, report: &Report) -> Result<Reported,
             )));
         }
     };
-    let claim = report.claim.clone().or(kept.claim_id.clone());
+    let claim = match report.no_claim {
+        true => None,
+        false => report.claim.clone().or(kept.claim_id.clone()),
+    };
     let mut body = report.fields.clone();
     body.insert("ifVersion".into(), json!({ WORKFLOW: version }));
     if let Some(claim) = &claim {
@@ -207,7 +234,7 @@ pub fn send(api: &dyn Api, file: &CardFile, report: &Report) -> Result<Reported,
     if let Some(other) = raced {
         return kept_first(api, file, report, &other);
     }
-    deliver(api, file, report, &pending, rerun, false)
+    deliver(api, file, report, &pending, rerun, report.given_write_id)
 }
 
 /// Sends the kept report `kept` before `report`: as `report` itself when it has the
@@ -223,7 +250,7 @@ fn kept_first(
     fields.remove("ifVersion");
     fields.remove("claimId");
     // The same write id with other arguments is another command: the kept one goes.
-    if kept.write_id != report.write_id || fields != report.fields {
+    if kept.write_id != report.write_id || fields != report.fields || kept.method != "POST" {
         return replay(api, file, kept);
     }
     let version = sent
@@ -330,11 +357,15 @@ fn replay(api: &dyn Api, file: &CardFile, kept: &Pending) -> Result<Reported, Fa
         Ok(Err((status, body))) => (status, body),
     };
     let mut replayed = Map::new();
-    for key in ["op", "to", "pr", "note"] {
+    for key in ["op", "to", "note"] {
         replayed.insert(
             key.into(),
             kept.summary.get(key).cloned().unwrap_or(Value::Null),
         );
+    }
+    // `pr` null only when the report removed the PR.
+    if let Some(pr) = kept.summary.get("pr") {
+        replayed.insert("pr".into(), pr.clone());
     }
     // The lists only when the report had them.
     for key in ["todo", "ask"] {
@@ -549,16 +580,6 @@ fn stays_active(st: &CardState, to: &str) -> bool {
         .is_none_or(|class| class == StateClass::Active)
 }
 
-/// `replayed` without a null `pr`: the replay shape gives every report a `pr`, so a
-/// null one there says nothing about a removed PR.
-fn without_null_pr(replayed: &Value) -> Value {
-    let mut out = replayed.clone();
-    if let Some(obj) = out.as_object_mut().filter(|o| o["pr"].is_null()) {
-        obj.remove("pr");
-    }
-    out
-}
-
 /// What a report prints for people.
 pub fn text(reported: &Reported, op: &str, card: &CardRef) -> String {
     match reported {
@@ -586,7 +607,7 @@ pub fn text(reported: &Reported, op: &str, card: &CardRef) -> String {
             format!(
                 "A write still to be sent for {} went first, and this command was not run:\n  {}\n  answer: {result}\nRun your command again if it is still needed.\n",
                 card.full(),
-                session::summary(&without_null_pr(replayed))
+                session::summary(replayed)
             )
         }
     }

@@ -324,21 +324,23 @@ pub fn prime(
     let warnings = behind
         .iter()
         .filter(|b| before.versions.get(&b.key).is_some_and(|v| b.answered < *v))
-        .map(|b| rollback_warning(&b.key, b.answered, before.versions[&b.key], card))
+        .map(|b| {
+            format!(
+                "the server answered {} version {} for {}/{}, lower than the {} kept here: \
+                 its data may have been reset or rolled back; once you have checked, run \
+                 `cardplan cache clear {}/{}` (it also forgets the card's claim id and any \
+                 write still to be sent)",
+                output::cell(&Value::from(b.key.as_str())),
+                b.answered,
+                card.project,
+                card.code,
+                before.versions[&b.key],
+                card.project,
+                card.code
+            )
+        })
         .collect();
     Ok((primed, warnings))
-}
-
-/// The warning for `key` answered at `answered`, lower than the `kept` version.
-fn rollback_warning(key: &str, answered: u64, kept: u64, card: &target::CardRef) -> String {
-    format!(
-        "the server answered {} version {answered} for {card}, lower than the {kept} kept here: \
-         its data may have been reset or rolled back; once you have checked, run \
-         `cardplan cache clear {card}` (it also forgets the card's claim id and any \
-         write still to be sent)",
-        output::cell(&Value::from(key)),
-        card = card.full(),
-    )
 }
 
 /// Whether `claim` can go in a header as is: 1 or more visible ASCII characters.

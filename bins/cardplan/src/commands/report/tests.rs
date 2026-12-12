@@ -688,3 +688,70 @@ fn a_first_send_keeps_the_claim_id_it_answers_even_behind_the_kept_versions() {
     .unwrap();
     assert_eq!(k.1.read().unwrap().claim_id.as_deref(), Some("c9"));
 }
+
+#[test]
+fn a_rerun_line_for_a_write_sent_without_a_claim_sends_none() {
+    let k = kept(Some(5), None);
+    let first = resolved(&["status", "C1", "doing"], None);
+    let api = scripted(vec![unknown()]);
+    send(&api, &k.1, &first).unwrap_err();
+    let (body, id) = last_sent(&api);
+    let mut again = rerun_args(&first, 5, None);
+    assert!(again.contains(&"--no-claim".to_owned()), "{again:?}");
+    again.push(format!("--write-id={}", first.write_id));
+    let words: Vec<&str> = again.iter().map(String::as_str).collect();
+    // Elsewhere, with a claim id kept and one in the environment.
+    let fresh = kept(None, Some("c-kept"));
+    let api = scripted(vec![ok(json!({"versions": {"workflow": 6}}))]);
+    send(&api, &fresh.1, &resolved(&words, Some("c-env"))).unwrap();
+    assert_eq!(last_sent(&api), (body, id));
+}
+
+#[test]
+fn a_rerun_line_run_once_its_write_was_settled_changes_no_claim() {
+    let k = kept(Some(9), Some("c2"));
+    let first = resolved(&["status", "C1", "doing"], None);
+    let mut again = rerun_args(&first, 5, Some("c1"));
+    again.push(format!("--write-id={}", first.write_id));
+    let words: Vec<&str> = again.iter().map(String::as_str).collect();
+    let api = scripted(vec![ok(
+        json!({"versions": {"workflow": 6}, "claimId": "c1"}),
+    )]);
+    send(&api, &k.1, &resolved(&words, None)).unwrap();
+    assert_eq!(k.1.read().unwrap().claim_id.as_deref(), Some("c2"));
+}
+
+#[test]
+fn a_state_starting_with_a_hyphen_is_refused() {
+    let cli = crate::cli::Cli::parse_args(["cardplan", "status", "C1", "--", "-x"]).unwrap();
+    assert!(matches!(
+        resolve(&cli.command, Some("demo"), None),
+        Err(Failure::Local(_))
+    ));
+}
+
+#[test]
+fn a_replay_shows_a_removed_pr_and_no_pr_when_untouched() {
+    for (args, expected) in [
+        (
+            &["status", "C1", "doing", "--clear-pr"][..],
+            Some(Value::Null),
+        ),
+        (&["status", "C1", "doing"][..], None),
+    ] {
+        let k = kept(Some(2), None);
+        send(&scripted(vec![unknown()]), &k.1, &resolved(args, None)).unwrap_err();
+        let replayed = send(
+            &scripted(vec![ok(json!({"versions": {"workflow": 3}}))]),
+            &k.1,
+            &resolved(&["note", "C1", "b"], None),
+        )
+        .unwrap();
+        let Reported::Replayed(out) = &replayed else {
+            panic!("replayed")
+        };
+        assert_eq!(out["replayed"].get("pr").cloned(), expected);
+        let text = text(&replayed, "note", &c1());
+        assert_eq!(text.contains("PR removed"), expected.is_some(), "{text}");
+    }
+}
