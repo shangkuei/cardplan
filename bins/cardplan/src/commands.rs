@@ -45,7 +45,7 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 let card = target::card(card, default)?;
                 let text = session::prompt(client()?, &card)?;
                 if *copy {
-                    session::copy(&text, env)?;
+                    session::copy(&session::clean(&text), env)?;
                     if cli.json {
                         output::json(&json!({ "ref": card.full(), "copied": true }));
                     } else {

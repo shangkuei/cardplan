@@ -177,10 +177,14 @@ fn inbox_table(items: &[Value]) -> String {
                 at(i, "/pr"),
                 at(i, "/created_at"),
                 at(i, "/text"),
+                at(i, "/note"),
             ]
         })
         .collect();
-    output::table(&["ID", "KIND", "CARD", "PR", "ADDED", "TEXT"], &rows)
+    output::table(
+        &["ID", "KIND", "CARD", "PR", "ADDED", "TEXT", "NOTE"],
+        &rows,
+    )
 }
 
 /// Seconds since the epoch now, if the clock reads after it.
@@ -254,17 +258,24 @@ fn epoch_seconds(at: &str) -> Option<i64> {
 
 /// The opening prompt of `card`, as the server composes it.
 pub fn prompt(api: &dyn Api, card: &target::CardRef) -> Result<String, Failure> {
-    api.get_text(&format!(
-        "/api/v1/cards/{}/{}/prompt",
-        card.project, card.code
-    ))
+    api.get_text(&format!("{}/prompt", super::card::card_path(card)))
 }
 
 /// `text` as a terminal shows it safely: line breaks (CRLF read as LF) and tabs kept,
 /// every other character that moves or hides text shown as `?`, and a final line break.
 pub fn printable(text: &str) -> String {
-    let mut out = text
-        .replace("\r\n", "\n")
+    let mut out = clean(text);
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+/// `text` with line breaks (CRLF read as LF) and tabs kept and every other character
+/// that moves or hides text, such as an escape sequence that would end a terminal's
+/// bracketed paste, shown as `?`.
+pub fn clean(text: &str) -> String {
+    text.replace("\r\n", "\n")
         .split('\n')
         .map(|line| {
             line.split('\t')
@@ -273,11 +284,7 @@ pub fn printable(text: &str) -> String {
                 .join("\t")
         })
         .collect::<Vec<_>>()
-        .join("\n");
-    if !out.ends_with('\n') {
-        out.push('\n');
-    }
-    out
+        .join("\n")
 }
 
 /// A clipboard program: its name, its arguments, and the environment it needs to be
@@ -514,8 +521,8 @@ mod tests {
             "plan": "demo/r", "pr": 118, "note": "PR #118"})];
         assert_eq!(
             inbox_table(&items),
-            "ID  KIND  CARD     PR   ADDED                     TEXT\n\
-             7   ask   demo/C2  118  2026-12-11T06:00:00.000Z  Which wall?\n"
+            "ID  KIND  CARD     PR   ADDED                     TEXT         NOTE\n\
+             7   ask   demo/C2  118  2026-12-11T06:00:00.000Z  Which wall?  PR #118\n"
         );
         assert_eq!(inbox_table(&[]), "The inbox is empty\n");
     }
@@ -531,6 +538,7 @@ mod tests {
     fn a_printed_prompt_keeps_its_lines_and_tabs_only() {
         assert_eq!(printable("a\tb\r\nc\x1b[2Jd\r"), "a\tb\nc?[2Jd?\n");
         assert_eq!(printable("done\n"), "done\n");
+        assert_eq!(clean("a\x1b[201~\nb"), "a?[201~\nb");
     }
 
     #[test]

@@ -174,7 +174,7 @@ pub(super) fn encode(value: &str) -> String {
         .collect()
 }
 
-fn card_path(card: &CardRef) -> String {
+pub(super) fn card_path(card: &CardRef) -> String {
     format!("/api/v1/cards/{}/{}", card.project, card.code)
 }
 

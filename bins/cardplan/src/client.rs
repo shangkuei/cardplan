@@ -310,13 +310,14 @@ impl Api for Client {
             let media = t.split(';').next().unwrap_or("").trim();
             media.eq_ignore_ascii_case("text/plain")
         });
-        match String::from_utf8(body) {
-            Ok(text) if plain => Ok(text),
-            _ => Err(Failure::Local(format!(
+        if !plain {
+            return Err(Failure::Local(format!(
                 "{} answered without cardplan's plain text, so this is not cardplan's answer: check the server address",
                 self.server.as_str()
-            ))),
+            )));
         }
+        String::from_utf8(body)
+            .map_err(|_| Failure::Local("the server's plain text is not UTF-8".into()))
     }
 }
 
