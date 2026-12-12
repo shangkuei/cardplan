@@ -1008,8 +1008,10 @@ async fn write(
                     let list = serde_json::to_string(batch).map_err(|e| internal(e.to_string()))?;
                     let found = q!("reindex_cards").bind(&list).fetch_all(&mut *tx).await?;
                     let mut rows = Vec::new();
+                    let mut seen = HashSet::new();
                     for row in &found {
                         let id: i64 = row.try_get(0)?;
+                        seen.insert(id);
                         in_project(Some(row.try_get(1)?), &format!("card {id}"))?;
                         let fields: String = row.try_get(2)?;
                         let fields: Value =
@@ -1018,8 +1020,8 @@ async fn write(
                             rows.push((id, r.path, r.value));
                         }
                     }
-                    if found.len() != batch.len() {
-                        return Err(internal("a reindexed card was not found"));
+                    if let Some(id) = batch.iter().find(|id| !seen.contains(id)) {
+                        return Err(internal(format!("card {id} not found")));
                     }
                     q!("delete_index_of").bind(&list).execute(&mut *tx).await?;
                     let rows = serde_json::to_string(&rows).map_err(|e| internal(e.to_string()))?;

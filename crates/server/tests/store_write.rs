@@ -277,9 +277,18 @@ async fn generated_columns_follow_fields_and_index_is_written_with_the_card() {
 async fn a_reindex_rewrites_the_rows_of_every_listed_card() {
     let store = seeded().await;
     let codes: Vec<String> = (0..1_201).map(|n| format!("C{n}")).collect();
+    let mut odd = fields(1, "todo", json!([]));
+    odd["demo"]["effort"] = json!("007");
     let cards = codes
         .iter()
-        .map(|c| (c.as_str(), fields(1, "todo", json!([]))))
+        .map(|c| {
+            let f = if c == "C1200" {
+                odd.clone()
+            } else {
+                fields(1, "todo", json!([]))
+            };
+            (c.as_str(), f)
+        })
         .collect();
     create(&store, "w1", cards).await;
     let rows = async |path: &str| -> i64 {
@@ -317,6 +326,54 @@ async fn a_reindex_rewrites_the_rows_of_every_listed_card() {
         (1_201, 2)
     );
     assert_eq!(rows("plan.lane").await, 1_201);
+    // The last card's rows are exactly its computed rows, text kept as text.
+    let last: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT i.path, i.value, typeof(i.value) FROM card_index i JOIN card c ON c.id = i.card_id
+           WHERE c.code = 'C1200' ORDER BY i.path, i.value",
+    )
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    let stored: String = sqlx::query_scalar("SELECT fields FROM card WHERE code = 'C1200'")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    let stored: Value = serde_json::from_str(&stored).unwrap();
+    let want: Vec<(String, String, String)> = index_rows(&stored, &["demo.effort".into()])
+        .into_iter()
+        .map(|r| (r.path, r.value, "text".to_owned()))
+        .collect();
+    assert_eq!(last, want);
+    assert!(last.contains(&("demo.effort".into(), "007".into(), "text".into())));
+}
+
+/// A missing card in a later batch rolls back the batches already rewritten.
+#[tokio::test]
+async fn a_reindex_with_a_missing_card_rewrites_nothing() {
+    let store = seeded().await;
+    let codes: Vec<String> = (0..600).map(|n| format!("C{n}")).collect();
+    let cards = codes
+        .iter()
+        .map(|c| (c.as_str(), fields(1, "todo", json!([]))))
+        .collect();
+    create(&store, "w1", cards).await;
+    let before = count(&store, "card_index").await;
+    let mut ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM card ORDER BY id")
+        .fetch_all(store.pool())
+        .await
+        .unwrap();
+    ids.push(999_999);
+    let changes = vec![Change::Reindex {
+        ids,
+        indexed: vec![],
+    }];
+    let logic = Logic::new(move |_| ok(changes.clone()));
+    let out = store.execute(&request("w2", Some(1), None), &logic).await;
+    assert!(
+        matches!(&out, Err(StoreError::Internal(m)) if m.contains("999999")),
+        "{out:?}"
+    );
+    assert_eq!(count(&store, "card_index").await, before);
 }
 
 #[tokio::test]
