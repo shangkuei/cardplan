@@ -42,6 +42,10 @@ while (($#)); do
   esac
 done
 
+for flag in "$@"; do
+  case "$flag" in --db | --json) fail "$flag is set by this script; use --out for the report" ;; esac
+done
+
 mkdir -p "$out" || fail "cannot create $out"
 # A run that fails leaves no report, rather than the last run's.
 rm -f "$out/report.json"

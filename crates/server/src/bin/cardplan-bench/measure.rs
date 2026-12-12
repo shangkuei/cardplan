@@ -47,6 +47,13 @@ impl Item {
         }
     }
 
+    /// Keeps a warm-up answer's failure, but not its time.
+    fn warm(&mut self, answer: &Answer) {
+        if !(200..300).contains(&answer.status) {
+            self.failures.push(answer.status);
+        }
+    }
+
     /// The measured value at the item's percentile.
     pub fn value(&self) -> Option<Duration> {
         crate::stats::percentile(&self.samples, self.percentile)
@@ -87,6 +94,10 @@ pub async fn all(
             ));
         }
     }
+    let next = client.get("/api/v1/next").await;
+    if next.status != 200 || next.body["cards"].as_array().is_none_or(Vec::is_empty) {
+        return Err(format!("GET /api/v1/next: {} with no cards", next.status));
+    }
     let mut items = Vec::new();
 
     let reads = [
@@ -114,6 +125,13 @@ pub async fn all(
         .ok_or_else(|| format!("no ready card to prime: {}", ready.body))?
         .to_owned();
     let prime = format!("/api/v1/cards/{project}/{primed}/prime");
+    let primed_answer = client.get(&prime).await;
+    if primed_answer.status != 200 || !primed_answer.body.to_string().contains(&primed) {
+        return Err(format!(
+            "GET {prime}: {} without the card",
+            primed_answer.status
+        ));
+    }
     items.push(
         read(client, runs, Item::new("prime", 95.0, 50), |_| {
             prime.clone()
@@ -168,6 +186,8 @@ pub async fn all(
             .await;
         if i >= runs.warmup {
             single.record(&answer);
+        } else {
+            single.warm(&answer);
         }
     }
     items.push(single);
@@ -187,10 +207,7 @@ pub async fn all(
                 let mut answers = Vec::new();
                 for i in 0..warmup + per_writer(w) {
                     let key = format!("bench-concurrent-{w}-{i}");
-                    let answer = toggle.step(&client, &key).await;
-                    if i >= warmup {
-                        answers.push(answer);
-                    }
+                    answers.push((i >= warmup, toggle.step(&client, &key).await));
                 }
                 answers
             })
@@ -198,7 +215,13 @@ pub async fn all(
         .collect();
     for writer in writers {
         let answers = writer.await.map_err(|e| format!("a writer failed: {e}"))?;
-        answers.iter().for_each(|a| concurrent.record(a));
+        for (timed, answer) in &answers {
+            if *timed {
+                concurrent.record(answer);
+            } else {
+                concurrent.warm(answer);
+            }
+        }
     }
     items.push(concurrent);
 
@@ -210,7 +233,7 @@ pub async fn all(
 /// Runs the GETs `uri(i)` after a warm-up.
 async fn read(client: &Client, runs: Runs, mut item: Item, uri: impl Fn(usize) -> String) -> Item {
     for i in 0..runs.warmup {
-        client.get(&uri(i)).await;
+        item.warm(&client.get(&uri(i)).await);
     }
     for i in 0..runs.iterations {
         item.record(&client.get(&uri(i)).await);
