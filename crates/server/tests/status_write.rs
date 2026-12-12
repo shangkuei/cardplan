@@ -637,6 +637,14 @@ async fn a_type_listing_an_undefined_schema_refuses_status_writes() {
     .execute(app.store().pool())
     .await
     .unwrap();
+    // A plan layer alone does not define it.
+    sqlx::query(
+        r#"INSERT INTO schema_def (project_id, plan_id, name, body, updated_at)
+             VALUES (1, 1, 'later', '{"properties": {}}', 't')"#,
+    )
+    .execute(app.store().pool())
+    .await
+    .unwrap();
     let body = json!({"to": "doing", "ifVersion": {"workflow": 1}});
     let (status, code, detail) = refused(send(&app, &reg, "w1", OWNER, "A1", body).await);
     assert_eq!((status, code.as_str()), (422, "schema_incompatible"));

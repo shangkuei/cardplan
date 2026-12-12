@@ -633,7 +633,7 @@ fn is_defined(rows: &[&SchemaRow], name: &str) -> bool {
 
 /// The refusal of a write to a card whose type `type_name` lists, in `names`, a data
 /// schema with no project layer: 422 `schema_incompatible` with an `unknown_schema` issue
-/// for each such name, as a type settings write naming it would get. `None` when every
+/// for each such name, at its index in the type's list (no `plan` key). `None` when every
 /// listed schema is defined.
 pub(super) fn undefined_refusal(
     rows: &[&SchemaRow],
