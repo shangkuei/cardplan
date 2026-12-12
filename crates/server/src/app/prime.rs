@@ -140,9 +140,16 @@ pub async fn prime<S: ReadStore>(
     let holds = held.is_some_and(|h| presented.as_deref() == Some(h));
     let active = class(&head).is_ok_and(|c| c == StateClass::Active);
     let theirs = !(session && active && !holds);
+    // A done card that links to an archived card that is not closed may not leave the
+    // done class: the write answers `card_archived`.
+    let stuck = link_targets(&head, LinkKind::Start)
+        .chain(link_targets(&head, LinkKind::Finish))
+        .filter_map(|id| others.get(&id))
+        .any(|t| t.archived && !merged(t) && class(t).is_ok_and(|c| c != StateClass::Done));
     let allowed_next = match (&ready, writable && theirs) {
         (Some(ready), true) => {
-            allowed_next(&workflow, &head.state, ready, !gates.is_empty(), session)
+            let moves = allowed_next(&workflow, &head.state, ready, !gates.is_empty(), session);
+            stay_done(&workflow, &head.state, moves, stuck)
         }
         _ => vec![],
     };
@@ -433,18 +440,26 @@ fn unlocked_by(source: &CardHead, this: i64, others: &HashMap<i64, CardHead>) ->
     readiness(status, &start) == Readiness::Ready
 }
 
-/// The states a status write may move the card to from `state` without force or
-/// `ignoreGates`: the
-/// workflow's transitions, less a move into the active class unless the card is ready,
-/// a move into the done class while gates are open (or unknown), and, for a session,
-/// the moves its claim rule refuses (from outside the active class only a claim or a
-/// move between the open and parked classes); in the workflow's state order. A card that
-/// waits on others may not start, but may make the other moves. Whether a session holds
-/// an active card's claim is checked by the caller. Some refusals that depend on the
-/// write's own content or on rare link states are not reflected: a move into `review`
-/// may need `pr` (`pr_required`), a decision card's move into the done class may need a
-/// note (`decision_empty`), and in a workflow with moves out of the done class such a
-/// move answers `card_archived` while it links to an archived card that is not closed.
+/// `moves` from `state`, less those out of the done class when the card is `stuck`.
+fn stay_done(workflow: &Workflow, state: &str, moves: Vec<String>, stuck: bool) -> Vec<String> {
+    let done = |s: &str| workflow.class_of(s) == Some(StateClass::Done);
+    if !(stuck && done(state)) {
+        return moves;
+    }
+    moves.into_iter().filter(|m| done(m)).collect()
+}
+
+/// The states a status write without force or `ignoreGates` may move the card to from
+/// `state`: the workflow's transitions, less a move into the active class unless the card
+/// is ready, a move into the done class while gates are open, and, for a session, the
+/// moves its claim rule refuses (from outside the active class only a claim or a move
+/// between the open and parked classes); in the workflow's state order. A card that waits
+/// on others may not start, but may make the other moves. The caller checks the rest:
+/// whether a session holds an active card's claim, links that keep a done card done, and
+/// bad stored data (an unknown gate included), which leaves no move. Refusals that depend
+/// on the write's own content are not reflected: a move into `review` may need `pr`
+/// (`pr_required`), and a decision card's move into the done class may need a note
+/// (`decision_empty`).
 fn allowed_next(
     workflow: &Workflow,
     state: &str,
@@ -612,6 +627,16 @@ mod tests {
             allowed_next(&wf, "done", &Readiness::Closed, false, false),
             ["todo", "released"]
         );
+    }
+
+    #[test]
+    fn a_done_card_linked_to_an_archived_unfinished_card_stays_done() {
+        let wf = custom();
+        let moves = allowed_next(&wf, "done", &Readiness::Closed, false, false);
+        assert_eq!(stay_done(&wf, "done", moves.clone(), true), ["released"]);
+        assert_eq!(stay_done(&wf, "done", moves, false), ["todo", "released"]);
+        let moves = allowed_next(&wf, "todo", &Readiness::Ready, false, false);
+        assert_eq!(stay_done(&wf, "todo", moves, true), ["doing", "done"]);
     }
 
     #[test]
