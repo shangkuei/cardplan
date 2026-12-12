@@ -50,7 +50,8 @@ struct Seen<'a> {
     lane_ord: i64,
     /// `None` when the card's stored data leaves it unknown (logged).
     ready: Option<Readiness>,
-    /// `None` when the plan's type settings do not parse (logged).
+    /// `None` when the plan's type settings do not parse (logged) or do not define the
+    /// card's type.
     behaviours: Option<&'a [String]>,
 }
 
@@ -80,15 +81,17 @@ impl Seen<'_> {
 }
 
 /// The cards of every active plan `caller` reads, project by project, with the cards
-/// their links name (`others`), the plans the caller reads in each project (`None` for
+/// their links name (`others`, by project, so a link resolves only within its card's
+/// project), the plans the caller reads in each project (`None` for
 /// all), lane orders and type behaviours.
 struct Sweep {
     plans: Vec<PlanRow>,
     heads: Vec<CardHead>,
-    others: HashMap<i64, CardHead>,
+    others: HashMap<i64, HashMap<i64, CardHead>>,
     readable: HashMap<String, Option<Vec<i64>>>,
     lanes: HashMap<i64, HashMap<String, i64>>,
-    /// Behaviours by plan and type; a plan whose type settings do not parse has none.
+    /// Behaviours by plan and type; a plan whose type settings do not parse has no entry,
+    /// and neither has a type its settings do not define.
     behaviours: HashMap<i64, HashMap<String, Vec<String>>>,
 }
 
@@ -118,11 +121,12 @@ async fn sweep<S: ReadStore>(store: &S, caller: &Caller) -> Result<Sweep, StoreE
                 Ok(types) => {
                     let mut on = HashMap::new();
                     for card in &cards {
-                        let list = types
-                            .get(&card.type_name)
-                            .map(|d| d.behaviours.clone())
-                            .unwrap_or_default();
-                        on.insert(card.type_name.clone(), list);
+                        if on.contains_key(&card.type_name) {
+                            continue;
+                        }
+                        if let Some(d) = types.get(&card.type_name) {
+                            on.insert(card.type_name.clone(), d.behaviours.clone());
+                        }
                     }
                     behaviours.insert(plan.id, on);
                 }
@@ -138,7 +142,9 @@ async fn sweep<S: ReadStore>(store: &S, caller: &Caller) -> Result<Sweep, StoreE
         }
         // `targets` looks up missing cards in the project of its first card.
         let own: Vec<CardHead> = heads[first..].to_vec();
-        others.extend(targets(store, &own).await?);
+        if let Some(head) = own.first() {
+            others.insert(head.project_id, targets(store, &own).await?);
+        }
         first = heads.len();
     }
     Ok(Sweep {
@@ -169,7 +175,7 @@ impl Sweep {
                 continue;
             };
             let readable = self.readable.get(&plan.project).and_then(Option::as_deref);
-            let ready = match card_json(head, &self.others, readable, false) {
+            let ready = match card_json(head, self.others_of(head), readable, false) {
                 // `card_json` logs a readiness it cannot tell.
                 Ok((ready, _)) => ready,
                 Err(e) => {
@@ -184,7 +190,8 @@ impl Sweep {
             let behaviours = self
                 .behaviours
                 .get(&plan.id)
-                .map(|types| types.get(&head.type_name).map_or(&[][..], Vec::as_slice));
+                .and_then(|types| types.get(&head.type_name))
+                .map(Vec::as_slice);
             out.push(Seen {
                 head,
                 plan,
@@ -197,6 +204,13 @@ impl Sweep {
         out
     }
 
+    /// The cards of `head`'s project that the sweep loaded.
+    fn others_of(&self, head: &CardHead) -> &HashMap<i64, CardHead> {
+        static NONE: std::sync::LazyLock<HashMap<i64, CardHead>> =
+            std::sync::LazyLock::new(HashMap::new);
+        self.others.get(&head.project_id).unwrap_or(&NONE)
+    }
+
     /// Whether `card`, of `project`, is in a plan the caller does not read.
     fn hidden(&self, project: &str, card: &CardHead) -> bool {
         self.readable
@@ -207,8 +221,8 @@ impl Sweep {
 }
 
 /// The cards that can start in every active plan `caller` reads, plan by plan, then by
-/// lane order, then by how many waiting cards each would unlock (most first), then in
-/// the order the cards were added. `who` keeps the cards that go to the owner or to a session; `phase` keeps the
+/// lane order, then by how many waiting cards each would unlock (most first), then by
+/// card id. `who` keeps the cards that go to the owner or to a session; `phase` keeps the
 /// cards of that phase. A card that would unlock counts only cards the caller reads.
 pub async fn next<S: ReadStore>(
     store: &S,
@@ -235,12 +249,12 @@ pub async fn next<S: ReadStore>(
             let to = has(s, PR_ON_REVIEW).map(|agent| if agent { Who::Agent } else { Who::You });
             let unlocks = sources.get(&s.head.id).map_or(0, |list| {
                 list.iter()
-                    .filter(|src| unlocked_by(src, s.head.id, &sweep.others))
+                    .filter(|src| unlocked_by(src, s.head.id, sweep.others_of(src)))
                     .count()
             });
             (s, to, unlocks)
         })
-        // A card whose type settings do not parse goes to no one in particular.
+        // A card whose type is unknown goes to no one in particular.
         .filter(|(_, to, _)| who.is_none_or(|w| *to == Some(w)))
         .collect();
     ready.sort_by_key(|(s, _, unlocks)| {
@@ -269,7 +283,7 @@ pub async fn next<S: ReadStore>(
 /// In every active plan `caller` reads: the cards that wait, with the cards they wait on
 /// (in any plan of the project, shown hidden when the caller cannot read it), and the
 /// cards in the active class, with whether and since when they are claimed (whatever
-/// their links). Plan by plan, then by lane order, then in the order the cards were added.
+/// their links). Plan by plan, then by lane order, then by card id.
 pub async fn blocked<S: ReadStore>(store: &S, caller: &Caller) -> Result<Value, StoreError> {
     let sweep = sweep(store, caller).await?;
     let mut seen = sweep.seen();
@@ -286,7 +300,7 @@ pub async fn blocked<S: ReadStore>(store: &S, caller: &Caller) -> Result<Value, 
                     .filter(|c| once.insert(c.as_str()))
                     .filter_map(|c| {
                         link_targets(s.head, LinkKind::Start)
-                            .filter_map(|id| sweep.others.get(&id))
+                            .filter_map(|id| sweep.others_of(s.head).get(&id))
                             .find(|t| t.code == *c)
                     })
                     .map(|t| {
