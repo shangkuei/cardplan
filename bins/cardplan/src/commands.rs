@@ -140,7 +140,7 @@ pub struct Read {
     pub path: String,
     /// The list's key in the answer.
     list: &'static str,
-    /// Column header and the item's key, in order.
+    /// Column header and the JSON pointer of the item's value, in order.
     columns: &'static [(&'static str, &'static str)],
 }
 
@@ -153,7 +153,7 @@ impl Read {
             .map(|item| {
                 self.columns
                     .iter()
-                    .map(|(_, key)| output::cell(&item[*key]))
+                    .map(|(_, at)| output::cell(item.pointer(at).unwrap_or(&Value::Null)))
                     .collect()
             })
             .collect();
@@ -171,10 +171,18 @@ pub fn read(command: &Command, default: Option<&str>) -> Result<Option<Read>, Fa
                 path: format!("/api/v1/plans?project={project}"),
                 list: "plans",
                 columns: &[
-                    ("PLAN", "slug"),
-                    ("TITLE", "title"),
-                    ("WORKFLOW", "workflow"),
-                    ("STATUS", "status"),
+                    ("PLAN", "/slug"),
+                    ("TITLE", "/title"),
+                    ("WORKFLOW", "/workflow"),
+                    ("STATUS", "/status"),
+                    ("OPEN", "/stats/open"),
+                    ("READY", "/stats/ready"),
+                    ("DECIDE", "/stats/to_decide"),
+                    ("WAIT", "/stats/wait"),
+                    ("DOING", "/stats/doing"),
+                    ("LATER", "/stats/later"),
+                    ("DONE", "/stats/done"),
+                    ("MERGED", "/stats/merged"),
                 ],
             }
         }
@@ -188,9 +196,13 @@ pub fn read(command: &Command, default: Option<&str>) -> Result<Option<Read>, Fa
                 },
                 list: "schemas",
                 columns: if *raw {
-                    &[("NAME", "name"), ("KIND", "kind"), ("VERSION", "version")]
+                    &[
+                        ("NAME", "/name"),
+                        ("KIND", "/kind"),
+                        ("VERSION", "/version"),
+                    ]
                 } else {
-                    &[("NAME", "name"), ("KIND", "kind")]
+                    &[("NAME", "/name"), ("KIND", "/kind")]
                 },
             }
         }

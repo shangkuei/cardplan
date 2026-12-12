@@ -303,7 +303,11 @@ async fn an_owner_adds_a_plan_with_a_builtin_workflow() {
     );
     let (_, list) = s.get("/api/v1/plans?project=demo", &s.owner).await;
     assert_eq!(slugs(&list, "plans"), ["demo/p1", "demo/p2", "demo/p3"]);
-    assert_eq!(list["plans"][2], plan);
+    // The listing adds the plan's statistics; a new plan has no cards.
+    let mut listed = plan.clone();
+    listed["stats"] = json!({"open": 0, "ready": 0, "to_decide": 0, "wait": 0, "doing": 0,
+                             "later": 0, "closed": 0, "done": 0, "merged": 0, "unknown": 0});
+    assert_eq!(list["plans"][2], listed);
 
     let dup = json!({"project": "demo", "slug": "p3", "title": "T", "workflow": "merge"});
     let (status, err) = s.post("/api/v1/plans", &s.owner, "w2", dup).await;

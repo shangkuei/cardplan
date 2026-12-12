@@ -10,6 +10,7 @@ pub mod prime;
 pub mod project;
 pub mod schema;
 pub mod secret;
+pub mod stats;
 pub mod status;
 pub mod token;
 mod types;

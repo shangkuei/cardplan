@@ -359,6 +359,33 @@ fn a_listing_prints_its_columns() {
 }
 
 #[test]
+fn plan_ls_prints_each_plans_counts() {
+    let r = read(&parse(&["plan", "ls"]).command, Some("demo"))
+        .unwrap()
+        .unwrap();
+    let listed = json!({"plans": [{"slug": "r1", "title": "Round", "workflow": "merge",
+        "status": "active", "stats": {"open": 7, "ready": 4, "to_decide": 1, "wait": 2,
+        "doing": 1, "later": 0, "closed": 2, "done": 1, "merged": 1, "unknown": 0}}]});
+    let table = r.table(&listed);
+    let lines: Vec<Vec<&str>> = table
+        .lines()
+        .map(|l| l.split_whitespace().collect())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            vec![
+                "PLAN", "TITLE", "WORKFLOW", "STATUS", "OPEN", "READY", "DECIDE", "WAIT", "DOING",
+                "LATER", "DONE", "MERGED"
+            ],
+            vec![
+                "r1", "Round", "merge", "active", "7", "4", "1", "2", "1", "0", "1", "1"
+            ],
+        ]
+    );
+}
+
+#[test]
 fn schema_put_checks_the_write_id_before_reading_the_version() {
     let def = temp_file(b"{}");
     let cli = parse(&[
