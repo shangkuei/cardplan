@@ -34,12 +34,13 @@ pub fn secret(value: &str) -> Secret {
 pub type Answer = (StatusCode, Value);
 
 pub struct World<B: Backend> {
-    pub backend: B,
+    // Dropped before the backend, so the app's connections close before the store goes.
     pub app: Arc<App<B::Store>>,
     router: Router,
     /// The owner's token secret.
     pub owner: String,
     owner_caller: Caller,
+    pub backend: B,
 }
 
 impl<B: Backend> World<B> {
@@ -260,14 +261,14 @@ impl<B: Backend> World<B> {
 
     /// A write request from the owner's token through the app, as a route without a
     /// project (token management).
-    fn owner_request(&self, key: &str, body: Value) -> WriteRequest {
+    fn owner_request(&self, key: &str, path: &str, body: Value) -> WriteRequest {
         let body = body.to_string().into_bytes();
         prepare(Incoming {
             write_id: Some(key),
             identity: self.owner_caller.identity("cli"),
             route: Route::default(),
             method: "POST",
-            path_and_query: "/api/v1/tokens",
+            path_and_query: path,
             body,
         })
         .unwrap()
@@ -287,7 +288,7 @@ impl<B: Backend> World<B> {
 
     /// Sends a token issue with `body` as the owner.
     pub async fn issue(&self, key: &str, body: Value) -> Outcome {
-        token::issue(&self.app, &self.owner_request(key, body))
+        token::issue(&self.app, &self.owner_request(key, "/api/v1/tokens", body))
             .await
             .unwrap()
     }
@@ -296,7 +297,11 @@ impl<B: Backend> World<B> {
     pub async fn bind(&self, key: &str, id: i64, plans: &[&str]) -> Outcome {
         token::bind(
             &self.app,
-            &self.owner_request(key, json!({"plans": plans})),
+            &self.owner_request(
+                key,
+                &format!("/api/v1/tokens/{id}/bind"),
+                json!({"plans": plans}),
+            ),
             id,
         )
         .await
@@ -305,9 +310,13 @@ impl<B: Backend> World<B> {
 
     /// Revokes token `id` as the owner.
     pub async fn revoke(&self, key: &str, id: i64) -> Outcome {
-        token::revoke(&self.app, &self.owner_request(key, json!({})), id)
-            .await
-            .unwrap()
+        token::revoke(
+            &self.app,
+            &self.owner_request(key, &format!("/api/v1/tokens/{id}/revoke"), json!({})),
+            id,
+        )
+        .await
+        .unwrap()
     }
 
     /// A status write to `code` from the web: no token, the owner's identity.

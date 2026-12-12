@@ -2,6 +2,7 @@
 //! opened through the server's start path (WAL, foreign keys, busy timeout).
 
 use super::backend::{Backend, Table};
+use cardplan_server::app::plugins;
 use cardplan_server::app::secret::Secret;
 use cardplan_server::app::start;
 use cardplan_server::app::write::App;
@@ -62,7 +63,7 @@ impl Backend for SqliteFile {
     }
 
     async fn start(&self, secret: Secret, busy: Duration) -> App<SqliteStore> {
-        start::sqlite(&self.path, busy, secret, vec![])
+        start::sqlite(&self.path, busy, secret, plugins::enabled())
             .await
             .unwrap()
     }

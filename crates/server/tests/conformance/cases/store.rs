@@ -4,7 +4,7 @@ use crate::backend::{Backend, Table};
 use crate::world::{SECRET, SHORT_BUSY, World, code};
 use axum::http::StatusCode;
 use cardplan_server::store::{
-    Base, Change, Decision, ReadPlan, Reject, Snapshot, StoreError, WriteLogic, WriteRequest,
+    Base, Decision, ReadPlan, Reject, Snapshot, StoreError, WriteLogic, WriteRequest,
 };
 use serde_json::json;
 
@@ -82,11 +82,12 @@ async fn counts<B: Backend>(w: &World<B>) -> Vec<i64> {
     counts
 }
 
-/// A write refused as a bug after its changes were worked out commits nothing: no
-/// change, event or receipt. The core refuses a module whose `on_change` touched fields
-/// the checks already ran on as such a bug, and the status, create and edit writes hand
-/// it to the store as a 500 refusal; this case sends that refusal for a card change the
-/// logic has already worked out.
+/// A write refused as a bug commits nothing: no change, event or receipt. The core
+/// refuses a module whose `on_change` touched fields the checks already ran on as such a
+/// bug, before any change reaches the store, and the status, create and edit writes hand
+/// it to the store as a 500 refusal. Plugins cannot reach built-in fields through the
+/// server's registry, so this case sends that refusal from a logic of its own; the core's
+/// own tests cover the refusal itself.
 pub async fn a_write_refused_as_a_bug_commits_nothing<B: Backend>() {
     let w = World::<B>::demo().await;
     w.add("p1", "A", "op", &[]).await;
@@ -109,27 +110,18 @@ pub async fn a_write_refused_as_a_bug_commits_nothing<B: Backend>() {
     assert_eq!(w.card("A").await, card);
 }
 
-/// Works out a move of the route's card to `doing`, then refuses it as a bug.
+/// Refuses the write as a bug, as the write logic answers the core's refusal.
 struct Bug;
 
 impl WriteLogic for Bug {
     fn plan_reads(&self, _: &Base, _: &WriteRequest) -> ReadPlan {
         ReadPlan::default()
     }
-    fn decide(&self, snapshot: &Snapshot, _: &WriteRequest) -> Result<Decision, Reject> {
-        let card = snapshot.base.card.as_ref().expect("the route names a card");
-        let mut fields = card.fields.clone();
-        fields["workflow"]["state"] = json!("doing");
-        let worked_out = Change::UpdateCard {
-            id: card.id,
-            title: None,
-            fields,
-            indexed: vec![],
-        };
+    fn decide(&self, _: &Snapshot, _: &WriteRequest) -> Result<Decision, Reject> {
         Err(Reject {
             status: 500,
             code: "internal".into(),
-            detail: json!({"message": format!("on_change changed checked fields: {worked_out:?}")}),
+            detail: json!({"message": "on_change changed checked fields of workflow"}),
         })
     }
 }

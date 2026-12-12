@@ -35,6 +35,7 @@ pub async fn an_owner_archive_races_a_session_report<B: Backend>() {
     let w = Arc::new(World::<B>::demo().await);
     let (session, claim_id) = claimed(&w).await;
     let archive = json!({"ifVersion": {"lifecycle": 1}, "force": true});
+    let counts = before(&w).await;
     let (archived, reported) = at_once(
         &w,
         |w| async move { w.post("/api/v1/cards/demo/A/archive", "a1", archive).await },
@@ -48,7 +49,7 @@ pub async fn an_owner_archive_races_a_session_report<B: Backend>() {
         "{card}"
     );
     assert_eq!(card["fields"]["workflow"]["claimed"], false, "{card}");
-    report_applied_or_refused(&w, &reported, &["card_archived"]).await;
+    report_applied_or_refused(&w, counts, &reported, &["card_archived"]).await;
 }
 
 /// The owner merges (with force) a card while its session reports on it: the merge
@@ -58,6 +59,7 @@ pub async fn an_owner_merge_races_a_session_report<B: Backend>() {
     let (session, claim_id) = claimed(&w).await;
     let merge = json!({"fields": {"lifecycle": {"merged_into": "C"}}, "ifVersion": {"lifecycle": 1}, "force": true});
     let (s, c) = (session.clone(), claim_id.clone());
+    let counts = before(&w).await;
     let (merged, reported) = at_once(
         &w,
         |w| async move { w.edit("A", "m1", merge).await },
@@ -65,7 +67,7 @@ pub async fn an_owner_merge_races_a_session_report<B: Backend>() {
     )
     .await;
     assert_eq!(merged.0, StatusCode::OK, "{}", merged.1);
-    report_applied_or_refused(&w, &reported, &["card_merged"]).await;
+    report_applied_or_refused(&w, counts, &reported, &["card_merged"]).await;
     // Whatever the order was, a report now comes after the merge.
     let versions = w.versions("A").await;
     let later = json!({"note": "late", "ifVersion": {"workflow": versions["workflow"]}, "claimId": claim_id});
@@ -75,19 +77,37 @@ pub async fn an_owner_merge_races_a_session_report<B: Backend>() {
 
 /// A report that lost a race was refused with one of `codes` and left no inbox item; one
 /// that won stored its item.
-async fn report_applied_or_refused<B: Backend>(w: &World<B>, reported: &Answer, codes: &[&str]) {
-    let inbox = w.backend.count(Table::Inbox).await;
-    if reported.0 == StatusCode::OK {
-        assert_eq!(inbox, 1);
-    } else {
+async fn report_applied_or_refused<B: Backend>(
+    w: &World<B>,
+    before: (i64, i64),
+    reported: &Answer,
+    codes: &[&str],
+) {
+    let applied = i64::from(reported.0 == StatusCode::OK);
+    if applied == 0 {
         assert!(
             codes.contains(&code(reported)),
             "{}: {}",
             reported.0,
             reported.1
         );
-        assert_eq!(inbox, 0);
     }
+    // The owner's write, plus the report's when it applied: event, receipt, inbox item.
+    let events = w.backend.count(Table::Event).await;
+    let receipts = w.backend.count(Table::Receipt).await;
+    assert_eq!(
+        (events, receipts),
+        (before.0 + 1 + applied, before.1 + 1 + applied)
+    );
+    assert_eq!(w.backend.count(Table::Inbox).await, applied);
+}
+
+/// Event and receipt counts before a race.
+async fn before<B: Backend>(w: &World<B>) -> (i64, i64) {
+    (
+        w.backend.count(Table::Event).await,
+        w.backend.count(Table::Receipt).await,
+    )
 }
 
 /// A session writes while its token is revoked: the revoke applies, and the write either

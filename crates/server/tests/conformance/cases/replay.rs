@@ -92,9 +92,9 @@ pub async fn one_write_id_sent_twice_at_once_applies_once<B: Backend>() {
     assert_eq!(a, b);
     assert!(a.1["claimId"].is_string(), "{}", a.1);
     assert_eq!(w.backend.count(Table::Event).await, events + 1);
-    assert_eq!(w.backend.count(Table::Inbox).await, 2);
-    let texts: Vec<_> = w.inbox().await.iter().map(|i| i["text"].clone()).collect();
-    assert_eq!(texts.len(), 2, "{texts:?}");
+    let mut texts: Vec<_> = w.inbox().await.iter().map(|i| i["text"].clone()).collect();
+    texts.sort_by_key(ToString::to_string);
+    assert_eq!(texts, [json!("flash it"), json!("which port?")]);
 }
 
 /// A write id already used for another card, or with another body, is `write_id_reused`.
@@ -252,12 +252,14 @@ pub async fn card_add_and_token_issue_replay<B: Backend>() {
 pub async fn a_claim_recovered_once_does_not_carry_over<B: Backend>() {
     let (w, session) = setup::<B>().await;
     let claimed = w.ok(w.status(&session, "A1", "c1", claim())).await;
+    // Another session, as a new shell started with the claim id, recovers the card once.
+    let (_, other) = w.session("s2", &["demo/p1"]).await;
     let recovered =
         json!({"note": "back", "ifVersion": {"workflow": 2}, "claimId": claimed["claimId"]});
-    w.ok(w.status(&session, "A1", "c2", recovered)).await;
+    w.ok(w.status(&other, "A1", "c2", recovered)).await;
     let bare = w
         .status(
-            &session,
+            &other,
             "A1",
             "c3",
             json!({"note": "again", "ifVersion": {"workflow": 3}}),

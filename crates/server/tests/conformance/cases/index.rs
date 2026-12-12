@@ -7,7 +7,9 @@ use axum::http::StatusCode;
 use cardplan_server::store::{AdminStore, CardHead, IndexRow, ReadStore, Reads, index_rows};
 use serde_json::json;
 
-/// The x-indexed paths of a card in the demo fixture.
+/// The x-indexed paths of a card in the demo fixture, as its type settings and `extra`
+/// schema give them. The stored rows come from the server's own reading of the schemas,
+/// so a server that read them differently fails the comparison below.
 fn indexed(card: &CardHead) -> Vec<String> {
     if card.type_name == "code" {
         vec!["extra.model".into()]
