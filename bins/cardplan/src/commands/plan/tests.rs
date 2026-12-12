@@ -191,7 +191,7 @@ fn a_given_version_skips_the_read_unless_lanes_need_their_notes() {
             "--lane=core=Core",
             "--lane=new=New",
             "--phase=p2=Two",
-            "--if-version=9",
+            "--if-version=4",
         ],
     )
     .unwrap();
@@ -204,10 +204,21 @@ fn a_given_version_skips_the_read_unless_lanes_need_their_notes() {
                 {"key": "new", "title": "New", "note": null}
             ],
             "phases": [{"key": "p2", "title": "Two", "note": null}],
-            "ifVersion": {"plan": 9}
+            "ifVersion": {"plan": 4}
         })
     );
     assert_eq!(*server.asked.borrow(), vec![PLAN]);
+    // Notes read at one version are not sent with another.
+    let m = local_error(flags(&server, &["--lane=core=Core", "--if-version=9"]));
+    assert!(m.contains("the plan is at version 4, not 9"), "{m}");
+}
+
+#[test]
+fn a_read_without_lanes_is_not_cardplans() {
+    let mut server = Server::new();
+    server.answer.as_object_mut().unwrap().remove("lanes");
+    let m = local_error(flags(&server, &["--lane=core=Core"]));
+    assert!(m.contains("not cardplan's answer"), "{m}");
 }
 
 #[test]
@@ -217,6 +228,8 @@ fn bad_flags_are_refused_before_any_read() {
         (&["--unset=title"][..], "--unset title"),
         (&["--unset=lede", "--unset=lede"], "given twice"),
         (&["--lede=x", "--unset=lede"], "both set and unset"),
+        (&["--unset=lanes", "--lane=a=A"], "both set and unset"),
+        (&["--unset=phases", "--phase=a=A"], "both set and unset"),
         (&["--link=Docs"], "is not LABEL=URL"),
         (
             &["--lane=a=A", "--lane=a=B", "--if-version=1"],
@@ -330,33 +343,44 @@ fn from_file_sends_the_saved_request() {
     assert_eq!(p.from_file.as_deref(), Some(file.as_path()));
     assert!(server.asked.borrow().is_empty());
     std::fs::remove_file(file).unwrap();
-    assert!(
-        Cli::parse_args([
+    for flag in [
+        "--title=T",
+        "--if-version=1",
+        "--lane=a=A",
+        "--unset=kicker",
+    ] {
+        let parsed = Cli::parse_args([
             "cardplan",
             "plan",
             "edit",
             "round1",
             "--from-file=f",
             "--write-id=w",
-            "--title=T"
-        ])
-        .is_err()
+            flag,
+        ]);
+        assert!(parsed.is_err(), "{flag}");
+    }
+    assert!(
+        Cli::parse_args(["cardplan", "plan", "edit", "round1", "--from-file=f"]).is_err(),
+        "--from-file needs --write-id"
     );
 }
 
 #[test]
 fn show_prints_the_plan_for_people() {
-    let server = Server::new();
+    let mut server = Server::new();
+    server.answer["plan"]["preamble"] = json!("one\ntwo\n");
     let cli = parse(&["plan", "show", "round1"]);
     let mut get = |path: &str| server.get(path);
     let view = view(&cli.command, Some("demo"), &mut get).unwrap().unwrap();
-    assert_eq!(view.json, read());
+    assert_eq!(view.json, server.answer);
     let text = view.text;
     for part in [
         "demo/round1  Round 1\n",
         "kicker: Build\n",
         "workflow: merge  status: active  version: 4\n",
         "\nWhy.\n",
+        "preamble: 2 lines (--json shows it)\n",
         "  Repo  https://example.com/r\n",
         "lanes (Lane):",
         "the base",
@@ -368,4 +392,17 @@ fn show_prints_the_plan_for_people() {
         assert!(text.contains(part), "missing {part:?} in\n{text}");
     }
     assert!(!text.contains("revision:"), "{text}");
+}
+
+#[test]
+fn show_cleans_the_lede_line_by_line() {
+    let mut server = Server::new();
+    server.answer["plan"]["lede"] = json!("a\u{1b}[2J\nb\u{202e}c\n");
+    let cli = parse(&["plan", "show", "round1"]);
+    let mut get = |path: &str| server.get(path);
+    let text = view(&cli.command, Some("demo"), &mut get)
+        .unwrap()
+        .unwrap()
+        .text;
+    assert!(text.contains("\na?[2J\nb?c\n"), "{text}");
 }

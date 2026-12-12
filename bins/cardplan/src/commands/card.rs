@@ -154,7 +154,7 @@ pub fn view(
     Ok(Some(view))
 }
 
-fn not_cardplan() -> Failure {
+pub(super) fn not_cardplan() -> Failure {
     Failure::Local(
         "the server answered without cardplan's JSON, so this is not cardplan's answer: check the server address".into(),
     )

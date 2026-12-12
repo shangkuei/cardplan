@@ -4,7 +4,7 @@
 //! flags, or from the settings edited in `$EDITOR`. Lists (lanes, phases, links) are
 //! sent whole.
 
-use super::card::{Edited, Editor, View};
+use super::card::{Edited, Editor, View, not_cardplan};
 use super::{Get, Prepared, args, body, read_body_file};
 use crate::cli::{Command, PlanCommand, PlanEdit};
 use crate::client::{Failure, Method};
@@ -35,12 +35,6 @@ const LISTS: [&str; 3] = ["lanes", "phases", "links"];
 
 fn plan_path(plan: &PlanRef) -> String {
     format!("/api/v1/plans/{}/{}", plan.project, plan.plan)
-}
-
-fn not_cardplan() -> Failure {
-    Failure::Local(
-        "the server answered without cardplan's JSON, so this is not cardplan's answer: check the server address".into(),
-    )
 }
 
 /// Reads the plan; refuses an answer without a plan object.
@@ -99,8 +93,21 @@ fn show(plan: &PlanRef, shown: &Value) -> String {
         at("/plan/status"),
         at("/plan/version"),
     ));
+    for (key, label) in [("preamble", "preamble"), ("op_preamble", "op preamble")] {
+        if let Some(text) = shown["plan"][key].as_str() {
+            out.push_str(&format!(
+                "{label}: {} lines (--json shows it)\n",
+                text.lines().count()
+            ));
+        }
+    }
     if let Some(lede) = shown["plan"]["lede"].as_str() {
-        out.push_str(&format!("\n{}\n", lede.trim_end()));
+        // Line by line, so hidden characters print as `?` and the lines stay.
+        out.push('\n');
+        for line in lede.trim_end().lines() {
+            out.push_str(&output::cell(&Value::from(line)));
+            out.push('\n');
+        }
     }
     let links = list(shown, "links");
     if !links.is_empty() {
@@ -218,7 +225,9 @@ fn projection(shown: &Value) -> Result<Value, Failure> {
 /// The plan's version in its read.
 fn version_of(shown: &Value) -> Result<u64, Failure> {
     shown["plan"]["version"].as_u64().ok_or_else(|| {
-        Failure::Local("the plan's version is not a whole number; pass --if-version".into())
+        Failure::Local(
+            "the plan's version is not a whole number; name the change with flags and pass --if-version".into(),
+        )
     })
 }
 
@@ -227,12 +236,12 @@ fn version_of(shown: &Value) -> Result<u64, Failure> {
 fn patch(original: &Value, edited: &Value, version: u64) -> Result<Option<Value>, Failure> {
     let Some(edited) = edited.as_object() else {
         return Err(Failure::Local(
-            "the edited file must hold one JSON object of plan settings".into(),
+            "the edited file must hold one JSON object of plan settings; nothing was sent".into(),
         ));
     };
     if let Some(key) = edited.keys().find(|k| !SETTINGS.contains(&k.as_str())) {
         return Err(Failure::Local(format!(
-            "`{key}` is not a plan setting an edit can write; the settings are {}",
+            "`{key}` is not a plan setting an edit can write (the settings are {}); nothing was sent",
             SETTINGS.join(", ")
         )));
     }
@@ -382,6 +391,13 @@ pub fn prepare(
             // Checked before the read: an empty plan has no notes to keep.
             sections("lane", lanes, &[])?;
             sections("phase", phases, &[])?;
+            for (key, given) in [("lanes", lanes), ("phases", phases)] {
+                if !given.is_empty() && unset.iter().any(|u| u == key) {
+                    return Err(Failure::Local(format!(
+                        "{key} is both set and unset; give one"
+                    )));
+                }
+            }
             // Lanes and phases keep the notes the plan has, so they need the read; so
             // does a version left out.
             let read = if if_version.is_none() || !lanes.is_empty() || !phases.is_empty() {
@@ -389,18 +405,31 @@ pub fn prepare(
             } else {
                 None
             };
-            let current = |key: &str| read.as_ref().map_or(&[][..], |r| list(r, key));
-            if !lanes.is_empty() {
-                set("lanes", sections("lane", lanes, current("lanes"))?)?;
-            }
-            if !phases.is_empty() {
-                set("phases", sections("phase", phases, current("phases"))?)?;
-            }
             let version = match (if_version, &read) {
-                (Some(v), _) => *v,
-                (None, Some(r)) => version_of(r)?,
+                (Some(v), None) => *v,
+                (given, Some(r)) => {
+                    let read = version_of(r)?;
+                    // The notes kept are the read's: sent with another version they
+                    // could write over a newer edit.
+                    if let Some(v) = given.filter(|v| *v != read) {
+                        return Err(Failure::Local(format!(
+                            "the plan is at version {read}, not {v}; the CLI sends the notes of the lanes and phases it read at version {read}, so check the plan and pass --if-version {read}"
+                        )));
+                    }
+                    read
+                }
                 (None, None) => unreachable!("a version left out is read"),
             };
+            for (key, flag, given) in [("lanes", "lane", lanes), ("phases", "phase", phases)] {
+                if given.is_empty() {
+                    continue;
+                }
+                let current = match read.as_ref().map(|r| &r[key]) {
+                    Some(Value::Array(items)) => items.as_slice(),
+                    _ => return Err(not_cardplan()),
+                };
+                set(key, sections(flag, given, current)?)?;
+            }
             b.insert("ifVersion".into(), json!({ "plan": version }));
             body(&Value::Object(b))
         }

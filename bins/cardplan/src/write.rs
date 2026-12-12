@@ -32,6 +32,20 @@ pub struct Write {
     pub content: bool,
 }
 
+impl Write {
+    /// The command this write comes from, such as `card edit`: the first two words of
+    /// its rerun arguments that are not flags.
+    pub fn command(&self) -> String {
+        self.rerun
+            .iter()
+            .filter(|w| !w.starts_with('-'))
+            .take(2)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
 /// Where a content write's body comes from or goes.
 #[derive(Clone, Debug, Default)]
 pub struct BodyFiles {
@@ -277,6 +291,20 @@ mod tests {
     use super::*;
     use crate::settings::Server;
     use std::cell::RefCell;
+
+    #[test]
+    fn a_write_names_its_command() {
+        let w = Write {
+            method: Method::Patch,
+            path: "/x".into(),
+            body: Vec::new(),
+            rerun: ["--json", "plan", "edit", "demo/r"]
+                .map(String::from)
+                .to_vec(),
+            content: true,
+        };
+        assert_eq!(w.command(), "plan edit");
+    }
 
     /// A request as sent: method, path, body and write id.
     type Sent = (Method, String, Option<Vec<u8>>, Option<String>);

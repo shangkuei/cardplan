@@ -104,8 +104,9 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                         file.display()
                     ),
                     Err(_) => eprintln!(
-                        "Your edit is kept in {}: run card edit again and copy your changes over, then delete the file",
-                        file.display()
+                        "Your edit is kept in {}: run {} again and copy your changes over, then delete the file",
+                        file.display(),
+                        prepared.write.command()
                     ),
                 }
             }
