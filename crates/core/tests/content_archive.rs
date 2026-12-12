@@ -48,6 +48,8 @@ struct World {
     types: TypeConfig,
     plan: PlanSettings,
     links: LinkGraph,
+    /// A workflow version to send with the request, if any.
+    workflow_v: Option<u64>,
 }
 
 impl World {
@@ -62,6 +64,7 @@ impl World {
                 ends: vec![end(7, "todo"), end(8, "todo")],
                 ..LinkGraph::default()
             },
+            workflow_v: None,
         }
     }
 
@@ -76,7 +79,10 @@ impl World {
         };
         let request = ArchiveRequest {
             archived,
-            if_version: BTreeMap::from([("lifecycle".to_owned(), v)]),
+            if_version: BTreeMap::from([("lifecycle".to_owned(), v)])
+                .into_iter()
+                .chain(self.workflow_v.map(|w| ("workflow".to_owned(), w)))
+                .collect(),
             force,
         };
         archive(
@@ -188,4 +194,16 @@ fn a_merged_active_card_needs_no_force_and_keeps_its_state() {
         d.card.fields["workflow"],
         json!({"_v": 3, "state": "doing"})
     );
+}
+
+#[test]
+fn a_workflow_version_sent_is_checked() {
+    let mut world = World::new();
+    world.card.fields["workflow"] =
+        json!({"_v": 3, "state": "doing", "claim_hash": "h", "claimed_at": "t"});
+    world.workflow_v = Some(2);
+    assert_eq!(world.code(true, 1, true), "version_conflict");
+    world.workflow_v = Some(3);
+    let d = world.run(true, 1, true).unwrap();
+    assert_eq!(d.card.fields["workflow"]["_v"], 4);
 }

@@ -353,6 +353,11 @@ pub fn edit(
     if request.title.is_some() {
         named.insert(crate::card::TITLE_KEY.to_owned());
     }
+    // A merge or unmerge can move the workflow too: a workflow version sent with it is
+    // checked.
+    if request.fields.contains_key("lifecycle") && request.if_version.contains_key(WORKFLOW_KEY) {
+        named.insert(WORKFLOW_KEY.to_owned());
+    }
     card.check_if_version(&new_applied, &named, &request.if_version)
         .map_err(ContentError::Invalid)?;
 
@@ -658,7 +663,8 @@ pub struct ArchiveInput<'a> {
 pub struct ArchiveRequest {
     /// `true` archives the card, `false` unarchives it.
     pub archived: bool,
-    /// The client's `ifVersion`; `lifecycle` must be named.
+    /// The client's `ifVersion`; `lifecycle` must be named, and `workflow` is checked
+    /// when sent.
     pub if_version: BTreeMap<String, u64>,
     /// The owner's force: an active, unmerged card archives only with it, and its claim
     /// is cleared.
@@ -684,7 +690,11 @@ pub fn archive(
         .and_then(|t| input.types.get(&t))
         .map(|d| d.schemas.iter().map(String::as_str).collect())
         .unwrap_or_default();
-    let named = BTreeSet::from(["lifecycle".to_owned()]);
+    let mut named = BTreeSet::from(["lifecycle".to_owned()]);
+    // Archiving can move the workflow too: a workflow version sent with it is checked.
+    if request.if_version.contains_key(WORKFLOW_KEY) {
+        named.insert(WORKFLOW_KEY.to_owned());
+    }
     card.check_if_version(&applied, &named, &request.if_version)
         .map_err(ContentError::Invalid)?;
     let archived = card

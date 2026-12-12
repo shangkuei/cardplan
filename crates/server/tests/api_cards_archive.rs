@@ -144,6 +144,15 @@ async fn an_active_card_needs_force_and_comes_back_at_the_start() {
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["versions"]["workflow"], 4);
     assert_eq!(last_event(&s).await.0.as_deref(), Some(r#"{"force":true}"#));
+    // A workflow version sent along is checked.
+    let mut body = v(2);
+    body["ifVersion"]["workflow"] = json!(3);
+    let (status, answer) = post(&s, &format!("{A1}/unarchive"), &s.owner, "f4", body).await;
+    assert_eq!(
+        (status, answer["code"].as_str()),
+        (StatusCode::CONFLICT, Some("version_conflict")),
+        "{answer}"
+    );
 
     let (status, answer) = post(&s, &format!("{A1}/unarchive"), &s.owner, "f3", v(2)).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
