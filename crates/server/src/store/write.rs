@@ -141,8 +141,8 @@ pub struct Base {
     /// The route's plan id, for writes into a plan.
     pub plan: Option<i64>,
     /// Whether the route card's plan (or the route's plan, or the plan of the route inbox
-    /// item's card) is archived. Read after the
-    /// receipt, so replays still answer; the logic refuses after its own scope checks.
+    /// item's card) is archived. Read after the receipt, so replays still answer; the
+    /// logic refuses after its own scope checks.
     pub plan_archived: bool,
     /// Schema rows of the project and of the route card's plan (or the route's plan).
     pub schemas: Vec<SchemaRow>,

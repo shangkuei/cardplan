@@ -180,6 +180,15 @@ async fn a_replay_answers_the_stored_response() {
             .await
             .unwrap();
     assert_eq!(receipt, Some(1));
+    // An item of another project's card records that project.
+    let (code, _) = done(&s, "5", &s.owner, "k5").await;
+    assert_eq!(code, StatusCode::OK);
+    let receipt: Option<i64> =
+        sqlx::query_scalar("SELECT project_id FROM write_receipt WHERE write_id = 'k5'")
+            .fetch_one(s.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(receipt, Some(2));
 }
 
 #[tokio::test]
@@ -196,7 +205,7 @@ async fn only_the_owner_settles_items() {
 #[tokio::test]
 async fn an_unknown_item_is_not_found() {
     let s = setup().await;
-    for id in ["99", "0", "-1", "+1", "01", "%201"] {
+    for id in ["99", "0", "-1", "+1", "01", "%201", "%31"] {
         let (code, body) = done(&s, id, &s.owner, &format!("n{id}")).await;
         assert_eq!(code, StatusCode::NOT_FOUND, "{id}: {body}");
         assert_eq!(body["code"], "not_found");
