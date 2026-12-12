@@ -14,7 +14,7 @@ use crate::store::{
 use cardplan_core::card::Card;
 use cardplan_core::content::{self, EditInput, EditRequest, MergeTarget};
 use cardplan_core::error::FieldReason;
-use cardplan_core::module::{LinkGraph, PlanSettings, Registry, links_of};
+use cardplan_core::module::{LinkGraph, LinkKind, PlanSettings, Registry, links_of};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -27,7 +27,33 @@ pub async fn edit<S: WriteStore>(
     registry: &Registry,
     request: &WriteRequest,
 ) -> Result<Outcome, StoreError> {
-    app.write(request, &EditLogic { registry }).await
+    app.write(
+        request,
+        &EditLogic {
+            registry,
+            mode: Mode::Edit,
+        },
+    )
+    .await
+}
+
+/// Adds (`add`) or removes one of the route card's links: body `{to, kind, ifVersion}`,
+/// `to` a code of the project. Runs as an edit of `links.items` and writes a `link`
+/// event. Answers `{versions}` like an edit.
+pub async fn link<S: WriteStore>(
+    app: &App<S>,
+    registry: &Registry,
+    request: &WriteRequest,
+    add: bool,
+) -> Result<Outcome, StoreError> {
+    app.write(
+        request,
+        &EditLogic {
+            registry,
+            mode: Mode::Link { add },
+        },
+    )
+    .await
 }
 
 /// A request body as sent, link targets still codes.
@@ -68,9 +94,24 @@ fn parse(body: &[u8]) -> Result<Body, Reject> {
         Some(Value::Object(f)) => f,
         Some(_) => return Err(field_invalid("/fields")),
     };
+    let if_version = if_version_of(obj.remove("ifVersion"))?;
+    let force = match obj.remove("force") {
+        None => false,
+        Some(Value::Bool(b)) => b,
+        Some(_) => return Err(field_invalid("/force")),
+    };
+    Ok(Body {
+        title,
+        fields,
+        if_version,
+        force,
+    })
+}
+
+/// The body's `ifVersion`: an object of versions, null the same as leaving it out.
+fn if_version_of(value: Option<Value>) -> Result<BTreeMap<String, u64>, Reject> {
     let mut if_version = BTreeMap::new();
-    match obj.remove("ifVersion") {
-        // As with `fields`, null is the same as leaving it out.
+    match value {
         None | Some(Value::Null) => {}
         Some(Value::Object(map)) => {
             for (key, v) in map {
@@ -82,16 +123,43 @@ fn parse(body: &[u8]) -> Result<Body, Reject> {
         }
         Some(_) => return Err(field_invalid("/ifVersion")),
     }
-    let force = match obj.remove("force") {
-        None => false,
-        Some(Value::Bool(b)) => b,
-        Some(_) => return Err(field_invalid("/force")),
+    Ok(if_version)
+}
+
+/// A link request body as sent, the target still a code.
+struct LinkBody {
+    to: String,
+    kind: String,
+    if_version: BTreeMap<String, u64>,
+}
+
+/// Parses a link request body. Unknown keys and wrong types are `field_invalid` at
+/// their path.
+fn parse_link(body: &[u8]) -> Result<LinkBody, Reject> {
+    let value: Value = serde_json::from_slice(body).map_err(|_| field_invalid(""))?;
+    let Value::Object(mut obj) = value else {
+        return Err(field_invalid(""));
     };
-    Ok(Body {
-        title,
-        fields,
-        if_version,
-        force,
+    if let Some(key) = obj
+        .keys()
+        .find(|k| !["to", "kind", "ifVersion"].contains(&k.as_str()))
+    {
+        return Err(field_refused(
+            &format!("/{}", segment(key)),
+            &FieldReason::Unknown,
+        ));
+    }
+    let Some(Value::String(to)) = obj.remove("to") else {
+        return Err(field_invalid("/to"));
+    };
+    let kind = match obj.remove("kind") {
+        Some(Value::String(k)) if LinkKind::parse(&k).is_some() => k,
+        _ => return Err(field_invalid("/kind")),
+    };
+    Ok(LinkBody {
+        to,
+        kind,
+        if_version: if_version_of(obj.remove("ifVersion"))?,
     })
 }
 
@@ -107,8 +175,18 @@ fn merge_code(fields: &Map<String, Value>) -> Result<Option<String>, Reject> {
 
 const MERGED_INTO: &str = "/fields/lifecycle/merged_into";
 
+/// The write an [`EditLogic`] runs.
+#[derive(Debug, Clone, Copy)]
+enum Mode {
+    /// A content `PATCH`.
+    Edit,
+    /// Adding (`add`) or removing one link.
+    Link { add: bool },
+}
+
 struct EditLogic<'a> {
     registry: &'a Registry,
+    mode: Mode,
 }
 
 impl EditLogic<'_> {
@@ -141,14 +219,32 @@ impl EditLogic<'_> {
         if base.plan_archived {
             return Ok(Err(plan_archived()));
         }
-        let mut body = match parse(&request.body) {
+        let parsed = match self.mode {
+            Mode::Edit => parse(&request.body),
+            Mode::Link { add } => match parse_link(&request.body) {
+                Ok(link) => links_body(link, add, &card_of(head)?, snapshot),
+                Err(reject) => Err(reject),
+            },
+        };
+        let mut body = match parsed {
             Ok(body) => body,
             Err(reject) => return Ok(Err(reject)),
         };
-        // Link targets: codes of the project become ids, once, here.
-        let codes = match target_codes(&body.fields) {
-            Ok(codes) => codes,
-            Err(reject) => return Ok(Err(reject)),
+        // A link request adds its link last: the only item a field check can blame on it.
+        let added_at = match self.mode {
+            Mode::Link { add: true } => body.fields["links"]["items"]
+                .as_array()
+                .and_then(|items| items.len().checked_sub(1)),
+            _ => None,
+        };
+        // Link targets: codes of the project become ids, once, here. A link request
+        // names its target by id already.
+        let codes = match self.mode {
+            Mode::Edit => match target_codes(&body.fields) {
+                Ok(codes) => codes,
+                Err(reject) => return Ok(Err(reject)),
+            },
+            Mode::Link { .. } => vec![],
         };
         for (i, code) in codes {
             let Some(card) = snapshot.cards.iter().find(|c| c.code == code) else {
@@ -262,7 +358,11 @@ impl EditLogic<'_> {
                     cards: &known,
                     plans: base.auth.plans.as_deref(),
                 };
-                return Ok(Err(refusal(e, &refs, &card.versions())?));
+                let mut reject = refusal(e, &refs, &card.versions())?;
+                if let Some(i) = added_at {
+                    to_path(&mut reject, i);
+                }
+                return Ok(Err(reject));
             }
         };
         let all: Map<String, Value> = decided
@@ -291,11 +391,23 @@ impl EditLogic<'_> {
                 Ok((decided.card.title.clone(), v))
             })
             .transpose()?;
-        let mut payload = json!({ "op": "edit" });
+        let mut payload = match self.mode {
+            Mode::Edit => json!({ "op": "edit" }),
+            Mode::Link { add } => json!({ "op": if add { "add" } else { "remove" } }),
+        };
         let (old, new) = (links_of(&card), links_of(&decided.card));
         let item = |l: &cardplan_core::module::Link| json!({"to": l.to, "kind": l.kind.as_str()});
-        let added: Vec<Value> = new.iter().filter(|l| !old.contains(l)).map(item).collect();
-        let removed: Vec<Value> = old.iter().filter(|l| !new.contains(l)).map(item).collect();
+        let mut added: Vec<Value> = new.iter().filter(|l| !old.contains(l)).map(item).collect();
+        let mut removed: Vec<Value> = old.iter().filter(|l| !new.contains(l)).map(item).collect();
+        // A link stored twice is one link.
+        for list in [&mut added, &mut removed] {
+            let mut seen = Vec::new();
+            list.retain(|l| {
+                let new = !seen.contains(l);
+                seen.push(l.clone());
+                new
+            });
+        }
         // A write that only reorders the links adds and removes nothing.
         if !added.is_empty() || !removed.is_empty() {
             payload["links"] = json!({ "added": added, "removed": removed });
@@ -327,7 +439,11 @@ impl EditLogic<'_> {
                     indexed,
                 },
                 Change::Event(EventRow {
-                    kind: "content".into(),
+                    kind: match self.mode {
+                        Mode::Edit => "content",
+                        Mode::Link { .. } => "link",
+                    }
+                    .into(),
                     project_id: Some(head.project_id),
                     plan_id: Some(head.plan_id),
                     card: Some(CardRef::Id(head.id)),
@@ -357,14 +473,36 @@ impl WriteLogic for EditLogic<'_> {
         if base.auth.scope == Scope::Session || base.plan_archived {
             return ReadPlan::default();
         }
-        let Ok(body) = parse(&request.body) else {
-            return ReadPlan::default();
+        let targets = || card_of(head).map(|card| links_of(&card).iter().map(|l| l.to).collect());
+        let body = match self.mode {
+            Mode::Edit => parse(&request.body),
+            Mode::Link { add } => {
+                let Ok(link) = parse_link(&request.body) else {
+                    return ReadPlan::default();
+                };
+                let Ok(targets) = targets() else {
+                    return ReadPlan::default();
+                };
+                return ReadPlan {
+                    // The current targets give the codes the new list is written in.
+                    cards: targets,
+                    codes: vec![link.to],
+                    codes_reachable: add,
+                    // Only the card's own links change: no rule looks at incoming links.
+                    card_plans: true,
+                    workflow: true,
+                    plan_settings: true,
+                    decisions: true,
+                    decision_history: true,
+                    ..ReadPlan::default()
+                };
+            }
         };
-        let Ok(card) = card_of(head) else {
+        let (Ok(body), Ok(targets)) = (body, targets()) else {
             return ReadPlan::default();
         };
         ReadPlan {
-            cards: links_of(&card).iter().map(|l| l.to).collect(),
+            cards: targets,
             codes: target_codes(&body.fields)
                 .unwrap_or_default()
                 .into_iter()
@@ -386,5 +524,80 @@ impl WriteLogic for EditLogic<'_> {
     fn decide(&self, snapshot: &Snapshot, request: &WriteRequest) -> Result<Decision, Reject> {
         self.decide_inner(snapshot, request)
             .unwrap_or_else(|m| Err(bug(m)))
+    }
+}
+
+/// The edit a link request stands for: the card's stored link items, kept as they are,
+/// with the named link added or removed; the target code becomes an id here. Removing a
+/// link that is not there leaves the list as it is. Items stored more than once are kept
+/// once.
+fn links_body(link: LinkBody, add: bool, card: &Card, snapshot: &Snapshot) -> Result<Body, Reject> {
+    let to = snapshot
+        .cards
+        .iter()
+        .find(|c| c.code == link.to)
+        .filter(|c| add || c.id != card.id)
+        .ok_or_else(|| field_invalid("/to"))?
+        .id;
+    let mut items: Vec<Value> = card
+        .live("links")
+        .and_then(|l| l.get("items"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let named = |item: &Value| {
+        item.get("to").and_then(Value::as_i64) == Some(to)
+            && item.get("kind").and_then(Value::as_str) == Some(link.kind.as_str())
+    };
+    let present = items.iter().any(named);
+    // A write that changes the list keeps one copy of a link stored twice, so the
+    // duplicate check looks at the request's link only. Adding a link already there
+    // leaves the copies, and the check refuses it; removing one not there changes nothing.
+    if add != present {
+        let mut seen = Vec::new();
+        items.retain(|item| {
+            let key = item
+                .get("to")
+                .and_then(Value::as_i64)
+                .zip(item.get("kind").and_then(Value::as_str).map(str::to_owned));
+            let Some(key) = key else {
+                return true;
+            };
+            let first = !seen.contains(&key);
+            seen.push(key);
+            first
+        });
+    }
+    if add {
+        items.push(json!({ "to": to, "kind": link.kind }));
+    } else {
+        items.retain(|item| !named(item));
+    }
+    let mut fields = Map::new();
+    fields.insert("links".into(), json!({ "items": items }));
+    Ok(Body {
+        title: None,
+        fields,
+        if_version: link.if_version,
+        force: false,
+    })
+}
+
+/// Points a field refusal at item `i` of `links.items`, the request's own link, at
+/// the request's `to`. Refusals of other items keep their path.
+fn to_path(reject: &mut Reject, i: usize) {
+    let item = format!("/fields/links/items/{i}");
+    let at_item = |v: &Value| {
+        v.as_str()
+            .is_some_and(|p| p == item || p.starts_with(&format!("{item}/")))
+    };
+    if reject.code != "field_invalid" || !at_item(&reject.detail["path"]) {
+        return;
+    }
+    reject.detail["path"] = Value::from("/to");
+    if let Some(errors) = reject.detail["errors"].as_array_mut() {
+        for e in errors.iter_mut().filter(|e| at_item(&e["path"])) {
+            e["path"] = Value::from("/to");
+        }
     }
 }

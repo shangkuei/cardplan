@@ -146,7 +146,18 @@ pub async fn archive<S: Store>(
     params: Result<Query<Vec<(String, String)>>, QueryRejection>,
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
-    set_archived(app, project, code, method, uri, headers, params, raw, true).await
+    card_op(
+        app,
+        project,
+        code,
+        method,
+        uri,
+        headers,
+        params,
+        raw,
+        CardOp::Archive(true),
+    )
+    .await
 }
 
 /// `POST /api/v1/cards/{project}/{code}/unarchive`: unarchives the card (owner).
@@ -159,11 +170,79 @@ pub async fn unarchive<S: Store>(
     params: Result<Query<Vec<(String, String)>>, QueryRejection>,
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
-    set_archived(app, project, code, method, uri, headers, params, raw, false).await
+    card_op(
+        app,
+        project,
+        code,
+        method,
+        uri,
+        headers,
+        params,
+        raw,
+        CardOp::Archive(false),
+    )
+    .await
+}
+
+/// `POST /api/v1/cards/{project}/{code}/links`: adds a link from the card (owner).
+pub async fn add_link<S: Store>(
+    State(app): State<Shared<S>>,
+    Path((project, code)): Path<(String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    params: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    raw: Result<Bytes, BytesRejection>,
+) -> Response {
+    card_op(
+        app,
+        project,
+        code,
+        method,
+        uri,
+        headers,
+        params,
+        raw,
+        CardOp::Link(true),
+    )
+    .await
+}
+
+/// `DELETE /api/v1/cards/{project}/{code}/links`: removes a link from the card (owner).
+pub async fn remove_link<S: Store>(
+    State(app): State<Shared<S>>,
+    Path((project, code)): Path<(String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    params: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    raw: Result<Bytes, BytesRejection>,
+) -> Response {
+    card_op(
+        app,
+        project,
+        code,
+        method,
+        uri,
+        headers,
+        params,
+        raw,
+        CardOp::Link(false),
+    )
+    .await
+}
+
+/// A write on one card behind its own route.
+#[derive(Debug, Clone, Copy)]
+enum CardOp {
+    /// Archive (`true`) or unarchive.
+    Archive(bool),
+    /// Add (`true`) or remove a link.
+    Link(bool),
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn set_archived<S: Store>(
+async fn card_op<S: Store>(
     app: Shared<S>,
     project: String,
     code: String,
@@ -172,7 +251,7 @@ async fn set_archived<S: Store>(
     headers: HeaderMap,
     params: Result<Query<Vec<(String, String)>>, QueryRejection>,
     raw: Result<Bytes, BytesRejection>,
-    archived: bool,
+    op: CardOp,
 ) -> Response {
     let run = async {
         let caller = caller(app.store(), &headers).await?;
@@ -187,9 +266,13 @@ async fn set_archived<S: Store>(
         let registry = REGISTRY
             .as_ref()
             .map_err(|e| ApiError::from(StoreError::Internal(e.clone())))?;
-        Ok::<_, ApiError>(written(
-            archive_card::archive(&app, registry, &request, archived).await,
-        ))
+        let outcome = match op {
+            CardOp::Archive(archived) => {
+                archive_card::archive(&app, registry, &request, archived).await
+            }
+            CardOp::Link(add) => edit_card::link(&app, registry, &request, add).await,
+        };
+        Ok::<_, ApiError>(written(outcome))
     };
     run.await.unwrap_or_else(IntoResponse::into_response)
 }
