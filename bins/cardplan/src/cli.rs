@@ -60,8 +60,8 @@ pub enum Command {
         #[arg(long)]
         copy: bool,
     },
-    /// The cards that can start in every active plan, by lane and then by how many
-    /// cards each would unlock.
+    /// The cards that can start in every active plan: plan by plan, then by lane,
+    /// then by how many cards each would unlock.
     Next {
         /// Only the cards for you (types without the PR-on-review behaviour) or for an
         /// agent (types with it).

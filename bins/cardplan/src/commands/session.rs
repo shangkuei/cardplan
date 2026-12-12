@@ -16,18 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub fn view(command: &Command, get: &mut Get<'_>) -> Result<Option<View>, Failure> {
     let view = match command {
         Command::Next { who, phase } => {
-            let mut query = Vec::new();
-            if let Some(who) = who {
-                query.push(format!("who={}", who.as_str()));
-            }
-            if let Some(phase) = phase {
-                query.push(format!("phase={}", super::card::encode(phase)));
-            }
-            let mut path = "/api/v1/next".to_owned();
-            if !query.is_empty() {
-                path = format!("{path}?{}", query.join("&"));
-            }
-            let listed = get(&path)?;
+            let listed = get(&next_path(*who, phase.as_deref()))?;
             let cards = list(&listed, "cards")?;
             View {
                 text: next_table(cards),
@@ -49,6 +38,22 @@ pub fn view(command: &Command, get: &mut Get<'_>) -> Result<Option<View>, Failur
         _ => return Ok(None),
     };
     Ok(Some(view))
+}
+
+/// The path `next` reads.
+fn next_path(who: Option<crate::cli::Who>, phase: Option<&str>) -> String {
+    let mut query = Vec::new();
+    if let Some(who) = who {
+        query.push(format!("who={}", who.as_str()));
+    }
+    if let Some(phase) = phase {
+        query.push(format!("phase={}", super::card::encode(phase)));
+    }
+    if query.is_empty() {
+        "/api/v1/next".to_owned()
+    } else {
+        format!("/api/v1/next?{}", query.join("&"))
+    }
 }
 
 /// The list `key` of a listing, every item an object; anything else is not cardplan's
@@ -136,7 +141,9 @@ fn blocked_text(waiting: &[Value], active: &[Value], now: Option<i64>) -> String
         let rows: Vec<Vec<String>> = active
             .iter()
             .map(|c| {
-                let claimed = if c["claimed"] == true {
+                let claimed = if c["claimed"] == true && c["claimed_at"].is_null() {
+                    "claimed".to_owned()
+                } else if c["claimed"] == true {
                     let since = at(c, "/claimed_at");
                     match c["claimed_at"].as_str().and_then(|t| elapsed(t, now?)) {
                         Some(took) => format!("{took} (since {since})"),
@@ -441,6 +448,16 @@ mod tests {
     }
 
     #[test]
+    fn next_sends_its_filters_encoded() {
+        use crate::cli::Who;
+        assert_eq!(next_path(None, None), "/api/v1/next");
+        assert_eq!(
+            next_path(Some(Who::Agent), Some("m v&p")),
+            "/api/v1/next?who=agent&phase=m%20v%26p"
+        );
+    }
+
+    #[test]
     fn next_lists_each_card_with_who_it_is_for() {
         let cards = [
             json!({"ref": "demo/C2", "plan": "demo/r", "title": "Build", "lane": "1", "phase": null,
@@ -478,6 +495,9 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("demo/C4      doing   not claimed"), "{text}");
+        let untimed = [json!({"ref": "demo/C6", "title": "T", "state": "doing",
+            "claimed": true, "claimed_at": null})];
+        assert!(blocked_text(&[], &untimed, now).contains("demo/C6      doing  claimed  T"));
         let unknown = [json!({"ref": "demo/C5", "title": "Odd", "state": "todo", "waits_on": []})];
         assert!(blocked_text(&unknown, &[], now).contains("demo/C5  todo   -         Odd"));
         assert_eq!(

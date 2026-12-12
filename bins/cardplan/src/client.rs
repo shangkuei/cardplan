@@ -307,9 +307,8 @@ impl Api for Client {
             return parse(status, &body).map(|_| unreachable!("a status outside 2xx fails"));
         }
         let plain = kind.is_some_and(|t| {
-            t.trim_start()
-                .to_ascii_lowercase()
-                .starts_with("text/plain")
+            let media = t.split(';').next().unwrap_or("").trim();
+            media.eq_ignore_ascii_case("text/plain")
         });
         match String::from_utf8(body) {
             Ok(text) if plain => Ok(text),
@@ -519,7 +518,7 @@ mod tests {
         assert_eq!(local(port).get_text("/p").unwrap(), "hi\n");
         server.join().unwrap();
         let (port, server) = serve_once(Some(
-            "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: 6\r\nconnection: close\r\n\r\n<html>",
+            "HTTP/1.1 200 OK\r\ncontent-type: text/plainx\r\ncontent-length: 6\r\nconnection: close\r\n\r\n<html>",
         ));
         let err = local(port).get_text("/p").unwrap_err();
         assert!(matches!(err, Failure::Local(m) if m.contains("not cardplan's answer")));
