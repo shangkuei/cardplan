@@ -17,11 +17,14 @@ struct Served {
     url: String,
     token: String,
     dir: PathBuf,
-    _runtime: tokio::runtime::Runtime,
+    runtime: Option<tokio::runtime::Runtime>,
 }
 
 fn serve() -> Served {
-    let dir = std::env::temp_dir().join(format!("cardplan-cli-roundtrip-{}", std::process::id()));
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir =
+        std::env::temp_dir().join(format!("cardplan-cli-roundtrip-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -46,7 +49,17 @@ fn serve() -> Served {
         url,
         token,
         dir,
-        _runtime: runtime,
+        runtime: Some(runtime),
+    }
+}
+
+impl Drop for Served {
+    /// Stops the server before its directory goes, on failure as on success.
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_timeout(Duration::from_secs(5));
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -115,6 +128,23 @@ fn card_add_writes_typed_custom_fields_that_read_back_with_their_types() {
         &json!({"types": {"code": {"schemas": ["extra"]}}}),
     );
     s.ok(&["schema", "put", "type", "--file", path(&types)]);
+    // The plan's own layer adds a field, so its write and the merged read both go
+    // through the plan path.
+    let plan_extra = s.file(
+        "plan-extra.json",
+        &json!({"type": "object", "properties": {"level": {"type": "integer"}}}),
+    );
+    s.ok(&[
+        "schema",
+        "put",
+        "extra",
+        "--plan=r",
+        "--file",
+        path(&plan_extra),
+    ]);
+    let listed: Value =
+        serde_json::from_str(&s.ok(&["--json", "schema", "ls", "--plan=r"])).unwrap();
+    assert!(listed.to_string().contains("level"), "{listed}");
 
     s.ok(&[
         "card",
@@ -129,6 +159,7 @@ fn card_add_writes_typed_custom_fields_that_read_back_with_their_types() {
         "--set=extra.done=true",
         "--set=extra.tags=a",
         "--set=extra.tags=b",
+        "--set=extra.level=7",
     ]);
 
     let shown: Value = serde_json::from_str(&s.ok(&["--json", "card", "show", "C1"])).unwrap();
@@ -140,5 +171,8 @@ fn card_add_writes_typed_custom_fields_that_read_back_with_their_types() {
     assert_eq!(extra["ratio"], json!(2.5), "{shown}");
     assert_eq!(extra["done"], json!(true), "{shown}");
     assert_eq!(extra["tags"], json!(["a", "b"]), "{shown}");
-    std::fs::remove_dir_all(&s.dir).unwrap();
+    assert!(
+        extra["level"].is_i64() && extra["level"] == json!(7),
+        "{shown}"
+    );
 }

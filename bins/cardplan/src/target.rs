@@ -73,8 +73,9 @@ impl PlanRef {
         format!("{}/{}", self.project, self.plan)
     }
 
-    /// The API path of the plan's merged schemas. Every command that reads or writes a
-    /// plan's schemas builds its path here.
+    /// The base API path of the plan's schema layer: a GET lists its merged schemas and a
+    /// PUT to `{path}/{name}` writes one. Every command that reads or writes a plan's
+    /// schemas builds its path here.
     pub fn schemas_path(&self) -> String {
         format!("/api/v1/schemas/{}/plans/{}", self.project, self.plan)
     }
