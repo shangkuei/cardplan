@@ -487,7 +487,7 @@ pub fn prime_text(primed: &Value) -> String {
     match &primed["pending"] {
         Value::Null => {}
         pending => out.push_str(&format!(
-            "pending: {} (the next write to this card sends it again first)\n",
+            "pending: {} (the card's next status or note sends it again first)\n",
             summary(pending)
         )),
     }

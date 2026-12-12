@@ -1,0 +1,430 @@
+//! `status` and `note`: a session's reports. Each one is kept in the card's state file
+//! until the server answers it for sure, and a kept one goes first, alone, on the
+//! card's next report.
+
+use super::session;
+use crate::cli::{Command, StatusArgs};
+use crate::client::{Answer, Api, Failure, Method};
+use crate::output;
+use crate::state::{CardFile, CardState, Pending};
+use crate::target::{self, CardRef};
+use crate::write::{self, Write};
+use serde_json::{Map, Value, json};
+
+/// The version key status and note writes check.
+const WORKFLOW: &str = "workflow";
+
+/// A status or note write, resolved but for its version and claim id.
+#[derive(Clone, Debug)]
+pub struct Report {
+    pub card: CardRef,
+    /// `status` or `note`.
+    pub op: &'static str,
+    /// The body without `ifVersion` and `claimId`.
+    pub fields: Map<String, Value>,
+    pub if_version: Option<u64>,
+    /// `--claim`, or `CARDPLAN_CLAIM`.
+    pub claim: Option<String>,
+    pub write_id: String,
+    /// The rerun arguments before the version.
+    pub rerun: Vec<String>,
+}
+
+/// How a report ended.
+#[derive(Debug, PartialEq)]
+pub enum Reported {
+    /// This report was sent and answered: the server's answer.
+    Sent(Value),
+    /// A kept report went instead: `{replayed, executed: false}`.
+    Replayed(Value),
+}
+
+/// The report `command` names; `None` for any other command.
+pub fn resolve(
+    command: &Command,
+    default: Option<&str>,
+    claim_env: Option<&str>,
+) -> Result<Option<Report>, Failure> {
+    let report = match command {
+        Command::Status(args) => status(args, default, claim_env)?,
+        Command::Note {
+            card,
+            text,
+            if_version,
+            claim,
+            write,
+        } => {
+            let card = target::card(card, default)?;
+            let mut fields = Map::new();
+            fields.insert("note".into(), Value::from(text.as_str()));
+            Report {
+                rerun: vec!["note".into(), card.full(), text.clone()],
+                card,
+                op: "note",
+                fields,
+                if_version: *if_version,
+                claim: claim.clone().or(claim_env.map(str::to_owned)),
+                write_id: write::write_id(write.write_id.as_deref())?,
+            }
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(report))
+}
+
+fn status(
+    args: &StatusArgs,
+    default: Option<&str>,
+    claim_env: Option<&str>,
+) -> Result<Report, Failure> {
+    let card = target::card(&args.card, default)?;
+    let mut fields = Map::new();
+    fields.insert("to".into(), Value::from(args.state.as_str()));
+    let mut rerun = vec!["status".into(), card.full(), args.state.clone()];
+    if let Some(note) = &args.note {
+        fields.insert("note".into(), Value::from(note.as_str()));
+        rerun.push(format!("--note={note}"));
+    }
+    if let Some(pr) = args.pr {
+        fields.insert("pr".into(), Value::from(pr));
+        rerun.push(format!("--pr={pr}"));
+    } else if args.clear_pr {
+        fields.insert("pr".into(), Value::Null);
+        rerun.push("--clear-pr".into());
+    }
+    for (key, flag, items) in [("todo", "--todo", &args.todo), ("ask", "--ask", &args.ask)] {
+        if !items.is_empty() {
+            fields.insert(key.into(), json!(items));
+            rerun.extend(items.iter().map(|t| format!("{flag}={t}")));
+        }
+    }
+    for (key, flag, on) in [
+        ("force", "--force", args.force),
+        ("ignoreGates", "--ignore-gates", args.ignore_gates),
+    ] {
+        if on {
+            fields.insert(key.into(), Value::Bool(true));
+            rerun.push(flag.into());
+        }
+    }
+    Ok(Report {
+        card,
+        op: "status",
+        fields,
+        if_version: args.if_version,
+        claim: args.claim.clone().or(claim_env.map(str::to_owned)),
+        write_id: write::write_id(args.write.write_id.as_deref())?,
+        rerun,
+    })
+}
+
+/// Sends `report`, unless a report for the card is still to be sent: that one goes
+/// instead, alone.
+pub fn send(api: &dyn Api, file: &CardFile, report: &Report) -> Result<Reported, Failure> {
+    if let Some(kept) = file.read()?.pending {
+        return replay(api, file, &kept);
+    }
+    let kept = file.read()?;
+    let version = match report.if_version.or(kept.versions.get(WORKFLOW).copied()) {
+        Some(v) => v,
+        // A status write reads the version first; the read keeps it, as prime does.
+        None if report.op == "status" => {
+            let (primed, _) = session::prime(api, file, &report.card, report.claim.as_deref())?;
+            primed
+                .pointer("/versions/workflow")
+                .and_then(Value::as_u64)
+                .ok_or_else(super::card::not_cardplan)?
+        }
+        None => {
+            return Err(Failure::Local(format!(
+                "no workflow version is kept for {card}: run `cardplan prime {card}` first, or pass --if-version",
+                card = report.card.full()
+            )));
+        }
+    };
+    let claim = report.claim.clone().or(kept.claim_id.clone());
+    let mut body = report.fields.clone();
+    body.insert("ifVersion".into(), json!({ WORKFLOW: version }));
+    if let Some(claim) = &claim {
+        body.insert("claimId".into(), Value::from(claim.as_str()));
+    }
+    let body = Value::Object(body).to_string();
+    let mut rerun = report.rerun.clone();
+    rerun.push(format!("--if-version={version}"));
+    let pending = Pending {
+        write_id: report.write_id.clone(),
+        method: Method::Post.as_str().to_owned(),
+        path: format!("{}/status", super::card::card_path(&report.card)),
+        body,
+        summary: summary(report),
+    };
+    // Kept before it is sent; a report another run kept meanwhile goes instead.
+    let raced = file.update(|st| match &st.pending {
+        Some(other) => Some(other.clone()),
+        None => {
+            st.pending = Some(pending.clone());
+            None
+        }
+    })?;
+    if let Some(other) = raced {
+        return replay(api, file, &other);
+    }
+    let write = Write {
+        method: Method::Post,
+        path: pending.path.clone(),
+        body: pending.body.clone().into_bytes(),
+        rerun,
+        content: false,
+    };
+    let answer = api.send(
+        Method::Post,
+        &pending.path,
+        Some(pending.body.as_bytes()),
+        Some(&pending.write_id),
+    );
+    match settle(api, file, &pending, &report.card, answer, Some(&write))? {
+        Ok(value) => Ok(Reported::Sent(value)),
+        Err((status, body)) => Err(Failure::Api { status, body }),
+    }
+}
+
+/// What a report was, for people and for `--json`: `{op, to, pr, note, todo, ask}`.
+fn summary(report: &Report) -> Value {
+    let mut out = Map::new();
+    out.insert("op".into(), Value::from(report.op));
+    for key in ["to", "pr", "note", "todo", "ask"] {
+        if let Some(v) = report.fields.get(key) {
+            out.insert(key.into(), v.clone());
+        }
+    }
+    Value::Object(out)
+}
+
+/// Sends the kept report `kept` again, alone: a definite answer ends the command with
+/// [`Reported::Replayed`], whatever it is.
+fn replay(api: &dyn Api, file: &CardFile, kept: &Pending) -> Result<Reported, Failure> {
+    let card = card_of(&kept.path)?;
+    let method = match kept.method.as_str() {
+        "POST" => Method::Post,
+        other => {
+            return Err(Failure::Local(format!(
+                "the write kept for {} has method {other}, which the CLI does not send; run `cardplan cache clear {}` once you have checked it",
+                card.full(),
+                card.full()
+            )));
+        }
+    };
+    let answer = api.send(
+        method,
+        &kept.path,
+        Some(kept.body.as_bytes()),
+        Some(&kept.write_id),
+    );
+    let (status, result) = match settle(api, file, kept, &card, answer, None)? {
+        Ok(mut value) => {
+            // No claim id or credential in what is printed for a replay.
+            if let Some(obj) = value.as_object_mut() {
+                obj.remove("claimId");
+            }
+            (200, value)
+        }
+        Err((status, body)) => (status, body),
+    };
+    let mut replayed = Map::new();
+    for key in ["op", "to", "pr", "note"] {
+        replayed.insert(
+            key.into(),
+            kept.summary.get(key).cloned().unwrap_or(Value::Null),
+        );
+    }
+    replayed.insert("writeId".into(), Value::from(kept.write_id.as_str()));
+    replayed.insert("status".into(), Value::from(status));
+    replayed.insert("result".into(), result);
+    Ok(Reported::Replayed(json!({
+        "replayed": Value::Object(replayed),
+        "executed": false,
+    })))
+}
+
+/// The card a kept report's path names.
+fn card_of(path: &str) -> Result<CardRef, Failure> {
+    let parts: Vec<&str> = path
+        .trim_start_matches("/api/v1/cards/")
+        .split('/')
+        .collect();
+    match parts.as_slice() {
+        [project, code, "status"] => Ok(CardRef {
+            project: (*project).to_owned(),
+            code: (*code).to_owned(),
+        }),
+        _ => Err(Failure::Local(format!(
+            "the write kept for this card has the path {path}, which is not a card's status"
+        ))),
+    }
+}
+
+/// Settles `pending` by `answer`, in the card's lock: a success keeps the versions and
+/// the claim id and drops the report; a refusal that proves it was not applied drops
+/// it; anything else keeps it for the card's next report. `write` is the report as
+/// first sent, for its rerun line; a replay has none.
+fn settle(
+    api: &dyn Api,
+    file: &CardFile,
+    pending: &Pending,
+    card: &CardRef,
+    answer: Answer,
+    write: Option<&Write>,
+) -> Result<Result<Value, (u16, Value)>, Failure> {
+    let kept_line = format!(
+        "The CLI keeps this write and sends it again, alone, on {}'s next status or note.",
+        card.full()
+    );
+    let (status, body) = match answer {
+        Answer::Unknown { reason } => {
+            match write {
+                Some(write) => eprintln!(
+                    "The write's outcome is unknown ({reason}). {kept_line} Or run this exact line again with the same token:\n  {}",
+                    write::rerun_line(api.server().as_str(), write, &pending.write_id, None)
+                ),
+                None => eprintln!("The write's outcome is still unknown ({reason}). {kept_line}"),
+            }
+            return Err(Failure::Unknown);
+        }
+        Answer::NotSent { reason } => {
+            drop_pending(file, pending, false)?;
+            return Err(Failure::Local(reason));
+        }
+        Answer::Definite { status, body } => (status, body),
+    };
+    let value: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    if !value.is_object() {
+        eprintln!("{kept_line}");
+        return Err(Failure::Local(format!(
+            "{} answered {status} without cardplan's JSON, so this is not cardplan's answer: check the server address",
+            api.server().as_str()
+        )));
+    }
+    let code = value["code"].as_str().unwrap_or("");
+    match status {
+        200..=299 => {
+            let Some(versions) = value["versions"].as_object() else {
+                eprintln!("{kept_line}");
+                return Err(super::card::not_cardplan());
+            };
+            let sent: Value = serde_json::from_str(&pending.body).unwrap_or(Value::Null);
+            let to = sent["to"].as_str();
+            let claim = value["claimId"]
+                .as_str()
+                .or(sent["claimId"].as_str())
+                .map(str::to_owned);
+            file.update(|st| {
+                if !owns(st, pending) {
+                    return;
+                }
+                st.merge_versions(versions);
+                if claim.is_some() {
+                    st.claim_id = claim;
+                }
+                if to.is_some_and(|to| !stays_active(st, to)) {
+                    st.claim_id = None;
+                }
+                st.pending = None;
+            })?;
+            Ok(Ok(value))
+        }
+        403 => {
+            drop_pending(file, pending, false)?;
+            Err(Failure::Local(format!(
+                "the token no longer reaches {} ({status} {code}), so whether this write was applied cannot be checked: ask the owner to check the card's events and inbox",
+                card.full()
+            )))
+        }
+        409 if code == "claim_lost" => {
+            drop_pending(file, pending, true)?;
+            Err(Failure::Local(format!(
+                "the write to {} was applied, but its claim cannot be rebuilt: ask the owner to take the card over",
+                card.full()
+            )))
+        }
+        401 | 429 => {
+            eprintln!("{kept_line}");
+            Ok(Err((status, value)))
+        }
+        _ => {
+            drop_pending(file, pending, false)?;
+            Ok(Err((status, value)))
+        }
+    }
+}
+
+/// Whether the report kept in `st` is still `pending`: a `cache clear`, or another
+/// run settling it, leaves the answer nothing to change.
+fn owns(st: &CardState, pending: &Pending) -> bool {
+    st.pending
+        .as_ref()
+        .is_some_and(|p| p.write_id == pending.write_id)
+}
+
+/// Drops `pending` if it is still the kept report, with the claim id when `claim`.
+fn drop_pending(file: &CardFile, pending: &Pending, claim: bool) -> Result<(), Failure> {
+    file.update(|st| {
+        if owns(st, pending) {
+            st.pending = None;
+            if claim {
+                st.claim_id = None;
+            }
+        }
+    })?;
+    Ok(())
+}
+
+/// Whether `to` is an active state of the card's workflow, as prime named it. An
+/// unknown workflow or state keeps the claim id; the next prime drops it once the card
+/// is no longer claimed.
+fn stays_active(st: &CardState, to: &str) -> bool {
+    use cardplan_core::workflow::{StateClass, Workflow};
+    let Some(name) = st.workflow.as_deref() else {
+        return true;
+    };
+    Workflow::builtins()
+        .into_iter()
+        .find(|w| w.name() == name)
+        .and_then(|w| w.class_of(to))
+        .is_none_or(|class| class == StateClass::Active)
+}
+
+/// What a report prints for people.
+pub fn text(reported: &Reported, op: &str, card: &CardRef) -> String {
+    match reported {
+        Reported::Sent(value) => {
+            let mut out = match (op, value.get("claimId")) {
+                ("note", _) => format!("Saved the note of {}", card.full()),
+                (_, Some(_)) => format!("Moved {} and claimed it", card.full()),
+                _ => format!("Moved {}", card.full()),
+            };
+            out.push('\n');
+            out
+        }
+        Reported::Replayed(value) => {
+            let replayed = &value["replayed"];
+            let status = replayed["status"].as_u64().unwrap_or(0);
+            let result = if (200..300).contains(&status) {
+                format!("{status} ok")
+            } else {
+                format!(
+                    "{status} {}: {}",
+                    output::cell(&replayed["result"]["code"]),
+                    output::cell(&replayed["result"]["message"])
+                )
+            };
+            format!(
+                "A write still to be sent for {} went first, and this command was not run:\n  {}\n  answer: {result}\nRun your command again if it is still needed.\n",
+                card.full(),
+                session::summary(replayed)
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

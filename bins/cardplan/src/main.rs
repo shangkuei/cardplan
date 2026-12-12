@@ -22,6 +22,7 @@ fn main() -> ExitCode {
             output::failure(&failure);
             match failure {
                 Failure::Unknown => ExitCode::from(write::EXIT_UNKNOWN),
+                Failure::Replayed => ExitCode::from(write::EXIT_REPLAYED),
                 Failure::Local(_) | Failure::Api { .. } => ExitCode::FAILURE,
             }
         }

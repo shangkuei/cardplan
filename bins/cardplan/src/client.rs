@@ -72,6 +72,9 @@ pub enum Failure {
     Api { status: u16, body: Value },
     /// The outcome is unknown; the rerun line has been printed.
     Unknown,
+    /// A write still to be sent went instead of this command, and its result has been
+    /// printed.
+    Replayed,
 }
 
 impl From<String> for Failure {

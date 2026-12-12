@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 /// Exit code when a write's outcome is unknown and the rerun line was printed.
 pub const EXIT_UNKNOWN: u8 = 4;
 
+/// The exit code when a write still to be sent went instead of the command given.
+pub const EXIT_REPLAYED: u8 = 3;
+
 /// The most characters a write id may hold, as the server accepts.
 const MAX_WRITE_ID_CHARS: usize = 128;
 
