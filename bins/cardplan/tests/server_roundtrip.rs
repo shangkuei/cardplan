@@ -12,23 +12,34 @@ use std::process::{Command, Output};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// A migrated store served on a loopback port, with the owner's token.
+/// A directory removed when dropped, so a failed run leaves nothing behind.
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A migrated store served on a loopback port, with the owner's token. The runtime is
+/// declared first, so the server stops before its directory goes.
 struct Served {
+    _runtime: tokio::runtime::Runtime,
     url: String,
     token: String,
-    dir: PathBuf,
-    runtime: Option<tokio::runtime::Runtime>,
+    dir: TempDir,
 }
 
 fn serve() -> Served {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir =
-        std::env::temp_dir().join(format!("cardplan-cli-roundtrip-{}-{n}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir(
+        std::env::temp_dir().join(format!("cardplan-cli-roundtrip-{}-{n}", std::process::id())),
+    );
+    let _ = std::fs::remove_dir_all(&dir.0);
+    std::fs::create_dir_all(&dir.0).unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let db = dir.join("plan.db");
+    let db = dir.0.join("plan.db");
     let (url, token) = runtime.block_on(async {
         let store = SqliteStore::open(&db, Duration::from_secs(5))
             .await
@@ -46,20 +57,10 @@ fn serve() -> Served {
         (url, token)
     });
     Served {
+        _runtime: runtime,
         url,
         token,
         dir,
-        runtime: Some(runtime),
-    }
-}
-
-impl Drop for Served {
-    /// Stops the server before its directory goes, on failure as on success.
-    fn drop(&mut self) {
-        if let Some(runtime) = self.runtime.take() {
-            runtime.shutdown_timeout(Duration::from_secs(5));
-        }
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -71,9 +72,9 @@ impl Served {
             .args(args)
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("HOME", &self.dir)
-            .env("XDG_CONFIG_HOME", self.dir.join("config"))
-            .env("XDG_CACHE_HOME", self.dir.join("cache"))
+            .env("HOME", &self.dir.0)
+            .env("XDG_CONFIG_HOME", self.dir.0.join("config"))
+            .env("XDG_CACHE_HOME", self.dir.0.join("cache"))
             .env("CARDPLAN_SERVER", &self.url)
             .env("CARDPLAN_TOKEN", &self.token)
             .env("CARDPLAN_PROJECT", "demo")
@@ -89,7 +90,7 @@ impl Served {
     }
 
     fn file(&self, name: &str, body: &Value) -> PathBuf {
-        let path = self.dir.join(name);
+        let path = self.dir.0.join(name);
         std::fs::write(&path, body.to_string()).unwrap();
         path
     }
@@ -144,7 +145,13 @@ fn card_add_writes_typed_custom_fields_that_read_back_with_their_types() {
     ]);
     let listed: Value =
         serde_json::from_str(&s.ok(&["--json", "schema", "ls", "--plan=r"])).unwrap();
-    assert!(listed.to_string().contains("level"), "{listed}");
+    let merged = listed["schemas"]
+        .as_array()
+        .and_then(|all| all.iter().find(|s| s["name"] == "extra"))
+        .unwrap_or_else(|| panic!("no extra in {listed}"));
+    let properties = &merged["definition"]["properties"];
+    assert_eq!(properties["level"]["type"], "integer", "{listed}");
+    assert_eq!(properties["count"]["type"], "integer", "{listed}");
 
     s.ok(&[
         "card",
