@@ -77,7 +77,7 @@ fn settings(
                 e.message().lines().next().unwrap_or("not TOML")
             )
         })?;
-        // A secret in the file is named first, whatever else is wrong there.
+        // In a file that parses, a secret is named first, whatever else is wrong there.
         if table.contains_key("secret") {
             return Err(format!(
                 "config file {shown}: the secret is read from {} only, never from a file",
@@ -596,6 +596,30 @@ listen = "x:1""#;
             err.contains("listen must not start or end with whitespace"),
             "{err}"
         );
+        for (args, says) in [
+            (
+                &["--db", "a", "--listen", " "][..],
+                "--listen must not be empty",
+            ),
+            (
+                &["--db", "a", "--listen", "x", "--public-url", ""],
+                "--public-url must not be empty",
+            ),
+        ] {
+            let err = settings_of(args, "").unwrap_err();
+            assert!(err.contains(says), "{err}");
+        }
+        for (file, says) in [
+            ("db = 1", "db must be a string"),
+            ("public_url = true", "public_url must be a string"),
+            (
+                "public_url = \" https://x\"",
+                "public_url must not start or end with whitespace",
+            ),
+        ] {
+            let err = settings_of(at, file).unwrap_err();
+            assert!(err.contains(says), "{err}");
+        }
         let err = settings_of(&["--db", " a", "--listen", "x"], "").unwrap_err();
         assert!(
             err.contains("--db must not start or end with whitespace"),
