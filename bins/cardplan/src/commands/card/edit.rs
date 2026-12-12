@@ -60,10 +60,11 @@ pub fn prepare(
     // A bad --write-id is refused before any read.
     write::write_id(write.write_id.as_deref())?;
     let card = target::card(card, default)?;
-    let flags = [title.is_some(), !set.is_empty(), !unset.is_empty()]
-        .into_iter()
-        .chain([merged_into.is_some(), *unmerge])
-        .any(|given| given);
+    let flags = title.is_some()
+        || !set.is_empty()
+        || !unset.is_empty()
+        || merged_into.is_some()
+        || *unmerge;
     let mut edit_file = None;
     let bytes = match from_file {
         Some(file) => read_body_file(file)?,
@@ -544,8 +545,8 @@ fn patch(
                 if old.and_then(|o| o.get("items")) == Some(&items) {
                     continue;
                 }
-                let dangling = items.as_array().into_iter().flatten();
-                if dangling.into_iter().any(|i| i["to"].is_null()) {
+                let mut dangling = items.as_array().into_iter().flatten();
+                if dangling.any(|i| i["to"].is_null()) {
                     return Err(bad(
                         "keeps a link to no card of the project (to: null); delete that link to clear it",
                     ));
@@ -578,7 +579,8 @@ fn patch(
             }
             (_, None) => match new {
                 None => json!({}),
-                Some(v) => v.clone(),
+                Some(v @ Value::Object(_)) => v.clone(),
+                Some(_) => return Err(bad(&format!("has {name} that is not an object"))),
             },
         };
         fields.insert(name.clone(), sent);

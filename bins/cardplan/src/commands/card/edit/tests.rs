@@ -440,6 +440,9 @@ fn the_editor_refuses_what_it_cannot_send() {
     let mut itself = projected();
     itself["fields"]["lifecycle"]["merged_into"] = json!("C4");
     refused(itself, "into itself");
+    let mut not_object = projected();
+    not_object["fields"]["demo"] = json!("x");
+    refused(not_object, "demo that is not an object");
     let mut extra = projected();
     extra["code"] = json!("C9");
     refused(extra, "`code`");
@@ -659,4 +662,21 @@ fn a_data_schema_shown_as_null_is_left_out() {
     expected["fields"].as_object_mut().unwrap().remove("demo");
     let run = edit_with(&server, &["card", "edit", "C4"], Some(expected.clone()));
     assert_eq!(run.shown, Some(expected));
+}
+
+#[test]
+fn unsetting_every_field_clears_the_data_schema() {
+    let p = flags(
+        &Server::card(),
+        &[
+            "--set=type.name=op",
+            "--unset=demo.model",
+            "--unset=demo.tags",
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        body_of(&p)["fields"],
+        json!({"type": {"name": "op"}, "demo": {}})
+    );
 }

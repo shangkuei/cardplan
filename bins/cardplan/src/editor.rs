@@ -43,6 +43,13 @@ pub fn edit(env: &Env, value: &Value) -> Result<Saved, Failure> {
         remove(&path);
         return Err(Failure::Local(format!("{m}; nothing was sent")));
     }
+    // An editor that saves by renaming a new file over this one drops its mode; the
+    // file may be kept, so it is made private again.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
     let text = std::fs::read(&path).map_err(|e| {
         Failure::Local(format!(
             "cannot read {} ({e}); nothing was sent, and your edit may still be in that file",
@@ -92,6 +99,7 @@ fn temp_path(env: &Env) -> PathBuf {
         .map(PathBuf::from)
         .filter(|d| d.is_absolute())
         .unwrap_or_else(std::env::temp_dir);
+    // Still relative only on Unix with a relative TMPDIR.
     let dir = if dir.is_absolute() {
         dir
     } else {
@@ -118,7 +126,7 @@ fn write_new(path: &Path, value: &Value) -> Result<(), Failure> {
 
 /// Removes the file an edit was in.
 pub fn remove(path: &Path) {
-    // A file left behind holds only what the server already showed.
+    // A failed removal leaves a private file the user can delete.
     let _ = std::fs::remove_file(path);
 }
 
