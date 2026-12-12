@@ -207,7 +207,7 @@ pub fn send(api: &dyn Api, file: &CardFile, report: &Report) -> Result<Reported,
     if let Some(other) = raced {
         return kept_first(api, file, report, &other);
     }
-    deliver(api, file, report, &pending, rerun)
+    deliver(api, file, report, &pending, rerun, false)
 }
 
 /// Sends the kept report `kept` before `report`: as `report` itself when it has the
@@ -218,16 +218,20 @@ fn kept_first(
     report: &Report,
     kept: &Pending,
 ) -> Result<Reported, Failure> {
-    if kept.write_id != report.write_id {
+    let sent: Value = serde_json::from_str(&kept.body).unwrap_or(Value::Null);
+    let mut fields = sent.as_object().cloned().unwrap_or_default();
+    fields.remove("ifVersion");
+    fields.remove("claimId");
+    // The same write id with other arguments is another command: the kept one goes.
+    if kept.write_id != report.write_id || fields != report.fields {
         return replay(api, file, kept);
     }
-    let sent: Value = serde_json::from_str(&kept.body).unwrap_or(Value::Null);
     let version = sent
         .pointer("/ifVersion/workflow")
         .and_then(Value::as_u64)
         .unwrap_or_default();
     let rerun = rerun_args(report, version, sent["claimId"].as_str());
-    deliver(api, file, report, kept, rerun)
+    deliver(api, file, report, kept, rerun, true)
 }
 
 /// Sends `pending`, kept already, as `report`; `rerun` runs it again.
@@ -237,6 +241,7 @@ fn deliver(
     report: &Report,
     pending: &Pending,
     rerun: Vec<String>,
+    resend: bool,
 ) -> Result<Reported, Failure> {
     let write = Write {
         method: Method::Post,
@@ -251,7 +256,15 @@ fn deliver(
         Some(pending.body.as_bytes()),
         Some(&pending.write_id),
     );
-    match settle(api, file, pending, &report.card, answer, Some(&write))? {
+    match settle(
+        api,
+        file,
+        pending,
+        &report.card,
+        answer,
+        Some(&write),
+        resend,
+    )? {
         Ok(value) => Ok(Reported::Sent(value)),
         Err((status, body)) => Err(Failure::Api { status, body }),
     }
@@ -289,7 +302,7 @@ fn replay(api: &dyn Api, file: &CardFile, kept: &Pending) -> Result<Reported, Fa
         Some(kept.body.as_bytes()),
         Some(&kept.write_id),
     );
-    let settled = settle(api, file, kept, &card, answer, None);
+    let settled = settle(api, file, kept, &card, answer, None, true);
     let not_run = || {
         eprintln!(
             "This command was not run: a write still to be sent for {} went first ({}).",
@@ -367,6 +380,7 @@ fn settle(
     card: &CardRef,
     answer: Answer,
     write: Option<&Write>,
+    resend: bool,
 ) -> Result<Result<Value, (u16, Value)>, Failure> {
     let kept_line = format!(
         "The CLI keeps this write and sends it again, alone, on {}'s next status or note.",
@@ -385,7 +399,7 @@ fn settle(
         }
         Answer::NotSent { reason } => {
             // A kept write that did not get out this time is still to be sent.
-            if write.is_some() {
+            if !resend {
                 drop_pending(file, pending, false)?;
             } else {
                 eprintln!("{kept_line}");
@@ -463,12 +477,18 @@ fn settle(
             Ok(Err((status, value)))
         }
         // The body did not reach the server whole: a kept write is still to be sent.
-        400 if code == "body_invalid" && write.is_none() => {
+        400 if code == "body_invalid" && resend => {
             eprintln!("{kept_line}");
             Ok(Err((status, value)))
         }
         _ => {
             drop_pending(file, pending, false)?;
+            if code == "version_conflict" {
+                eprintln!(
+                    "The card changed since the version kept here: run `cardplan prime {}` to read it again.",
+                    card.full()
+                );
+            }
             Ok(Err((status, value)))
         }
     }

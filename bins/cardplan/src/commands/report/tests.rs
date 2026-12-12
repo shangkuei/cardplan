@@ -566,3 +566,37 @@ fn a_claim_id_that_cannot_be_sent_is_refused_before_anything_goes() {
     };
     assert!(e.starts_with("CARDPLAN_CLAIM is not a claim id"), "{e}");
 }
+
+#[test]
+fn the_rerun_line_that_cannot_get_out_where_its_write_is_kept_keeps_it() {
+    let not_sent = || Answer::NotSent {
+        reason: "connection refused".into(),
+    };
+    for answer in [not_sent(), refused(400, "body_invalid")] {
+        let k = kept(Some(5), Some("c1"));
+        let first = resolved(&["status", "C1", "review", "--pr=4"], None);
+        send(&scripted(vec![unknown()]), &k.1, &first).unwrap_err();
+        let kept_write = k.1.read().unwrap().pending.unwrap();
+        let mut again = rerun_args(&first, 5, Some("c1"));
+        again.push(format!("--write-id={}", first.write_id));
+        let words: Vec<&str> = again.iter().map(String::as_str).collect();
+        let out = send(&scripted(vec![answer]), &k.1, &resolved(&words, None));
+        assert!(out.is_err(), "{out:?}");
+        assert_eq!(k.1.read().unwrap().pending, Some(kept_write));
+    }
+}
+
+#[test]
+fn the_same_write_id_with_other_arguments_sends_the_kept_write_alone() {
+    let k = kept(Some(5), Some("c1"));
+    let first = resolved(&["note", "C1", "x"], None);
+    send(&scripted(vec![unknown()]), &k.1, &first).unwrap_err();
+    let other = resolved(
+        &["note", "C1", "y", &format!("--write-id={}", first.write_id)],
+        None,
+    );
+    let api = scripted(vec![ok(json!({"versions": {"workflow": 6}}))]);
+    let out = send(&api, &k.1, &other).unwrap();
+    assert!(matches!(out, Reported::Replayed(_)), "{out:?}");
+    assert_eq!(last_sent(&api).0["note"], "x");
+}
