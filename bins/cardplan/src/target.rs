@@ -26,6 +26,40 @@ pub fn valid_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
+/// The longest card code.
+const MAX_CODE_CHARS: usize = 16;
+
+/// A card code: an uppercase ASCII letter, then up to 15 uppercase letters or digits.
+pub fn valid_code(code: &str) -> bool {
+    let mut chars = code.chars();
+    chars.next().is_some_and(|c| c.is_ascii_uppercase())
+        && code.len() <= MAX_CODE_CHARS
+        && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+}
+
+/// A card, named by its project and its code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardRef {
+    pub project: String,
+    pub code: String,
+}
+
+impl CardRef {
+    /// `PROJECT/CODE`.
+    pub fn full(&self) -> String {
+        format!("{}/{}", self.project, self.code)
+    }
+}
+
+/// `PROJECT/CODE`, or `CODE` in the default project.
+pub fn card(arg: &str, default: Option<&str>) -> Result<CardRef, String> {
+    let (project, code) = split(arg, default)?;
+    if !valid_code(&code) {
+        return Err(format!("`{code}` is not a card code"));
+    }
+    Ok(CardRef { project, code })
+}
+
 /// A plan, named by its project and its own slug.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlanRef {
@@ -78,5 +112,10 @@ mod tests {
             assert!(plan(bad, None).is_err(), "{bad}");
         }
         assert_eq!(plan("round4", Some("demo")).unwrap().full(), "demo/round4");
+        assert_eq!(card("C12", Some("demo")).unwrap().full(), "demo/C12");
+        assert_eq!(card("other/C1", Some("demo")).unwrap().full(), "other/C1");
+        for bad in ["c1", "1C", "demo/C-1", "ABCDEFGHIJKLMNOPQ"] {
+            assert!(card(bad, Some("demo")).is_err(), "{bad}");
+        }
     }
 }

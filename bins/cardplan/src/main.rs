@@ -8,12 +8,11 @@ mod settings;
 mod target;
 mod write;
 
-use clap::Parser;
 use client::Failure;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let cli = cli::Cli::parse();
+    let cli = cli::Cli::parse_args(std::env::args_os()).unwrap_or_else(|e| e.exit());
     let env = settings::Env::current();
     match commands::run(&cli, &env) {
         Ok(()) => ExitCode::SUCCESS,

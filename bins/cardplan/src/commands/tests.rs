@@ -1,11 +1,10 @@
 use super::*;
-use clap::Parser as _;
 use serde_json::json;
 
-fn parse(args: &[&str]) -> Cli {
+pub(super) fn parse(args: &[&str]) -> Cli {
     let mut all = vec!["cardplan"];
     all.extend_from_slice(args);
-    Cli::try_parse_from(all).unwrap()
+    Cli::parse_args(all).unwrap()
 }
 
 fn prepared(args: &[&str], default: Option<&str>) -> Prepared {
@@ -164,7 +163,7 @@ fn login_refuses_plain_http_off_loopback_before_asking_for_a_token() {
 }
 
 /// Splits a POSIX shell line printed by the CLI: plain words, '…' quoting and \' escapes.
-fn shell_words(line: &str) -> Vec<String> {
+pub(super) fn shell_words(line: &str) -> Vec<String> {
     let (mut words, mut word, mut quoted, mut any) = (Vec::new(), String::new(), false, false);
     let mut escaped = false;
     for c in line.chars() {
@@ -224,7 +223,7 @@ fn a_bad_write_id_is_refused_while_preparing() {
     assert!(matches!(err, Failure::Local(m) if m.contains("not a write id")));
 }
 
-fn temp_file(bytes: &[u8]) -> std::path::PathBuf {
+pub(super) fn temp_file(bytes: &[u8]) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("cardplan-cmd-{}.json", uuid::Uuid::now_v7()));
     std::fs::write(&path, bytes).unwrap();
     path

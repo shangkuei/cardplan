@@ -41,6 +41,15 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 let c = Client::new(&settings)?;
                 Ok(cell.get_or_init(|| c))
             };
+            let mut get = |path: &str| client()?.get(path);
+            if let Some(view) = card::view(command, default, &mut get)? {
+                if cli.json {
+                    output::json(&view.json);
+                } else {
+                    print!("{}", view.text);
+                }
+                return Ok(());
+            }
             if let Some(read) = read(command, default)? {
                 let listed = client()?.get(&read.path)?;
                 if !listed[read.list].is_array() {
@@ -56,7 +65,7 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 }
                 return Ok(());
             }
-            let mut prepared = prepare(command, default, &mut |path| client()?.get(path))?;
+            let mut prepared = prepare(command, default, &mut get)?;
             if cli.json {
                 // The rerun prints what the original command would have.
                 prepared.write.rerun.insert(0, "--json".into());
@@ -69,7 +78,7 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
             if cli.json {
                 output::json(&response);
             } else {
-                println!("{}", done_line(command, &response));
+                println!("{}", done_line(command, &response, default));
             }
             Ok(())
         }
@@ -240,6 +249,9 @@ pub fn prepare(
     default: Option<&str>,
     get: &mut Get<'_>,
 ) -> Result<Prepared, Failure> {
+    if let Some(prepared) = card::prepare(command, default, get)? {
+        return Ok(prepared);
+    }
     let prepared = match command {
         Command::Project(ProjectCommand::Add {
             slug,
@@ -306,20 +318,7 @@ pub fn prepare(
             write::write_id(write.write_id.as_deref())?;
             let scope = Scope::resolve(scope, default)?;
             let body = match (from_file, file) {
-                (Some(path), _) => std::fs::read(path).map_err(|e| {
-                    let message = format!("cannot read {}: {e}", path.display());
-                    let saved = std::path::absolute(path).is_ok_and(|p| {
-                        p.parent()
-                            .is_some_and(|d| d.ends_with(Path::new("cardplan").join("writes")))
-                    });
-                    if e.kind() == std::io::ErrorKind::NotFound && saved {
-                        format!(
-                            "{message}; the CLI removes its saved request once the server has answered it: if this line already got an answer, the write is settled"
-                        )
-                    } else {
-                        message
-                    }
-                })?,
+                (Some(path), _) => read_body_file(path)?,
                 (None, Some(path)) => {
                     let text = read_file(path)?;
                     let definition: Value = serde_json::from_slice(&text)
@@ -349,6 +348,7 @@ pub fn prepare(
         Command::Plan(PlanCommand::Ls { .. }) | Command::Schema(SchemaCommand::Ls { .. }) => {
             unreachable!("run handles reads first")
         }
+        Command::Card(_) | Command::Link(_) => unreachable!("card::prepare handles these"),
         Command::Login | Command::Use { .. } => unreachable!("run handles these first"),
     };
     Ok(prepared)
@@ -408,15 +408,39 @@ fn layer_version(get: &mut Get<'_>, scope: &Scope, name: &str) -> Result<u64, Fa
     }
 }
 
+/// The saved request a rerun names with `--from-file`.
+pub(crate) fn read_body_file(path: &Path) -> Result<Vec<u8>, String> {
+    std::fs::read(path).map_err(|e| {
+        let message = format!("cannot read {}: {e}", path.display());
+        let saved = std::path::absolute(path).is_ok_and(|p| {
+            p.parent()
+                .is_some_and(|d| d.ends_with(Path::new("cardplan").join("writes")))
+        });
+        if e.kind() == std::io::ErrorKind::NotFound && saved {
+            format!(
+                "{message}; the CLI removes its saved request once the server has answered it: if this line already got an answer, the write is settled"
+            )
+        } else {
+            message
+        }
+    })
+}
+
 fn read_file(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
 }
 
 /// The line printed after a write succeeds.
-fn done_line(command: &Command, response: &Value) -> String {
+fn done_line(command: &Command, response: &Value, default: Option<&str>) -> String {
+    if let Some(line) = card::done_line(command, response, default) {
+        return line;
+    }
     match command {
-        Command::Plan(PlanCommand::Ls { .. }) | Command::Schema(SchemaCommand::Ls { .. }) => {
-            unreachable!("run handles reads first")
+        Command::Plan(PlanCommand::Ls { .. })
+        | Command::Schema(SchemaCommand::Ls { .. })
+        | Command::Card(_)
+        | Command::Link(_) => {
+            unreachable!("run handles reads first, and card::done_line card writes")
         }
         Command::Project(_) => format!("Added project {}", output::cell(&response["slug"])),
         Command::Plan(_) => format!(
@@ -437,6 +461,8 @@ fn done_line(command: &Command, response: &Value) -> String {
         Command::Login | Command::Use { .. } => unreachable!("run handles these first"),
     }
 }
+
+mod card;
 
 #[cfg(test)]
 mod tests;

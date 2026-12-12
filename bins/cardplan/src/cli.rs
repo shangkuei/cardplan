@@ -1,6 +1,8 @@
 //! The command line.
 
-use clap::{ArgGroup, Args, Parser, Subcommand};
+use clap::{
+    ArgAction, ArgGroup, Args, CommandFactory as _, FromArgMatches as _, Parser, Subcommand,
+};
 use std::path::PathBuf;
 
 /// cardplan: one CLI for every card plan.
@@ -41,6 +43,76 @@ pub enum Command {
     /// Data schemas and type settings.
     #[command(subcommand)]
     Schema(SchemaCommand),
+    /// Cards.
+    #[command(subcommand)]
+    Card(CardCommand),
+    /// Links between cards: `start` (FROM opens once TO is done) or `finish` (FROM is
+    /// done only once TO is).
+    #[command(subcommand)]
+    Link(LinkCommand),
+}
+
+impl Cli {
+    /// Parses `args`. A `--finish` after `card add --link CODE` makes that link a
+    /// finish link, which takes the order of the arguments.
+    pub fn parse_args<I, T>(args: I) -> Result<Cli, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString> + Clone,
+    {
+        let matches = Cli::command().try_get_matches_from(args)?;
+        let mut cli = Cli::from_arg_matches(&matches)?;
+        let add = matches
+            .subcommand_matches("card")
+            .and_then(|m| m.subcommand_matches("add"));
+        if let (Command::Card(CardCommand::Add { links, .. }), Some(add)) = (&mut cli.command, add)
+        {
+            let at: Vec<usize> = add.indices_of("links").into_iter().flatten().collect();
+            // Only when given: a left-out flag has no indices to read.
+            let given = add.value_source("finish") == Some(clap::parser::ValueSource::CommandLine);
+            let finishes = add.indices_of("finish").filter(|_| given);
+            let refuse = |message: &str| {
+                let mut root = Cli::command();
+                // Building names each subcommand's usage after the program.
+                root.build();
+                let add = root
+                    .find_subcommand_mut("card")
+                    .and_then(|c| c.find_subcommand_mut("add"))
+                    .expect("card add exists");
+                add.error(clap::error::ErrorKind::ArgumentConflict, message)
+            };
+            for finish in finishes.into_iter().flatten() {
+                match at.iter().rposition(|&l| l < finish) {
+                    Some(i) if links[i].finish => {
+                        return Err(refuse("each --link takes one --finish"));
+                    }
+                    Some(i) => links[i].finish = true,
+                    None => {
+                        return Err(refuse("--finish must follow the --link it applies to"));
+                    }
+                }
+            }
+        }
+        Ok(cli)
+    }
+}
+
+/// A link `card add` makes: the target's code, and whether it is a finish link.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewLink {
+    pub to: String,
+    pub finish: bool,
+}
+
+impl std::str::FromStr for NewLink {
+    type Err = std::convert::Infallible;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(NewLink {
+            to: s.to_owned(),
+            finish: false,
+        })
+    }
 }
 
 /// Options every write takes.
@@ -140,6 +212,121 @@ pub enum SchemaCommand {
     },
 }
 
+/// A card: `PROJECT/CODE`, or `CODE` in the default project.
+pub type CardArg = String;
+
+#[derive(Debug, Subcommand)]
+pub enum CardCommand {
+    /// Add a card (owner). A rerun sends a saved request: `--plan` and `--from-file` only.
+    Add {
+        /// The card's code.
+        #[arg(required_unless_present = "from_file")]
+        code: Option<String>,
+        /// PROJECT/PLAN, or PLAN in the default project.
+        #[arg(long)]
+        plan: String,
+        #[arg(long, required_unless_present = "from_file")]
+        title: Option<String>,
+        /// The card's type, as the type settings name it.
+        #[arg(
+            long = "type",
+            value_name = "TYPE",
+            required_unless_present = "from_file"
+        )]
+        type_name: Option<String>,
+        /// Set a field: SCHEMA.FIELD=VALUE. Repeat it for each item of a list field.
+        #[arg(long, value_name = "SCHEMA.FIELD=VALUE")]
+        set: Vec<String>,
+        /// Link to a card the new one waits on before it opens; follow it with
+        /// `--finish` for a card it waits on before it is done.
+        #[arg(long = "link", value_name = "CODE")]
+        links: Vec<NewLink>,
+        /// Make the --link before it a finish link.
+        #[arg(long, action = ArgAction::Append, num_args = 0, default_missing_value = "true", requires = "links")]
+        finish: Vec<bool>,
+        /// Send this request body as it is (what a rerun line names).
+        #[arg(
+            long,
+            value_name = "FILE",
+            requires = "write_id",
+            conflicts_with_all = ["code", "title", "type_name", "set", "links"]
+        )]
+        from_file: Option<PathBuf>,
+        #[command(flatten)]
+        write: WriteOpts,
+    },
+    /// Show a card: its state, links, the cards it blocks and its fields by schema.
+    Show {
+        /// PROJECT/CODE, or CODE in the default project.
+        card: CardArg,
+    },
+    /// List cards. With --json, each card also carries its plan.
+    Ls {
+        /// PROJECT/PLAN, or PLAN in the default project; every plan of the default
+        /// project when left out.
+        #[arg(long)]
+        plan: Option<String>,
+        /// Only cards that can start.
+        #[arg(long)]
+        ready: bool,
+        #[arg(long)]
+        state: Option<String>,
+        #[arg(long = "type", value_name = "TYPE")]
+        type_name: Option<String>,
+        /// SCHEMA.FIELD=VALUE, on an indexed field.
+        #[arg(long = "where", value_name = "SCHEMA.FIELD=VALUE")]
+        filters: Vec<String>,
+    },
+    /// Archive a card (owner).
+    Archive {
+        /// PROJECT/CODE, or CODE in the default project.
+        card: CardArg,
+        /// Archive an active card too, dropping its claim.
+        #[arg(long)]
+        force: bool,
+        /// The card's lifecycle version; read from the server when left out.
+        #[arg(long, value_name = "V")]
+        if_version: Option<u64>,
+        #[command(flatten)]
+        write: WriteOpts,
+    },
+    /// Unarchive a card (owner).
+    Unarchive {
+        /// PROJECT/CODE, or CODE in the default project.
+        card: CardArg,
+        /// The card's lifecycle version; read from the server when left out.
+        #[arg(long, value_name = "V")]
+        if_version: Option<u64>,
+        #[command(flatten)]
+        write: WriteOpts,
+    },
+}
+
+/// Options of `link add` and `link rm`.
+#[derive(Debug, Args)]
+pub struct LinkArgs {
+    /// The card the link goes from: PROJECT/CODE, or CODE in the default project.
+    pub from: CardArg,
+    /// The card it goes to, in the same project.
+    pub to: String,
+    /// A finish link instead of a start link.
+    #[arg(long)]
+    pub finish: bool,
+    /// The FROM card's links version; read from the server when left out.
+    #[arg(long, value_name = "V")]
+    pub if_version: Option<u64>,
+    #[command(flatten)]
+    pub write: WriteOpts,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum LinkCommand {
+    /// Add a link (owner).
+    Add(LinkArgs),
+    /// Remove a link (owner).
+    Rm(LinkArgs),
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,5 +375,84 @@ mod tests {
             assert!(Cli::try_parse_from(args).is_err(), "{args:?}");
         }
         assert!(Cli::try_parse_from(["cardplan", "schema", "put", "risk", "-f", "x"]).is_ok());
+    }
+
+    #[test]
+    fn a_finish_flag_marks_the_link_before_it() {
+        let cli = Cli::parse_args([
+            "cardplan",
+            "card",
+            "add",
+            "C4",
+            "--plan=r",
+            "--title=t",
+            "--type=code",
+            "--link",
+            "C3",
+            "--finish",
+            "--link",
+            "D5",
+            "--finish",
+            "--link=E1",
+        ])
+        .unwrap();
+        let Command::Card(CardCommand::Add { links, .. }) = cli.command else {
+            panic!("not card add")
+        };
+        let kinds: Vec<(&str, bool)> = links.iter().map(|l| (l.to.as_str(), l.finish)).collect();
+        assert_eq!(kinds, [("C3", true), ("D5", true), ("E1", false)]);
+    }
+
+    #[test]
+    fn a_finish_flag_before_any_link_is_refused() {
+        let err = Cli::parse_args([
+            "cardplan",
+            "card",
+            "add",
+            "C4",
+            "--plan=r",
+            "--title=t",
+            "--type=code",
+            "--finish",
+            "--link=C3",
+            "--finish",
+        ])
+        .unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+        assert!(err.to_string().contains("cardplan card add"), "{err}");
+
+        // A second --finish for the same link is refused, not dropped.
+        let err = Cli::parse_args([
+            "cardplan",
+            "card",
+            "add",
+            "C4",
+            "--plan=r",
+            "--title=t",
+            "--type=code",
+            "--link=C3",
+            "--link=D5",
+            "--finish",
+            "--finish",
+        ])
+        .unwrap_err();
+        assert!(err.to_string().contains("one --finish"), "{err}");
+    }
+
+    #[test]
+    fn a_card_add_rerun_takes_no_content_flags() {
+        let base = [
+            "cardplan",
+            "card",
+            "add",
+            "--plan=demo/r",
+            "--from-file=f",
+            "--write-id=a",
+        ];
+        assert!(Cli::parse_args(base).is_ok());
+        for extra in ["C4", "--title=t", "--set=a.b=c", "--link=C3", "--type=code"] {
+            let args = [&base[..], &[extra]].concat();
+            assert!(Cli::parse_args(args).is_err(), "{extra}");
+        }
     }
 }
