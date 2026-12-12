@@ -428,8 +428,9 @@ pub enum Change {
         /// Card.
         card: i64,
     },
-    /// Mark an inbox item of the route's project handled at the write's server time,
-    /// unless it already is.
+    /// Mark an open inbox item of the route's project handled at the write's server time.
+    /// An item already handled is an internal error: the logic answers those without a
+    /// change.
     HandleInbox {
         /// Item id.
         id: i64,

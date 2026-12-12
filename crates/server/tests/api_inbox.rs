@@ -185,7 +185,7 @@ async fn a_replay_answers_the_stored_response() {
 #[tokio::test]
 async fn only_the_owner_settles_items() {
     let s = setup().await;
-    for id in ["1", "99"] {
+    for id in ["1", "99", "01", "x"] {
         let (code, body) = done(&s, id, SESSION, &format!("s{id}")).await;
         assert_eq!(code, StatusCode::FORBIDDEN, "{id}: {body}");
         assert_eq!(body["code"], "out_of_scope");
@@ -224,6 +224,13 @@ async fn an_archived_plan_hides_its_items_and_refuses_to_settle_them() {
     assert_eq!(code, StatusCode::FORBIDDEN);
     let (code, replay) = done(&s, "2", &s.owner, "a0").await;
     assert_eq!((code, replay), (StatusCode::OK, before));
+    // An item settled before is refused too, since the plan takes no writes.
+    let (code, body) = done(&s, "4", &s.owner, "a3").await;
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    // A whole-project session does not see them either.
+    s.whole_project_session().await;
+    let (_, inbox) = s.get("/api/v1/inbox", WHOLE).await;
+    assert_eq!(ids(&inbox), [3]);
     assert_eq!(inbox_events(&s).await.len(), 1);
 }
 
