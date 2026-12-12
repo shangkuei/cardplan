@@ -16,7 +16,7 @@ use axum::extract::Query;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, put};
+use axum::routing::{get, post, put};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -63,6 +63,14 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
         .route(
             "/api/v1/cards/{project}/{code}",
             get(cards::one::<S>).patch(cards::edit::<S>),
+        )
+        .route(
+            "/api/v1/cards/{project}/{code}/archive",
+            post(cards::archive::<S>),
+        )
+        .route(
+            "/api/v1/cards/{project}/{code}/unarchive",
+            post(cards::unarchive::<S>),
         )
         .fallback(|| async { ApiError::new(404, "not_found") })
         .method_not_allowed_fallback(|| async { ApiError::new(405, "method_not_allowed") })

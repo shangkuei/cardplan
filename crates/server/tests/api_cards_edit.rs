@@ -603,3 +603,19 @@ async fn a_merge_into_an_archived_plan_is_refused() {
         "{answer}"
     );
 }
+
+#[tokio::test]
+async fn a_workflow_version_sent_with_a_merge_is_checked() {
+    let s = setup().await;
+    let mut body = merge(json!("A2"), 1);
+    body["ifVersion"]["workflow"] = json!(9);
+    let (status, answer) = patch(&s, A1, &s.owner, "w1", body.clone()).await;
+    assert_eq!(
+        (status, answer["code"].as_str()),
+        (StatusCode::CONFLICT, Some("version_conflict")),
+        "{answer}"
+    );
+    body["ifVersion"]["workflow"] = json!(1);
+    let (status, answer) = patch(&s, A1, &s.owner, "w2", body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+}

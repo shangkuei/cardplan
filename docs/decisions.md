@@ -36,6 +36,8 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 - A card may be merged into a card that is itself merged: merges can chain, and only a loop of merges is refused.
 - Merging a card into a card whose plan is archived answers 422 `plan_archived`, like any write to that plan's cards.
 - A merge refused because its target card is archived answers 422 `card_archived` with a message only; `detail.cards` is empty.
+- Archiving or unarchiving a card that is already as asked still checks `ifVersion.lifecycle`: a stale version answers 409 `version_conflict`, not 200.
+- Archiving, unarchiving, merging and unmerging require `ifVersion.lifecycle`; a `workflow` version sent along is checked too (409 `version_conflict` when stale), since these writes can clear the claim or move the card back to the start.
 
 ## Data schemas
 

@@ -353,6 +353,11 @@ pub fn edit(
     if request.title.is_some() {
         named.insert(crate::card::TITLE_KEY.to_owned());
     }
+    // A merge or unmerge can move the workflow too: a workflow version sent with it is
+    // checked.
+    if request.fields.contains_key("lifecycle") && request.if_version.contains_key(WORKFLOW_KEY) {
+        named.insert(WORKFLOW_KEY.to_owned());
+    }
     card.check_if_version(&new_applied, &named, &request.if_version)
         .map_err(ContentError::Invalid)?;
 
@@ -604,26 +609,173 @@ fn check_merge(
         None => Merge::Out,
     };
     if active {
-        let mut value = serde_json::json!({"claim_hash": null, "claimed_at": null});
-        if merge == Merge::Out {
-            value["state"] = Value::from(input.workflow.initial());
-        }
-        let before = card.versions().get(WORKFLOW_KEY).copied();
-        builtin_schema(WORKFLOW_KEY)
-            .ok_or_else(|| ContentError::Bug("workflow is not a built-in schema".into()))?
-            .write(draft, &value, true)
-            // No request names the workflow: stored data it cannot advance is the server's.
-            .map_err(|e| ContentError::Bug(format!("workflow cannot be written: {e:?}")))?;
-        if draft.versions().get(WORKFLOW_KEY).copied() == before {
-            // A workflow stored without a version is at version 0.
-            let v = before
-                .unwrap_or(0)
-                .checked_add(1)
-                .ok_or_else(|| ContentError::Bug("workflow version cannot advance".into()))?;
-            draft.fields[WORKFLOW_KEY][VERSION_KEY] = Value::from(v);
-        }
+        let initial = (merge == Merge::Out).then(|| input.workflow.initial());
+        release(card, draft, initial)?;
     }
     Ok(Some((merge, active && merge == Merge::Into)))
+}
+
+/// Clears an active card's claim, and moves it to `initial` when given; the workflow
+/// always gets a new version.
+fn release(card: &Card, draft: &mut Card, initial: Option<&str>) -> Result<(), ContentError> {
+    let mut value = serde_json::json!({"claim_hash": null, "claimed_at": null});
+    if let Some(state) = initial {
+        value["state"] = Value::from(state);
+    }
+    let before = card.versions().get(WORKFLOW_KEY).copied();
+    builtin_schema(WORKFLOW_KEY)
+        .ok_or_else(|| ContentError::Bug("workflow is not a built-in schema".into()))?
+        .write(draft, &value, true)
+        // No request names the workflow: stored data it cannot advance is the server's.
+        .map_err(|e| ContentError::Bug(format!("workflow cannot be written: {e:?}")))?;
+    if draft.versions().get(WORKFLOW_KEY).copied() == before {
+        // A workflow stored without a version is at version 0.
+        let v = before
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| ContentError::Bug("workflow version cannot advance".into()))?;
+        draft.fields[WORKFLOW_KEY][VERSION_KEY] = Value::from(v);
+    }
+    Ok(())
+}
+
+/// Everything [`archive`] looks at besides the card.
+#[derive(Debug, Clone, Copy)]
+pub struct ArchiveInput<'a> {
+    /// Whether the caller is the owner; only the owner archives.
+    pub owner: bool,
+    /// The workflow of the card's plan.
+    pub workflow: &'a Workflow,
+    /// The effective type settings of the card's plan.
+    pub types: &'a TypeConfig,
+    /// The plan's lanes and phases.
+    pub plan: &'a PlanSettings,
+    /// The side the links module reads: the sources of incoming links with the incoming
+    /// edges when archiving, the card's link targets when unarchiving. Empty for a card
+    /// that is done or merged, since it stays closed and no link rule applies.
+    pub links: &'a LinkGraph,
+    /// The write's time, stored as `lifecycle.archived_at`.
+    pub now: &'a str,
+}
+
+/// An archive or unarchive request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveRequest {
+    /// `true` archives the card, `false` unarchives it.
+    pub archived: bool,
+    /// The client's `ifVersion`; `lifecycle` must be named, and `workflow` is checked
+    /// when sent.
+    pub if_version: BTreeMap<String, u64>,
+    /// The owner's force: an active, unmerged card archives only with it, and its claim
+    /// is cleared.
+    pub force: bool,
+}
+
+/// Decides archiving or unarchiving `card`: the owner only, with `ifVersion.lifecycle`.
+/// Archiving an active card takes force and clears its claim; unarchiving an active card
+/// returns it to the workflow's initial state. A card already in the asked state changes
+/// nothing. The links module checks the cards waiting on it (archive) and the cards it
+/// waits on (unarchive).
+pub fn archive(
+    registry: &Registry,
+    input: &ArchiveInput<'_>,
+    card: &Card,
+    request: &ArchiveRequest,
+) -> Result<ContentDecision, ContentError> {
+    if !input.owner {
+        return Err(ContentError::OutOfScope);
+    }
+    let applied: Vec<&str> = CardHead::of(card)
+        .type_name
+        .and_then(|t| input.types.get(&t))
+        .map(|d| d.schemas.iter().map(String::as_str).collect())
+        .unwrap_or_default();
+    let mut named = BTreeSet::from(["lifecycle".to_owned()]);
+    // Archiving can move the workflow too: a workflow version sent with it is checked.
+    if request.if_version.contains_key(WORKFLOW_KEY) {
+        named.insert(WORKFLOW_KEY.to_owned());
+    }
+    card.check_if_version(&applied, &named, &request.if_version)
+        .map_err(ContentError::Invalid)?;
+    let archived = card
+        .live("lifecycle")
+        .and_then(|l| l.get("archived_at"))
+        .is_some_and(|v| !v.is_null());
+    let mut draft = card.clone();
+    if archived == request.archived {
+        return Ok(ContentDecision {
+            forced: false,
+            versions: BTreeMap::new(),
+            card: draft,
+            index_rows: vec![],
+        });
+    }
+    let active = CardHead::of(card)
+        .state
+        .and_then(|s| input.workflow.class_of(&s))
+        == Some(StateClass::Active);
+    // A merged card is not worked on: it needs no force and keeps its state.
+    let releasable = active && merge_of(card).is_none();
+    let forced = request.archived && releasable;
+    if forced && !request.force {
+        return Err(ContentError::Rejected(Reject::new(
+            "lifecycle",
+            "card_active",
+        )));
+    }
+    let at = if request.archived {
+        Value::from(input.now)
+    } else {
+        Value::Null
+    };
+    builtin_schema("lifecycle")
+        .ok_or_else(|| ContentError::Bug("lifecycle is not a built-in schema".into()))?
+        .write(&mut draft, &serde_json::json!({ "archived_at": at }), true)
+        .map_err(|e| ContentError::Bug(format!("lifecycle cannot be written: {e:?}")))?;
+    if releasable {
+        // Archiving clears the claim; unarchiving also returns the card to the start.
+        let initial = (!request.archived).then(|| input.workflow.initial());
+        release(card, &mut draft, initial)?;
+    }
+    let snap = Snapshot {
+        card,
+        workflow: input.workflow,
+        types: input.types,
+        plan: Some(input.plan),
+        links: Some(input.links),
+    };
+    let op = if request.archived {
+        Operation::Archive
+    } else {
+        Operation::Unarchive
+    };
+    let change = CardChange {
+        op,
+        source: Source::Normal,
+        force: forced,
+        pr_in_request: false,
+        old: CardHead::of(card),
+        new: CardHead::of(&draft),
+    };
+    let decided = registry.run(&snap, &change, draft, &[], || Ok(()))?;
+    if !decided.effects.is_empty() {
+        return Err(ContentError::Bug(
+            "a module asked for effects on an archive".into(),
+        ));
+    }
+    let before = card.versions();
+    let versions = decided
+        .card
+        .versions()
+        .into_iter()
+        .filter(|(k, v)| before.get(k) != Some(v))
+        .collect();
+    Ok(ContentDecision {
+        forced,
+        versions,
+        card: decided.card,
+        index_rows: decided.index_rows,
+    })
 }
 
 /// Whether following stored merges from `from` reaches `to`.
