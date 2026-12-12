@@ -23,6 +23,10 @@ pub use sqlite::{SqliteRead, SqliteStore};
 pub use sqlite_write::constraint_of;
 pub use write::*;
 
+/// How long the server, and the benchmark that stands in for it, wait for the database
+/// lock.
+pub const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// The stored columns of a card plus the derived ones.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CardHead {

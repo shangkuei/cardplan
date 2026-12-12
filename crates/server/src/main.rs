@@ -4,7 +4,7 @@ use cardplan_server::app::prime::PublicUrl;
 use cardplan_server::app::secret::Secret;
 use cardplan_server::app::start;
 use cardplan_server::app::token;
-use cardplan_server::store::{AdminStore, SqliteStore};
+use cardplan_server::store::{AdminStore, BUSY_TIMEOUT, SqliteStore};
 use std::future::IntoFuture;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -18,9 +18,6 @@ const USAGE: &str =
 
 /// How long open connections may take to finish once a stop signal arrives.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// How long a command waits for the database lock.
-const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What `serve` was given as flags; [`settings`] fills the rest from the config file.
 #[derive(Debug, Default, PartialEq, Eq)]
