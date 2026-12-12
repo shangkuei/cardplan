@@ -57,7 +57,7 @@ pub fn prepare(
     let flags = title.is_some() || !set.is_empty() || !unset.is_empty();
     let flags = flags || merged_into.is_some() || *unmerge;
     let mut edit_file = None;
-    let body = match from_file {
+    let bytes = match from_file {
         Some(file) => read_body_file(file)?,
         None if flags => {
             if *force && merged_into.is_none() {
@@ -110,7 +110,7 @@ pub fn prepare(
     let w = Write {
         method: Method::Patch,
         path: card_path(&card),
-        body,
+        body: bytes,
         rerun: args(&["card", "edit", &card.full()]),
         content: true,
     };
@@ -157,7 +157,7 @@ impl Current {
             None => Ok(0),
             Some(v) => v.as_u64().ok_or_else(|| {
                 Failure::Local(format!(
-                    "the card's {key} version is not a whole number; pass --if-version {key}=V"
+                    "the card's {key} version is not a whole number; name the change with flags and pass --if-version {key}=V"
                 ))
             }),
         }
@@ -265,14 +265,15 @@ fn from_flags(
         }
         if builtin_schema(schema).is_some() {
             fields.entry(*schema).or_insert_with(|| json!({}))[*field] = Value::Null;
-        } else if !fields.contains_key(*schema) {
+            continue;
+        }
+        if !fields.contains_key(*schema) {
             let values = current.data(schema)?;
             fields.insert((*schema).to_owned(), Value::Object(values));
         }
-        if let Some(Value::Object(values)) = fields.get_mut(*schema)
-            && builtin_schema(schema).is_none()
-            && values.remove(*field).is_none()
-        {
+        let values = fields[*schema].as_object_mut().expect("data values");
+        let held = values.remove(*field);
+        if held.is_none() {
             return Err(Failure::Local(format!("{} holds no {path}", card.full())));
         }
     }

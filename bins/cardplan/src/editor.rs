@@ -23,7 +23,7 @@ pub fn edit(env: &Env, value: &Value) -> Result<Saved, Failure> {
         .filter(|e| !e.trim().is_empty())
         .ok_or_else(|| {
             Failure::Local(
-                "EDITOR is not set: set it, or name the changes with --title, --set, --unset, --merged-into or --unmerge".into(),
+                "EDITOR is not set (cardplan reads EDITOR only): set it, or name the changes with --title, --set, --unset, --merged-into or --unmerge".into(),
             )
         })?;
     let path = temp_path(env);
@@ -37,8 +37,12 @@ pub fn edit(env: &Env, value: &Value) -> Result<Saved, Failure> {
         remove(&path);
         return Err(Failure::Local(format!("{m}; nothing was sent")));
     }
-    let text = std::fs::read(&path)
-        .map_err(|e| Failure::Local(format!("cannot read {}: {e}", path.display())))?;
+    let text = std::fs::read(&path).map_err(|e| {
+        Failure::Local(format!(
+            "cannot read {} ({e}); nothing was sent, and your edit may still be in that file",
+            path.display()
+        ))
+    })?;
     // Some Windows editors save UTF-8 with a byte order mark.
     let text = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&text);
     match serde_json::from_slice(text) {

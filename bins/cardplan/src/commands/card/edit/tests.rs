@@ -586,3 +586,18 @@ fn force_with_no_change_is_refused() {
     let m = refused_edit(run);
     assert!(m.contains("--force goes with"), "{m}");
 }
+
+#[test]
+fn numbers_of_a_data_schema_go_back_as_the_server_wrote_them() {
+    // The server's answer as text: the CLI must read the number exactly to send the
+    // untouched field back unchanged with the data schema.
+    let text = primed().to_string().replace(
+        r#""model":"Opus 5.5""#,
+        r#""model":"Opus 5.5","score":985.6906946328695"#,
+    );
+    let answer: Value = serde_json::from_str(&text).unwrap();
+    let server = Server::new(vec![(PRIME, answer), (SCHEMAS, merged())]);
+    let p = flags(&server, &["--set=demo.count=2"]).unwrap();
+    let sent = String::from_utf8(p.write.body.clone()).unwrap();
+    assert!(sent.contains("985.6906946328695"), "{sent}");
+}

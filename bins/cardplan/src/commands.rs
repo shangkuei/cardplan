@@ -90,8 +90,13 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
             if let Some(file) = &prepared.edit_file {
                 match &response {
                     Ok(_) => crate::editor::remove(file),
+                    // The rerun line sends the saved request; the edit is only a copy.
+                    Err(Failure::Unknown) => eprintln!(
+                        "Your edit is also kept in {}; delete it once the rerun has answered",
+                        file.display()
+                    ),
                     Err(_) => eprintln!(
-                        "Your edit is kept in {}; once the write is settled, run card edit again and copy your changes over, or delete the file",
+                        "Your edit is kept in {}: run card edit again and copy your changes over, then delete the file",
                         file.display()
                     ),
                 }
