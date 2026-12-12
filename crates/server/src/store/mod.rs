@@ -133,8 +133,9 @@ impl std::error::Error for StoreError {}
 pub trait Reads: Send + Sync {
     /// The reads of one request.
     type Read: ReadStore;
-    /// Starts a read: every query on it sees the same state of the store, whatever
-    /// commits meanwhile. A request opens one and runs all its reads on it.
+    /// Starts a read: every query on it sees the same state of the store, the one its
+    /// first query found, whatever commits meanwhile. A request opens one and runs all its
+    /// reads on it.
     fn read(&self) -> impl Future<Output = Result<Self::Read, StoreError>> + Send;
 }
 

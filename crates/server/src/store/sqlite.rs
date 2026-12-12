@@ -54,6 +54,7 @@ impl SqliteStore {
 /// state of the store. Dropping it ends the transaction and returns the connection.
 #[derive(Debug)]
 pub struct SqliteRead {
+    // Not re-entrant: a method holding the guard must not call another method of `self`.
     tx: Mutex<Transaction<'static, Sqlite>>,
 }
 
