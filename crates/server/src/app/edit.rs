@@ -2,7 +2,6 @@
 
 use super::create::{refusal, target_codes};
 use super::project::valid_title;
-use super::schema::defined;
 use super::status::{
     Refs, bug, card_of, data_schemas, edge_of, end_of, field_invalid, field_refused, indexed_paths,
     plan_archived, refused_at, segment, types_of, workflow_of,
@@ -284,9 +283,7 @@ impl EditLogic<'_> {
         }
         names.sort();
         names.dedup();
-        // Type settings may list a schema before it is defined; skip such names, as status
-        // writes do.
-        let schemas = data_schemas(&rows, Some(head.plan_id), &defined(&rows, &names))?;
+        let schemas = data_schemas(&rows, Some(head.plan_id), &names)?;
         // Only the cards a link check looks at: the old and new targets and the sources of
         // incoming links. Cards further along are loaded to name a cycle, nothing more.
         let mut ends_of: Vec<i64> = links_of(&card).iter().map(|l| l.to).collect();

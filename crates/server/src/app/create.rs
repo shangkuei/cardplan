@@ -1,7 +1,6 @@
 //! Adding a card to a plan: the core decision run inside the store's transaction.
 
 use super::project::valid_title;
-use super::schema::defined;
 use super::status::{
     Refs, bug, data_schemas, end_of, error_detail, field_invalid, field_refused, indexed_paths,
     plan_archived, refused_at, segment, types_of, workflow_of,
@@ -171,9 +170,7 @@ impl CreateLogic<'_> {
             .and_then(|t| types.get(t))
             .map(|d| d.schemas.clone())
             .unwrap_or_default();
-        // Type settings may list a schema before it is defined; skip such names, as status
-        // writes do.
-        let schemas = data_schemas(&rows, Some(plan_id), &defined(&rows, &applied))?;
+        let schemas = data_schemas(&rows, Some(plan_id), &applied)?;
         let links = LinkGraph {
             ends: targets
                 .iter()
