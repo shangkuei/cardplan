@@ -72,3 +72,4 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 
 - Everything the `cardplan` CLI prints is English: help, results, errors and table headers. The rule that UI labels are in Traditional Chinese does not apply to the CLI.
 - The `cardplan` CLI's normal and build dependencies are `cardplan-core` and client crates only (`scripts/check-cli-deps.sh` checks them). Its tests may take `cardplan-server` and the crates it needs as dev-dependencies, to run the real CLI binary against a real server.
+- The CLI's kept versions only move forward: a prime answer never lowers them. When a prime answers a version lower than the one kept before its request, the server's data was likely reset or rolled back, so the CLI keeps its version and warns on stderr, naming the key, both versions and `cardplan cache clear PROJECT/CODE`. It does not overwrite the kept version on its own.
