@@ -14,7 +14,7 @@ use crate::target::{self, PlanRef};
 use crate::write::{self, Write};
 use serde_json::{Map, Value, json};
 
-/// The settings a plan edit writes, in the order the editor shows them.
+/// The settings a plan edit writes (the editor shows them sorted by name).
 const SETTINGS: [&str; 11] = [
     "title",
     "kicker",
@@ -105,7 +105,8 @@ fn show(plan: &PlanRef, shown: &Value) -> String {
         // Line by line, so hidden characters print as `?` and the lines stay.
         out.push('\n');
         for line in lede.trim_end().lines() {
-            out.push_str(&output::cell(&Value::from(line)));
+            // A tab is not hidden text: it indents.
+            out.push_str(&output::cell(&Value::from(line.replace('\t', "    "))));
             out.push('\n');
         }
     }
@@ -180,7 +181,11 @@ fn show(plan: &PlanRef, shown: &Value) -> String {
                 output::cell(&d["title"]),
                 output::cell(&d["decided_at"]),
                 // A decision may have no card.
-                output::cell(&d["card"]),
+                if d["card"].is_null() {
+                    "-".to_owned()
+                } else {
+                    reference(&d["card"])
+                },
             ));
         }
     }
@@ -379,6 +384,13 @@ pub fn prepare(
             for (key, value) in texts {
                 if let Some(v) = value {
                     set(key, Value::from(v.as_str()))?;
+                }
+            }
+            for (key, file) in files {
+                if file.is_some() && unset.iter().any(|u| u == key) {
+                    return Err(Failure::Local(format!(
+                        "{key} is both set and unset; give one"
+                    )));
                 }
             }
             for (key, file) in files {

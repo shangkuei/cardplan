@@ -167,7 +167,7 @@ pub enum PlanCommand {
     },
     /// Edit a plan's settings (owner). With no setting flags, opens $EDITOR on the
     /// settings a PATCH can write and sends what changed. A rerun sends a saved
-    /// request: the plan and `--from-file` only.
+    /// request: the plan, `--write-id` and `--from-file` only.
     Edit(Box<PlanEdit>),
 }
 

@@ -76,11 +76,11 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
             };
             let mut prepared = match edited {
                 Some(card::Edited::Write(p)) => p,
-                Some(card::Edited::Unchanged(card)) => {
+                Some(card::Edited::Unchanged(what)) => {
                     if cli.json {
                         output::json(&json!({ "changed": false }));
                     } else {
-                        println!("No changes to {card}; nothing was sent");
+                        println!("No changes to {what}; nothing was sent");
                     }
                     return Ok(());
                 }

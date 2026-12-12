@@ -236,7 +236,7 @@ fn bad_flags_are_refused_before_any_read() {
         ),
         (
             &["--unset=preamble", "--preamble-file=/nonexistent/p"],
-            "cannot read",
+            "both set and unset",
         ),
         (&["--link=Docs"], "is not LABEL=URL"),
         (
@@ -382,6 +382,10 @@ fn show_prints_the_plan_for_people() {
         json!({"title": "Kept", "body": null, "decided_at": "2026-12-11",
                      "ref": null, "card": null, "reopened": false}),
     );
+    server.answer["decisions"].as_array_mut().unwrap().push(
+        json!({"title": "Moved", "body": null, "decided_at": "2026-12-10",
+               "ref": null, "card": {"hidden": true}, "reopened": false}),
+    );
     let cli = parse(&["plan", "show", "round1"]);
     let mut get = |path: &str| server.get(path);
     let view = view(&cli.command, Some("demo"), &mut get).unwrap().unwrap();
@@ -399,6 +403,7 @@ fn show_prints_the_plan_for_people() {
         "C1, (a card you cannot read), (no card of the project)",
         "Use SQLite (reopened)  2026-12-12  D1\n",
         "Kept  2026-12-11  -\n",
+        "Moved  2026-12-10  (a card you cannot read)\n",
         "cards: 1\n",
         "ready",
     ] {
@@ -410,12 +415,27 @@ fn show_prints_the_plan_for_people() {
 #[test]
 fn show_cleans_the_lede_line_by_line() {
     let mut server = Server::new();
-    server.answer["plan"]["lede"] = json!("a\u{1b}[2J\nb\u{202e}c\n");
+    server.answer["plan"]["lede"] = json!("a\u{1b}[2J\nb\u{202e}c\n\t- d\n");
+    server.answer["plan"]["lane_label"] = json!("");
     let cli = parse(&["plan", "show", "round1"]);
     let mut get = |path: &str| server.get(path);
     let text = view(&cli.command, Some("demo"), &mut get)
         .unwrap()
         .unwrap()
         .text;
-    assert!(text.contains("\na?[2J\nb?c\n"), "{text}");
+    assert!(text.contains("\na?[2J\nb?c\n    - d\n"), "{text}");
+    assert!(text.contains("\nlanes:\n"), "{text}");
+}
+
+#[test]
+fn a_version_that_is_not_whole_says_what_to_do() {
+    let mut server = Server::new();
+    server.answer["plan"]["version"] = json!("4");
+    let m = local_error(flags(&server, &["--title=T"]));
+    assert!(m.ends_with("pass --if-version"), "{m}");
+    let m = local_error(flags(&server, &["--lane=a=A", "--if-version=4"]));
+    assert!(m.contains("--lane and --phase need it"), "{m}");
+    let edited = projection(&read()).unwrap();
+    let m = local_error(run(&server, &["plan", "edit", "round1"], Some(edited), true).result);
+    assert!(m.contains("name the change with flags"), "{m}");
 }

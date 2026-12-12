@@ -380,5 +380,5 @@ fn plan_edit_writes_from_flags_and_from_the_editor_and_plan_show_reads_it() {
     let out = s.cli(&["plan", "edit", "r", "--title=T", "--if-version=1"]);
     assert!(!out.status.success(), "{out:?}");
     let err = String::from_utf8(out.stderr).unwrap();
-    assert!(err.contains("version"), "{err}");
+    assert!(err.contains("version_conflict"), "{err}");
 }
