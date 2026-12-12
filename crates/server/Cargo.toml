@@ -29,7 +29,8 @@ sha2.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
 toml.workspace = true
+# Only the cardplan-bench binary uses it, to send requests to the router in process.
+tower.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
-tower.workspace = true
