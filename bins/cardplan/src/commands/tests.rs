@@ -26,7 +26,7 @@ fn assert_rerun_sends_the_same_bytes(args: &[&str], default: Option<&str>) {
     let words: Vec<&str> = rerun.iter().map(String::as_str).collect();
     let again = prepared(&words, Some("moved-elsewhere"));
     assert_eq!(again.write, first.write);
-    assert_eq!(again.write_id.as_deref(), Some("id-1"));
+    assert_eq!(again.write_id, "id-1");
 }
 
 fn body_of(p: &Prepared) -> Value {
@@ -212,5 +212,12 @@ fn the_printed_rerun_line_parses_back_into_the_same_write() {
     let words: Vec<&str> = words[1..].iter().map(String::as_str).collect();
     let again = prepared(&words, None);
     assert_eq!(again.write, first.write);
-    assert_eq!(again.write_id.as_deref(), Some("-id-9"));
+    assert_eq!(again.write_id, "-id-9");
+}
+
+#[test]
+fn a_bad_write_id_is_refused_while_preparing() {
+    let cli = parse(&["project", "add", "demo", "--write-id=a b"]);
+    let err = prepare(&cli.command, None).unwrap_err();
+    assert!(matches!(err, Failure::Local(m) if m.contains("not a write id")));
 }

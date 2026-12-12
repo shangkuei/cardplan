@@ -58,7 +58,17 @@ pub fn send(api: &dyn Api, write: &Write, write_id: &str) -> Result<Value, Failu
             Err(Failure::Unknown)
         }
         Answer::NotSent { reason } => Err(Failure::Local(reason)),
-        Answer::Definite { status, body } => parse(status, &body),
+        Answer::Definite { status, body } => {
+            let value = parse(status, &body)?;
+            // A 2xx page from something in front of the server is not a write's answer.
+            if !value.is_object() {
+                return Err(Failure::Local(format!(
+                    "{} answered {status} without cardplan's JSON, so this is not cardplan's answer: check the server address",
+                    api.server().as_str()
+                )));
+            }
+            Ok(value)
+        }
     }
 }
 
@@ -159,7 +169,7 @@ mod tests {
 
     #[test]
     fn shell_words_are_quoted_only_when_needed() {
-        assert_eq!(quote("demo/E4"), "demo/E4");
+        assert_eq!(quote("demo/round-4"), "demo/round-4");
         assert_eq!(quote("Opus 5.5"), "'Opus 5.5'");
         assert_eq!(quote("it's"), r"'it'\''s'");
         assert_eq!(quote(""), "''");
@@ -194,6 +204,14 @@ mod tests {
             send(&api, &project_write(), "id-6").unwrap()["slug"],
             "demo"
         );
+        let api = fake(Answer::Definite {
+            status: 200,
+            body: b"<html>portal</html>".to_vec(),
+        });
+        assert!(matches!(
+            send(&api, &project_write(), "id-8"),
+            Err(Failure::Local(m)) if m.contains("without cardplan's JSON")
+        ));
         let api = fake(Answer::NotSent {
             reason: "bad header".into(),
         });

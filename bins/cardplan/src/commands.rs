@@ -103,24 +103,23 @@ fn read_token() -> Result<String, String> {
     Ok(token)
 }
 
-/// A resolved write and the write id it was given, if any.
+/// A resolved write and its write id: the one given, checked, or a new one.
 #[derive(Debug)]
 pub struct Prepared {
     pub write: Write,
-    pub write_id: Option<String>,
+    pub write_id: String,
 }
 
 impl Prepared {
-    fn new(write: Write, opts: &WriteOpts) -> Prepared {
-        Prepared {
+    fn new(write: Write, opts: &WriteOpts) -> Result<Prepared, String> {
+        Ok(Prepared {
             write,
-            write_id: opts.write_id.clone(),
-        }
+            write_id: write::write_id(opts.write_id.as_deref())?,
+        })
     }
 
     fn send(&self, api: &dyn Api) -> Result<Value, Failure> {
-        let id = write::write_id(self.write_id.as_deref())?;
-        write::send(api, &self.write, &id)
+        write::send(api, &self.write, &self.write_id)
     }
 }
 
@@ -158,7 +157,7 @@ pub fn prepare(command: &Command, default: Option<&str>) -> Result<Prepared, Fai
                 body: body(&Value::Object(b)),
                 rerun,
             };
-            Prepared::new(w, write)
+            Prepared::new(w, write)?
         }
         Command::Plan(PlanCommand::Add {
             plan,
@@ -181,7 +180,7 @@ pub fn prepare(command: &Command, default: Option<&str>) -> Result<Prepared, Fai
                     format!("--workflow={workflow}"),
                 ],
             };
-            Prepared::new(w, write)
+            Prepared::new(w, write)?
         }
         Command::Login | Command::Use { .. } => unreachable!("run handles these first"),
     };
