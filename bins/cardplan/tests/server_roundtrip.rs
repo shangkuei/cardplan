@@ -695,4 +695,10 @@ fn prime_keeps_versions_per_token_and_session_and_cache_clear_drops_them() {
     );
     assert!(state_files(&s).is_empty());
     assert_eq!(s.cli(&["cache", "clear", "Bad"]).status.code(), Some(1));
+    let out = s.cli(&["cache", "clear", "C1"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("name one card as PROJECT/CODE"),
+        "{out:?}"
+    );
 }

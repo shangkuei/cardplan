@@ -48,7 +48,13 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                     _ => None,
                 };
                 let project = match (&card, which.as_deref()) {
-                    (None, Some(p)) => Some(target::project(Some(p), None)?),
+                    (None, Some(p)) => Some(target::project(Some(p), None).map_err(|e| {
+                        if target::valid_code(p) {
+                            format!("{e}; name one card as PROJECT/CODE")
+                        } else {
+                            e
+                        }
+                    })?),
                     _ => None,
                 };
                 let only = match (&card, &project) {

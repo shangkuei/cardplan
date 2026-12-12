@@ -97,7 +97,8 @@ pub enum Command {
 #[derive(Debug, Subcommand)]
 pub enum CacheCommand {
     /// Delete the state the CLI keeps for this server (claim ids, versions and pending
-    /// writes), for every token and session, each card inside its lock. Stop the CLI's
+    /// writes) of every card, one project or one card, for every token and session,
+    /// each card inside its lock. Stop the CLI's
     /// other runs on this machine first.
     Clear {
         /// Only this project's cards (PROJECT), or only one card (PROJECT/CODE).

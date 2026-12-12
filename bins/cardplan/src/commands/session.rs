@@ -328,7 +328,8 @@ pub fn prime(
             format!(
                 "the server answered {} version {} for {}/{}, lower than the {} kept here: \
                  its data may have been reset or rolled back; once you have checked, run \
-                 `cardplan cache clear {}/{}`",
+                 `cardplan cache clear {}/{}` (it also forgets the card's claim id and any \
+                 write still to be sent)",
                 output::cell(&Value::from(b.key.as_str())),
                 b.answered,
                 card.project,
@@ -841,7 +842,8 @@ mod tests {
             [
                 "the server answered workflow version 2 for demo/C1, lower than the 7 kept here: \
               its data may have been reset or rolled back; once you have checked, run \
-              `cardplan cache clear demo/C1`"
+              `cardplan cache clear demo/C1` (it also forgets the card's claim id and any \
+              write still to be sent)"
             ]
         );
     }
