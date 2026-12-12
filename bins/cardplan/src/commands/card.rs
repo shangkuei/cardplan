@@ -68,10 +68,15 @@ pub fn view(
                     let Some(plans) = listed["plans"].as_array() else {
                         return Err(not_cardplan());
                     };
-                    plans
-                        .iter()
-                        .filter_map(|p| p["slug"].as_str())
-                        .filter(|slug| target::valid_slug(slug))
+                    let mut slugs = Vec::new();
+                    for slug in plans.iter().map(|p| p["slug"].as_str()) {
+                        match slug {
+                            Some(slug) if target::valid_slug(slug) => slugs.push(slug),
+                            _ => return Err(not_cardplan()),
+                        }
+                    }
+                    slugs
+                        .into_iter()
                         .map(|slug| PlanRef {
                             project: project.clone(),
                             plan: slug.to_owned(),
@@ -123,7 +128,7 @@ pub fn view(
             }
             if skipped > 0 && skipped == plans.len() {
                 return Err(Failure::Local(
-                    "no plan indexes the --where fields; check their names".into(),
+                    "every plan does not index a --where field or refuses its value; check the names and values".into(),
                 ));
             }
             View {
@@ -417,7 +422,8 @@ fn set_fields(
 /// The version of `schema` on `card`, read from the server.
 fn card_version(get: &mut Get<'_>, card: &CardRef, schema: &str) -> Result<u64, Failure> {
     let shown = get(&card_path(card))?;
-    let Some(versions) = shown["versions"].as_object() else {
+    let (Some(versions), true) = (shown["versions"].as_object(), shown["fields"].is_object())
+    else {
         return Err(not_cardplan());
     };
     // The server counts a schema the card has never written as version 0.

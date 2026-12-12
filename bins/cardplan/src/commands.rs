@@ -426,7 +426,7 @@ pub(crate) fn read_body_file(path: &Path) -> Result<Vec<u8>, String> {
     })
 }
 
-pub(crate) fn read_file(path: &Path) -> Result<Vec<u8>, String> {
+fn read_file(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
 }
 
