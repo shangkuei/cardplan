@@ -702,3 +702,14 @@ fn a_data_schema_takes_only_the_version_read_with_it() {
     .unwrap();
     assert_eq!(body_of(&p)["ifVersion"], json!({"plan": 9}));
 }
+
+#[test]
+fn a_given_version_stands_in_for_one_that_cannot_be_read() {
+    let mut prime = primed();
+    prime["versions"]["plan"] = json!("two");
+    let server = Server::new(vec![(PRIME, prime), (SCHEMAS, merged())]);
+    let m = local_error(flags(&server, &["--set=plan.order=4"]));
+    assert!(m.contains("pass --if-version plan=V"), "{m}");
+    let p = flags(&server, &["--set=plan.order=4", "--if-version=plan=2"]).unwrap();
+    assert_eq!(body_of(&p)["ifVersion"], json!({"plan": 2}));
+}

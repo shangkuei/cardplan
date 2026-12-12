@@ -320,18 +320,21 @@ fn from_flags(
     }
     let mut versions = Map::new();
     for key in named {
-        let read = current.version(&key)?;
         let v = match given.get(&key) {
             // A data schema goes whole, built from the values read: a version other than
             // the one read with them would let the server take those values over a newer
             // write.
-            Some(v) if *v != read && whole(&key) => {
-                return Err(Failure::Local(format!(
-                    "--if-version {key}={v}: the card's {key} is at version {read}, and the CLI sends {key} whole from what it read at that version; drop the flag or edit again"
-                )));
+            Some(v) if whole(&key) => {
+                let read = current.version(&key)?;
+                if *v != read {
+                    return Err(Failure::Local(format!(
+                        "--if-version {key}={v}: the card's {key} is at version {read}, and the CLI sends {key} whole from what it read at that version; drop the flag or edit again"
+                    )));
+                }
+                read
             }
             Some(v) => *v,
-            None => read,
+            None => current.version(&key)?,
         };
         versions.insert(key, Value::from(v));
     }

@@ -39,6 +39,13 @@ pub fn edit(env: &Env, value: &Value) -> Result<Saved, Failure> {
         Ok(s) if !s.success() => Err(format!("the editor `{editor}` exited with {s}")),
         Ok(_) => Ok(()),
     };
+    // An editor that saves by renaming a new file over this one drops its mode; the
+    // file may be kept, so it is made private again.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
     if let Err(m) = outcome {
         // Some editors exit non-zero after a save: keep what changed.
         if std::fs::read(&path).is_ok_and(|now| now != written.as_bytes()) {
@@ -49,13 +56,6 @@ pub fn edit(env: &Env, value: &Value) -> Result<Saved, Failure> {
         }
         remove(&path);
         return Err(Failure::Local(format!("{m}; nothing was sent")));
-    }
-    // An editor that saves by renaming a new file over this one drops its mode; the
-    // file may be kept, so it is made private again.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     }
     let text = std::fs::read(&path).map_err(|e| {
         Failure::Local(format!(
