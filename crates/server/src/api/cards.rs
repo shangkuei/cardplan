@@ -1,12 +1,11 @@
 //! `/api/v1/plans/{project}/{plan}/cards` and `/api/v1/cards/{project}/{code}`.
 
-use super::schemas::REGISTRY;
 use super::{
     ApiError, Shared, Store, body, json_response, query, reader, write_request, writer, written,
 };
 use crate::app::card::{self, Filters};
 use crate::app::{archive as archive_card, create, edit as edit_card};
-use crate::store::{Route, StoreError};
+use crate::store::Route;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -102,9 +101,7 @@ pub async fn add<S: Store>(
             plan: Some(plan),
         };
         let request = write_request(&caller, route, &method, &uri, &headers, &raw)?;
-        let registry = REGISTRY
-            .as_ref()
-            .map_err(|e| ApiError::from(StoreError::Internal(e.clone())))?;
+        let registry = app.registry();
         Ok::<_, ApiError>(written(create::create(&app, registry, &request).await))
     };
     run.await.unwrap_or_else(IntoResponse::into_response)
@@ -130,9 +127,7 @@ pub async fn edit<S: Store>(
             plan: None,
         };
         let request = write_request(&caller, route, &method, &uri, &headers, &raw)?;
-        let registry = REGISTRY
-            .as_ref()
-            .map_err(|e| ApiError::from(StoreError::Internal(e.clone())))?;
+        let registry = app.registry();
         Ok::<_, ApiError>(written(edit_card::edit(&app, registry, &request).await))
     };
     run.await.unwrap_or_else(IntoResponse::into_response)
@@ -265,9 +260,7 @@ async fn card_op<S: Store>(
             plan: None,
         };
         let request = write_request(&caller, route, &method, &uri, &headers, &raw)?;
-        let registry = REGISTRY
-            .as_ref()
-            .map_err(|e| ApiError::from(StoreError::Internal(e.clone())))?;
+        let registry = app.registry();
         let outcome = match op {
             CardOp::Archive(archived) => {
                 archive_card::archive(&app, registry, &request, archived).await
