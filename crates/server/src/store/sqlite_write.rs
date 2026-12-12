@@ -100,8 +100,13 @@ async fn run(
         ),
         None => None,
     };
-    // The plan the write is about: the route card's, or the one the route names.
-    let home_plan = card.as_ref().map(|c| c.plan_id).or(route_plan);
+    // The plan the write is about: the route card's, the one the route names, or the
+    // plan of the route inbox item's card.
+    let home_plan = card
+        .as_ref()
+        .map(|c| c.plan_id)
+        .or(route_plan)
+        .or(inbox.as_ref().map(|i| i.plan_id));
     let plan_archived = match home_plan {
         Some(id) => q!("plan_archived")
             .bind(id)

@@ -1,6 +1,6 @@
 //! The inbox: listing the items not handled yet, and settling one (the owner's).
 
-use super::status::{bug, field_invalid, field_refused, segment};
+use super::status::{bug, field_invalid, field_refused, plan_archived, segment};
 use super::token::{Caller, ReadScope};
 use super::write::App;
 use crate::store::{
@@ -10,7 +10,7 @@ use crate::store::{
 use cardplan_core::error::FieldReason;
 use serde_json::{Value, json};
 
-/// The items not handled yet in the plans the caller reads, newest first: `{items:
+/// The items not handled yet in the active plans the caller reads, newest first: `{items:
 /// [{id, kind, text, created_at, card: {ref, code, title}, plan, pr, note}]}`, where
 /// `pr` is the card's pull request and `note` the note of the write that added the item.
 pub async fn list<S: ReadStore>(store: &S, caller: &Caller) -> Result<Value, StoreError> {
@@ -47,7 +47,8 @@ fn item_json(row: &InboxRow) -> Value {
 
 /// Settles the route's inbox item (owner): answers `{id, handled_at}`. An open item is
 /// handled at the write's time with one `inbox` event; an item handled before answers
-/// its stored time and writes no event. The body is empty or `{}`.
+/// its stored time and writes no event. An item of an archived plan answers 422
+/// `plan_archived`. The body is empty or `{}`.
 pub async fn done<S: WriteStore>(
     app: &App<S>,
     request: &WriteRequest,
@@ -93,6 +94,11 @@ impl WriteLogic for DoneLogic {
         let Some(item) = base.inbox.as_ref() else {
             return Err(bug("an inbox write without its item"));
         };
+        // An archived plan takes no card writes, settling its items included; its items
+        // are not listed either.
+        if base.plan_archived {
+            return Err(plan_archived());
+        }
         parse(&request.body)?;
         if let Some(handled_at) = &item.handled_at {
             // Already settled: not a conflict, and nothing to write but the receipt.

@@ -7,5 +7,5 @@ SELECT i.id, i.kind, i.text, i.created_at, c.code, c.title, p.slug, pl.slug,
   JOIN project p ON p.id = c.project_id
   JOIN plan pl ON pl.id = c.plan_id
   JOIN event e ON e.id = i.event_id
- WHERE i.handled_at IS NULL
+ WHERE i.handled_at IS NULL AND pl.status = 'active'
  ORDER BY i.created_at DESC, i.id DESC

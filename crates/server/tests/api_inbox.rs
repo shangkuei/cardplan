@@ -206,16 +206,24 @@ async fn an_unknown_item_is_not_found() {
 }
 
 #[tokio::test]
-async fn an_item_of_an_archived_plan_can_still_be_settled() {
+async fn an_archived_plan_hides_its_items_and_refuses_to_settle_them() {
     let s = setup().await;
+    // Settled before the plan was archived: the receipt still replays.
+    let (_, before) = done(&s, "2", &s.owner, "a0").await;
     sqlx::query("UPDATE plan SET status = 'archived' WHERE id = 1")
         .execute(s.store.pool())
         .await
         .unwrap();
     let (_, inbox) = s.get("/api/v1/inbox", &s.owner).await;
-    assert_eq!(ids(&inbox), [5, 3, 2, 1]);
+    assert_eq!(ids(&inbox), [5, 3]);
     let (code, body) = done(&s, "1", &s.owner, "a1").await;
-    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "plan_archived");
+    // A session is refused on scope first.
+    let (code, _) = done(&s, "1", SESSION, "a2").await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+    let (code, replay) = done(&s, "2", &s.owner, "a0").await;
+    assert_eq!((code, replay), (StatusCode::OK, before));
     assert_eq!(inbox_events(&s).await.len(), 1);
 }
 
