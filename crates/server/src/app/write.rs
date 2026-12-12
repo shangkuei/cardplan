@@ -87,7 +87,7 @@ pub struct App<S> {
     secret: Secret,
     registry: Registry,
     committed: broadcast::Sender<Committed>,
-    public_url: Option<String>,
+    public_url: Option<super::prime::PublicUrl>,
 }
 
 impl<S: std::fmt::Debug> std::fmt::Debug for App<S> {
@@ -128,16 +128,17 @@ impl<S: WriteStore> App<S> {
         &self.registry
     }
 
-    /// This app with the server's public base URL, which page links start with; a value
-    /// that [`public_url`](super::prime::public_url) refuses is dropped.
-    pub fn with_public_url(mut self, url: Option<String>) -> Self {
-        self.public_url = url.as_deref().and_then(super::prime::public_url);
+    /// This app with the server's public base URL, which page links start with.
+    pub fn with_public_url(mut self, url: Option<super::prime::PublicUrl>) -> Self {
+        self.public_url = url;
         self
     }
 
     /// The server's public base URL, without a trailing slash; `None` when not set.
     pub fn public_url(&self) -> Option<&str> {
-        self.public_url.as_deref()
+        self.public_url
+            .as_ref()
+            .map(super::prime::PublicUrl::as_str)
     }
 
     /// The store.

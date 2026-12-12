@@ -528,8 +528,9 @@ async fn an_archived_plan_takes_no_status_write_and_offers_no_move() {
 async fn the_page_url_starts_with_the_public_url() {
     let mut s = setup().await;
     let secret = cardplan_server::app::secret::Secret::new("s".repeat(32)).unwrap();
-    let app = cardplan_server::app::write::App::new(s.store.clone(), secret)
-        .with_public_url(Some("https://plan.example.com".into()));
+    let app = cardplan_server::app::write::App::new(s.store.clone(), secret).with_public_url(
+        cardplan_server::app::prime::PublicUrl::parse("https://plan.example.com"),
+    );
     s.router = cardplan_server::api::router(std::sync::Arc::new(app));
     let (code, _, text) = get_text(&s, &format!("{A1}/prompt"), SESSION).await;
     assert_eq!(code, StatusCode::OK, "{text}");

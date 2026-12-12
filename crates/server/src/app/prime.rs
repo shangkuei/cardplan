@@ -226,35 +226,52 @@ pub async fn prompt<S: ReadStore>(
     Ok(Ok(text))
 }
 
-/// A public base URL as `serve --public-url` takes it: `http://` or `https://`, a host
-/// with an optional numeric port, and an optional path, with no query, fragment or user
-/// info. Trailing slashes are dropped.
-pub fn public_url(raw: &str) -> Option<String> {
-    let rest = raw
-        .strip_prefix("https://")
-        .or_else(|| raw.strip_prefix("http://"))?;
+/// The server's public base URL, which page links start with: `http://` or `https://`
+/// (written lowercase), a host (an IPv6 one in brackets) with an optional numeric port, and
+/// an optional path, with no query, fragment or user info, and no trailing slash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublicUrl(String);
+
+impl PublicUrl {
+    /// `raw` as a public URL; `None` when it is not one.
+    pub fn parse(raw: &str) -> Option<Self> {
+        public_url(raw).map(Self)
+    }
+
+    /// The URL, without a trailing slash.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+fn public_url(raw: &str) -> Option<String> {
+    let (scheme, rest) = raw.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "https" && scheme != "http" {
+        return None;
+    }
     let authority = rest.split('/').next().unwrap_or_default();
-    // A bracketed IPv6 host keeps its colons; any other host has none.
-    let (host, port) = match authority.strip_prefix('[') {
+    // A bracketed IPv6 host keeps its colons; any other host has none, and no brackets.
+    let (host, port, brackets) = match authority.strip_prefix('[') {
         Some(inner) => {
             let (ip, after) = inner.split_once(']')?;
-            (
-                ip,
-                after
-                    .strip_prefix(':')
-                    .or((!after.is_empty()).then_some("x")),
-            )
+            ip.parse::<std::net::Ipv6Addr>().ok()?;
+            let port = after
+                .strip_prefix(':')
+                .or((!after.is_empty()).then_some("x"));
+            (ip, port, 2)
         }
         None => match authority.split_once(':') {
-            Some((host, port)) => (host, Some(port)),
-            None => (authority, None),
+            Some((host, port)) => (host, Some(port), 0),
+            None => (authority, None, 0),
         },
     };
     let port_ok =
         port.is_none_or(|p| p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok());
     let clean = |c: char| c.is_ascii_graphic() && !"?#@\"<>\\^`{|}".contains(c);
-    (!host.is_empty() && port_ok && raw.chars().all(clean))
-        .then(|| raw.trim_end_matches('/').to_owned())
+    let only_host_brackets = rest.matches(['[', ']']).count() == brackets;
+    (!host.is_empty() && port_ok && only_host_brackets && rest.chars().all(clean))
+        .then(|| format!("{scheme}://{}", rest.trim_end_matches('/')))
 }
 
 fn internal(message: impl ToString) -> StoreError {
@@ -447,6 +464,10 @@ mod tests {
             public_url("http://localhost:9000/cp").as_deref(),
             Some("http://localhost:9000/cp")
         );
+        assert_eq!(
+            public_url("HTTPS://Plan.example.com").as_deref(),
+            Some("https://Plan.example.com")
+        );
         for bad in [
             "",
             "plan.example.com",
@@ -465,6 +486,10 @@ mod tests {
             "https://[::1",
             "https://[::1]x",
             "https://x/{a}",
+            "https://a]b",
+            "https://a[b",
+            "http://[zz]",
+            "http://[::1]/[x]",
         ] {
             assert_eq!(public_url(bad), None, "{bad}");
         }

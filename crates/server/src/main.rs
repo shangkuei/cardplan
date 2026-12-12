@@ -1,6 +1,6 @@
 use cardplan_server::api;
 use cardplan_server::app::plugins;
-use cardplan_server::app::prime;
+use cardplan_server::app::prime::PublicUrl;
 use cardplan_server::app::secret::Secret;
 use cardplan_server::app::token;
 use cardplan_server::app::write::App;
@@ -27,7 +27,7 @@ enum Command {
     Serve {
         db: PathBuf,
         listen: String,
-        public_url: Option<String>,
+        public_url: Option<PublicUrl>,
     },
     Migrate {
         db: PathBuf,
@@ -72,7 +72,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
             listen: listen.ok_or("--listen is required")?,
             public_url: public_url
                 .map(|raw| {
-                    prime::public_url(&raw).ok_or(
+                    PublicUrl::parse(&raw).ok_or(
                         "--public-url must be an http:// or https:// URL with a host and no query, fragment or user info",
                     )
                 })
@@ -253,7 +253,7 @@ mod tests {
             Ok(Command::Serve {
                 db: "a.db".into(),
                 listen: "x:1".into(),
-                public_url: Some("https://plan.example.com".into()),
+                public_url: PublicUrl::parse("https://plan.example.com"),
             })
         );
         assert_eq!(
