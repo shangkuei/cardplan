@@ -114,6 +114,7 @@ fn request(write_id: &str, token: i64, code: &str, body: Value) -> WriteRequest 
             project: Some("demo".into()),
             card: Some(code.into()),
             plan: None,
+            inbox: None,
         },
         method: "POST",
         path_and_query: &path,
