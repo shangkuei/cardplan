@@ -625,7 +625,7 @@ async fn an_archived_plan_takes_no_status_writes_but_replays_still_answer() {
 }
 
 #[tokio::test]
-async fn a_type_may_list_a_schema_that_is_not_defined_yet() {
+async fn a_type_listing_an_undefined_schema_refuses_status_writes() {
     let (app, reg) = seeded().await;
     let types = json!({"types": {
         "code": {"schemas": ["later"], "behaviours": ["pr_on_review"], "finish_targets": ["decide"]},
@@ -638,6 +638,13 @@ async fn a_type_may_list_a_schema_that_is_not_defined_yet() {
     .await
     .unwrap();
     let body = json!({"to": "doing", "ifVersion": {"workflow": 1}});
-    applied(send(&app, &reg, "w1", OWNER, "A1", body).await);
-    assert_eq!(card(&app, "A1").await["workflow"]["state"], "doing");
+    let (status, code, detail) = refused(send(&app, &reg, "w1", OWNER, "A1", body).await);
+    assert_eq!((status, code.as_str()), (422, "schema_incompatible"));
+    assert_eq!(
+        detail,
+        json!({"issues": [{"reason": "unknown_schema", "detail": "later",
+                           "path": "/types/code/schemas/0"}]})
+    );
+    assert_eq!(card(&app, "A1").await["workflow"]["state"], "todo");
+    assert_eq!(count(&app, "SELECT count(*) FROM event").await, 0);
 }

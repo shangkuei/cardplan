@@ -267,7 +267,7 @@ async fn a_merged_active_card_needs_no_force_and_keeps_its_state() {
 }
 
 #[tokio::test]
-async fn a_type_may_list_a_schema_that_is_not_defined_yet() {
+async fn a_type_listing_an_undefined_schema_refuses_archiving() {
     let s = setup().await;
     sqlx::query(
         r#"UPDATE schema_def SET body = '{"types": {"code": {"schemas": ["extra", "later"]}, "op": {"schemas": []}}}'
@@ -276,14 +276,16 @@ async fn a_type_may_list_a_schema_that_is_not_defined_yet() {
     .execute(s.store.pool())
     .await
     .unwrap();
-    let (status, answer) = post(&s, &format!("{A1}/archive"), &s.owner, "a1", v(1)).await;
-    assert_eq!(status, StatusCode::OK, "{answer}");
-    let (status, answer) = post(&s, &format!("{A1}/unarchive"), &s.owner, "a2", v(2)).await;
-    assert_eq!(status, StatusCode::OK, "{answer}");
-    // The defined schema's index stays.
-    assert!(
-        s.index(1)
-            .await
-            .contains(&("extra.model".into(), "m1".into()))
-    );
+    let events = s.payloads().await.len();
+    for (op, key) in [("archive", "a1"), ("unarchive", "a2")] {
+        let (status, answer) = post(&s, &format!("{A1}/{op}"), &s.owner, key, v(1)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        assert_eq!(answer["code"], "schema_incompatible", "{answer}");
+        assert_eq!(
+            answer["detail"]["issues"],
+            json!([{"reason": "unknown_schema", "detail": "later",
+                    "path": "/types/code/schemas/1"}])
+        );
+    }
+    assert_eq!(s.payloads().await.len(), events);
 }

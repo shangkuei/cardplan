@@ -622,9 +622,34 @@ pub(super) fn reindex(
 pub(super) fn defined(rows: &[&SchemaRow], names: &[String]) -> Vec<String> {
     names
         .iter()
-        .filter(|n| rows.iter().any(|r| r.name == **n && r.plan_id.is_none()))
+        .filter(|n| is_defined(rows, n))
         .cloned()
         .collect()
+}
+
+fn is_defined(rows: &[&SchemaRow], name: &str) -> bool {
+    rows.iter().any(|r| r.name == name && r.plan_id.is_none())
+}
+
+/// The refusal of a write to a card whose type `type_name` lists, in `names`, a data
+/// schema with no project layer: 422 `schema_incompatible` with an `unknown_schema` issue
+/// for each such name, as a type settings write naming it would get. `None` when every
+/// listed schema is defined.
+pub(super) fn undefined_refusal(
+    rows: &[&SchemaRow],
+    type_name: &str,
+    names: &[String],
+) -> Option<Reject> {
+    let issues: Vec<Value> = names
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| !is_defined(rows, n))
+        .map(|(i, n)| {
+            json!({"reason": "unknown_schema", "detail": n,
+                   "path": format!("/types/{type_name}/schemas/{i}")})
+        })
+        .collect();
+    (!issues.is_empty()).then(|| reject(422, "schema_incompatible", json!({ "issues": issues })))
 }
 
 /// Names `scope` as the plan of every issue that names none.

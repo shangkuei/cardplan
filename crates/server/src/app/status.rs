@@ -1,6 +1,6 @@
 //! Status and note writes: the core decision run inside the store's transaction.
 
-use super::schema::defined;
+use super::schema::undefined_refusal;
 use super::secret::{claim_hash, hex};
 use super::write::App;
 use crate::store::{
@@ -519,9 +519,11 @@ impl StatusLogic<'_> {
             .get(&head.type_name)
             .map(|d| d.schemas.clone())
             .unwrap_or_default();
-        // Type settings may list a schema before it is defined; a status write leaves the
-        // data alone, so it skips such names rather than failing on them.
-        let schemas = data_schemas(&rows, Some(head.plan_id), &defined(&rows, &applied))?;
+        // Stored type settings may list a schema that has no project layer.
+        if let Some(reject) = undefined_refusal(&rows, &head.type_name, &applied) {
+            return Ok(Err(reject));
+        }
+        let schemas = data_schemas(&rows, Some(head.plan_id), &applied)?;
         let data: Vec<&DataSchema> = schemas.iter().collect();
         let ends = snapshot
             .cards
