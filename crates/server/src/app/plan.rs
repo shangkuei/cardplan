@@ -313,11 +313,13 @@ fn valid_url(url: &str) -> bool {
                 Some((host, port)) => (host, Some(port)),
                 None => (authority, None),
             };
-            // A name or an IPv4 address: letters (any script), digits, `-`, `.`, `_`.
+            // A name or an IPv4 address: ASCII letters and digits, `-`, `.`, `_`, or
+            // any non-ASCII character (internationalised names; hidden ones are refused
+            // below).
             if host.is_empty()
-                || !host
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '.' | '_'))
+                || !host.chars().all(|c| {
+                    !c.is_ascii() || c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')
+                })
             {
                 return false;
             }
@@ -415,11 +417,25 @@ impl WriteLogic for PlanLogic {
         let mut allowed = SETTINGS.to_vec();
         allowed.push("ifVersion");
         let b = body(request, &allowed)?;
-        let if_version = match b.get("ifVersion") {
-            Some(Value::Object(m)) if m.len() == 1 => m.get("plan").and_then(Value::as_i64),
-            _ => None,
+        // As other writes answer: a missing version is 400 `if_version_missing`, an
+        // unknown key 400 `if_version_unknown`, a malformed one 422 `field_invalid`.
+        let malformed = || invalid("/ifVersion", "expected {\"plan\": N}");
+        let versions = match b.get("ifVersion") {
+            None | Some(Value::Null) => serde_json::Map::new(),
+            Some(Value::Object(m)) => m.clone(),
+            Some(_) => return Err(malformed()),
+        };
+        let mut unknown: Vec<&String> = versions.keys().filter(|k| *k != "plan").collect();
+        if !unknown.is_empty() {
+            unknown.sort();
+            return Err(reject(400, "if_version_unknown", json!({"keys": unknown})));
         }
-        .ok_or_else(|| invalid("/ifVersion", "expected {\"plan\": N}"))?;
+        let if_version = match versions.get("plan") {
+            None => {
+                return Err(reject(400, "if_version_missing", json!({"keys": ["plan"]})));
+            }
+            Some(v) => v.as_i64().ok_or_else(malformed)?,
+        };
         let stored = snapshot
             .plan
             .as_ref()

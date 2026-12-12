@@ -168,13 +168,43 @@ async fn the_version_must_match() {
         json!({"mismatches": [{"key": "plan", "expected": 2, "actual": 1}],
                "versions": {"plan": 1}})
     );
-    for body in [
-        json!({"title": "New"}),
-        json!({"ifVersion": {}, "title": "New"}),
-        json!({"ifVersion": {"plan": 1, "title": 1}}),
-        json!({"ifVersion": {"plan": "1"}}),
+    // As other writes answer: a missing version is 400 `if_version_missing`, an
+    // unknown key 400 `if_version_unknown`, a malformed one 422 `field_invalid`.
+    for (body, code, detail) in [
+        (
+            json!({"title": "New"}),
+            "if_version_missing",
+            json!({"keys": ["plan"]}),
+        ),
+        (
+            json!({"ifVersion": null, "title": "New"}),
+            "if_version_missing",
+            json!({"keys": ["plan"]}),
+        ),
+        (
+            json!({"ifVersion": {}, "title": "New"}),
+            "if_version_missing",
+            json!({"keys": ["plan"]}),
+        ),
+        (
+            json!({"ifVersion": {"plan": 1, "title": 1, "a": 1}}),
+            "if_version_unknown",
+            json!({"keys": ["a", "title"]}),
+        ),
     ] {
         let (status, err) = patch(&s, P1, "w2", body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {err}");
+        assert_eq!(
+            (&err["code"], &err["detail"]),
+            (&json!(code), &detail),
+            "{body}"
+        );
+    }
+    for body in [
+        json!({"ifVersion": {"plan": "1"}}),
+        json!({"ifVersion": [1]}),
+    ] {
+        let (status, err) = patch(&s, P1, "w3", body.clone()).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {err}");
         assert_eq!(err["detail"]["path"], "/ifVersion", "{body}");
     }
@@ -594,7 +624,8 @@ async fn links_end_their_host_where_a_browser_does() {
         "w1",
         json!({"ifVersion": {"plan": 1},
                "links": [{"label": "L", "url": "https://x.test\\path"},
-                         {"label": "M", "url": "http://[::1]:8080/"}]}),
+                         {"label": "M", "url": "http://[::1]:8080/"},
+                         {"label": "N", "url": "https://हिन्दी.test/"}]}),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
