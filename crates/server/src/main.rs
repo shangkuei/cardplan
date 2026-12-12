@@ -2,9 +2,9 @@ use cardplan_server::api;
 use cardplan_server::app::plugins;
 use cardplan_server::app::prime::PublicUrl;
 use cardplan_server::app::secret::Secret;
+use cardplan_server::app::start;
 use cardplan_server::app::token;
-use cardplan_server::app::write::App;
-use cardplan_server::store::{AdminStore, Reads, SqliteStore, StoreError};
+use cardplan_server::store::{AdminStore, SqliteStore};
 use std::future::IntoFuture;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -227,18 +227,6 @@ fn parse(args: &[String]) -> Result<Command, String> {
     })
 }
 
-/// An existing database, so a mistyped path is not created empty.
-fn existing(db: &Path) -> Result<(), StoreError> {
-    if db.is_file() {
-        Ok(())
-    } else {
-        Err(StoreError::Internal(format!(
-            "{} does not exist; run migrate first",
-            db.display()
-        )))
-    }
-}
-
 /// A future that resolves on SIGINT (Ctrl-C) or SIGTERM. The handlers are installed
 /// before it returns, so a signal sent right after is caught.
 #[cfg(unix)]
@@ -271,12 +259,11 @@ async fn serve(settings: Settings) -> Result<(), Box<dyn std::error::Error>> {
     } = settings;
     // The secret comes before the database: without it the server does not start.
     let secret = Secret::from_env()?;
-    existing(&db)?;
-    let store = SqliteStore::open(&db, BUSY_TIMEOUT).await?;
-    // Plugins named like a stored data schema or field stop the start.
-    let registry = plugins::registry(&store.read().await?, plugins::enabled()).await?;
+    let app = start::sqlite(&db, BUSY_TIMEOUT, secret, plugins::enabled())
+        .await
+        .map_err(|e| -> Box<dyn std::error::Error> { e })?;
     let relative = public_url.is_none();
-    let app = App::with_registry(store, secret, registry).with_public_url(public_url);
+    let app = app.with_public_url(public_url);
     let app = Arc::new(app);
     let listener = tokio::net::TcpListener::bind(&listen).await?;
     let stop = shutdown()?;
@@ -353,7 +340,7 @@ async fn run(command: Ready) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Command::Bootstrap { db, actor } => {
-            existing(&db)?;
+            start::existing(&db)?;
             let store = SqliteStore::open(&db, BUSY_TIMEOUT).await?;
             let issued = token::bootstrap(&store, &actor).await?;
             eprintln!("owner token {} created; it is shown only once", issued.id);
