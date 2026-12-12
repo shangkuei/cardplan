@@ -241,9 +241,9 @@ fn schema_put_reads_the_layer_version_it_leaves_out() {
     };
     let cli = parse(&["schema", "put", "risk", "--plan", "round4", "-f", file]);
     let p = prepare(&cli.command, Some("demo"), &mut get).unwrap();
-    assert_eq!(*asked.borrow(), ["/api/v1/schemas/demo/round4?raw=1"]);
+    assert_eq!(*asked.borrow(), ["/api/v1/schemas/demo/plans/round4?raw=1"]);
     assert_eq!(p.write.method, Method::Put);
-    assert_eq!(p.write.path, "/api/v1/schemas/demo/round4/risk");
+    assert_eq!(p.write.path, "/api/v1/schemas/demo/plans/round4/risk");
     assert!(p.write.content);
     assert_eq!(body_of(&p)["ifVersion"], 3);
     assert_eq!(
@@ -340,7 +340,7 @@ fn listings_resolve_the_default_project() {
     assert_eq!(at(&["schema", "ls"]), "/api/v1/schemas/demo");
     assert_eq!(
         at(&["schema", "ls", "--plan", "round4", "--raw"]),
-        "/api/v1/schemas/demo/round4?raw=1"
+        "/api/v1/schemas/demo/plans/round4?raw=1"
     );
     assert!(read(&parse(&["plan", "ls"]).command, None).is_err());
     assert!(

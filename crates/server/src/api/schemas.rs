@@ -1,4 +1,4 @@
-//! `/api/v1/schemas/{project}[/{plan}]` and their `PUT …/{name}`.
+//! `/api/v1/schemas/{project}[/plans/{plan}]` and their `PUT …/{name}`.
 
 use super::{
     ApiError, Shared, Store, body, json_response, query, reader, write_request, writer, written,
@@ -50,7 +50,7 @@ pub async fn of_project<S: Store>(
     listing(app, headers, params, project, None).await
 }
 
-/// `GET /api/v1/schemas/{project}/{plan}`: a plan's merged schemas.
+/// `GET /api/v1/schemas/{project}/plans/{plan}`: a plan's merged schemas.
 pub async fn of_plan<S: Store>(
     State(app): State<Shared<S>>,
     Path((project, plan)): Path<(String, String)>,
@@ -105,7 +105,7 @@ pub async fn put_project<S: Store>(
     writing(app, method, uri, headers, params, raw, project, None, name).await
 }
 
-/// `PUT /api/v1/schemas/{project}/{plan}/{name}`: writes a plan's extension, or the plan's
+/// `PUT /api/v1/schemas/{project}/plans/{plan}/{name}`: writes a plan's extension, or the plan's
 /// own type settings for the name `type` (owner).
 pub async fn put_plan<S: Store>(
     State(app): State<Shared<S>>,
