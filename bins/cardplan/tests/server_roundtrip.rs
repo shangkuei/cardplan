@@ -407,7 +407,14 @@ fn next_blocked_inbox_and_prompt_read_what_sessions_need() {
     s.ok(&["plan", "add", "r", "--title=Round", "--workflow=merge"]);
     let preamble = s.dir.0.join("preamble.txt");
     std::fs::write(&preamble, "Work on {REF}.\tThen report.\n").unwrap();
-    s.ok(&["plan", "edit", "r", "--preamble-file", path(&preamble)]);
+    s.ok(&[
+        "plan",
+        "edit",
+        "r",
+        "--preamble-file",
+        path(&preamble),
+        "--phase=mvp=MVP",
+    ]);
     let types = s.file(
         "type.json",
         &json!({"types": {
@@ -419,7 +426,7 @@ fn next_blocked_inbox_and_prompt_read_what_sessions_need() {
     for args in [
         &["C1", "--title=Build", "--type=code"][..],
         &["C2", "--title=After", "--type=code", "--link=C1"][..],
-        &["D1", "--title=Deploy", "--type=op"][..],
+        &["D1", "--title=Deploy", "--type=op", "--set=plan.phase=mvp"][..],
     ] {
         s.ok(&[&["card", "add", "--plan=r"][..], args].concat());
     }
@@ -437,6 +444,13 @@ fn next_blocked_inbox_and_prompt_read_what_sessions_need() {
     assert!(
         agent.contains("demo/C1") && !agent.contains("demo/D1"),
         "{agent}"
+    );
+    let you = s.ok(&["next", "--who=you"]);
+    assert!(you.contains("demo/D1") && !you.contains("demo/C1"), "{you}");
+    let phase = s.ok(&["next", "--phase=mvp"]);
+    assert!(
+        phase.contains("demo/D1") && !phase.contains("demo/C1"),
+        "{phase}"
     );
     assert!(s.cli(&["next", "--who", "them"]).status.code() == Some(2));
 
@@ -475,7 +489,39 @@ fn next_blocked_inbox_and_prompt_read_what_sessions_need() {
     let out = s.cli_with(&["prompt", "C1", "--copy"], &[("PATH", "")]);
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("no clipboard program"),
+        String::from_utf8_lossy(&out.stderr).contains("no clipboard program took the text"),
         "{out:?}"
     );
+    // A clipboard program that fails gives way to the next one.
+    #[cfg(target_os = "linux")]
+    {
+        let bin = s.dir.0.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let copied = s.dir.0.join("copied.txt");
+        for (name, script) in [
+            ("wl-copy", "#!/bin/sh\nexit 1\n".to_owned()),
+            (
+                "xclip",
+                format!("#!/bin/sh\nexec /bin/cat > '{}'\n", path(&copied)),
+            ),
+        ] {
+            let file = bin.join(name);
+            std::fs::write(&file, script).unwrap();
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let vars = [
+            ("PATH", path(&bin)),
+            ("WAYLAND_DISPLAY", "wayland-0"),
+            ("DISPLAY", ":0"),
+        ];
+        let out = s.cli_with(&["--json", "prompt", "C1", "--copy"], &vars);
+        assert!(out.status.success(), "{out:?}");
+        let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(answer, json!({"ref": "demo/C1", "copied": true}));
+        assert_eq!(
+            std::fs::read_to_string(&copied).unwrap(),
+            "Work on demo/C1.\tThen report."
+        );
+    }
 }

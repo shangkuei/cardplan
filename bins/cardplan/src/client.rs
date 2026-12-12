@@ -91,6 +91,12 @@ pub trait Api {
     /// The server the requests go to.
     fn server(&self) -> &Server;
 
+    /// A read of plain text: the body of a 2xx `text/plain` answer, or the failure.
+    /// Only the real client reads plain text; stand-ins refuse.
+    fn get_text(&self, path: &str) -> Result<String, Failure> {
+        Err(Failure::Local(format!("cannot read {path} as plain text")))
+    }
+
     /// A read: the JSON body of a 2xx answer, or the failure.
     fn get(&self, path: &str) -> Result<Value, Failure> {
         match self.send(Method::Get, path, None, None) {
@@ -265,6 +271,57 @@ impl Api for Client {
 
     fn server(&self) -> &Server {
         &self.server
+    }
+
+    fn get_text(&self, path: &str) -> Result<String, Failure> {
+        let not_cardplan = || {
+            Failure::Local(format!(
+                "{} answered without cardplan's plain text, so this is not cardplan's answer: check the server address",
+                self.server.as_str()
+            ))
+        };
+        let mut request = self
+            .http
+            .get(self.server.url(path))
+            .bearer_auth(&self.token)
+            .header(reqwest::header::ACCEPT, "text/plain");
+        if let Some((id, secret)) = &self.access {
+            let Ok(mut value) = reqwest::header::HeaderValue::from_str(secret) else {
+                return Err(Failure::Local(
+                    "CARDPLAN_ACCESS_CLIENT_SECRET cannot go in a header".into(),
+                ));
+            };
+            value.set_sensitive(true);
+            request = request
+                .header("CF-Access-Client-Id", id)
+                .header("CF-Access-Client-Secret", value);
+        }
+        let response = request
+            .send()
+            .map_err(|e| Failure::Local(format!("the request failed: {e}")))?;
+        let status = response.status().as_u16();
+        let plain = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|t| {
+                t.trim_start()
+                    .to_ascii_lowercase()
+                    .starts_with("text/plain")
+            });
+        let bytes = response
+            .bytes()
+            .map_err(|e| Failure::Local(format!("the answer was cut off: {e}")))?;
+        if !(200..300).contains(&status) {
+            return match parse(status, &bytes) {
+                Err(failure) => Err(failure),
+                Ok(_) => unreachable!("a status outside 2xx is a failure"),
+            };
+        }
+        if !plain {
+            return Err(not_cardplan());
+        }
+        String::from_utf8(bytes.to_vec()).map_err(|_| not_cardplan())
     }
 }
 
@@ -455,6 +512,27 @@ mod tests {
             matches!(answer, Answer::Definite { status: 200, .. }),
             "{answer:?}"
         );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_plain_text_read_takes_only_cardplans_plain_text() {
+        let (port, server) = serve_once(Some(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 3\r\nconnection: close\r\n\r\nhi\n",
+        ));
+        assert_eq!(local(port).get_text("/p").unwrap(), "hi\n");
+        server.join().unwrap();
+        let (port, server) = serve_once(Some(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: 6\r\nconnection: close\r\n\r\n<html>",
+        ));
+        let err = local(port).get_text("/p").unwrap_err();
+        assert!(matches!(err, Failure::Local(m) if m.contains("not cardplan's answer")));
+        server.join().unwrap();
+        let (port, server) = serve_once(Some(
+            "HTTP/1.1 404 Not Found\r\ncontent-type: application/json\r\ncontent-length: 20\r\nconnection: close\r\n\r\n{\"code\":\"not_found\"}",
+        ));
+        let err = local(port).get_text("/p").unwrap_err();
+        assert!(matches!(err, Failure::Api { status: 404, .. }));
         server.join().unwrap();
     }
 

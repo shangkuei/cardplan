@@ -4,7 +4,7 @@
 use super::card::{View, not_cardplan};
 use super::{Get, Prepared};
 use crate::cli::{Command, InboxCommand};
-use crate::client::{Answer, Api, Failure, Method, parse};
+use crate::client::{Api, Failure, Method};
 use crate::output;
 use crate::target;
 use crate::write::Write;
@@ -77,6 +77,7 @@ fn next_table(cards: &[Value]) -> String {
             }
             vec![
                 at(c, "/ref"),
+                at(c, "/plan"),
                 at(c, "/lane"),
                 at(c, "/phase"),
                 kind,
@@ -87,7 +88,9 @@ fn next_table(cards: &[Value]) -> String {
         })
         .collect();
     output::table(
-        &["CARD", "LANE", "PHASE", "TYPE", "FOR", "UNLOCKS", "TITLE"],
+        &[
+            "CARD", "PLAN", "LANE", "PHASE", "TYPE", "FOR", "UNLOCKS", "TITLE",
+        ],
         &rows,
     )
 }
@@ -201,7 +204,16 @@ fn epoch_seconds(at: &str) -> Option<i64> {
         && b[13] == b':'
         && b[16] == b':'
         && b[b.len() - 1] == b'Z';
+    // Whole seconds, or a fraction of digits, then `Z`.
     if !shape {
+        return None;
+    }
+    let fraction = match b[19] {
+        b'Z' => b.len() == 20,
+        b'.' => b.len() > 21 && b[20..b.len() - 1].iter().all(u8::is_ascii_digit),
+        _ => false,
+    };
+    if !fraction {
         return None;
     }
     let num = |r: std::ops::Range<usize>| -> Option<i64> {
@@ -212,7 +224,14 @@ fn epoch_seconds(at: &str) -> Option<i64> {
     };
     let (y, mo, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
     let (h, mi, s) = (num(11..13)?, num(14..16)?, num(17..19)?);
-    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 60 {
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let month_days = match mo {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if !(1..=12).contains(&mo) || !(1..=month_days).contains(&d) || h > 23 || mi > 59 || s > 60 {
         return None;
     }
     // Days from the civil date (Howard Hinnant's algorithm).
@@ -228,23 +247,18 @@ fn epoch_seconds(at: &str) -> Option<i64> {
 
 /// The opening prompt of `card`, as the server composes it.
 pub fn prompt(api: &dyn Api, card: &target::CardRef) -> Result<String, Failure> {
-    let path = format!("/api/v1/cards/{}/{}/prompt", card.project, card.code);
-    match api.send(Method::Get, &path, None, None) {
-        Answer::Definite { status, body } if (200..300).contains(&status) => {
-            String::from_utf8(body).map_err(|_| not_cardplan())
-        }
-        Answer::Definite { status, body } => match parse(status, &body) {
-            Ok(_) => unreachable!("a non-2xx status is a failure"),
-            Err(failure) => Err(failure),
-        },
-        Answer::Unknown { reason } | Answer::NotSent { reason } => Err(Failure::Local(reason)),
-    }
+    api.get_text(&format!(
+        "/api/v1/cards/{}/{}/prompt",
+        card.project, card.code
+    ))
 }
 
-/// `text` as a terminal shows it safely: each line cleaned of characters that move or
-/// hide text, the line breaks and tabs kept.
+/// `text` as a terminal shows it safely: line breaks (CRLF read as LF) and tabs kept,
+/// every other character that moves or hides text shown as `?`, and a final line break.
 pub fn printable(text: &str) -> String {
-    text.split('\n')
+    let mut out = text
+        .replace("\r\n", "\n")
+        .split('\n')
         .map(|line| {
             line.split('\t')
                 .map(|part| output::cell(&Value::from(part)))
@@ -252,58 +266,110 @@ pub fn printable(text: &str) -> String {
                 .join("\t")
         })
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n");
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
 }
 
-/// The clipboard programs tried in order, each with its arguments.
-fn clipboards() -> &'static [(&'static str, &'static [&'static str])] {
+/// A clipboard program: its name, its arguments, and the environment it needs to be
+/// worth trying.
+struct Clipboard {
+    program: &'static str,
+    args: &'static [&'static str],
+    needs: Option<&'static str>,
+}
+
+/// The clipboard programs tried in order.
+fn clipboards() -> &'static [Clipboard] {
+    const MACOS: &[Clipboard] = &[Clipboard {
+        program: "pbcopy",
+        args: &[],
+        needs: None,
+    }];
+    const WINDOWS: &[Clipboard] = &[Clipboard {
+        program: "clip",
+        args: &[],
+        needs: None,
+    }];
+    const OTHERS: &[Clipboard] = &[
+        Clipboard {
+            program: "wl-copy",
+            args: &[],
+            needs: Some("WAYLAND_DISPLAY"),
+        },
+        Clipboard {
+            program: "xclip",
+            args: &["-selection", "clipboard"],
+            needs: Some("DISPLAY"),
+        },
+        Clipboard {
+            program: "xsel",
+            args: &["--clipboard", "--input"],
+            needs: Some("DISPLAY"),
+        },
+    ];
     if cfg!(target_os = "macos") {
-        &[("pbcopy", &[])]
+        MACOS
     } else if cfg!(windows) {
-        &[("clip", &[])]
+        WINDOWS
     } else {
-        &[
-            ("wl-copy", &[]),
-            ("xclip", &["-selection", "clipboard"]),
-            ("xsel", &["--clipboard", "--input"]),
-        ]
+        OTHERS
     }
 }
 
-/// Puts `text` on the clipboard through the first clipboard program found.
-pub fn copy(text: &str) -> Result<(), Failure> {
-    let mut tried = Vec::new();
-    for (program, args) in clipboards() {
-        let child = std::process::Command::new(program)
-            .args(*args)
+/// The bytes `program` reads `text` from: UTF-16LE with a byte order mark for
+/// Windows' `clip`, which reads other input in the console's code page; UTF-8 otherwise.
+fn clipboard_bytes(program: &str, text: &str) -> Vec<u8> {
+    if program == "clip" {
+        let mut out = vec![0xFF, 0xFE];
+        out.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        out
+    } else {
+        text.as_bytes().to_vec()
+    }
+}
+
+/// Puts `text` on the clipboard through the first clipboard program that takes it.
+pub fn copy(text: &str, env: &crate::settings::Env) -> Result<(), Failure> {
+    let mut failed = Vec::new();
+    for clip in clipboards() {
+        if clip.needs.is_some_and(|var| env.var(var).is_none()) {
+            failed.push(format!(
+                "{} (no {})",
+                clip.program,
+                clip.needs.unwrap_or("")
+            ));
+            continue;
+        }
+        let child = std::process::Command::new(clip.program)
+            .args(clip.args)
+            // pbcopy reads UTF-8 only under a UTF-8 locale.
+            .env("LC_CTYPE", "UTF-8")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn();
         let mut child = match child {
             Ok(child) => child,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                tried.push(*program);
+            Err(e) => {
+                failed.push(format!("{} ({e})", clip.program));
                 continue;
             }
-            Err(e) => return Err(Failure::Local(format!("cannot run {program}: {e}"))),
         };
-        let written = child
-            .stdin
-            .take()
-            .map(|mut stdin| stdin.write_all(text.as_bytes()));
-        let status = child
-            .wait()
-            .map_err(|e| Failure::Local(format!("{program} failed: {e}")))?;
-        return match written {
-            Some(Ok(())) if status.success() => Ok(()),
-            Some(Err(e)) => Err(Failure::Local(format!("cannot write to {program}: {e}"))),
-            _ => Err(Failure::Local(format!("{program} failed ({status})"))),
-        };
+        let bytes = clipboard_bytes(clip.program, text);
+        let written = child.stdin.take().map(|mut stdin| stdin.write_all(&bytes));
+        match (written, child.wait()) {
+            (Some(Ok(())), Ok(status)) if status.success() => return Ok(()),
+            (Some(Err(e)), _) => failed.push(format!("{} ({e})", clip.program)),
+            (_, Ok(status)) => failed.push(format!("{} ({status})", clip.program)),
+            (_, Err(e)) => failed.push(format!("{} ({e})", clip.program)),
+        }
     }
     Err(Failure::Local(format!(
-        "no clipboard program found (tried {}); run without --copy and copy the text yourself",
-        tried.join(", ")
+        "no clipboard program took the text: {}; run without --copy and copy it yourself",
+        failed.join(", ")
     )))
 }
 
@@ -374,16 +440,16 @@ mod tests {
     #[test]
     fn next_lists_each_card_with_who_it_is_for() {
         let cards = [
-            json!({"ref": "demo/C2", "title": "Build", "lane": "1", "phase": null,
+            json!({"ref": "demo/C2", "plan": "demo/r", "title": "Build", "lane": "1", "phase": null,
                    "type": "code", "who": "agent", "decide": false, "unlocks": 2}),
-            json!({"ref": "demo/D1", "title": "Pick", "lane": null, "phase": "mvp",
+            json!({"ref": "demo/D1", "plan": "demo/r", "title": "Pick", "lane": null, "phase": "mvp",
                    "type": "decide", "who": "you", "decide": true, "unlocks": 0}),
         ];
         assert_eq!(
             next_table(&cards),
-            "CARD     LANE  PHASE  TYPE                FOR    UNLOCKS  TITLE\n\
-             demo/C2  1     -      code                agent  2        Build\n\
-             demo/D1  -     mvp    decide (to decide)  you    0        Pick\n"
+            "CARD     PLAN    LANE  PHASE  TYPE                FOR    UNLOCKS  TITLE\n\
+             demo/C2  demo/r  1     -      code                agent  2        Build\n\
+             demo/D1  demo/r  -     mvp    decide (to decide)  you    0        Pick\n"
         );
         assert_eq!(next_table(&[]), "No card can start\n");
     }
@@ -438,7 +504,17 @@ mod tests {
 
     #[test]
     fn a_printed_prompt_keeps_its_lines_and_tabs_only() {
-        assert_eq!(printable("a\tb\nc\x1b[2Jd\r"), "a\tb\nc?[2Jd?");
+        assert_eq!(printable("a\tb\r\nc\x1b[2Jd\r"), "a\tb\nc?[2Jd?\n");
+        assert_eq!(printable("done\n"), "done\n");
+    }
+
+    #[test]
+    fn windows_clip_reads_utf16_with_a_byte_order_mark() {
+        assert_eq!(
+            clipboard_bytes("clip", "示a"),
+            [0xFF, 0xFE, 0x3A, 0x79, 0x61, 0x00]
+        );
+        assert_eq!(clipboard_bytes("pbcopy", "示"), "示".as_bytes());
     }
 
     #[test]
