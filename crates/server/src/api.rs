@@ -9,7 +9,7 @@ pub use error::{ApiError, message};
 
 use crate::app::token::{self, Caller};
 use crate::app::write::{App, Incoming, prepare};
-use crate::store::{Outcome, ReadStore, Route, StoreError, WriteRequest, WriteStore};
+use crate::store::{Outcome, ReadStore, Reads, Route, StoreError, WriteRequest, WriteStore};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::Query;
@@ -28,9 +28,9 @@ pub const VIA: &str = "api";
 pub const IDEMPOTENCY_KEY: &str = "idempotency-key";
 
 /// A store the API can serve from.
-pub trait Store: ReadStore + WriteStore + 'static {}
+pub trait Store: Reads + WriteStore + 'static {}
 
-impl<S: ReadStore + WriteStore + 'static> Store for S {}
+impl<S: Reads + WriteStore + 'static> Store for S {}
 
 /// Shared state of the handlers.
 pub type Shared<S> = Arc<App<S>>;
@@ -81,8 +81,19 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
         .with_state(app)
 }
 
+/// Opens the read transaction of a request. A read request runs every query, from the
+/// token check on, on the one it opens, so its answer is one state of the store.
+pub async fn read<S: Store>(app: &Shared<S>) -> Result<S::Read, ApiError> {
+    Ok(app.store().read().await?)
+}
+
+/// The caller of a write, from a read of its own that ends before the write starts.
+pub async fn writer<S: Store>(app: &Shared<S>, headers: &HeaderMap) -> Result<Caller, ApiError> {
+    caller(&read(app).await?, headers).await
+}
+
 /// The caller of a request: the holder of the bearer token it carries.
-pub async fn caller<S: ReadStore>(store: &S, headers: &HeaderMap) -> Result<Caller, ApiError> {
+pub async fn caller<R: ReadStore>(store: &R, headers: &HeaderMap) -> Result<Caller, ApiError> {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
     let secret = values
         .next()

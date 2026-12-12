@@ -19,7 +19,7 @@ mod sqlite_write;
 pub mod write;
 
 pub use index::{IndexRow, index_rows};
-pub use sqlite::SqliteStore;
+pub use sqlite::{SqliteRead, SqliteStore};
 pub use sqlite_write::constraint_of;
 pub use write::*;
 
@@ -129,7 +129,17 @@ impl std::fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
-/// Reads for listings, boards, filters and prime.
+/// Opens the read transaction of one request.
+pub trait Reads: Send + Sync {
+    /// The reads of one request.
+    type Read: ReadStore;
+    /// Starts a read: every query on it sees the same state of the store, whatever
+    /// commits meanwhile. A request opens one and runs all its reads on it.
+    fn read(&self) -> impl Future<Output = Result<Self::Read, StoreError>> + Send;
+}
+
+/// The reads of one request (listings, boards, filters and prime), all in one read
+/// transaction, opened with [`Reads::read`].
 pub trait ReadStore: Send + Sync {
     /// Every project, by slug.
     fn projects(&self) -> impl Future<Output = Result<Vec<ProjectRow>, StoreError>> + Send;
