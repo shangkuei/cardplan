@@ -503,6 +503,43 @@ async fn the_prompt_reads_past_bad_type_settings() {
 }
 
 #[tokio::test]
+async fn a_type_listing_an_undefined_schema_allows_nothing() {
+    let s = setup().await;
+    // A3 waits on A1 only; once A1 is merged A3 is ready.
+    sqlx::query(
+        "UPDATE card SET fields = json_set(fields, '$.workflow.state', 'merged') WHERE id = 1",
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let a3 = "/api/v1/cards/demo/A3";
+    let (_, prime) = s.get(&format!("{a3}/prime"), &s.owner).await;
+    assert_eq!(prime["allowed_next"], json!(["doing"]), "{prime}");
+    // `code` now lists `later`, which has a plan layer only.
+    for sql in [
+        r#"UPDATE schema_def SET body = json_set(body, '$.types.code.schemas',
+             json('["extra", "later"]')) WHERE name = 'type'"#,
+        r#"INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at)
+             VALUES (1, 1, 'later', '{"properties": {}}', 1, 't')"#,
+    ] {
+        sqlx::query(sql).execute(s.store.pool()).await.unwrap();
+    }
+    let (code, prime) = s.get(&format!("{a3}/prime"), &s.owner).await;
+    assert_eq!(code, StatusCode::OK, "{prime}");
+    assert_eq!(prime["allowed_next"], json!([]), "{prime}");
+    let (code, answer) = post(
+        &s,
+        &format!("{a3}/status"),
+        &s.owner,
+        "w1",
+        json!({"to": "doing", "ifVersion": {"workflow": 1}}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(answer["code"], "schema_incompatible", "{answer}");
+}
+
+#[tokio::test]
 async fn bad_data_behind_a_start_target_or_a_schema_allows_nothing() {
     let s = setup().await;
     // A3 waits on A1 only; once A1 is merged A3 is ready.

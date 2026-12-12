@@ -433,14 +433,18 @@ fn unlocked_by(source: &CardHead, this: i64, others: &HashMap<i64, CardHead>) ->
     readiness(status, &start) == Readiness::Ready
 }
 
-/// The states a status write may move the card to from `state` without force: the
+/// The states a status write may move the card to from `state` without force or
+/// `ignoreGates`: the
 /// workflow's transitions, less a move into the active class unless the card is ready,
 /// a move into the done class while gates are open (or unknown), and, for a session,
 /// the moves its claim rule refuses (from outside the active class only a claim or a
 /// move between the open and parked classes); in the workflow's state order. A card that
 /// waits on others may not start, but may make the other moves. Whether a session holds
-/// an active card's claim is checked by the caller. Module checks such as `pr_required`
-/// are not reflected: a move into `review` may need `pr` in the same write.
+/// an active card's claim is checked by the caller. Some refusals that depend on the
+/// write's own content or on rare link states are not reflected: a move into `review`
+/// may need `pr` (`pr_required`), a decision card's move into the done class may need a
+/// note (`decision_empty`), and in a workflow with moves out of the done class such a
+/// move answers `card_archived` while it links to an archived card that is not closed.
 fn allowed_next(
     workflow: &Workflow,
     state: &str,
