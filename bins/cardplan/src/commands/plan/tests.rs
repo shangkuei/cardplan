@@ -25,6 +25,8 @@ fn read() -> Value {
                         "deps": ["C1", {"hidden": true}, null]}],
         "decisions": [{"title": "Use SQLite", "body": "b", "decided_at": "2026-12-12",
                        "ref": null, "card": "D1", "reopened": true}],
+        "stats": {"open": 1, "ready": 1, "to_decide": 0, "wait": 0, "doing": 0, "later": 0,
+                  "closed": 0, "done": 0, "merged": 0, "unknown": 0},
         "cards": [{"id": 1, "code": "C1", "title": "Base", "versions": {},
                    "fields": {"workflow": {"state": "open"}, "plan": {"lane": "core"}},
                    "readiness": "ready", "waits_on": []}]
@@ -404,12 +406,13 @@ fn show_prints_the_plan_for_people() {
         "Use SQLite (reopened)  2026-12-12  D1\n",
         "Kept  2026-12-11  -\n",
         "Moved  2026-12-10  (a card you cannot read)\n",
-        "cards: 1\n",
+        "cards: 1\nopen 1 (ready 1, to decide 0, waiting 0)  doing 0  later 0  closed 0 (done 0, merged 0)\n",
         "ready",
     ] {
         assert!(text.contains(part), "missing {part:?} in\n{text}");
     }
     assert!(!text.contains("revision:"), "{text}");
+    assert!(!text.contains("could not place"), "{text}");
 }
 
 #[test]
@@ -438,4 +441,20 @@ fn a_version_that_is_not_whole_says_what_to_do() {
     let edited = projection(&read()).unwrap();
     let m = local_error(run(&server, &["plan", "edit", "round1"], Some(edited), true).result);
     assert!(m.contains("name the change with flags"), "{m}");
+}
+
+#[test]
+fn show_says_how_many_cards_it_could_not_place() {
+    let mut server = Server::new();
+    server.answer["stats"]["unknown"] = json!(2);
+    let cli = parse(&["plan", "show", "round1"]);
+    let mut get = |path: &str| server.get(path);
+    let text = view(&cli.command, Some("demo"), &mut get)
+        .unwrap()
+        .unwrap()
+        .text;
+    assert!(
+        text.contains("2 cards the server could not place"),
+        "{text}"
+    );
 }

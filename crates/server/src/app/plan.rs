@@ -63,7 +63,9 @@ pub async fn plan<S: ReadStore>(
         // A card that is no longer in the project shows as null.
         None => Value::Null,
     };
-    Ok(Ok(detail_json(&detail, cards["cards"].take(), code)))
+    let mut out = detail_json(&detail, cards["cards"].take(), code);
+    out["stats"] = super::stats::stats(store, &set, plan_id).await?.json();
+    Ok(Ok(out))
 }
 
 fn sections(list: &[Section]) -> Value {

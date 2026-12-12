@@ -3,7 +3,7 @@
 use super::{
     ApiError, Shared, Store, body, json_response, query, reader, write_request, writer, written,
 };
-use crate::app::{plan, project};
+use crate::app::{plan, project, stats};
 use crate::store::Route;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
@@ -65,7 +65,7 @@ pub async fn plans<S: Store>(
         let rows = project::plans(&read, &caller, project)
             .await?
             .map_err(ApiError::from)?;
-        let list: Vec<Value> = rows.iter().map(project::plan_json).collect();
+        let list: Vec<Value> = stats::with_stats(&read, &rows).await?;
         Ok::<_, ApiError>(json_response(200, &json!({ "plans": list })))
     };
     run.await.unwrap_or_else(IntoResponse::into_response)

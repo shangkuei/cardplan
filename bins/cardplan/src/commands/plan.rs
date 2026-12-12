@@ -191,6 +191,30 @@ fn show(plan: &PlanRef, shown: &Value) -> String {
     }
     let cards = list(shown, "cards");
     out.push_str(&format!("\ncards: {}\n", cards.len()));
+    if shown["stats"].is_object() {
+        let n = |k: &str| output::cell(&shown["stats"][k]);
+        out.push_str(&format!(
+            "open {} (ready {}, to decide {}, waiting {})  doing {}  later {}  closed {} (done {}, merged {})\n",
+            n("open"),
+            n("ready"),
+            n("to_decide"),
+            n("wait"),
+            n("doing"),
+            n("later"),
+            n("closed"),
+            n("done"),
+            n("merged"),
+        ));
+        match shown["stats"]["unknown"].as_u64() {
+            None | Some(0) => {}
+            Some(1) => out.push_str(
+                "1 card the server could not place (bad stored data; the server logs it)\n",
+            ),
+            Some(u) => out.push_str(&format!(
+                "{u} cards the server could not place (bad stored data; the server logs them)\n"
+            )),
+        }
+    }
     if !cards.is_empty() {
         let rows: Vec<Vec<String>> = cards
             .iter()
