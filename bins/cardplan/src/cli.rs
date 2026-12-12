@@ -102,7 +102,8 @@ pub enum InboxCommand {
     /// Mark an inbox item handled (owner).
     Done {
         /// The item's id, as `cardplan inbox` lists it.
-        id: u64,
+        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+        id: i64,
         #[command(flatten)]
         write: WriteOpts,
     },

@@ -515,8 +515,14 @@ fn next_blocked_inbox_and_prompt_read_what_sessions_need() {
             use std::os::unix::fs::PermissionsExt as _;
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        // The stubs come first; the system's own programs (cat) after them.
+        let search = format!(
+            "{}:{}",
+            path(&bin),
+            std::env::var("PATH").unwrap_or_default()
+        );
         let vars = [
-            ("PATH", path(&bin)),
+            ("PATH", search.as_str()),
             ("WAYLAND_DISPLAY", "wayland-0"),
             ("DISPLAY", ":0"),
         ];

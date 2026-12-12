@@ -549,6 +549,8 @@ mod tests {
         assert_eq!(p.write.path, "/api/v1/inbox/7/done");
         assert_eq!(p.write.body, b"{}");
         assert_eq!(p.write.rerun, ["inbox", "done", "7"]);
-        assert!(crate::cli::Cli::parse_args(["cardplan", "inbox", "done", "x"]).is_err());
+        for bad in ["x", "0", "9223372036854775808"] {
+            assert!(crate::cli::Cli::parse_args(["cardplan", "inbox", "done", bad]).is_err());
+        }
     }
 }
