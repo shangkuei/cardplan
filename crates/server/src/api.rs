@@ -53,13 +53,19 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
         .route("/api/v1/inbox", get(inbox::list::<S>))
         .route("/api/v1/inbox/{id}/done", post(inbox::done::<S>))
         .route("/api/v1/schemas/{project}", get(schemas::of_project::<S>))
-        // One segment after the project names a plan on GET and a schema on PUT.
+        // The static `plans` segment wins over `{name}` only when more segments follow,
+        // so a project schema may still be named `plans`; a `/{project}/plans` route of
+        // its own would take that name away.
         .route(
             "/api/v1/schemas/{project}/{name}",
-            get(schemas::of_plan::<S>).put(schemas::put_project::<S>),
+            put(schemas::put_project::<S>),
         )
         .route(
-            "/api/v1/schemas/{project}/{plan}/{name}",
+            "/api/v1/schemas/{project}/plans/{plan}",
+            get(schemas::of_plan::<S>),
+        )
+        .route(
+            "/api/v1/schemas/{project}/plans/{plan}/{name}",
             put(schemas::put_plan::<S>),
         )
         .route(

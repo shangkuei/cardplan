@@ -52,7 +52,7 @@ async fn an_owner_adds_types_at_both_layers() {
 
     let (status, answer) = s
         .put_types(
-            "p1/type",
+            "plans/p1/type",
             "w2",
             json!({"local": {"finish_targets": ["task"]}}),
             0,
@@ -61,7 +61,7 @@ async fn an_owner_adds_types_at_both_layers() {
     assert_eq!(status, StatusCode::CREATED, "{answer}");
     assert_eq!(answer, json!({"name": "type", "plan": "p1", "version": 1}));
 
-    let (_, list) = s.get("/api/v1/schemas/demo/p1", &s.owner).await;
+    let (_, list) = s.get("/api/v1/schemas/demo/plans/p1", &s.owner).await;
     let config = list["schemas"]
         .as_array()
         .unwrap()
@@ -76,7 +76,7 @@ async fn an_owner_adds_types_at_both_layers() {
         .collect();
     listed.sort();
     assert_eq!(listed, ["code", "local", "op", "task"]);
-    let (_, p2) = s.get("/api/v1/schemas/demo/p2?raw=1", &s.owner).await;
+    let (_, p2) = s.get("/api/v1/schemas/demo/plans/p2?raw=1", &s.owner).await;
     assert!(names(&p2).is_empty());
     assert_eq!(
         s.events().await,
@@ -97,7 +97,9 @@ async fn an_owner_adds_types_at_both_layers() {
 #[tokio::test]
 async fn layers_never_share_a_type_name() {
     let s = server().await;
-    let (status, err) = s.put_types("p1/type", "w1", json!({"code": {}}), 0).await;
+    let (status, err) = s
+        .put_types("plans/p1/type", "w1", json!({"code": {}}), 0)
+        .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
     assert_eq!(
         first_issue(&err),
@@ -106,7 +108,7 @@ async fn layers_never_share_a_type_name() {
 
     let (status, _) = s
         .put_types(
-            "p1/type",
+            "plans/p1/type",
             "w2",
             json!({"local": {"finish_targets": ["op"]}}),
             0,
@@ -168,7 +170,7 @@ async fn settings_name_only_known_schemas_and_behaviours() {
         assert_eq!((got, at), (reason, path), "{err}");
     }
     let (status, err) = s
-        .put_types("p1/type", "w", json!({"t": {"schemas": ["nope"]}}), 0)
+        .put_types("plans/p1/type", "w", json!({"t": {"schemas": ["nope"]}}), 0)
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
@@ -274,7 +276,7 @@ async fn new_schemas_on_a_type_are_indexed_and_role_checked() {
     assert_eq!(status, StatusCode::OK);
     let (status, err) = s
         .put_types(
-            "p1/type",
+            "plans/p1/type",
             "w3",
             json!({"pt": {"schemas": ["extra", "roled"]}}),
             0,
@@ -289,7 +291,10 @@ async fn new_schemas_on_a_type_are_indexed_and_role_checked() {
 async fn type_settings_follow_the_write_rules() {
     let s = server().await;
     let body = json!({"definition": {"types": seeded()}, "ifVersion": 1});
-    for uri in ["/api/v1/schemas/demo/type", "/api/v1/schemas/demo/p1/type"] {
+    for uri in [
+        "/api/v1/schemas/demo/type",
+        "/api/v1/schemas/demo/plans/p1/type",
+    ] {
         let (status, _) = s.put(uri, common::SESSION, "w1", body.clone()).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
     }
@@ -319,7 +324,12 @@ async fn type_settings_follow_the_write_rules() {
 async fn plan_types_with_cards_keep_their_rules() {
     let s = server().await;
     let (status, _) = s
-        .put_types("p1/type", "w1", json!({"pt": {"finish_targets": null}}), 0)
+        .put_types(
+            "plans/p1/type",
+            "w1",
+            json!({"pt": {"finish_targets": null}}),
+            0,
+        )
         .await;
     assert_eq!(status, StatusCode::CREATED);
     // An archived card of the plan type, linked to a `code` card.
@@ -332,7 +342,7 @@ async fn plan_types_with_cards_keep_their_rules() {
                "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}')"#,
     )
     .await;
-    let (status, err) = s.put_types("p1/type", "w2", json!({}), 1).await;
+    let (status, err) = s.put_types("plans/p1/type", "w2", json!({}), 1).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
     assert_eq!(
         first_issue(&err),
@@ -340,7 +350,7 @@ async fn plan_types_with_cards_keep_their_rules() {
     );
     let (status, err) = s
         .put_types(
-            "p1/type",
+            "plans/p1/type",
             "w3",
             json!({"pt": {"finish_targets": ["op"]}}),
             1,
@@ -357,7 +367,7 @@ async fn plan_types_with_cards_keep_their_rules() {
     );
     let (status, err) = s
         .put_types(
-            "p1/type",
+            "plans/p1/type",
             "w4",
             json!({"pt": {"finish_targets": null, "behaviours": ["pr_on_review"]}}),
             1,
@@ -378,7 +388,7 @@ async fn plan_types_with_cards_keep_their_rules() {
         .await;
     let (status, err) = s
         .put_types(
-            "p1/type",
+            "plans/p1/type",
             "w5",
             json!({"pt": {"finish_targets": ["code"], "schemas": ["tagged"]}}),
             1,
@@ -511,7 +521,7 @@ async fn more_refusals_name_their_scope() {
             "/types/x/behaviours/0",
         ),
     ] {
-        let (status, err) = s.put_types("p1/type", "w3", json!({"x": x}), 1).await;
+        let (status, err) = s.put_types("plans/p1/type", "w3", json!({"x": x}), 1).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
         assert_eq!(first_issue(&err), (reason, path, &json!("p1")));
     }

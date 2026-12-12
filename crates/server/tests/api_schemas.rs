@@ -184,7 +184,7 @@ async fn a_plan_extension_must_fit_the_cards_it_applies_to() {
     // B1, archived B3 and merged B4 in p2 have no model.
     let (status, err) = s
         .put(
-            "/api/v1/schemas/demo/p2/extra",
+            "/api/v1/schemas/demo/plans/p2/extra",
             &s.owner,
             "w1",
             narrow.clone(),
@@ -198,7 +198,12 @@ async fn a_plan_extension_must_fit_the_cards_it_applies_to() {
     );
     // A1 in p1 has one.
     let (status, ok) = s
-        .put("/api/v1/schemas/demo/p1/extra", &s.owner, "w2", narrow)
+        .put(
+            "/api/v1/schemas/demo/plans/p1/extra",
+            &s.owner,
+            "w2",
+            narrow,
+        )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{ok}");
     assert_eq!(ok, json!({"name": "extra", "plan": "p1", "version": 1}));
@@ -207,7 +212,7 @@ async fn a_plan_extension_must_fit_the_cards_it_applies_to() {
     // A plan cannot extend a schema the project does not define.
     let (status, err) = s
         .put(
-            "/api/v1/schemas/demo/p1/nothing",
+            "/api/v1/schemas/demo/plans/p1/nothing",
             &s.owner,
             "w3",
             json!({"definition": extra(json!({})), "ifVersion": 0}),
@@ -219,7 +224,7 @@ async fn a_plan_extension_must_fit_the_cards_it_applies_to() {
     // Only the project layer carries a title.
     let (status, err) = s
         .put(
-            "/api/v1/schemas/demo/p2/extra",
+            "/api/v1/schemas/demo/plans/p2/extra",
             &s.owner,
             "w5",
             json!({"definition": {"title": "x", "properties": {}}, "ifVersion": 0}),
@@ -234,8 +239,8 @@ async fn a_plan_extension_must_fit_the_cards_it_applies_to() {
 
     // A plan of another project is not found here.
     for uri in [
-        "/api/v1/schemas/demo/nope/extra",
-        "/api/v1/schemas/demo/x/extra",
+        "/api/v1/schemas/demo/plans/nope/extra",
+        "/api/v1/schemas/demo/plans/x/extra",
     ] {
         let (status, err) = s
             .put(
@@ -350,7 +355,7 @@ async fn a_plan_layer_role_may_not_repeat_one_of_the_type() {
     }
     let (status, err) = s
         .put(
-            "/api/v1/schemas/demo/p1/extra",
+            "/api/v1/schemas/demo/plans/p1/extra",
             &s.owner,
             "w1",
             json!({"definition": {"properties": {"model": {"x-role": "model"}}}, "ifVersion": 0}),
@@ -418,7 +423,7 @@ async fn an_index_stays_while_any_layer_marks_it() {
     let marked = json!({"properties": {"model": {"x-indexed": true}}});
     let (status, err) = s
         .put(
-            "/api/v1/schemas/demo/p1/extra",
+            "/api/v1/schemas/demo/plans/p1/extra",
             &s.owner,
             "w1",
             json!({"definition": marked, "ifVersion": 0}),
@@ -497,14 +502,14 @@ async fn listings_merge_the_layers_and_follow_the_read_scope() {
     let s = server().await;
     let (status, _) = s
         .put(
-            "/api/v1/schemas/demo/p1/extra",
+            "/api/v1/schemas/demo/plans/p1/extra",
             &s.owner,
             "w1",
             json!({"definition": {"properties": {"model": {"enum": ["m1"]}}}, "ifVersion": 0}),
         )
         .await;
     assert_eq!(status, StatusCode::CREATED);
-    let (status, list) = s.get("/api/v1/schemas/demo/p1", SESSION).await;
+    let (status, list) = s.get("/api/v1/schemas/demo/plans/p1", SESSION).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         names(&list),
@@ -535,9 +540,9 @@ async fn listings_merge_the_layers_and_follow_the_read_scope() {
         json!({"type": "string"})
     );
     for (uri, token, code) in [
-        ("/api/v1/schemas/demo/p2", SESSION, "out_of_scope"),
+        ("/api/v1/schemas/demo/plans/p2", SESSION, "out_of_scope"),
         ("/api/v1/schemas/other", SESSION, "out_of_scope"),
-        ("/api/v1/schemas/demo/nope", &*s.owner, "not_found"),
+        ("/api/v1/schemas/demo/plans/nope", &*s.owner, "not_found"),
         ("/api/v1/schemas/nope", &*s.owner, "not_found"),
     ] {
         let (_, err) = s.get(uri, token).await;
@@ -546,24 +551,24 @@ async fn listings_merge_the_layers_and_follow_the_read_scope() {
     let (status, _) = s.get("/api/v1/schemas/demo?raw=2", &s.owner).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
-    let (status, raw) = s.get("/api/v1/schemas/demo/p1?raw=1", SESSION).await;
+    let (status, raw) = s.get("/api/v1/schemas/demo/plans/p1?raw=1", SESSION).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         raw["schemas"],
         json!([{"name": "extra", "kind": "data", "version": 1,
                 "definition": {"properties": {"model": {"enum": ["m1"]}}}}])
     );
-    let (status, _) = s.get("/api/v1/schemas/demo/p2?raw=1", SESSION).await;
+    let (status, _) = s.get("/api/v1/schemas/demo/plans/p2?raw=1", SESSION).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
     // A session bound to the whole project learns nothing about plans that do not exist.
     s.whole_project_session().await;
-    let (status, err) = s.get("/api/v1/schemas/demo/nope", WHOLE).await;
+    let (status, err) = s.get("/api/v1/schemas/demo/plans/nope", WHOLE).await;
     assert_eq!(
         (status, &err["code"]),
         (StatusCode::FORBIDDEN, &json!("out_of_scope"))
     );
-    let (status, _) = s.get("/api/v1/schemas/demo/p2", WHOLE).await;
+    let (status, _) = s.get("/api/v1/schemas/demo/plans/p2", WHOLE).await;
     assert_eq!(status, StatusCode::OK);
 }
 
@@ -574,11 +579,11 @@ async fn type_settings_are_listed_only_where_they_apply() {
         .execute(s.store.pool())
         .await
         .unwrap();
-    let (_, p1) = s.get("/api/v1/schemas/demo/p1", &s.owner).await;
+    let (_, p1) = s.get("/api/v1/schemas/demo/plans/p1", &s.owner).await;
     assert!(!names(&p1).contains(&("type".into(), "config".into())));
     let (_, project) = s.get("/api/v1/schemas/demo", &s.owner).await;
     assert!(!names(&project).contains(&("type".into(), "config".into())));
-    let (status, p2) = s.get("/api/v1/schemas/demo/p2", &s.owner).await;
+    let (status, p2) = s.get("/api/v1/schemas/demo/plans/p2", &s.owner).await;
     assert_eq!(status, StatusCode::OK, "{p2}");
     assert!(names(&p2).contains(&("type".into(), "config".into())));
 }
@@ -589,7 +594,7 @@ async fn sessions_cannot_write_schemas() {
     s.whole_project_session().await;
     let (status, err) = s
         .put(
-            "/api/v1/schemas/demo/p1/extra",
+            "/api/v1/schemas/demo/plans/p1/extra",
             SESSION,
             "w1",
             json!({"definition": extra(json!({})), "ifVersion": 0}),
@@ -612,7 +617,7 @@ async fn sessions_cannot_write_schemas() {
         ),
         ("/api/v1/schemas/demo/extra", WHOLE, StatusCode::FORBIDDEN),
         (
-            "/api/v1/schemas/demo/p1/extra",
+            "/api/v1/schemas/demo/plans/p1/extra",
             WHOLE,
             StatusCode::FORBIDDEN,
         ),
@@ -657,7 +662,7 @@ async fn a_plan_layer_changes_later_within_its_rules() {
     let first = json!({"properties": {"model": {"enum": ["m1", "m2"], "x-indexed": true}}});
     let (status, answer) = s
         .put(
-            "/api/v1/schemas/demo/p1/extra",
+            "/api/v1/schemas/demo/plans/p1/extra",
             &s.owner,
             "w1",
             json!({"definition": first, "ifVersion": 0}),
@@ -671,7 +676,7 @@ async fn a_plan_layer_changes_later_within_its_rules() {
     let unmarked = json!({"properties": {"model": {"enum": ["m1", "m2"]}}});
     let (status, answer) = s
         .put(
-            "/api/v1/schemas/demo/p1/extra",
+            "/api/v1/schemas/demo/plans/p1/extra",
             &s.owner,
             "w2",
             json!({"definition": unmarked, "ifVersion": 1}),
@@ -680,13 +685,13 @@ async fn a_plan_layer_changes_later_within_its_rules() {
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["version"], 2);
     assert!(s.index(1).await.is_empty());
-    let (_, raw) = s.get("/api/v1/schemas/demo/p1?raw=1", &s.owner).await;
+    let (_, raw) = s.get("/api/v1/schemas/demo/plans/p1?raw=1", &s.owner).await;
     assert_eq!(raw["schemas"][0]["version"], 2);
     assert_eq!(raw["schemas"][0]["definition"], unmarked);
 
     let (status, err) = s
         .put(
-            "/api/v1/schemas/demo/p1/extra",
+            "/api/v1/schemas/demo/plans/p1/extra",
             &s.owner,
             "w3",
             json!({"definition": {"properties": {"model": {"enum": ["m1"]}}}, "ifVersion": 2}),
@@ -716,4 +721,30 @@ async fn a_plan_layer_changes_later_within_its_rules() {
         "{err}"
     );
     assert_eq!(s.events().await.len(), 2);
+}
+
+#[tokio::test]
+async fn plan_layers_sit_under_plans_and_the_old_paths_are_gone() {
+    let s = server().await;
+    let (status, list) = s.get("/api/v1/schemas/demo/plans/p1", &s.owner).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    // The plan segment no longer stands right after the project.
+    let (status, _) = s.get("/api/v1/schemas/demo/p1", &s.owner).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    let body = json!({"definition": extra(json!({})), "ifVersion": 0});
+    let (status, err) = s
+        .put(
+            "/api/v1/schemas/demo/p1/extra",
+            &s.owner,
+            "old",
+            body.clone(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{err}");
+    // A project schema may still be named `plans`.
+    let (status, answer) = s
+        .put("/api/v1/schemas/demo/plans", &s.owner, "named", body)
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    assert_eq!(answer["name"], "plans");
 }

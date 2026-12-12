@@ -67,3 +67,4 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 ## CLI
 
 - Everything the `cardplan` CLI prints is English: help, results, errors and table headers. The rule that UI labels are in Traditional Chinese does not apply to the CLI.
+- The `cardplan` CLI's normal and build dependencies are `cardplan-core` and client crates only (`scripts/check-cli-deps.sh` checks them). Its tests may take `cardplan-server` and the crates it needs as dev-dependencies, to run the real CLI binary against a real server.

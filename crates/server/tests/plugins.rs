@@ -201,7 +201,7 @@ async fn a_plan_layer_field_may_not_take_a_plugins_name() {
     let s = server_with(vec![plugin("shout")]).await;
     let (status, err) = s
         .put(
-            "/api/v1/schemas/demo/p1/extra",
+            "/api/v1/schemas/demo/plans/p1/extra",
             &s.owner,
             "w1",
             json!({"definition": extra(json!({"shout": {"type": "string"}})), "ifVersion": 0}),
@@ -239,7 +239,7 @@ async fn plan_type_settings_may_not_list_a_plugins_name() {
     let s = server_with(vec![plugin("shout")]).await;
     let (status, err) = s
         .put(
-            "/api/v1/schemas/demo/p1/type",
+            "/api/v1/schemas/demo/plans/p1/type",
             &s.owner,
             "w1",
             json!({"definition": {"types": {"loud": {"schemas": ["shout"]}}}, "ifVersion": 0}),

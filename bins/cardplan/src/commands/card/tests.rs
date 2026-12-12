@@ -79,7 +79,7 @@ fn rerun(first: &Prepared, file: Option<&std::path::Path>) -> Prepared {
 
 #[test]
 fn card_add_types_its_fields_from_the_schemas() {
-    let server = Server::new(vec![("/api/v1/schemas/demo/r", merged())]);
+    let server = Server::new(vec![("/api/v1/schemas/demo/plans/r", merged())]);
     let p = prepare_with(
         &server,
         &[
@@ -114,7 +114,7 @@ fn card_add_types_its_fields_from_the_schemas() {
         }})
     );
     // The schemas are read once.
-    assert_eq!(*server.asked.borrow(), ["/api/v1/schemas/demo/r"]);
+    assert_eq!(*server.asked.borrow(), ["/api/v1/schemas/demo/plans/r"]);
     assert_eq!(p.write.rerun, ["card", "add", "--plan=demo/r"]);
 }
 
@@ -163,7 +163,7 @@ fn a_card_add_rerun_sends_the_saved_request() {
 
 #[test]
 fn card_add_refuses_fields_it_cannot_set() {
-    let server = Server::new(vec![("/api/v1/schemas/demo/r", merged())]);
+    let server = Server::new(vec![("/api/v1/schemas/demo/plans/r", merged())]);
     for (set, said) in [
         ("--set=workflow.state=done", "not set when a card is added"),
         ("--set=audit.created_by=x", "not set when a card is added"),
@@ -634,7 +634,7 @@ fn built_in_values_are_typed_before_the_schemas_are_read() {
 
 #[test]
 fn a_merged_answer_without_schemas_is_not_cardplans() {
-    let server = Server::new(vec![("/api/v1/schemas/demo/r", json!({"ok": true}))]);
+    let server = Server::new(vec![("/api/v1/schemas/demo/plans/r", json!({"ok": true}))]);
     let err = prepare_with(
         &server,
         &[
