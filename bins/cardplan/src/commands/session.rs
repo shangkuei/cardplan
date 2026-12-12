@@ -116,12 +116,12 @@ fn blocked_text(waiting: &[Value], active: &[Value], now: Option<i64>) -> String
                         }
                     })
                     .collect();
-                vec![
-                    at(c, "/ref"),
-                    at(c, "/state"),
-                    on.join(", "),
-                    at(c, "/title"),
-                ]
+                let on = if on.is_empty() {
+                    "-".to_owned()
+                } else {
+                    on.join(", ")
+                };
+                vec![at(c, "/ref"), at(c, "/state"), on, at(c, "/title")]
             })
             .collect();
         out.push_str(&output::table(
@@ -343,10 +343,13 @@ pub fn copy(text: &str, env: &crate::settings::Env) -> Result<(), Failure> {
             ));
             continue;
         }
-        let child = std::process::Command::new(clip.program)
+        let mut command = std::process::Command::new(clip.program);
+        if clip.program == "pbcopy" {
+            // pbcopy reads UTF-8 only under a UTF-8 locale, and LC_ALL wins over LC_CTYPE.
+            command.env_remove("LC_ALL").env("LC_CTYPE", "UTF-8");
+        }
+        let child = command
             .args(clip.args)
-            // pbcopy reads UTF-8 only under a UTF-8 locale.
-            .env("LC_CTYPE", "UTF-8")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -475,6 +478,8 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("demo/C4      doing   not claimed"), "{text}");
+        let unknown = [json!({"ref": "demo/C5", "title": "Odd", "state": "todo", "waits_on": []})];
+        assert!(blocked_text(&unknown, &[], now).contains("demo/C5  todo   -         Odd"));
         assert_eq!(
             blocked_text(&[], &[], now),
             "No card waits\n\nNo card is in progress\n"

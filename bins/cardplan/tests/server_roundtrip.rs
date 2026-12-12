@@ -485,13 +485,18 @@ fn next_blocked_inbox_and_prompt_read_what_sessions_need() {
         prompt,
         json!({"ref": "demo/C1", "prompt": "Work on demo/C1.\tThen report."})
     );
-    // No clipboard program on PATH: the copy fails and says so.
-    let out = s.cli_with(&["prompt", "C1", "--copy"], &[("PATH", "")]);
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("no clipboard program took the text"),
-        "{out:?}"
-    );
+    // No clipboard program on PATH: the copy fails and says so. (Windows finds clip
+    // whatever PATH says.)
+    #[cfg(not(windows))]
+    {
+        let out = s.cli_with(&["prompt", "C1", "--copy"], &[("PATH", "")]);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("no clipboard program took the text"),
+            "{out:?}"
+        );
+    }
+    assert_eq!(s.cli(&["next", "--phase="]).status.code(), Some(2));
     // A clipboard program that fails gives way to the next one.
     #[cfg(target_os = "linux")]
     {

@@ -201,19 +201,22 @@ impl Client {
     }
 }
 
-impl Api for Client {
-    fn send(
+impl Client {
+    /// Sends one request that accepts `accept`; the answer, and for a definite one the
+    /// content type it came with.
+    fn exchange(
         &self,
         method: Method,
         path: &str,
         body: Option<&[u8]>,
         write_id: Option<&str>,
-    ) -> Answer {
+        accept: &str,
+    ) -> (Answer, Option<String>) {
         let mut request = self
             .http
             .request(method.http(), self.server.url(path))
             .bearer_auth(&self.token)
-            .header(reqwest::header::ACCEPT, "application/json");
+            .header(reqwest::header::ACCEPT, accept);
         if let Some((id, secret)) = &self.access {
             request = request.header("CF-Access-Client-Id", id);
             // Marked sensitive, like the bearer token, so it never shows in debug output.
@@ -223,9 +226,8 @@ impl Api for Client {
                     request = request.header("CF-Access-Client-Secret", value);
                 }
                 Err(_) => {
-                    return Answer::NotSent {
-                        reason: "CARDPLAN_ACCESS_CLIENT_SECRET cannot go in a header".into(),
-                    };
+                    let reason = "CARDPLAN_ACCESS_CLIENT_SECRET cannot go in a header".into();
+                    return (Answer::NotSent { reason }, None);
                 }
             }
         }
@@ -237,7 +239,7 @@ impl Api for Client {
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(body.to_vec());
         }
-        match request.send() {
+        let answer = match request.send() {
             Err(e) if e.is_builder() => Answer::NotSent {
                 reason: format!("the request could not be built: {e}"),
             },
@@ -253,7 +255,12 @@ impl Api for Client {
             },
             Ok(response) => {
                 let status = response.status().as_u16();
-                match response.bytes() {
+                let kind = response
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                let answer = match response.bytes() {
                     Err(e) => Answer::Unknown {
                         reason: format!("the answer was cut off: {e}"),
                     },
@@ -264,9 +271,24 @@ impl Api for Client {
                         status,
                         body: bytes.to_vec(),
                     },
-                }
+                };
+                return (answer, kind);
             }
-        }
+        };
+        (answer, None)
+    }
+}
+
+impl Api for Client {
+    fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&[u8]>,
+        write_id: Option<&str>,
+    ) -> Answer {
+        self.exchange(method, path, body, write_id, "application/json")
+            .0
     }
 
     fn server(&self) -> &Server {
@@ -274,54 +296,28 @@ impl Api for Client {
     }
 
     fn get_text(&self, path: &str) -> Result<String, Failure> {
-        let not_cardplan = || {
-            Failure::Local(format!(
+        let (answer, kind) = self.exchange(Method::Get, path, None, None, "text/plain");
+        let (status, body) = match answer {
+            Answer::Definite { status, body } => (status, body),
+            Answer::Unknown { reason } | Answer::NotSent { reason } => {
+                return Err(Failure::Local(reason));
+            }
+        };
+        if !(200..300).contains(&status) {
+            return parse(status, &body).map(|_| unreachable!("a status outside 2xx fails"));
+        }
+        let plain = kind.is_some_and(|t| {
+            t.trim_start()
+                .to_ascii_lowercase()
+                .starts_with("text/plain")
+        });
+        match String::from_utf8(body) {
+            Ok(text) if plain => Ok(text),
+            _ => Err(Failure::Local(format!(
                 "{} answered without cardplan's plain text, so this is not cardplan's answer: check the server address",
                 self.server.as_str()
-            ))
-        };
-        let mut request = self
-            .http
-            .get(self.server.url(path))
-            .bearer_auth(&self.token)
-            .header(reqwest::header::ACCEPT, "text/plain");
-        if let Some((id, secret)) = &self.access {
-            let Ok(mut value) = reqwest::header::HeaderValue::from_str(secret) else {
-                return Err(Failure::Local(
-                    "CARDPLAN_ACCESS_CLIENT_SECRET cannot go in a header".into(),
-                ));
-            };
-            value.set_sensitive(true);
-            request = request
-                .header("CF-Access-Client-Id", id)
-                .header("CF-Access-Client-Secret", value);
+            ))),
         }
-        let response = request
-            .send()
-            .map_err(|e| Failure::Local(format!("the request failed: {e}")))?;
-        let status = response.status().as_u16();
-        let plain = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|t| {
-                t.trim_start()
-                    .to_ascii_lowercase()
-                    .starts_with("text/plain")
-            });
-        let bytes = response
-            .bytes()
-            .map_err(|e| Failure::Local(format!("the answer was cut off: {e}")))?;
-        if !(200..300).contains(&status) {
-            return match parse(status, &bytes) {
-                Err(failure) => Err(failure),
-                Ok(_) => unreachable!("a status outside 2xx is a failure"),
-            };
-        }
-        if !plain {
-            return Err(not_cardplan());
-        }
-        String::from_utf8(bytes.to_vec()).map_err(|_| not_cardplan())
     }
 }
 
@@ -533,6 +529,15 @@ mod tests {
         ));
         let err = local(port).get_text("/p").unwrap_err();
         assert!(matches!(err, Failure::Api { status: 404, .. }));
+        server.join().unwrap();
+        let (port, server) = serve_once(Some(
+            "HTTP/1.1 502 Bad Gateway\r\ncontent-type: text/html\r\ncontent-length: 6\r\nconnection: close\r\n\r\n<html>",
+        ));
+        let err = local(port).get_text("/p").unwrap_err();
+        assert!(
+            matches!(&err, Failure::Local(m) if m == "the server answered 502"),
+            "{err:?}"
+        );
         server.join().unwrap();
     }
 

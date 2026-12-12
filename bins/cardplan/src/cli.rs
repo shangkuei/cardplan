@@ -50,7 +50,9 @@ pub enum Command {
     /// done only once TO is).
     #[command(subcommand)]
     Link(LinkCommand),
-    /// Print a card's opening prompt, composed by the server.
+    /// Print a card's opening prompt, composed by the server: exactly as sent when
+    /// piped, and on a terminal with hidden characters shown as `?` and a final line
+    /// break.
     Prompt {
         /// PROJECT/CODE, or CODE in the default project.
         card: CardArg,
@@ -66,7 +68,7 @@ pub enum Command {
         #[arg(long, value_enum)]
         who: Option<Who>,
         /// Only the cards of this phase.
-        #[arg(long)]
+        #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
         phase: Option<String>,
     },
     /// The cards that wait, with the cards they wait on, and the cards in progress.
