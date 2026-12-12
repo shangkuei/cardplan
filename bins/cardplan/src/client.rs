@@ -21,13 +21,24 @@ pub const IDEMPOTENCY_KEY: &str = "Idempotency-Key";
 pub enum Method {
     Get,
     Post,
+    Put,
 }
 
 impl Method {
+    /// The HTTP method's name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Method::Get => "GET",
+            Method::Post => "POST",
+            Method::Put => "PUT",
+        }
+    }
+
     fn http(self) -> reqwest::Method {
         match self {
             Method::Get => reqwest::Method::GET,
             Method::Post => reqwest::Method::POST,
+            Method::Put => reqwest::Method::PUT,
         }
     }
 }

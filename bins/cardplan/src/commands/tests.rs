@@ -9,7 +9,8 @@ fn parse(args: &[&str]) -> Cli {
 }
 
 fn prepared(args: &[&str], default: Option<&str>) -> Prepared {
-    prepare(&parse(args).command, default).unwrap()
+    let mut no_reads = |path: &str| -> Result<Value, Failure> { panic!("unexpected read {path}") };
+    prepare(&parse(args).command, default, &mut no_reads).unwrap()
 }
 
 /// Prepares `args`, then the rerun line it would print (with the default project changed
@@ -206,7 +207,7 @@ fn the_printed_rerun_line_parses_back_into_the_same_write() {
     ];
     // A write id may start with `-`.
     let first = prepared(&args, Some("demo"));
-    let line = crate::write::rerun_line("https://plan.example", &first.write, "-id-9");
+    let line = crate::write::rerun_line("https://plan.example", &first.write, "-id-9", None);
     let words = shell_words(&line);
     assert_eq!(words[0], "cardplan");
     let words: Vec<&str> = words[1..].iter().map(String::as_str).collect();
@@ -218,6 +219,173 @@ fn the_printed_rerun_line_parses_back_into_the_same_write() {
 #[test]
 fn a_bad_write_id_is_refused_while_preparing() {
     let cli = parse(&["project", "add", "demo", "--write-id=a b"]);
-    let err = prepare(&cli.command, None).unwrap_err();
+    let mut no_reads = |_: &str| -> Result<Value, Failure> { unreachable!() };
+    let err = prepare(&cli.command, None, &mut no_reads).unwrap_err();
     assert!(matches!(err, Failure::Local(m) if m.contains("not a write id")));
+}
+
+fn temp_file(bytes: &[u8]) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!("cardplan-cmd-{}.json", uuid::Uuid::now_v7()));
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+#[test]
+fn schema_put_reads_the_layer_version_it_leaves_out() {
+    let def = temp_file(br#"{"type":"object","properties":{"level":{"type":"string"}}}"#);
+    let file = def.to_str().unwrap();
+    let asked = std::cell::RefCell::new(Vec::new());
+    let mut get = |path: &str| -> Result<Value, Failure> {
+        asked.borrow_mut().push(path.to_owned());
+        Ok(json!({"schemas": [{"name": "risk", "version": 3}, {"name": "type", "version": 1}]}))
+    };
+    let cli = parse(&["schema", "put", "risk", "--plan", "round4", "-f", file]);
+    let p = prepare(&cli.command, Some("demo"), &mut get).unwrap();
+    assert_eq!(*asked.borrow(), ["/api/v1/schemas/demo/round4?raw=1"]);
+    assert_eq!(p.write.method, Method::Put);
+    assert_eq!(p.write.path, "/api/v1/schemas/demo/round4/risk");
+    assert!(p.write.content);
+    assert_eq!(body_of(&p)["ifVersion"], 3);
+    assert_eq!(
+        body_of(&p)["definition"]["properties"]["level"]["type"],
+        "string"
+    );
+    assert_eq!(
+        p.write.rerun,
+        ["schema", "put", "risk", "--plan=demo/round4"]
+    );
+
+    // A layer the listing does not have yet is new: version 0.
+    let cli = parse(&["schema", "put", "cost", "-f", file]);
+    let p = prepare(&cli.command, Some("demo"), &mut get).unwrap();
+    assert_eq!(p.write.path, "/api/v1/schemas/demo/cost");
+    assert_eq!(body_of(&p)["ifVersion"], 0);
+
+    // A layer that is listed without a whole-number version is not new.
+    let mut odd = |_: &str| -> Result<Value, Failure> {
+        Ok(json!({"schemas": [{"name": "risk", "version": "3"}]}))
+    };
+    let cli = parse(&["schema", "put", "risk", "-f", file]);
+    let Err(Failure::Local(message)) = prepare(&cli.command, Some("demo"), &mut odd) else {
+        panic!("a listed layer without a version must not be written as new");
+    };
+    assert!(message.contains("--if-version"), "{message}");
+    std::fs::remove_file(def).unwrap();
+}
+
+#[test]
+fn a_schema_put_rerun_sends_the_body_file_as_it_is() {
+    let def = temp_file(br#"{"type":"object"}"#);
+    let first = prepared(
+        &[
+            "schema",
+            "put",
+            "risk",
+            "-f",
+            def.to_str().unwrap(),
+            "--if-version=2",
+        ],
+        Some("demo"),
+    );
+    // What `write::send` saves before sending, and the line it prints.
+    let saved = temp_file(&first.write.body);
+    let line = crate::write::rerun_line("https://plan.example", &first.write, "id-3", Some(&saved));
+    let words = shell_words(&line);
+    let words: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+    // The definition file may change since; the rerun never reads it.
+    std::fs::write(&def, b"{}").unwrap();
+    let again = prepared(&words, Some("moved-elsewhere"));
+    assert_eq!(again.write, first.write);
+    assert_eq!(again.from_file.as_deref(), Some(saved.as_path()));
+    assert_eq!(again.write_id, "id-3");
+    for f in [def, saved] {
+        std::fs::remove_file(f).unwrap();
+    }
+}
+
+#[test]
+fn schema_put_refuses_a_bad_name_or_a_file_that_is_not_json() {
+    let def = temp_file(b"not json");
+    let file = def.to_str().unwrap();
+    let mut get = |_: &str| -> Result<Value, Failure> { Ok(json!({"schemas": []})) };
+    for (args, said) in [
+        (
+            vec!["schema", "put", "Risk", "-f", file],
+            "not a schema name",
+        ),
+        (vec!["schema", "put", "risk", "-f", file], "is not JSON"),
+    ] {
+        let err = prepare(&parse(&args).command, Some("demo"), &mut get).unwrap_err();
+        assert!(
+            matches!(&err, Failure::Local(m) if m.contains(said)),
+            "{err:?}"
+        );
+    }
+    std::fs::remove_file(def).unwrap();
+}
+
+#[test]
+fn listings_resolve_the_default_project() {
+    let at = |args: &[&str]| {
+        read(&parse(args).command, Some("demo"))
+            .unwrap()
+            .unwrap()
+            .path
+    };
+    assert_eq!(at(&["plan", "ls"]), "/api/v1/plans?project=demo");
+    assert_eq!(
+        at(&["plan", "ls", "--project", "other"]),
+        "/api/v1/plans?project=other"
+    );
+    assert_eq!(at(&["schema", "ls"]), "/api/v1/schemas/demo");
+    assert_eq!(
+        at(&["schema", "ls", "--plan", "round4", "--raw"]),
+        "/api/v1/schemas/demo/round4?raw=1"
+    );
+    assert!(read(&parse(&["plan", "ls"]).command, None).is_err());
+    assert!(
+        read(&parse(&["project", "add", "demo"]).command, None)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_listing_prints_its_columns() {
+    let r = read(&parse(&["schema", "ls", "--raw"]).command, Some("demo"))
+        .unwrap()
+        .unwrap();
+    let listed = json!({"schemas": [{"name": "risk", "kind": "data", "version": 2}]});
+    assert_eq!(r.table(&listed), "NAME  KIND  VERSION\nrisk  data  2\n");
+}
+
+#[test]
+fn schema_put_checks_the_write_id_before_reading_the_version() {
+    let def = temp_file(b"{}");
+    let cli = parse(&[
+        "schema",
+        "put",
+        "risk",
+        "-f",
+        def.to_str().unwrap(),
+        "--write-id=a b",
+    ]);
+    let mut no_reads = |path: &str| -> Result<Value, Failure> { panic!("unexpected read {path}") };
+    let err = prepare(&cli.command, Some("demo"), &mut no_reads).unwrap_err();
+    assert!(matches!(err, Failure::Local(m) if m.contains("not a write id")));
+    std::fs::remove_file(def).unwrap();
+}
+
+#[test]
+fn a_negative_schema_version_is_refused_by_the_parser() {
+    let parsed = <crate::cli::Cli as clap::Parser>::try_parse_from([
+        "cardplan",
+        "schema",
+        "put",
+        "risk",
+        "-f",
+        "d.json",
+        "--if-version=-1",
+    ]);
+    assert!(parsed.is_err());
 }
