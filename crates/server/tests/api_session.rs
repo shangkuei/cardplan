@@ -262,10 +262,8 @@ async fn prime_gives_the_session_everything_at_once() {
             {"hidden": true, "kind": "start"},
         ])
     );
-    assert_eq!(
-        prime["unlocks"],
-        json!([{"ref": "demo/A3"}, {"hidden": true}])
-    );
+    // Whether hidden B2 turns ready depends on cards the session cannot read.
+    assert_eq!(prime["unlocks"], json!([{"ref": "demo/A3"}]));
     assert_eq!(
         prime["reserved"],
         json!({"backlog": ["P-1", "P-2"], "device": ["DEV-18"]})

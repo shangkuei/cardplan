@@ -103,6 +103,8 @@ pub async fn prime<S: ReadStore>(
             .flatten()
             .filter(|b| b.kind == LinkKind::Start)
             .filter_map(|b| others.get(&b.card))
+            // Whether a hidden card turns ready depends on cards the caller cannot read.
+            .filter(|s| readable.is_none_or(|p| p.contains(&s.plan_id)))
             .filter(|s| unlocked_by(s, head.id, &others))
             .map(|s| link_json(project, s, readable, None))
             .collect(),
@@ -232,12 +234,25 @@ pub fn public_url(raw: &str) -> Option<String> {
         .strip_prefix("https://")
         .or_else(|| raw.strip_prefix("http://"))?;
     let authority = rest.split('/').next().unwrap_or_default();
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((host, port)) => (host, Some(port)),
-        None => (authority, None),
+    // A bracketed IPv6 host keeps its colons; any other host has none.
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(inner) => {
+            let (ip, after) = inner.split_once(']')?;
+            (
+                ip,
+                after
+                    .strip_prefix(':')
+                    .or((!after.is_empty()).then_some("x")),
+            )
+        }
+        None => match authority.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        },
     };
-    let port_ok = port.is_none_or(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
-    let clean = |c: char| c.is_ascii_graphic() && !matches!(c, '?' | '#' | '@');
+    let port_ok =
+        port.is_none_or(|p| p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok());
+    let clean = |c: char| c.is_ascii_graphic() && !"?#@\"<>\\^`{|}".contains(c);
     (!host.is_empty() && port_ok && raw.chars().all(clean))
         .then(|| raw.trim_end_matches('/').to_owned())
 }
@@ -421,6 +436,10 @@ mod tests {
             Some("https://plan.example.com")
         );
         assert_eq!(
+            public_url("http://[::1]/cp").as_deref(),
+            Some("http://[::1]/cp")
+        );
+        assert_eq!(
             public_url("http://[::1]:9000").as_deref(),
             Some("http://[::1]:9000")
         );
@@ -441,6 +460,11 @@ mod tests {
             "https://:8080",
             "https://x:abc",
             "https://x:",
+            "https://x:1:2",
+            "https://x:99999",
+            "https://[::1",
+            "https://[::1]x",
+            "https://x/{a}",
         ] {
             assert_eq!(public_url(bad), None, "{bad}");
         }
