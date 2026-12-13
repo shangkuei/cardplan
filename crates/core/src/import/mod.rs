@@ -20,6 +20,8 @@
 //!
 //! Anything the mapping does not know refuses the whole snapshot ([`Issue`]); anything
 //! it maps but a person should look at is listed for review ([`Review`]).
+//! Project and plan slugs, titles, lane and phase keys and text lengths are left to the
+//! server, which checks them with the rules its other writes use.
 
 mod database;
 pub mod time;
@@ -368,7 +370,8 @@ impl Cx {
         key: &str,
         kind: Kind,
     ) -> Option<&'a Value> {
-        let v = obj.get(key)?;
+        // Pages write `null` for a value they do not have.
+        let v = obj.get(key).filter(|v| !v.is_null())?;
         if kind.matches(v) {
             Some(v)
         } else {
@@ -397,7 +400,7 @@ impl Cx {
                 self.issue(&at, "required", Some("not empty".into()));
                 None
             }
-            None if !obj.contains_key(key) => {
+            None if obj.get(key).is_none_or(Value::is_null) => {
                 self.issue(&at, "required", None);
                 None
             }
@@ -782,6 +785,7 @@ impl Cx {
     /// Links and merges name other cards of the snapshot, start links form no cycle,
     /// and merges form no loop.
     fn check_references(&mut self, plans: &[PlanImport]) {
+        let before = self.issues.len();
         let cards: BTreeMap<&str, (usize, &CardImport)> = plans
             .iter()
             .enumerate()
@@ -806,7 +810,8 @@ impl Cx {
                 }
             }
         }
-        if !self.issues.is_empty() {
+        // The graph checks below need every reference to name a mapped card.
+        if self.issues.len() > before {
             return;
         }
         // A merge loop: following merges from a card comes back to it.

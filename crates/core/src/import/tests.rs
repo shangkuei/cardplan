@@ -468,3 +468,40 @@ fn a_card_with_no_time_at_all_refuses() {
     assert_eq!(issue.path, "/plans/0/collections/cards/8/updatedAt");
     assert_eq!(issue.detail.as_deref(), Some("no time given"));
 }
+
+#[test]
+fn null_is_no_value() {
+    let mut snapshot = database();
+    let cards = &mut snapshot["plans"][0]["collections"]["cards"];
+    cards[1]["data"]["mergedInto"] = Value::Null;
+    cards[1]["data"]["category"] = Value::Null;
+    let import = ok(&snapshot);
+    assert_eq!(import.plans[0].cards[1].merged_into, None);
+    assert_eq!(import.plans[0].cards[1].lane, None);
+
+    let mut snapshot = database();
+    snapshot["plans"][0]["collections"]["cards"][1]["data"]["title"] = Value::Null;
+    let found = issues(&snapshot);
+    assert!(
+        has_issue(
+            &found,
+            "/plans/0/collections/cards/1/data/title",
+            "required"
+        ),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn a_cycle_is_found_alongside_other_issues() {
+    let mut snapshot = database();
+    snapshot["plans"][0]["collections"]["cards"][0]["data"]["deps"] = json!(["S6"]);
+    snapshot["plans"][0]["collections"]["status"][1]["data"]["note"] = json!("字".repeat(201));
+    let found = issues(&snapshot);
+    assert!(found.iter().any(|i| i.reason == "too_long"), "{found:#?}");
+    assert!(found.iter().any(|i| {
+        i.detail
+            .as_deref()
+            .is_some_and(|d| d.contains("form a cycle"))
+    }));
+}
