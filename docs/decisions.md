@@ -57,7 +57,7 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 ## Plan milestones
 
 - Only the owner adds or edits a plan's milestones; a session token reads them where it reads the plan, and any write answers 403 `out_of_scope`. A milestone is never deleted.
-- `PATCH /api/v1/plans/{project}/{plan}/milestones/{id}` edits the milestone in place, names it by its database `id`, and requires `ifVersion: {plan: n}`; adding one checks `ifVersion` only when it is sent. Every add or edit raises the plan's version. `deps` is a set of cards that replaces the stored one; listings show it by card id.
+- `PATCH /api/v1/plans/{project}/{plan}/milestones/{id}` edits the milestone in place, names it by its database `id`, and requires `ifVersion: {plan: n}`; adding one checks `ifVersion` only when it is sent. Every add or edit raises the plan's version.
 
 ## Data schemas
 
