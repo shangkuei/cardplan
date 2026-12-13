@@ -566,11 +566,11 @@ async fn existing_rows_change_their_cards_and_parts_may_be_null() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["changes"]["milestones"]["changed"], json!([]));
     assert_eq!(body["changes"]["findings"]["changed"], json!([1]));
-    for (file, path) in [
-        ("milestones: [{code: M1, id: 1}]", "/milestones/0/id"),
-        ("findings: [{ord: 1, x: 1}]", "/findings/0/x"),
+    for (key, file, path) in [
+        ("w3", "milestones: [{code: M1, id: 1}]", "/milestones/0/id"),
+        ("w4", "findings: [{ord: 1, x: 1}]", "/findings/0/x"),
     ] {
-        let (status, body) = s.post_text(APPLY, &s.owner, Some("w3"), file).await;
+        let (status, body) = s.post_text(APPLY, &s.owner, Some(key), file).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{file}: {body}");
         assert_eq!(body["detail"]["path"], path, "{file}: {body}");
     }

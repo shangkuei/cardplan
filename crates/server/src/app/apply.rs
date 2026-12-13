@@ -1,8 +1,9 @@
 //! Applying a plan file: the YAML a plan export writes, sent back to upsert the plan's
 //! content in one write. The plan's settings, lanes, phases, links, milestones and
 //! findings are upserted by their natural keys and never deleted; schemas, decisions and
-//! cards are not applied yet. `?check=1` runs the same write and rolls it back, answering
-//! only what would change.
+//! cards are not applied yet. Lanes, phases and links keep their stored order (a plan
+//! edit reorders them). `?check=1` runs the same write and rolls it back, answering what
+//! would change and the version it read.
 
 use super::finding;
 use super::milestone;
@@ -98,8 +99,8 @@ pub async fn check<S: WriteStore>(
 /// and links, the milestones and the findings. A part the file leaves out is kept;
 /// within a part, each row is upserted by its key (lanes and phases by `key`, links by
 /// `url`, milestones by `code`, findings by `ord`), and rows the file does not hold are
-/// kept. A key a row leaves out keeps its stored value; links sharing a url pair up in
-/// order. `card_decisions` is what the plan's cards recorded, which only the cards
+/// kept. A key a row leaves out keeps its stored value; a row equal to a stored one
+/// pairs with it, and other links sharing a url pair up in order (see [`pairs`]). `card_decisions` is what the plan's cards recorded, which only the cards
 /// change: a file's copy is not read. Nothing changes: no event, only the receipt.
 pub struct ApplyLogic {
     /// Whether this is a check: the answer then holds the version read, not the one
@@ -133,7 +134,7 @@ fn file(request: &WriteRequest) -> Result<Map<String, Value>, Reject> {
     if let Some(key) = m.keys().find(|k| !KEYS.contains(&k.as_str())) {
         return Err(invalid(&format!("/{}", segment(key)), "unknown field"));
     }
-    // A part left empty is a part left out.
+    // A part given as null is a part left out.
     m.retain(|_, v| !v.is_null());
     Ok(m)
 }
