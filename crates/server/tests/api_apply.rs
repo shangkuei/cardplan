@@ -614,6 +614,32 @@ async fn plan_layer_schemas_follow_the_schema_write_rules() {
         json!({"schema": "extra", "versions": {"schema": 3}}),
         "{body}"
     );
+    for (file, path) in [
+        (
+            "schemas: {extra: {version: x, body: {}}}",
+            "/schemas/extra/version",
+        ),
+        ("schemas: {extra: {version: 3}}", "/schemas/extra/body"),
+        (
+            "schemas: {extra: {version: 3, body: {}, x: 1}}",
+            "/schemas/extra/x",
+        ),
+    ] {
+        let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{file}: {body}");
+        assert_eq!(body["detail"]["path"], path, "{file}: {body}");
+    }
+    // A version for a layer the plan does not hold is stale too.
+    let (status, body) = s
+        .post_text(
+            CHECK,
+            &s.owner,
+            None,
+            "schemas: {risk: {version: 1, body: {}}}",
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["detail"]["versions"], json!({"schema": 0}));
     // A layer given as stored is no change, whatever version the file names.
     let same = "schemas:\n  extra:\n    version: 1\n    body:\n      properties:\n        model: {type: string}\n        size: {type: integer}\n";
     let (status, body) = s.post_text(CHECK, &s.owner, None, same).await;

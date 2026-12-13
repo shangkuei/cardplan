@@ -564,7 +564,7 @@ impl ApplyLogic<'_> {
                     json!({ "schema": name, "versions": { "schema": held } }),
                 ));
             }
-            let version = stored.map_or(0, |r| r.version) + 1;
+            let version = held + 1;
             let put = plan_layer(self.registry, work, request, &plan.row.slug, name, body)
                 .map_err(|mut r| {
                     // Name the layer: the schema write's issue paths are paths of the
