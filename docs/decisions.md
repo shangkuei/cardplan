@@ -50,7 +50,7 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 ## Plan decisions
 
 - Only the owner adds or supersedes a plan's decisions; a session token reads them where it reads the plan, and any write answers 403 `out_of_scope`.
-- A stored decision never changes. `POST /api/v1/plans/{project}/{plan}/decisions` adds a decision with no source card; `PATCH /api/v1/plans/{project}/{plan}/decisions/{id}` supersedes decision `id`: it adds a new decision that takes the old one's `title`, `body` and `ref` where the body leaves them out, and points the old one's `superseded_by` at the new one. A body that changes nothing adds nothing. A decision a card recorded, or one already superseded, answers 422 `decision_locked`.
+- A stored decision never changes. `POST /api/v1/plans/{project}/{plan}/decisions` adds a decision with no source card; `PATCH /api/v1/plans/{project}/{plan}/decisions/{id}` supersedes decision `id`: it adds a new decision, with the plan's next number and the write's time, that takes the old one's `title`, `body` and `ref` where the body leaves them out, and points the old one's `superseded_by` at the new one. A body that changes nothing adds nothing. A decision a card recorded, or one already superseded, answers 422 `decision_locked`.
 - A path names a decision by its database `id`; the listing shows it next to the decision's number in the plan (`ord`).
 - Adding or superseding a decision raises the plan's version. Superseding requires `ifVersion: {plan: n}`; adding checks it only when it is sent.
 

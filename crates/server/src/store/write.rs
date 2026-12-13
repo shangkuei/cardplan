@@ -189,7 +189,8 @@ pub struct ReadPlan {
     /// route's plan with its settings into [`Snapshot::plan`].
     pub plan_decisions: bool,
     /// Whether to load the route's plan with its settings into [`Snapshot::plan`], and
-    /// what its cards and milestones use into [`Snapshot::plan_use`].
+    /// what its cards and milestones use into [`Snapshot::plan_use`]. Only this flag
+    /// fills [`Snapshot::plan_use`]; [`ReadPlan::plan_decisions`] fills the plan alone.
     pub plan_edit: bool,
     /// Tokens to load, in any project; unknown ids are left out.
     pub tokens: Vec<i64>,
