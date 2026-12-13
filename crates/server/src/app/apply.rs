@@ -367,7 +367,10 @@ fn check_project_schemas(snapshot: &Snapshot, value: &Value) -> Result<(), Rejec
     for (name, entry) in sent {
         let path = format!("/project_schemas/{}", segment(name));
         let entry = object(entry, &path, &["version", "body"])?;
-        if entry.get("version").is_some_and(|v| !v.is_i64()) {
+        if entry
+            .get("version")
+            .is_some_and(|v| !v.is_null() && !v.is_i64())
+        {
             return Err(invalid(&format!("{path}/version"), "expected a version"));
         }
         let body = entry

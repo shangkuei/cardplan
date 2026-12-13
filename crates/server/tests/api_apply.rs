@@ -628,6 +628,12 @@ async fn project_schemas_are_checked_not_written() {
     let mismatches = body["detail"]["mismatches"].as_array().unwrap();
     assert_eq!(mismatches.len(), 4, "{body}");
     assert!(mismatches.contains(&json!({"name": "risk", "reason": "missing"})));
+    assert!(
+        mismatches.iter().any(|m| m["name"] == "extra"
+            && m["reason"] == "incompatible"
+            && m["issues"].as_array().is_some_and(|i| !i.is_empty())),
+        "{body}"
+    );
     assert!(mismatches.contains(&json!({"name": "type", "type": "code", "reason": "differs"})));
     assert!(mismatches.contains(&json!({"name": "type", "type": "ops", "reason": "missing"})));
 }
