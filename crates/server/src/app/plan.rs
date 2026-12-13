@@ -229,7 +229,11 @@ pub(super) fn same_text(value: Option<&Value>, stored: Option<&str>) -> bool {
 
 /// A whole list of lanes or phases at `path`. A key in `stored` is taken as it is,
 /// and an item equal to a stored one is kept unchecked, so stored data round-trips.
-fn sections_of(value: &Value, path: &str, stored: &[Section]) -> Result<Vec<Section>, Reject> {
+pub(super) fn sections_of(
+    value: &Value,
+    path: &str,
+    stored: &[Section],
+) -> Result<Vec<Section>, Reject> {
     let Value::Array(items) = value else {
         return Err(invalid(path, "expected a list"));
     };

@@ -200,7 +200,10 @@ fn build(
     if let Some(imported) = imported {
         if let Some(state) = &imported.state {
             if input.workflow.class_of(state).is_none() {
-                return Err(invalid("/fields/workflow/state".into(), FieldReason::NotInEnum));
+                return Err(invalid(
+                    "/fields/workflow/state".into(),
+                    FieldReason::NotInEnum,
+                ));
             }
             workflow["state"] = Value::from(state.as_str());
         }

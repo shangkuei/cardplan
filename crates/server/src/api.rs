@@ -3,6 +3,7 @@
 mod board;
 mod cards;
 mod error;
+mod imports;
 mod inbox;
 mod plan_rows;
 mod projects;
@@ -49,6 +50,10 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
         .route(
             "/api/v1/plans",
             get(projects::plans::<S>).post(projects::add_plan::<S>),
+        )
+        .route(
+            "/api/v1/import/artifact/{project}",
+            post(imports::artifact::<S>),
         )
         .route("/api/v1/next", get(board::next::<S>))
         .route("/api/v1/blocked", get(board::blocked::<S>))

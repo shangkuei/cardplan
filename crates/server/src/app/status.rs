@@ -657,6 +657,7 @@ impl StatusLogic<'_> {
             note: event.note,
             pr_number: event.pr,
             payload: None,
+            at: None,
         }));
         let mut seq = 0;
         for effect in decided.effects {

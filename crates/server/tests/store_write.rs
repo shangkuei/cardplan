@@ -145,6 +145,7 @@ fn ok(mut changes: Vec<Change>) -> Result<Decision, Reject> {
 
 fn insert(code: &str, fields: Value) -> Change {
     Change::InsertCard {
+        id: None,
         code: code.into(),
         title: format!("Card {code}"),
         fields,

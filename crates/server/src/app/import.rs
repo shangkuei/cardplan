@@ -1,0 +1,549 @@
+//! Importing an artifact plan snapshot into an empty project, in one write.
+
+use super::plan::{MAX_LONG_TEXT, long_text, sections_of, short_text};
+use super::project::{valid_slug, valid_title};
+use super::schema::TYPE;
+use super::status::{bug, data_schemas, indexed_paths, types_of};
+use super::write::App;
+use crate::store::{
+    Base, CardRef, Change, Decision, EventRow, Outcome, PlanSettings, ReadPlan, Reject, SchemaRow,
+    Scope, Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
+};
+use cardplan_core::content::{self, CreateInput, CreateRequest, Imported};
+use cardplan_core::import::{self, CardImport, Import, PlanImport};
+use cardplan_core::module::{self, LinkEnd, LinkGraph, Registry, TypeConfig};
+use cardplan_core::workflow::Workflow;
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+
+/// Who an import's events and audit name.
+pub const ACTOR: &str = "artifact";
+
+/// The board heading of the lanes a new plan gets.
+const LANE_LABEL: &str = "波次";
+
+/// Imports the snapshot in the body into the route's project (owner), which must hold
+/// no plans, schemas or cards yet. Answers 201 with what was written and the review
+/// list; a snapshot the mapping refuses is 422 `field_invalid` with every issue.
+pub async fn artifact<S: WriteStore>(
+    app: &App<S>,
+    registry: &Registry,
+    request: &WriteRequest,
+) -> Result<Outcome, StoreError> {
+    app.write(request, &ImportLogic { registry }).await
+}
+
+struct ImportLogic<'a> {
+    registry: &'a Registry,
+}
+
+fn reject(status: u16, code: &str, detail: Value) -> Reject {
+    Reject {
+        status,
+        code: code.into(),
+        detail,
+    }
+}
+
+/// Refusals as one 422 `field_invalid`: the first issue's path and reason, and all of
+/// them under `issues`.
+fn refused(issues: Vec<Value>) -> Reject {
+    let first = issues.first().cloned().unwrap_or(Value::Null);
+    reject(
+        422,
+        "field_invalid",
+        json!({"path": first["path"], "reason": first["reason"], "issues": issues}),
+    )
+}
+
+fn issue(path: &str, reason: &str, detail: impl Into<Value>) -> Value {
+    json!({"path": path, "reason": reason, "detail": detail.into()})
+}
+
+/// The slugs, titles, keys and texts the mapping leaves to the server, checked with the
+/// rules of the server's own writes.
+fn check_texts(import: &Import) -> Vec<Value> {
+    let mut issues = Vec::new();
+    for (i, plan) in import.plans.iter().enumerate() {
+        let at = format!("/plans/{i}");
+        if !valid_slug(&plan.slug) {
+            issues.push(issue(
+                &format!("{at}/slug"),
+                "invalid",
+                "1 to 64 lowercase letters, digits and inner hyphens",
+            ));
+        }
+        if !valid_title(&plan.title) {
+            issues.push(issue(
+                &format!("{at}/title"),
+                "invalid",
+                "1 to 200 characters that show and hide nothing",
+            ));
+        }
+        let texts = [
+            ("revision", plan.revision.as_ref(), None),
+            ("preamble", plan.preamble.as_ref(), Some(MAX_LONG_TEXT)),
+            (
+                "op_preamble",
+                plan.op_preamble.as_ref(),
+                Some(MAX_LONG_TEXT),
+            ),
+        ];
+        for (key, text, max) in texts {
+            let Some(text) = text else { continue };
+            let value = Value::from(text.as_str());
+            let checked = match max {
+                None => short_text(&value, key, true).map(|_| ()),
+                Some(max) => long_text(&value, key, max).map(|_| ()),
+            };
+            if let Err(r) = checked {
+                issues.push(issue(
+                    &format!("{at}/{key}"),
+                    "invalid",
+                    r.detail["reason"].clone(),
+                ));
+            }
+        }
+        for (key, list) in [("lanes", &plan.lanes), ("phases", &plan.phases)] {
+            if let Err(r) = sections_of(&sections_json(list), &format!("{at}/{key}"), &[]) {
+                issues.push(issue(
+                    r.detail["path"].as_str().unwrap_or_default(),
+                    "invalid",
+                    r.detail["reason"].clone(),
+                ));
+            }
+        }
+        for (n, d) in plan.decisions.iter().enumerate() {
+            let at = format!("{at}/decisions/{n}");
+            if !valid_title(&d.title) {
+                issues.push(issue(
+                    &format!("{at}/title"),
+                    "invalid",
+                    "1 to 200 characters",
+                ));
+            }
+            if d.body.trim().is_empty() || d.body.chars().count() > MAX_LONG_TEXT {
+                issues.push(issue(
+                    &format!("{at}/body"),
+                    "invalid",
+                    format!("text that is not blank, of at most {MAX_LONG_TEXT} characters"),
+                ));
+            }
+        }
+        for card in &plan.cards {
+            if !valid_title(&card.title) {
+                issues.push(issue(
+                    &format!("{at}/collections/cards/{}/data/title", card.index),
+                    "invalid",
+                    "1 to 200 characters that show and hide nothing",
+                ));
+            }
+        }
+    }
+    issues
+}
+
+fn sections_json(list: &[import::Section]) -> Value {
+    list.iter()
+        .map(|s| {
+            let mut v = json!({"key": s.key, "title": s.title});
+            if let Some(note) = &s.note {
+                v["note"] = Value::from(note.as_str());
+            }
+            v
+        })
+        .collect()
+}
+
+fn sections(list: &[import::Section]) -> Vec<crate::store::Section> {
+    list.iter()
+        .map(|s| crate::store::Section {
+            key: s.key.clone(),
+            title: s.title.trim().to_owned(),
+            note: s.note.clone(),
+        })
+        .collect()
+}
+
+/// A new card as the links module sees it.
+fn end_of(id: i64, card: &CardImport, workflow: &Workflow) -> Result<LinkEnd, String> {
+    let state = card
+        .state
+        .clone()
+        .unwrap_or_else(|| workflow.initial().to_owned());
+    let class = workflow
+        .class_of(&state)
+        .ok_or_else(|| format!("card {}: state {state} not in the workflow", card.code))?;
+    Ok(LinkEnd {
+        id,
+        state,
+        class,
+        archived: false,
+        merged: card.merged_into.is_some(),
+        type_name: Some(card.type_name.clone()),
+        finish_targets: None,
+        valid_decision: None,
+    })
+}
+
+impl ImportLogic<'_> {
+    fn decide_inner(
+        &self,
+        snapshot: &Snapshot,
+        request: &WriteRequest,
+    ) -> Result<Result<Decision, Reject>, String> {
+        let base = &snapshot.base;
+        if base.auth.scope == Scope::Session {
+            return Ok(Err(reject(403, "out_of_scope", Value::Null)));
+        }
+        let project_id = base.auth.project_id.ok_or("an import without a project")?;
+        let route = request.route.project.as_deref().unwrap_or_default();
+        let Ok(value) = serde_json::from_slice::<Value>(&request.body) else {
+            return Ok(Err(refused(vec![issue("", "invalid", "a JSON object")])));
+        };
+        let plugins = self.registry.plugin_names();
+        let import = match import::map(&value, &plugins) {
+            Ok(import) => import,
+            Err(issues) => {
+                let issues = issues
+                    .iter()
+                    .map(|i| issue(&i.path, i.reason, i.detail.clone()))
+                    .collect();
+                return Ok(Err(refused(issues)));
+            }
+        };
+        if import.project != route {
+            return Ok(Err(refused(vec![issue(
+                "/project",
+                "invalid",
+                format!("the snapshot is for {}, not {route}", import.project),
+            )])));
+        }
+        let issues = check_texts(&import);
+        if !issues.is_empty() {
+            return Ok(Err(refused(issues)));
+        }
+        // Only an empty project takes an import: a second import starts from a wipe.
+        if !snapshot.plans.is_empty() || !snapshot.schemas.is_empty() || !snapshot.cards.is_empty()
+        {
+            return Ok(Err(reject(
+                422,
+                "not_clean",
+                json!({
+                    "plans": snapshot.plans.len(),
+                    "schemas": snapshot.schemas.len(),
+                    "cards": snapshot.cards.len(),
+                }),
+            )));
+        }
+        self.changes(snapshot, project_id, &import).map(Ok)
+    }
+
+    fn changes(
+        &self,
+        snapshot: &Snapshot,
+        project_id: i64,
+        import: &Import,
+    ) -> Result<Decision, String> {
+        let next_plan = snapshot.next_plan_id.ok_or("no plan id read")?;
+        let next_card = snapshot.next_card_id.ok_or("no card id read")?;
+        let next_decision = snapshot.next_decision_id.ok_or("no decision id read")?;
+        let workflow = Workflow::deferrable();
+
+        // The settings first: the data schema, then the type settings that apply it.
+        let rows = [
+            SchemaRow {
+                name: import.schema.clone(),
+                plan_id: None,
+                body: import.definition.clone(),
+                version: 1,
+            },
+            SchemaRow {
+                name: TYPE.into(),
+                plan_id: None,
+                body: import.types.clone(),
+                version: 1,
+            },
+        ];
+        let types = TypeConfig::parse(&import.types, &[]).map_err(|e| e.to_string())?;
+        let plugins = self.registry.plugin_names();
+        types
+            .check_schemas(None, &[import.schema.as_str()], &plugins)
+            .map_err(|e| e.to_string())?;
+        types
+            .check_behaviours(None, &|b| self.registry.provider(b).is_some())
+            .map_err(|e| e.to_string())?;
+        let mut changes = Vec::new();
+        for row in &rows {
+            changes.push(Change::PutSchema {
+                plan_id: None,
+                name: row.name.clone(),
+                body: row.body.clone(),
+                version: 1,
+            });
+            changes.push(Change::Event(EventRow {
+                kind: "schema".into(),
+                project_id: Some(project_id),
+                payload: Some(json!({"name": row.name, "version": 1, "plan": null})),
+                ..EventRow::default()
+            }));
+        }
+
+        // Card ids by (plan, code), so links and merges can name cards of the import.
+        let mut order: Vec<(usize, &CardImport)> = import
+            .plans
+            .iter()
+            .enumerate()
+            .flat_map(|(i, p)| p.cards.iter().map(move |c| (i, c)))
+            .collect();
+        order.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.code.cmp(&b.1.code)));
+        let ids: BTreeMap<&str, i64> = (next_card..)
+            .zip(&order)
+            .map(|(id, (_, c))| (c.code.as_str(), id))
+            .collect();
+        let mut ends = Vec::new();
+        for (_, card) in &order {
+            ends.push(end_of(ids[card.code.as_str()], card, &workflow)?);
+        }
+        let graph = LinkGraph {
+            ends,
+            // The mapping refused cycles; nothing stored is reachable in an empty project.
+            reachable: vec![],
+            incoming: vec![],
+        };
+        let refs: Vec<&SchemaRow> = rows.iter().collect();
+
+        let mut plan_ids = Vec::new();
+        let mut next_decision = next_decision;
+        for (i, plan) in import.plans.iter().enumerate() {
+            let id = next_plan + i64::try_from(i).map_err(|e| e.to_string())?;
+            plan_ids.push(id);
+            changes.extend(plan_changes(project_id, id, plan, &mut next_decision));
+        }
+
+        let mut written = 0;
+        for (n, (i, card)) in order.iter().enumerate() {
+            let plan_id = plan_ids[*i];
+            let plan = &import.plans[*i];
+            let id = ids[card.code.as_str()];
+            let types = types_of(&refs, Some(plan_id))?;
+            let applied = types
+                .get(&card.type_name)
+                .map(|d| d.schemas.clone())
+                .unwrap_or_default();
+            let schemas = data_schemas(&refs, Some(plan_id), &applied)?;
+            let settings = module::PlanSettings {
+                lanes: plan.lanes.iter().map(|s| s.key.clone()).collect(),
+                phases: plan.phases.iter().map(|s| s.key.clone()).collect(),
+            };
+            let input = CreateInput {
+                owner: true,
+                project_id,
+                plan_id,
+                workflow: &workflow,
+                types: &types,
+                plan: &settings,
+                links: &graph,
+                schemas: &schemas,
+            };
+            let request = CreateRequest {
+                code: card.code.clone(),
+                title: card.title.trim().to_owned(),
+                fields: card_fields(card, &import.schema, &ids),
+            };
+            let imported = Imported {
+                id,
+                state: card.state.clone(),
+                note: card.note.clone(),
+                merged_into: card.merged_into.as_deref().map(|m| ids[m]),
+            };
+            let decided = content::import(self.registry, &input, &request, &imported)
+                .map_err(|e| format!("card {}: {e:?}", card.code))?;
+            let mut indexed = indexed_paths(&schemas);
+            indexed.extend(decided.index_rows.iter().map(|r| r.path.clone()));
+            indexed.sort();
+            indexed.dedup();
+            let mut fields = decided.card.fields;
+            if let Some(at) = &card.at {
+                fields.insert(
+                    "audit".into(),
+                    json!({"updated_at": at, "updated_by": ACTOR}),
+                );
+            }
+            let versions: Map<String, Value> = decided
+                .versions
+                .iter()
+                .map(|(k, v)| (k.clone(), Value::from(*v)))
+                .collect();
+            let state = card
+                .state
+                .clone()
+                .unwrap_or_else(|| workflow.initial().to_owned());
+            changes.push(Change::InsertCard {
+                id: Some(id),
+                code: card.code.clone(),
+                title: request.title,
+                fields: Value::Object(fields),
+                indexed,
+            });
+            changes.push(Change::Event(EventRow {
+                kind: "status".into(),
+                project_id: Some(project_id),
+                plan_id: Some(plan_id),
+                card: Some(CardRef::New(n)),
+                versions: Some(Value::Object(versions)),
+                to_state: Some(state),
+                note: (!card.note.is_empty()).then(|| card.note.clone()),
+                payload: Some(json!({"op": "import"})),
+                at: card.at.clone(),
+                ..EventRow::default()
+            }));
+            written += 1;
+        }
+
+        // Every event of the write shares its write id; `seq` tells them apart.
+        let mut seq = 0;
+        for change in &mut changes {
+            if let Change::Event(e) = change {
+                e.seq = seq;
+                seq += 1;
+            }
+        }
+        let plans: Vec<Value> = import
+            .plans
+            .iter()
+            .map(|p| {
+                json!({
+                    "slug": p.slug,
+                    "cards": p.cards.len(),
+                    "decisions": p.decisions.len(),
+                })
+            })
+            .collect();
+        let review: Vec<Value> = import
+            .review
+            .iter()
+            .map(|r| {
+                json!({
+                    "path": r.path, "plan": r.plan, "card": r.card,
+                    "reason": r.reason, "detail": r.detail,
+                })
+            })
+            .collect();
+        Ok(Decision {
+            changes,
+            status: 201,
+            response: json!({
+                "project": import.project,
+                "schema": import.schema,
+                "plans": plans,
+                "cards": written,
+                "review": review,
+            }),
+            claim_hash: None,
+        })
+    }
+}
+
+/// A plan's insert, settings, decisions and event.
+fn plan_changes(
+    project_id: i64,
+    id: i64,
+    plan: &PlanImport,
+    next_decision: &mut i64,
+) -> Vec<Change> {
+    let mut changes = vec![
+        Change::InsertPlan {
+            id,
+            slug: plan.slug.clone(),
+            title: plan.title.trim().to_owned(),
+            workflow: plan.workflow.to_owned(),
+        },
+        Change::EditPlan {
+            id,
+            settings: PlanSettings {
+                title: plan.title.trim().to_owned(),
+                kicker: None,
+                lede: None,
+                revision: plan.revision.as_deref().map(|r| r.trim().to_owned()),
+                workflow: plan.workflow.to_owned(),
+                lane_label: LANE_LABEL.into(),
+                preamble: plan.preamble.clone(),
+                op_preamble: plan.op_preamble.clone(),
+                lanes: Some(sections(&plan.lanes)),
+                phases: Some(sections(&plan.phases)),
+                links: None,
+            },
+        },
+        Change::Event(EventRow {
+            kind: "plan".into(),
+            project_id: Some(project_id),
+            plan_id: Some(id),
+            payload: Some(json!({
+                "op": "import", "slug": plan.slug, "title": plan.title.trim(),
+                "workflow": plan.workflow,
+            })),
+            ..EventRow::default()
+        }),
+    ];
+    for (ord, d) in (1..).zip(&plan.decisions) {
+        changes.push(Change::AddDecision {
+            id: *next_decision,
+            plan_id: id,
+            ord,
+            title: d.title.trim().to_owned(),
+            body: d.body.clone(),
+            reference: None,
+            supersedes: None,
+        });
+        *next_decision += 1;
+    }
+    changes
+}
+
+/// The request fields of an imported card: links name cards by their new ids.
+fn card_fields(card: &CardImport, schema: &str, ids: &BTreeMap<&str, i64>) -> Map<String, Value> {
+    let mut plan = json!({"order": card.order});
+    if let Some(lane) = &card.lane {
+        plan["lane"] = Value::from(lane.as_str());
+    }
+    if let Some(phase) = &card.phase {
+        plan["phase"] = Value::from(phase.as_str());
+    }
+    let mut fields = Map::new();
+    fields.insert("type".into(), json!({"name": card.type_name}));
+    fields.insert("plan".into(), plan);
+    if !card.deps.is_empty() {
+        let items: Vec<Value> = card
+            .deps
+            .iter()
+            .map(|d| json!({"to": ids[d.as_str()], "kind": "start"}))
+            .collect();
+        fields.insert("links".into(), json!({ "items": items }));
+    }
+    if !card.data.is_empty() {
+        fields.insert(schema.into(), Value::Object(card.data.clone()));
+    }
+    fields
+}
+
+impl WriteLogic for ImportLogic<'_> {
+    fn plan_reads(&self, base: &Base, _: &WriteRequest) -> ReadPlan {
+        if base.auth.scope == Scope::Session {
+            return ReadPlan::default();
+        }
+        ReadPlan {
+            project_plans: true,
+            project_cards: true,
+            next_plan_id: true,
+            next_card_id: true,
+            next_decision_id: true,
+            ..ReadPlan::default()
+        }
+    }
+
+    fn decide(&self, snapshot: &Snapshot, request: &WriteRequest) -> Result<Decision, Reject> {
+        self.decide_inner(snapshot, request)
+            .unwrap_or_else(|m| Err(bug(m)))
+    }
+}

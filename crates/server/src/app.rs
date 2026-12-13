@@ -5,6 +5,7 @@ pub mod create;
 pub mod decision;
 pub mod edit;
 pub mod finding;
+pub mod import;
 pub mod inbox;
 pub mod milestone;
 pub mod plan;
