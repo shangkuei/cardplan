@@ -159,7 +159,7 @@ pub enum ImportCommand {
     /// cards back and report, per card, whether content, state, note, time and links
     /// match the snapshot (exit 1 when any differ), and list what the import asks a
     /// person to review.
-    #[command(group(clap::ArgGroup::new("into").required(true).args(["project", "status_only"])))]
+    #[command(group(ArgGroup::new("into").required(true).args(["project", "status_only"])))]
     Artifact {
         /// The snapshot file.
         file: PathBuf,

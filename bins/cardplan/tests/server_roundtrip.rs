@@ -1155,7 +1155,7 @@ fn a_status_only_import_writes_states_and_reports_cards_that_differ() {
     // check fails and says where.
     assert!(!out.status.success(), "{out:?}");
     assert!(
-        text.starts_with("Imported the states of 1 card(s) of demo/main\n"),
+        text.starts_with("Imported the states of 1 card(s) of demo/main and 0 decision(s)\n"),
         "{out:?}"
     );
     let row = |code: &str| -> Vec<String> {

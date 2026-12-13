@@ -43,7 +43,7 @@ pub fn resolve(command: &Command, default: Option<&str>) -> Result<Option<Resolv
         (None, Some(p)) => target::project(Some(p), None)?,
         (None, None) => unreachable!("clap requires --project or --status-only"),
     };
-    // Before the file is read, so a bad id costs nothing.
+    // Checked before the file is read, so a bad id costs nothing; `Prepared::new` keeps it.
     crate::write::write_id(write.write_id.as_deref())?;
     let snapshot =
         std::fs::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
@@ -89,7 +89,12 @@ pub struct Check {
     /// Where its time comes from, when it is not checked.
     pub time: Option<&'static str>,
     pub differences: Vec<Difference>,
+    /// Whether an absent card counts as not matching.
+    pub counts: bool,
 }
+
+/// The actor imports write as.
+const ARTIFACT: &str = "artifact";
 
 /// One value that does not match.
 #[derive(Debug, Clone, PartialEq)]
@@ -119,12 +124,15 @@ impl Check {
     }
 
     fn ok(&self) -> bool {
-        self.absent.is_none() && self.differences.is_empty()
+        match self.absent {
+            Some(_) => !self.counts,
+            None => self.differences.is_empty(),
+        }
     }
 }
 
 /// Maps the snapshot as the server did, for the check. `None` when this CLI's mapping
-/// refuses what the server took (a server with plugins this CLI does not know of).
+/// refuses what the server took (a server running another version of the mapping).
 pub fn mapped(snapshot: &[u8]) -> Option<Import> {
     let value: Value = serde_json::from_slice(snapshot).ok()?;
     cardplan_core::import::map(&value, &[]).ok()
@@ -142,40 +150,53 @@ pub fn verify(
         if only.is_some_and(|p| p != plan.slug) {
             continue;
         }
-        let listed = get(&format!(
-            "/api/v1/plans/{}/{}/cards",
-            encode(project),
-            encode(&plan.slug)
-        ))?;
+        let base = format!("/api/v1/plans/{}/{}", encode(project), encode(&plan.slug));
+        // The stored plan's workflow, which a status-only import writes by.
+        let stored = get(&base)?;
+        let workflow = stored
+            .pointer("/plan/workflow")
+            .and_then(Value::as_str)
+            .ok_or_else(not_cardplan)?;
+        let initial = Workflow::builtins()
+            .into_iter()
+            .find(|w| w.name() == workflow)
+            .map(|w| w.initial().to_owned());
+        let listed = get(&format!("{base}/cards"))?;
         let cards = listed["cards"].as_array().ok_or_else(not_cardplan)?;
-        checks.extend(check_plan(plan, &import.schema, only.is_some(), cards));
+        checks.extend(check_plan(
+            plan,
+            &import.schema,
+            initial.as_deref(),
+            only.is_some(),
+            cards,
+        ));
     }
     Ok(checks)
 }
 
 /// Checks a plan's cards as read against the snapshot's: every snapshot card in its
-/// order, then the plan's cards the snapshot does not have. A status-only import leaves
-/// a card still in its initial state with no note as it was, time included.
+/// order, then the plan's cards the snapshot does not have. `initial` is the plan's
+/// initial state. A status-only import may leave a card that stays in its initial state
+/// with no note as it was, time included, and leaves the plan's other cards alone, so
+/// those are listed but do not count as differing.
 pub fn check_plan(
     plan: &PlanImport,
     schema: &str,
+    initial: Option<&str>,
     status_only: bool,
     cards: &[Value],
 ) -> Vec<Check> {
-    let initial = Workflow::builtins()
-        .into_iter()
-        .find(|w| w.name() == plan.workflow)
-        .map(|w| w.initial().to_owned());
     let find = |code: &str| cards.iter().find(|c| c["code"] == code);
     let mut checks: Vec<Check> = plan
         .cards
         .iter()
         .map(|card| match find(&card.code) {
             Some(found) => {
-                let initial = initial.as_deref();
+                // Whether the import wrote it shows in who last wrote its audit.
                 let kept = status_only
                     && card.note.is_empty()
-                    && card.state.as_deref().is_none_or(|s| Some(s) == initial);
+                    && card.state.as_deref().is_none_or(|s| Some(s) == initial)
+                    && found.pointer("/fields/audit/updated_by") != Some(&json!(ARTIFACT));
                 check_card(plan, card, schema, initial, kept, found)
             }
             None => Check {
@@ -184,6 +205,7 @@ pub fn check_plan(
                 absent: Some("missing"),
                 time: None,
                 differences: Vec::new(),
+                counts: true,
             },
         })
         .collect();
@@ -194,9 +216,14 @@ pub fn check_plan(
             checks.push(Check {
                 plan: plan.slug.clone(),
                 code: code.to_owned(),
-                absent: Some("not in the snapshot"),
+                absent: Some(if status_only {
+                    "not in the snapshot, left as it was"
+                } else {
+                    "not in the snapshot"
+                }),
                 time: None,
                 differences: Vec::new(),
+                counts: !status_only,
             });
         }
     }
@@ -229,7 +256,8 @@ fn check_card(
     compare(
         "content",
         "title",
-        card.title.clone().into(),
+        // The server stores the title trimmed.
+        card.title.trim().into(),
         found["title"].clone(),
     );
     compare(
@@ -308,10 +336,16 @@ fn check_card(
         .filter(|item| item["kind"] == "start")
         .map(|item| item["to"].clone())
         .collect();
+    // Which cards, not their order: cards a status-only import finds may list them in
+    // the order they were added.
+    let mut expected: Vec<Value> = card.deps.iter().cloned().map(Value::from).collect();
+    let mut starts = starts;
+    expected.sort_by_key(Value::to_string);
+    starts.sort_by_key(Value::to_string);
     compare(
         "links",
         "links.start",
-        json!(card.deps),
+        Value::Array(expected),
         Value::Array(starts),
     );
 
@@ -321,6 +355,7 @@ fn check_card(
         absent: None,
         time,
         differences,
+        counts: true,
     }
 }
 
@@ -331,13 +366,16 @@ pub fn failed(checks: &[Check]) -> usize {
 
 /// The report: the server's answer, the per-card table, each difference, and the review
 /// list.
-pub fn text(answer: &Value, checks: Option<&[Check]>) -> String {
+/// `unread`: the cards could not be read back.
+pub fn text(answer: &Value, checks: Option<&[Check]>, unread: bool) -> String {
     let mut out = String::new();
     let cards = output::cell(&answer["cards"]);
     match answer["plan"].as_str() {
         Some(plan) => out.push_str(&format!(
-            "Imported the states of {cards} card(s) of {}/{plan}\n",
-            output::cell(&answer["project"])
+            "Imported the states of {cards} card(s) of {}/{} and {} decision(s)\n",
+            output::cell(&answer["project"]),
+            output::cell(&plan.into()),
+            output::cell(&answer["decisions"])
         )),
         None => out.push_str(&format!(
             "Imported {cards} card(s) into {}\n",
@@ -345,6 +383,7 @@ pub fn text(answer: &Value, checks: Option<&[Check]>) -> String {
         )),
     }
     match checks {
+        None if unread => out.push_str("\nNot checked: the cards could not be read back\n"),
         None => out.push_str(
             "\nNot checked: this CLI cannot map the snapshot as the server did; compare the cards by hand\n",
         ),
@@ -353,7 +392,10 @@ pub fn text(answer: &Value, checks: Option<&[Check]>) -> String {
             let rows: Vec<Vec<String>> = checks
                 .iter()
                 .map(|c| {
-                    let mut row = vec![c.plan.clone(), c.code.clone()];
+                    let mut row = vec![
+                        output::cell(&c.plan.clone().into()),
+                        output::cell(&c.code.clone().into()),
+                    ];
                     row.extend(PARTS.iter().map(|p| c.part(p).to_owned()));
                     row
                 })
@@ -361,17 +403,16 @@ pub fn text(answer: &Value, checks: Option<&[Check]>) -> String {
             out.push('\n');
             out.push_str(&output::table(&headers, &rows));
             for c in checks {
+                let card = output::cell(&format!("{}/{}", c.plan, c.code).into());
                 if let Some(why) = c.absent {
-                    out.push_str(&format!("{}/{}: {why}\n", c.plan, c.code));
+                    out.push_str(&format!("{card}: {why}\n"));
                 }
                 for d in &c.differences {
                     out.push_str(&format!(
-                        "{}/{}: {} is {}, the snapshot has {}\n",
-                        c.plan,
-                        c.code,
-                        d.field,
-                        d.found,
-                        d.expected
+                        "{card}: {} is {}, the snapshot has {}\n",
+                        output::cell(&d.field.clone().into()),
+                        output::cell(&d.found.to_string().into()),
+                        output::cell(&d.expected.to_string().into()),
                     ));
                 }
             }
@@ -482,7 +523,13 @@ mod tests {
 
     fn checks(status_only: bool, cards: &[Value]) -> Vec<Check> {
         let import = import();
-        check_plan(&import.plans[0], &import.schema, status_only, cards)
+        check_plan(
+            &import.plans[0],
+            &import.schema,
+            Some("todo"),
+            status_only,
+            cards,
+        )
     }
 
     #[test]
@@ -565,7 +612,7 @@ mod tests {
             {"plan": "main", "card": "A1", "reason": "status_missing",
              "path": "/plans/0/collections/cards/0/id", "detail": "no status document"},
         ]});
-        let text = text(&answer, Some(&found));
+        let text = text(&answer, Some(&found), false);
         assert!(text.starts_with("Imported 2 card(s) into demo\n"), "{text}");
         assert!(
             text.contains("main/A2: title is \"Changed\", the snapshot has \"Two\"\n"),
@@ -580,7 +627,88 @@ mod tests {
         assert_eq!(json["checks"][1]["parts"]["content"], "differs");
         assert_eq!(json["checks"][1]["differences"][0]["field"], "title");
 
-        let unchecked = super::text(&answer, None);
+        let unchecked = super::text(&answer, None, false);
         assert!(unchecked.contains("Not checked"), "{unchecked}");
+    }
+
+    #[test]
+    fn titles_compare_trimmed_and_start_links_in_any_order() {
+        let mut card = a2();
+        card["title"] = json!("Two");
+        let import = {
+            let mut import = import();
+            import.plans[0].cards[1].title = " Two ".into();
+            import.plans[0].cards[1].deps = vec!["A1".into(), "A3".into()];
+            import
+        };
+        card["fields"]["links"]["items"] =
+            json!([{"to": "A3", "kind": "start"}, {"to": "A1", "kind": "start"}]);
+        let found = check_plan(
+            &import.plans[0],
+            &import.schema,
+            Some("todo"),
+            false,
+            &[a1(), card],
+        );
+        assert_eq!(failed(&found), 0, "{found:?}");
+    }
+
+    #[test]
+    fn a_status_only_import_lists_the_plans_other_cards_without_failing() {
+        let extra = json!({"code": "B7", "fields": {}});
+        let found = checks(true, &[a1(), a2(), extra.clone()]);
+        assert_eq!(found[2].absent, Some("not in the snapshot, left as it was"));
+        assert_eq!(failed(&found), 0, "{found:?}");
+        // A whole import starts from an empty project, so an extra card is wrong there.
+        assert_eq!(failed(&checks(false, &[a1(), a2(), extra])), 1);
+    }
+
+    #[test]
+    fn a_time_the_status_only_import_wrote_is_checked() {
+        let mut card = a1();
+        card["fields"]["audit"] =
+            json!({"updated_at": "2026-12-01T00:00:00.000Z", "updated_by": "artifact"});
+        let found = checks(true, &[card, a2()]);
+        assert_eq!(found[0].part("time"), "differs", "{found:?}");
+    }
+
+    #[test]
+    fn the_rerun_names_the_file_by_its_absolute_path_and_the_mode() {
+        let dir = std::env::temp_dir().join(format!("cardplan-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("s.json");
+        std::fs::write(&file, b"{}").unwrap();
+        let parse = |extra: &[&str]| {
+            let mut args = vec!["cardplan", "import", "artifact", file.to_str().unwrap()];
+            args.extend(extra);
+            crate::cli::Cli::parse_args(args).unwrap()
+        };
+        let cli = parse(&["--status-only", "--plan=main", "--write-id=w1"]);
+        let resolved = resolve(&cli.command, Some("demo")).unwrap().unwrap();
+        let w = &resolved.prepared.write;
+        assert_eq!(
+            w.path,
+            "/api/v1/import/artifact/demo?statusOnly=1&plan=main"
+        );
+        assert_eq!(w.body, b"{}");
+        assert_eq!(resolved.prepared.write_id, "w1");
+        assert_eq!(
+            w.rerun,
+            [
+                "import",
+                "artifact",
+                file.to_str().unwrap(),
+                "--status-only",
+                "--plan=demo/main"
+            ]
+        );
+        let cli = parse(&["--project=other"]);
+        let resolved = resolve(&cli.command, Some("demo")).unwrap().unwrap();
+        assert_eq!(
+            resolved.prepared.write.path,
+            "/api/v1/import/artifact/other"
+        );
+        assert_eq!(resolved.prepared.write.rerun[3], "--project=other");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

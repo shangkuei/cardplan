@@ -128,25 +128,37 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 let api = client()?;
                 let answer = resolved.prepared.send(api, &BodyFiles::default())?;
                 // Read back after the write, against the same mapping the server made.
+                // A failed read still shows what the server answered.
                 let checks = match import::mapped(&resolved.snapshot) {
-                    Some(mapped) => Some(import::verify(
+                    Some(mapped) => import::verify(
                         &mapped,
                         &resolved.project,
                         resolved.plan.as_ref().map(|p| p.plan.as_str()),
                         &mut |path: &str| api.get(path),
-                    )?),
-                    None => None,
+                    )
+                    .map(Some),
+                    None => Ok(None),
                 };
+                let shown = checks.as_ref().ok().and_then(Option::as_deref);
                 if cli.json {
-                    output::json(&import::json(&answer, checks.as_deref()));
+                    output::json(&import::json(&answer, shown));
                 } else {
-                    print!("{}", import::text(&answer, checks.as_deref()));
+                    print!("{}", import::text(&answer, shown, checks.is_err()));
                 }
-                return match checks.as_deref().map(import::failed) {
-                    Some(n) if n > 0 => Err(Failure::Local(format!(
-                        "{n} card(s) do not match the snapshot; the import itself was written"
-                    ))),
-                    _ => Ok(()),
+                return match checks {
+                    Err(failure) => {
+                        eprintln!(
+                            "The import was written, but its cards could not be read back to check them:"
+                        );
+                        Err(failure)
+                    }
+                    Ok(Some(checks)) if import::failed(&checks) > 0 => {
+                        Err(Failure::Local(format!(
+                            "{} card(s) do not match the snapshot; the import itself was written",
+                            import::failed(&checks)
+                        )))
+                    }
+                    Ok(_) => Ok(()),
                 };
             }
             if let Some(mut report) = report::resolve(command, default, env.var("CARDPLAN_CLAIM"))?
