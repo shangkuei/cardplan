@@ -2,17 +2,16 @@
 //! supersede another such decision) and editing one. Decisions are never deleted, and a
 //! decision a card recorded is managed only by that card's status writes.
 
-use super::card::{reach, readable};
-use super::plan::{MAX_LONG_TEXT, check_version, reject, same_text, short_text};
+use super::plan::{MAX_LONG_TEXT, check_version, reject, short_text};
+use super::plan_rows::{self, edited, not_found, plan_of, reached, same_as, unchanged, written};
 use super::project::{body, bug, invalid};
-use super::status::plan_archived;
 use super::token::Caller;
 use super::write::App;
 use crate::store::{
-    Base, Change, Decision, EventRow, Outcome, PlanDecision, PlanDetail, ReadPlan, ReadStore,
-    Reject, Rejection, Scope, Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
+    Base, Change, Decision, Outcome, PlanDecision, PlanDetail, ReadPlan, ReadStore, Reject,
+    Rejection, Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 /// Every decision of the plan `plan` of `project`, superseded ones included, by number,
 /// when `caller` may read the plan. Scope and missing plans answer as the plan read does.
@@ -24,21 +23,13 @@ pub async fn list<S: ReadStore>(
     project: &str,
     plan: &str,
 ) -> Result<Result<Value, Rejection>, StoreError> {
-    let (set, plan_id) = match reach(store, caller, project, Some(plan)).await? {
+    let (plan_id, show) = match reached(store, caller, project, plan).await? {
         Ok(found) => found,
         Err(r) => return Ok(Err(r)),
     };
-    let plan_id = plan_id.ok_or_else(|| StoreError::Internal("a plan without an id".into()))?;
-    let rows = store.plan_decisions(plan_id).await?;
-    let readable = readable(caller, project, &set);
-    let code = |d: &PlanDecision| match &d.card_head {
-        Some((_, plan)) if readable.as_ref().is_some_and(|p| !p.contains(plan)) => {
-            json!({"hidden": true})
-        }
-        Some((code, _)) => Value::from(code.clone()),
-        None => Value::Null,
-    };
-    let decisions: Value = rows
+    let decisions: Value = store
+        .plan_decisions(plan_id)
+        .await?
         .iter()
         .map(|d| {
             json!({
@@ -48,7 +39,7 @@ pub async fn list<S: ReadStore>(
                 "body": d.body,
                 "decided_at": d.decided_at,
                 "ref": d.reference,
-                "card": d.card.map(|_| code(d)),
+                "card": d.card.map(|_| show(d.card_head.as_ref())),
                 "reopened": d.reopened,
                 "superseded_by": d.superseded_by,
             })
@@ -93,29 +84,13 @@ pub struct SupersedeLogic {
 }
 
 fn reads(base: &Base) -> ReadPlan {
-    // A write refused before the body needs no reads.
-    if base.auth.scope == Scope::Session || base.plan_archived {
-        return ReadPlan::default();
-    }
-    ReadPlan {
-        plan_decisions: true,
-        ..ReadPlan::default()
-    }
-}
-
-/// Scope and archived plan, then the stored plan.
-fn plan_of(snapshot: &Snapshot) -> Result<&PlanDetail, Reject> {
-    let base = &snapshot.base;
-    if base.auth.scope == Scope::Session {
-        return Err(reject(403, "out_of_scope", Value::Null));
-    }
-    if base.plan_archived {
-        return Err(plan_archived());
-    }
-    snapshot
-        .plan
-        .as_ref()
-        .ok_or_else(|| bug("a decision write without its plan"))
+    plan_rows::reads(
+        base,
+        ReadPlan {
+            plan_decisions: true,
+            ..ReadPlan::default()
+        },
+    )
 }
 
 fn title_of(value: Option<&Value>) -> Result<String, Reject> {
@@ -140,22 +115,6 @@ fn reference_of(value: Option<&Value>) -> Result<Option<String>, Reject> {
     short_text(value.unwrap_or(&Value::Null), "/ref", true)
 }
 
-/// The edited value of `key`: the stored one when absent or equal to it (so stored data
-/// round-trips unchecked), else the checked one.
-fn edited<T: Clone>(
-    b: &Map<String, Value>,
-    key: &str,
-    stored: &T,
-    stored_text: Option<&str>,
-    check: impl Fn(Option<&Value>) -> Result<T, Reject>,
-) -> Result<T, Reject> {
-    match b.get(key) {
-        None => Ok(stored.clone()),
-        Some(v) if same_text(Some(v), stored_text) => Ok(stored.clone()),
-        Some(v) => check(Some(v)),
-    }
-}
-
 /// The new decision `fields` (title, body, reference) of `plan`, superseding `old`, and
 /// its event.
 fn added(
@@ -175,34 +134,28 @@ fn added(
         .max()
         .unwrap_or(0)
         + 1;
-    let plan_id = plan.row.id;
     let mut payload = json!({"op": "decision_add", "id": id, "ord": ord});
     if let Some(old) = old {
         payload["supersedes"] = json!(old);
     }
-    Ok(Decision {
-        changes: vec![
-            Change::AddDecision {
-                id,
-                plan_id,
-                ord,
-                title,
-                body,
-                reference,
-                supersedes: old,
-            },
-            Change::Event(EventRow {
-                kind: "plan".into(),
-                project_id: snapshot.base.auth.project_id,
-                plan_id: Some(plan_id),
-                payload: Some(payload),
-                ..EventRow::default()
-            }),
-        ],
-        status: if old.is_some() { 200 } else { 201 },
-        response: json!({"id": id, "ord": ord, "version": plan.row.version + 1}),
-        claim_hash: None,
-    })
+    let change = Change::AddDecision {
+        id,
+        plan_id: plan.row.id,
+        ord,
+        title,
+        body,
+        reference,
+        supersedes: old,
+    };
+    let response = json!({"id": id, "ord": ord, "version": plan.row.version + 1});
+    Ok(written(
+        snapshot,
+        plan,
+        change,
+        payload,
+        if old.is_some() { 200 } else { 201 },
+        response,
+    ))
 }
 
 impl WriteLogic for AddLogic {
@@ -231,15 +184,27 @@ impl WriteLogic for SupersedeLogic {
         let stored: &PlanDecision = self
             .id
             .and_then(|id| snapshot.plan_decisions.iter().find(|d| d.id == id))
-            .ok_or_else(|| reject(404, "not_found", Value::Null))?;
+            .ok_or_else(not_found)?;
         let b = body(request, &["title", "body", "ref", "ifVersion"])?;
-        let title = edited(&b, "title", &stored.title, Some(&stored.title), title_of)?;
-        let text = edited(&b, "body", &stored.body, Some(&stored.body), body_of)?;
+        let title = edited(
+            &b,
+            "title",
+            &stored.title,
+            same_as(Some(&stored.title)),
+            title_of,
+        )?;
+        let text = edited(
+            &b,
+            "body",
+            &stored.body,
+            same_as(Some(&stored.body)),
+            body_of,
+        )?;
         let reference = edited(
             &b,
             "ref",
             &stored.reference,
-            stored.reference.as_deref(),
+            same_as(stored.reference.as_deref()),
             reference_of,
         )?;
         check_version(b.get("ifVersion"), plan.row.version, true)?;
@@ -251,12 +216,9 @@ impl WriteLogic for SupersedeLogic {
         }
         if title == stored.title && text == stored.body && reference == stored.reference {
             // Nothing changes: no new decision, no version, no event.
-            return Ok(Decision {
-                changes: vec![],
-                status: 200,
-                response: json!({"id": stored.id, "ord": stored.ord, "version": plan.row.version}),
-                claim_hash: None,
-            });
+            return Ok(unchanged(
+                json!({"id": stored.id, "ord": stored.ord, "version": plan.row.version}),
+            ));
         }
         added(snapshot, plan, (title, text, reference), Some(stored.id))
     }

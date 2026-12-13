@@ -1,6 +1,6 @@
 //! Write path types and the write store trait.
 
-use super::{CardHead, Edge, PlanDecision, PlanDetail, Section, StoreError};
+use super::{CardHead, Edge, PlanDecision, PlanDetail, PlanMilestone, Section, StoreError};
 use serde_json::Value;
 use std::future::Future;
 
@@ -188,9 +188,12 @@ pub struct ReadPlan {
     /// [`Snapshot::plan_decisions`], the id the next inserted decision gets, and the
     /// route's plan with its settings into [`Snapshot::plan`].
     pub plan_decisions: bool,
+    /// As [`ReadPlan::plan_decisions`], for the plan's milestones.
+    pub plan_milestones: bool,
     /// Whether to load the route's plan with its settings into [`Snapshot::plan`], and
     /// what its cards and milestones use into [`Snapshot::plan_use`]. Only this flag
-    /// fills [`Snapshot::plan_use`]; [`ReadPlan::plan_decisions`] fills the plan alone.
+    /// fills [`Snapshot::plan_use`]; [`ReadPlan::plan_decisions`] and
+    /// [`ReadPlan::plan_milestones`] fill the plan alone.
     pub plan_edit: bool,
     /// Tokens to load, in any project; unknown ids are left out.
     pub tokens: Vec<i64>,
@@ -317,6 +320,10 @@ pub struct Snapshot {
     pub plan_decisions: Vec<PlanDecision>,
     /// The id the next inserted decision gets, when the plan's decisions were asked for.
     pub next_decision_id: Option<i64>,
+    /// Every milestone of the route's plan, when asked for.
+    pub plan_milestones: Vec<PlanMilestone>,
+    /// The id the next inserted milestone gets, when the milestones were asked for.
+    pub next_milestone_id: Option<i64>,
 }
 
 /// What a plan's cards (archived and merged included) and milestones use.
@@ -504,6 +511,27 @@ pub enum Change {
         /// Id of a decision of the plan with no source card, not superseded yet, that the
         /// new one supersedes.
         supersedes: Option<i64>,
+    },
+    /// Insert (with `insert`) or rewrite the milestone `id` of the route's plan, replace
+    /// the cards it waits on when `deps` is given, and bump the plan's version. Owners
+    /// only.
+    PutMilestone {
+        /// Whether the milestone is new.
+        insert: bool,
+        /// Id; a new one from [`Snapshot::next_milestone_id`].
+        id: i64,
+        /// Plan id.
+        plan_id: i64,
+        /// Code, unique in the plan.
+        code: String,
+        /// Title.
+        title: String,
+        /// Description.
+        body: Option<String>,
+        /// Lane key of the plan.
+        lane: Option<String>,
+        /// Cards of the project it waits on, each once; `None` keeps the stored ones.
+        deps: Option<Vec<i64>>,
     },
     /// Mark a card's current decision as reopened and, when there was one, bump the
     /// plan's version.
