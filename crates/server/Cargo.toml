@@ -37,3 +37,5 @@ tower.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
+# The tests sign and check tokens with PEM keys; the server reads none.
+jsonwebtoken = { workspace = true, features = ["use_pem"] }

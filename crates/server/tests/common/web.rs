@@ -163,6 +163,7 @@ pub async fn web_server(access: Option<Access>) -> Server {
 /// A web response: its status, content type and body.
 pub struct Page {
     pub status: StatusCode,
+    pub headers: axum::http::HeaderMap,
     pub content_type: String,
     pub body: String,
 }
@@ -184,9 +185,11 @@ pub async fn fetch(router: &Router, uri: &str, headers: &[(&str, &str)]) -> Page
         .get("content-type")
         .map(|v| v.to_str().unwrap().to_owned())
         .unwrap_or_default();
+    let headers = response.headers().clone();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     Page {
         status,
+        headers,
         content_type,
         body: String::from_utf8(bytes.to_vec()).unwrap(),
     }

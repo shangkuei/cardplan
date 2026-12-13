@@ -109,7 +109,15 @@ impl IntoResponse for Refused {
                 "伺服器發生錯誤，原因已記在伺服器的紀錄。",
             ),
         };
-        page(status, &RefusedPage { heading, text })
+        let mut response = page(status, &RefusedPage { heading, text });
+        if status == StatusCode::UNAUTHORIZED {
+            // A 401 names how to authenticate: through Cloudflare Access.
+            response.headers_mut().insert(
+                header::WWW_AUTHENTICATE,
+                HeaderValue::from_static(r#"CloudflareAccess realm="cardplan""#),
+            );
+        }
+        response
     }
 }
 
@@ -125,15 +133,27 @@ impl From<StoreError> for Refused {
     }
 }
 
+/// What every page allows the browser: its own stylesheet (and the inline widths of
+/// progress bars), no scripts yet, and no framing by other sites.
+const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'self'; \
+    style-src-attr 'unsafe-inline'; img-src 'self'; form-action 'self'; base-uri 'none'; \
+    frame-ancestors 'none'";
+
 /// `template` rendered as an HTML response with `status`; never cached, since every
 /// page shows the store as it is now.
 fn page(status: StatusCode, template: &impl Template) -> Response {
     match template.render() {
         Ok(html) => {
             let mut response = (status, Html(html)).into_response();
-            response
-                .headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            let headers = response.headers_mut();
+            for (name, value) in [
+                (header::CACHE_CONTROL, "no-store"),
+                (header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (header::REFERRER_POLICY, "same-origin"),
+            ] {
+                headers.insert(name, HeaderValue::from_static(value));
+            }
             response
         }
         Err(e) => {
@@ -157,6 +177,7 @@ async fn stylesheet() -> Response {
         [
             (header::CONTENT_TYPE, "text/css; charset=utf-8"),
             (header::CACHE_CONTROL, "no-cache"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
         STYLESHEET,
     )

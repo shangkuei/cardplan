@@ -58,6 +58,21 @@ async fn no_token_is_refused_on_every_route() {
         assert_eq!(page.status, StatusCode::UNAUTHORIZED, "{route}");
         assert!(page.content_type.starts_with("text/html"), "{route}");
         assert!(!page.body.contains("demo"), "{route}: {}", page.body);
+        assert!(page.headers.contains_key("www-authenticate"), "{route}");
+    }
+}
+
+#[tokio::test]
+async fn pages_are_not_cached_framed_or_sniffed() {
+    let s = web_server(Some(access())).await;
+    for page in [
+        owner_get(&s.router, "/").await,
+        fetch(&s.router, "/", &[]).await,
+    ] {
+        let header = |name: &str| page.headers[name].to_str().unwrap().to_owned();
+        assert_eq!(header("cache-control"), "no-store");
+        assert_eq!(header("x-content-type-options"), "nosniff");
+        assert!(header("content-security-policy").contains("frame-ancestors 'none'"));
     }
 }
 

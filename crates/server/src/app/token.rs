@@ -101,7 +101,7 @@ pub struct Caller {
 impl Caller {
     /// The owner as the web pages read for them: every web route is open only to the
     /// owner's Access token. For reads only; it holds no token, so it writes nothing.
-    pub fn web_owner() -> Self {
+    pub(crate) fn web_owner() -> Self {
         Self {
             token_id: 0,
             actor: "web".to_owned(),

@@ -214,6 +214,10 @@ async fn each_active_plan_shows_the_plan_listing_s_counts() {
         "{p1}"
     );
     assert!(!page.body.contains("P3"), "archived plans are left out");
+    assert!(
+        !p1.contains(r#"data-stat="unknown""#),
+        "shown only when some are unknown"
+    );
 }
 
 #[tokio::test]
@@ -273,4 +277,21 @@ async fn the_page_fits_phones_and_tablets() {
             .contains(r#"name="viewport" content="width=device-width, initial-scale=1""#)
     );
     assert!(page.body.contains(r#"href="/static/app.css""#));
+}
+
+#[tokio::test]
+async fn cards_of_unknown_readiness_are_shown_and_counted_in_the_bar() {
+    let s = setup().await;
+    let row = card(13, "B9", 2, "code", "bogus", "{}");
+    sqlx::query(AssertSqlSafe(format!(
+        "INSERT INTO card (id, code, title, fields) VALUES {row}"
+    )))
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let page = owner_get(&s.router, "/").await;
+    let p2 = block(&page.body, "data-plan", "demo/p2");
+    assert_eq!(stat(p2, "unknown"), 1, "{p2}");
+    // B1 ready and B9 unknown.
+    assert!(p2.contains(r#"aria-valuemax="2""#), "{p2}");
 }

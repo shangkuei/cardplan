@@ -8,10 +8,9 @@ use crate::app::project;
 use crate::app::stats::{self, Stats};
 use crate::app::token::Caller;
 use crate::app::write::App;
-use crate::store::{ProjectSchemas, ReadStore, RecentEvent, StoreError};
+use crate::store::{PlanRow, ReadStore, RecentEvent, StoreError};
 use askama::Template;
 use serde_json::Value;
-use std::collections::HashMap;
 
 /// How many events the overview lists.
 pub const RECENT_EVENTS: i64 = 20;
@@ -49,6 +48,8 @@ struct Counts {
     closed: u64,
     done: u64,
     merged: u64,
+    /// Cards whose readiness the stored data leaves unknown (logged).
+    unknown: u64,
     /// Every card counted, unknown ones included.
     total: u64,
     /// Percent of `total` closed, and in progress.
@@ -58,8 +59,7 @@ struct Counts {
 
 impl From<Stats> for Counts {
     fn from(s: Stats) -> Self {
-        let open = s.ready + s.to_decide + s.wait;
-        let closed = s.done + s.merged;
+        let (open, closed) = (s.open(), s.closed());
         let total = open + s.doing + s.later + closed + s.unknown;
         let pct = |n: u64| (n * 100).checked_div(total).unwrap_or(0);
         Self {
@@ -72,6 +72,7 @@ impl From<Stats> for Counts {
             closed,
             done: s.done,
             merged: s.merged,
+            unknown: s.unknown,
             total,
             closed_pct: pct(closed),
             doing_pct: pct(s.doing),
@@ -97,30 +98,18 @@ pub async fn overview<S: Store>(app: &App<S>) -> Result<Overview, StoreError> {
     let rows = project::plans(&read, &owner, None)
         .await?
         .unwrap_or_default();
-    let mut sets: HashMap<String, Option<ProjectSchemas>> = HashMap::new();
-    let mut plans = Vec::new();
-    for row in rows.into_iter().filter(|p| p.status == "active") {
-        if !sets.contains_key(&row.project) {
-            let set = read.schemas(&row.project).await?;
-            sets.insert(row.project.clone(), set);
-        }
-        let stats = match &sets[&row.project] {
-            Some(set) => Some(stats::stats(&read, set, row.id).await?.into()),
-            None => {
-                eprintln!(
-                    "cardplan-server: plan {} shown without stats: its project has no schemas",
-                    row.id
-                );
-                None
-            }
-        };
-        plans.push(PlanLine {
+    let rows: Vec<PlanRow> = rows.into_iter().filter(|p| p.status == "active").collect();
+    let counts = stats::plan_stats(&read, &rows).await?;
+    let plans = rows
+        .into_iter()
+        .zip(counts)
+        .map(|(row, stats)| PlanLine {
             project: row.project,
             slug: row.slug,
             title: row.title,
-            stats,
-        });
-    }
+            stats: stats.map(Counts::from),
+        })
+        .collect();
     let next = board::next(&read, &owner, None, None).await?;
     let (mut you, mut agent) = (Vec::new(), Vec::new());
     for card in next["cards"].as_array().into_iter().flatten() {

@@ -23,13 +23,14 @@
 {% match p.stats %}
 {% when Some with (s) %}
 <div class="tally">
-<span data-stat="open"><b>{{ s.open }}</b> open</span>
+<span data-stat="open"><b>{{ s.open }}</b> 還沒開</span>
 <span class="ready" data-stat="ready"><b>{{ s.ready }}</b> 可開</span>
 <span class="decide" data-stat="to_decide"><b>{{ s.to_decide }}</b> 待決定</span>
 <span class="block" data-stat="wait"><b>{{ s.wait }}</b> 等待</span>
 <span data-stat="doing"><b>{{ s.doing }}</b> 進行中</span>
 <span class="later" data-stat="later"><b>{{ s.later }}</b> 延後</span>
 <span class="closed" data-stat="closed"><b>{{ s.closed }}</b> 已關</span>
+{% if s.unknown > 0 %}<span class="block" data-stat="unknown"><b>{{ s.unknown }}</b> 無法判斷</span>{% endif %}
 <span class="muted small">（<span data-stat="done">{{ s.done }}</span> 完成、<span data-stat="merged">{{ s.merged }}</span> 已併入）</span>
 </div>
 <div class="bar" role="progressbar" aria-label="已關 {{ s.closed }} / {{ s.total }}" aria-valuemin="0" aria-valuenow="{{ s.closed }}" aria-valuemax="{{ s.total }}">
