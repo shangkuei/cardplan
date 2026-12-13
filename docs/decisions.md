@@ -101,3 +101,7 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 
 - An artifact snapshot whose plans hold the same card code twice is refused as a whole, since card codes are unique in a project; each repeat is listed as `duplicate` at its card document's `id`. The import never renames a code.
 - An artifact import (`POST /api/v1/import/artifact/{project}`) records `via = "import"` and `actor = "artifact"` on its events and receipts, an exception to the REST API's `via = "api"`, and keeps each card's source time on its status event and in its audit; a card without a readable source time takes the write's time.
+
+## Web
+
+- The web pages' labels are Traditional Chinese, except the word `session`, which stays in English as the CLI and token names use it: the overview's group of cards a session can take is headed 「可以交給 session」.
