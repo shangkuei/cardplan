@@ -202,6 +202,25 @@ pub struct InboxRow {
     pub note: Option<String>,
 }
 
+/// A reserved number with its card, as listings show it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReservationRow {
+    /// Namespace.
+    pub namespace: String,
+    /// The number as written.
+    pub value: String,
+    /// Project slug of its card.
+    pub project: String,
+    /// Plan slug of its card.
+    pub plan: String,
+    /// Card code.
+    pub code: String,
+    /// When it was reserved.
+    pub reserved_at: String,
+    /// When it was released; `None` while live.
+    pub released_at: Option<String>,
+}
+
 /// The schema definitions of a project, read together.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectSchemas {
@@ -328,6 +347,9 @@ pub trait ReadStore: Send + Sync {
         &self,
         card: i64,
     ) -> impl Future<Output = Result<Vec<(String, String)>, StoreError>> + Send;
+    /// Every reserved number, released ones included, by namespace and then in the order
+    /// they were reserved.
+    fn reservations(&self) -> impl Future<Output = Result<Vec<ReservationRow>, StoreError>> + Send;
 }
 
 /// Server-side maintenance.

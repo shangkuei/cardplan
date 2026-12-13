@@ -114,6 +114,11 @@ pub enum Command {
         #[command(flatten)]
         write: WriteOpts,
     },
+    /// Reserved numbers (such as S3c-57 or DEV-18): `reserve NAMESPACE VALUE --card
+    /// REF` gives a number to a card (owner). A namespace is shared by every project, and
+    /// a number taken once, released or not, is refused; numbers compare without
+    /// whitespace, case or width differences.
+    Reserve(ReserveArgs),
     /// The CLI's local state.
     #[command(subcommand)]
     Cache(CacheCommand),
@@ -121,6 +126,49 @@ pub enum Command {
     Inbox {
         #[command(subcommand)]
         command: Option<InboxCommand>,
+    },
+}
+
+#[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
+pub struct ReserveArgs {
+    #[command(subcommand)]
+    pub command: Option<ReserveCommand>,
+    /// The namespace: a lowercase letter, then lowercase letters, digits or `-` (such
+    /// as backlog, test or device).
+    #[arg(required = true)]
+    pub namespace: Option<String>,
+    /// The number, kept as written.
+    #[arg(required = true, allow_hyphen_values = true)]
+    pub value: Option<String>,
+    /// The card that takes the number: PROJECT/CODE, or CODE in the default project.
+    #[arg(long, required = true, value_name = "REF")]
+    pub card: Option<CardArg>,
+    #[command(flatten)]
+    pub write: WriteOpts,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ReserveCommand {
+    /// The numbers on the cards you read, released ones included.
+    Ls {
+        /// Only this namespace's numbers.
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Only this card's numbers: PROJECT/CODE, or CODE in the default project.
+        #[arg(long, value_name = "REF")]
+        card: Option<CardArg>,
+    },
+    /// Release a number given by mistake (owner): it stays taken and is never given
+    /// again. Any spelling of the number finds it.
+    Release {
+        /// The namespace.
+        namespace: String,
+        /// The number.
+        #[arg(allow_hyphen_values = true)]
+        value: String,
+        #[command(flatten)]
+        write: WriteOpts,
     },
 }
 

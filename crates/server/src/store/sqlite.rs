@@ -2,8 +2,8 @@
 
 use super::{
     AdminStore, CardHead, DecisionRow, Edge, InboxRow, IndexRow, MilestoneRow, PlanDetail, PlanRow,
-    ProjectRow, ProjectSchemas, ReadStore, Reads, SchemaRow, Section, StoreError, Target, TokenRow,
-    WorkflowRows, index_rows,
+    ProjectRow, ProjectSchemas, ReadStore, Reads, ReservationRow, SchemaRow, Section, StoreError,
+    Target, TokenRow, WorkflowRows, index_rows,
 };
 use serde_json::Value;
 use sqlx::sqlite::{
@@ -569,6 +569,27 @@ impl ReadStore for SqliteRead {
             &mut **self.tx.lock().await,
         )
         .await
+    }
+
+    async fn reservations(&self) -> Result<Vec<ReservationRow>, StoreError> {
+        q!("reservations_all")
+            .fetch_all(&mut **self.tx.lock().await)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(|r| {
+                Ok(ReservationRow {
+                    namespace: r.try_get(0)?,
+                    value: r.try_get(1)?,
+                    project: r.try_get(2)?,
+                    plan: r.try_get(3)?,
+                    code: r.try_get(4)?,
+                    reserved_at: r.try_get(5)?,
+                    released_at: r.try_get(6)?,
+                })
+            })
+            .collect::<Result<_, sqlx::Error>>()
+            .map_err(db)
     }
 
     async fn index_of(&self, card_id: i64) -> Result<Vec<IndexRow>, StoreError> {

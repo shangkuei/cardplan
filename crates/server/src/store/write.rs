@@ -27,6 +27,18 @@ pub struct Route {
     /// Inbox item, for settling it; the write's project is the item's card's. Only
     /// owners and web writes reach items.
     pub inbox: Option<i64>,
+    /// Reserved number, for releasing it; the write's project is its card's. Only owners
+    /// and web writes reach numbers.
+    pub reservation: Option<NumberKey>,
+}
+
+/// A reserved number as routes name it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NumberKey {
+    /// Namespace, as stored.
+    pub namespace: String,
+    /// The number's comparison key, from `cardplan_core::reservation::normalize_key`.
+    pub key: String,
 }
 
 /// A write as the store receives it: route and raw body, decoded by the logic only when
@@ -131,6 +143,29 @@ pub struct InboxItem {
     pub handled_at: Option<String>,
 }
 
+/// The route's reserved number, read after the write lock was taken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NumberItem {
+    /// Namespace.
+    pub namespace: String,
+    /// The number as written.
+    pub value: String,
+    /// Its comparison key.
+    pub key: String,
+    /// The card it was reserved for.
+    pub card_id: i64,
+    /// That card's code.
+    pub code: String,
+    /// That card's plan.
+    pub plan_id: i64,
+    /// That card's project slug.
+    pub project: String,
+    /// When it was reserved.
+    pub reserved_at: String,
+    /// When it was released; `None` while live.
+    pub released_at: Option<String>,
+}
+
 /// What the store reads before asking the logic for its read plan.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Base {
@@ -140,14 +175,16 @@ pub struct Base {
     pub card: Option<CardHead>,
     /// The route's plan id, for writes into a plan.
     pub plan: Option<i64>,
-    /// Whether the route card's plan (or the route's plan, or the plan of the route inbox
-    /// item's card) is archived. Read after the receipt, so replays still answer; the
+    /// Whether the route card's plan (or the route's plan, or the plan of the card of the
+    /// route's inbox item or reserved number) is archived. Read after the receipt, so replays still answer; the
     /// logic refuses after its own scope checks.
     pub plan_archived: bool,
     /// Schema rows of the project and of the route card's plan (or the route's plan).
     pub schemas: Vec<SchemaRow>,
     /// The route's inbox item.
     pub inbox: Option<InboxItem>,
+    /// The route's reserved number.
+    pub reservation: Option<NumberItem>,
 }
 
 /// Extra reads the logic asks for. The store limits cards, reachable edges and plans to
@@ -488,6 +525,28 @@ pub enum Change {
     HandleInbox {
         /// Item id.
         id: i64,
+    },
+    /// Reserve a number for a card of the route's project at the write's server time.
+    /// Owners only. A number whose key its namespace holds already, live or released, is
+    /// the `reservation_taken` conflict.
+    Reserve {
+        /// Card.
+        card: i64,
+        /// Namespace.
+        namespace: String,
+        /// The number as written.
+        value: String,
+        /// Its comparison key.
+        key: String,
+    },
+    /// Release a live reserved number of the route's project at the write's server time.
+    /// Owners only. A number already released is an internal error: the logic answers
+    /// those without a change.
+    Release {
+        /// Namespace.
+        namespace: String,
+        /// Comparison key.
+        key: String,
     },
     /// Add an inbox item to the n-th event of this write.
     Inbox {

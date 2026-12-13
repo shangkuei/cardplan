@@ -58,7 +58,7 @@ pub async fn done<S: WriteStore>(
 }
 
 /// An empty body or an empty object; anything else is `field_invalid`.
-fn parse(body: &[u8]) -> Result<(), Reject> {
+pub(super) fn parse(body: &[u8]) -> Result<(), Reject> {
     if body.iter().all(u8::is_ascii_whitespace) {
         return Ok(());
     }

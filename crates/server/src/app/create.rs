@@ -38,7 +38,7 @@ struct Body {
 }
 
 /// An uppercase letter, then up to 15 uppercase letters or digits.
-fn valid_code(code: &str) -> bool {
+pub(super) fn valid_code(code: &str) -> bool {
     let mut chars = code.chars();
     // Bytes count as characters: every accepted character is ASCII.
     chars.next().is_some_and(|c| c.is_ascii_uppercase())

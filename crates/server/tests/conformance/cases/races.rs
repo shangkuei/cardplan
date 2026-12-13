@@ -153,7 +153,8 @@ pub async fn a_revocation_races_a_session_write<B: Backend>() {
     assert_eq!(after.0, StatusCode::UNAUTHORIZED, "{}", after.1);
 }
 
-/// Two write ids take the same project slug, plan slug or card code at once: one applies,
+/// Two write ids take the same project slug, plan slug, card code or reserved number at
+/// once: one applies,
 /// the other is `conflict` naming the taken key.
 pub async fn two_write_ids_take_one_slug_at_once<B: Backend>() {
     let w = Arc::new(World::<B>::demo().await);
@@ -172,6 +173,11 @@ pub async fn two_write_ids_take_one_slug_at_once<B: Backend>() {
             "/api/v1/plans/demo/p1/cards",
             json!({"code": "TWIN", "title": "Twin", "fields": {"type": {"name": "op"}}}),
             "card_code_taken",
+        ),
+        (
+            "/api/v1/reservations",
+            json!({"namespace": "test", "value": "t-1", "card": "demo/TWIN"}),
+            "reservation_taken",
         ),
     ];
     for (i, (uri, body, taken)) in cases.into_iter().enumerate() {

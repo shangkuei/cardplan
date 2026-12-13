@@ -5,6 +5,7 @@ mod cards;
 mod error;
 mod inbox;
 mod projects;
+mod reservations;
 mod schemas;
 
 pub use error::{ApiError, message};
@@ -52,6 +53,14 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
         .route("/api/v1/blocked", get(board::blocked::<S>))
         .route("/api/v1/inbox", get(inbox::list::<S>))
         .route("/api/v1/inbox/{id}/done", post(inbox::done::<S>))
+        .route(
+            "/api/v1/reservations",
+            get(reservations::list::<S>).post(reservations::reserve::<S>),
+        )
+        .route(
+            "/api/v1/reservations/{namespace}/{value}/release",
+            post(reservations::release::<S>),
+        )
         .route("/api/v1/schemas/{project}", get(schemas::of_project::<S>))
         // The static `plans` segment wins over `{name}` only when more segments follow,
         // so a project schema may still be named `plans`; a `/{project}/plans` route of

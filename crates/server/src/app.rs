@@ -8,6 +8,7 @@ pub mod plan;
 pub mod plugins;
 pub mod prime;
 pub mod project;
+pub mod reservation;
 pub mod schema;
 pub mod secret;
 pub mod start;

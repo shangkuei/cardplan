@@ -103,6 +103,7 @@ pub async fn add<S: Store>(
             card: None,
             plan: Some(plan),
             inbox: None,
+            reservation: None,
         };
         let request = write_request(&caller, route, &method, &uri, &headers, &raw)?;
         let registry = app.registry();
@@ -130,6 +131,7 @@ pub async fn edit<S: Store>(
             card: Some(code),
             plan: None,
             inbox: None,
+            reservation: None,
         };
         let request = write_request(&caller, route, &method, &uri, &headers, &raw)?;
         let registry = app.registry();
@@ -266,6 +268,7 @@ async fn card_op<S: Store>(
             card: Some(code),
             plan: None,
             inbox: None,
+            reservation: None,
         };
         let request = write_request(&caller, route, &method, &uri, &headers, &raw)?;
         let registry = app.registry();
