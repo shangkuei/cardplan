@@ -141,7 +141,7 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 };
                 let shown = checks.as_ref().ok().and_then(Option::as_deref);
                 if cli.json {
-                    output::json(&import::json(&answer, shown));
+                    output::json(&import::json(&answer, shown, checks.is_err()));
                 } else {
                     print!("{}", import::text(&answer, shown, checks.is_err()));
                 }
@@ -152,13 +152,15 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                         );
                         Err(failure)
                     }
-                    Ok(Some(checks)) if import::failed(&checks) > 0 => {
-                        Err(Failure::Local(format!(
-                            "{} card(s) do not match the snapshot; the import itself was written",
-                            import::failed(&checks)
-                        )))
-                    }
-                    Ok(_) => Ok(()),
+                    Ok(Some(checks)) => match import::failed(&checks) {
+                        0 => Ok(()),
+                        n => Err(Failure::Local(format!(
+                            "{n} card(s) do not match the snapshot; the import itself was written"
+                        ))),
+                    },
+                    Ok(None) => Err(Failure::Local(
+                        "the import was written but not checked: this CLI cannot map the snapshot as the server did".into(),
+                    )),
                 };
             }
             if let Some(mut report) = report::resolve(command, default, env.var("CARDPLAN_CLAIM"))?

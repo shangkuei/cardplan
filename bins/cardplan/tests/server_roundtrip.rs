@@ -1081,6 +1081,7 @@ fn import_artifact_json_carries_the_answer_and_each_cards_parts() {
     ]))
     .unwrap();
     assert_eq!(out["import"]["cards"], 9, "{out}");
+    assert_eq!(out["unchecked"], Value::Null, "{out}");
     let checks = out["checks"].as_array().unwrap();
     assert_eq!(checks.len(), 9, "{out}");
     assert!(checks.iter().all(|c| c["ok"] == true), "{out}");

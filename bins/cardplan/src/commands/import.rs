@@ -52,7 +52,9 @@ pub fn resolve(command: &Command, default: Option<&str>) -> Result<Option<Resolv
     let mut rerun = vec![
         "import".to_owned(),
         "artifact".to_owned(),
-        file.display().to_string(),
+        file.to_str()
+            .ok_or_else(|| format!("{} is not a UTF-8 path; rename it", file.display()))?
+            .to_owned(),
     ];
     let mut path = format!("/api/v1/import/artifact/{}", encode(&project));
     match &plan {
@@ -298,13 +300,16 @@ fn check_card(
         );
     }
 
-    let state = card.state.as_deref().or(initial).map(Value::from);
-    compare(
-        "state",
-        "workflow.state",
-        state.unwrap_or(Value::Null),
-        at("/workflow/state"),
-    );
+    // A card with no source state stays in the initial state; a workflow this CLI does
+    // not know leaves that state unknown, so it is not compared.
+    if let Some(state) = card.state.as_deref().or(initial) {
+        compare(
+            "state",
+            "workflow.state",
+            state.into(),
+            at("/workflow/state"),
+        );
+    }
     let claimed = fields.pointer("/workflow/claimed").unwrap_or(&Value::Null);
     if claimed != &Value::Bool(false) {
         compare("state", "workflow.claimed", false.into(), claimed.clone());
@@ -452,7 +457,8 @@ pub fn text(answer: &Value, checks: Option<&[Check]>, unread: bool) -> String {
 }
 
 /// The report as JSON: the server's answer and the checks.
-pub fn json(answer: &Value, checks: Option<&[Check]>) -> Value {
+/// `unread`: the cards could not be read back.
+pub fn json(answer: &Value, checks: Option<&[Check]>, unread: bool) -> Value {
     let checks = checks.map(|checks| {
         checks
             .iter()
@@ -475,7 +481,12 @@ pub fn json(answer: &Value, checks: Option<&[Check]>) -> Value {
             })
             .collect::<Vec<_>>()
     });
-    json!({ "import": answer, "checks": checks })
+    let unchecked = match (&checks, unread) {
+        (Some(_), _) => Value::Null,
+        (None, true) => "unread".into(),
+        (None, false) => "unmapped".into(),
+    };
+    json!({ "import": answer, "checks": checks, "unchecked": unchecked })
 }
 
 #[cfg(test)]
@@ -623,7 +634,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("To review (1):\n"), "{text}");
-        let json = json(&answer, Some(&found));
+        let json = json(&answer, Some(&found), false);
         assert_eq!(json["checks"][1]["parts"]["content"], "differs");
         assert_eq!(json["checks"][1]["differences"][0]["field"], "title");
 
@@ -710,5 +721,22 @@ mod tests {
         );
         assert_eq!(resolved.prepared.write.rerun[3], "--project=other");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unknown_workflow_leaves_a_card_without_source_state_unchecked() {
+        let import = import();
+        let mut card = a1();
+        card["fields"]["workflow"]["state"] = json!("queued");
+        let found = check_plan(&import.plans[0], &import.schema, None, true, &[card, a2()]);
+        assert_eq!(failed(&found), 0, "{found:?}");
+    }
+
+    #[test]
+    fn the_json_says_why_nothing_was_checked() {
+        let answer = json!({"project": "demo", "cards": 0, "review": []});
+        assert_eq!(json(&answer, None, true)["unchecked"], "unread");
+        assert_eq!(json(&answer, None, false)["unchecked"], "unmapped");
+        assert_eq!(json(&answer, Some(&[]), false)["unchecked"], Value::Null);
     }
 }
