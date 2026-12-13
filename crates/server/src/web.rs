@@ -1,1 +1,234 @@
+//! The web pages: server-rendered HTML from askama templates, with the stylesheet
+//! embedded in the binary. Every route asks for the owner's Cloudflare Access token
+//! ([`access`]); a server without Access settings refuses them all.
 
+pub mod access;
+mod overview;
+
+pub use access::{Access, Refusal};
+
+use crate::api::{Shared, Store};
+use crate::store::StoreError;
+use askama::Template;
+use axum::Router;
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::get;
+use std::sync::Arc;
+
+/// The stylesheet every page links.
+const STYLESHEET: &str = include_str!("../static/app.css");
+
+/// Shared state of the web handlers.
+struct WebState<S> {
+    app: Shared<S>,
+}
+
+impl<S> Clone for WebState<S> {
+    fn clone(&self) -> Self {
+        Self {
+            app: self.app.clone(),
+        }
+    }
+}
+
+/// The web routes over `app`, open to the owner's Access token as `access` checks it;
+/// with `None` (Access not set up) every route answers 403.
+pub fn router<S: Store>(app: Shared<S>, access: Option<Arc<Access>>) -> Router {
+    Router::new()
+        .route("/", get(overview_page::<S>))
+        .route("/static/app.css", get(stylesheet))
+        // Pages the overview links to that later work adds; until then they say so.
+        .route("/plans/{project}/{plan}", get(not_yet))
+        .route("/plans/{project}/{plan}/flow", get(not_yet))
+        .route("/cards/{project}/{code}", get(not_yet))
+        .route("/inbox", get(not_yet))
+        .route("/events", get(not_yet))
+        .method_not_allowed_fallback(|| async { Refused::Method.into_response() })
+        .layer(middleware::from_fn_with_state(access, guard))
+        .with_state(WebState { app })
+}
+
+/// Lets a request through only with the owner's Access token.
+async fn guard(
+    State(access): State<Option<Arc<Access>>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    match refusal(access.as_deref(), request.headers()) {
+        None => next.run(request).await,
+        Some(why) => why.into_response(),
+    }
+}
+
+/// Why `access` refuses a request with `headers`, if it does.
+fn refusal(access: Option<&Access>, headers: &HeaderMap) -> Option<Refused> {
+    match access {
+        None => Some(Refused::NotSetUp),
+        Some(access) => access.check(headers).err().map(|r| match r {
+            Refusal::Unauthenticated => Refused::SignIn,
+            Refusal::Forbidden => Refused::NotOwner,
+        }),
+    }
+}
+
+/// The answer to a path outside the API that no route serves: a 404 page, behind Access
+/// like every web page.
+pub fn not_found(access: Option<&Access>, headers: &HeaderMap) -> Response {
+    refusal(access, headers)
+        .unwrap_or(Refused::NotFound)
+        .into_response()
+}
+
+/// Why a page is not shown, as the refusal page says it.
+#[derive(Clone, Copy)]
+enum Refused {
+    NotSetUp,
+    SignIn,
+    NotOwner,
+    NotYet,
+    NotFound,
+    Method,
+    Busy,
+    Failed,
+}
+
+#[derive(Template)]
+#[template(path = "refused.html")]
+struct RefusedPage {
+    heading: &'static str,
+    text: &'static str,
+    /// Whether the page links the stylesheet: not on refusals by Access, whose browser
+    /// could not load it.
+    styled: bool,
+}
+
+impl IntoResponse for Refused {
+    fn into_response(self) -> Response {
+        let (status, heading, text) = match self {
+            Self::NotSetUp => (
+                StatusCode::FORBIDDEN,
+                "網頁尚未開放",
+                "這台伺服器還沒有設定 Cloudflare Access，所以不提供網頁。",
+            ),
+            Self::SignIn => (
+                StatusCode::UNAUTHORIZED,
+                "需要登入",
+                "請經由 Cloudflare Access 開啟這個網頁。",
+            ),
+            Self::NotOwner => (
+                StatusCode::FORBIDDEN,
+                "沒有權限",
+                "只有計畫的擁有者可以開啟這個網頁。",
+            ),
+            Self::NotYet => (
+                StatusCode::NOT_FOUND,
+                "這一頁還沒做好",
+                "這個畫面會在之後的版本加入。",
+            ),
+            Self::NotFound => (StatusCode::NOT_FOUND, "找不到這一頁", "請從總覽重新進入。"),
+            Self::Method => (
+                StatusCode::METHOD_NOT_ALLOWED,
+                "不能這樣操作",
+                "這個網頁不接受這種請求。",
+            ),
+            Self::Busy => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "伺服器忙碌中",
+                "請稍後重新整理。",
+            ),
+            Self::Failed => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "無法顯示這一頁",
+                "伺服器發生錯誤，原因已記在伺服器的紀錄。",
+            ),
+        };
+        let styled = !matches!(self, Self::NotSetUp | Self::SignIn | Self::NotOwner);
+        let mut response = page(
+            status,
+            &RefusedPage {
+                heading,
+                text,
+                styled,
+            },
+        );
+        if status == StatusCode::UNAUTHORIZED {
+            // A 401 names how to authenticate: through Cloudflare Access.
+            response.headers_mut().insert(
+                header::WWW_AUTHENTICATE,
+                HeaderValue::from_static(r#"CloudflareAccess realm="cardplan""#),
+            );
+        }
+        response
+    }
+}
+
+impl From<StoreError> for Refused {
+    fn from(e: StoreError) -> Self {
+        match e {
+            StoreError::Busy => Self::Busy,
+            StoreError::Internal(m) => {
+                eprintln!("cardplan-server: internal error: {m}");
+                Self::Failed
+            }
+        }
+    }
+}
+
+/// What every page allows the browser: its own stylesheet and inline styles (the
+/// widths of progress bars; `style-src-attr` alone is unknown to Safari before 15.4),
+/// no scripts yet, and no framing by other sites.
+const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'self' 'unsafe-inline'; \
+    img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+
+/// `template` rendered as an HTML response with `status`; never cached, since every
+/// page shows the store as it is now.
+fn page(status: StatusCode, template: &impl Template) -> Response {
+    let mut response = match template.render() {
+        Ok(html) => (status, Html(html)).into_response(),
+        Err(e) => {
+            eprintln!("cardplan-server: template failed: {e}");
+            let html = "<!DOCTYPE html><html lang=\"zh-Hant\"><meta charset=\"utf-8\">\
+                        <title>無法顯示這一頁</title><p>無法顯示這一頁。</p></html>";
+            (StatusCode::INTERNAL_SERVER_ERROR, Html(html)).into_response()
+        }
+    };
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (header::CACHE_CONTROL, "no-store"),
+        (header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::REFERRER_POLICY, "same-origin"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
+/// `GET /`: the overview.
+async fn overview_page<S: Store>(State(state): State<WebState<S>>) -> Response {
+    match overview::overview(&state.app).await {
+        Ok(view) => page(StatusCode::OK, &view),
+        Err(e) => Refused::from(e).into_response(),
+    }
+}
+
+/// A page that later work adds.
+async fn not_yet() -> Response {
+    Refused::NotYet.into_response()
+}
+
+/// `GET /static/app.css`: the embedded stylesheet.
+async fn stylesheet() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        STYLESHEET,
+    )
+        .into_response()
+}
