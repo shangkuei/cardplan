@@ -233,6 +233,7 @@ impl CreateLogic<'_> {
         Ok(Ok(Decision {
             changes: vec![
                 Change::InsertCard {
+                    id: None,
                     code: body.code.clone(),
                     title: body.title,
                     fields: Value::Object(decided.card.fields),

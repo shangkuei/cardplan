@@ -6,10 +6,10 @@ use super::sqlite::{
     token_rows, write_index,
 };
 use super::{
-    Auth, Base, CardHead, CardRef, Change, Constraint, Decision, Edge, Identity, InboxItem,
-    NumberItem, Outcome, PlanUse, Receipt, Rejection, Resolved, SchemaRow, Scope, Snapshot,
-    SqliteStore, StateRow, StoreError, TransitionRow, WorkflowRows, WriteLogic, WriteRequest,
-    WriteStore,
+    Auth, Base, CardHead, CardRef, Change, Constraint, Decision, Edge, IMPORT_VIA, Identity,
+    InboxItem, NumberItem, Outcome, PlanUse, Receipt, Rejection, Resolved, SchemaRow, Scope,
+    Snapshot, SqliteStore, StateRow, StoreError, TransitionRow, WorkflowRows, WriteLogic,
+    WriteRequest, WriteStore,
 };
 use serde_json::{Map, Value};
 use sqlx::sqlite::SqliteRow;
@@ -375,6 +375,10 @@ async fn run(
         true => Some(q!("next_plan_id").fetch_one(&mut *tx).await?.try_get(0)?),
         false => None,
     };
+    let next_card_id = match plan.next_card_id {
+        true => Some(q!("next_card_id").fetch_one(&mut *tx).await?.try_get(0)?),
+        false => None,
+    };
     let (mut plan_row, mut plan_use) = (None, PlanUse::default());
     if let (Some(id), true) = (
         base.plan,
@@ -401,6 +405,15 @@ async fn run(
     let (plan_decisions, next_decision_id) = match (base.plan, plan.plan_decisions) {
         (Some(id), true) => (
             plan_decisions(&mut tx, id).await.map_err(Failure::Store)?,
+            Some(
+                q!("next_decision_id")
+                    .fetch_one(&mut *tx)
+                    .await?
+                    .try_get(0)?,
+            ),
+        ),
+        (_, false) if plan.next_decision_id => (
+            Vec::new(),
             Some(
                 q!("next_decision_id")
                     .fetch_one(&mut *tx)
@@ -453,6 +466,7 @@ async fn run(
         next_project_id,
         plans: project_plans,
         next_plan_id,
+        next_card_id,
         plan: plan_row,
         plan_use,
         plan_decisions,
@@ -811,7 +825,7 @@ fn stamp(
         Some(Value::Object(m)) => m,
         _ => Map::new(),
     };
-    let import = identity.via == "import";
+    let import = identity.via == IMPORT_VIA;
     let server = (
         Value::from(auth.now.as_str()),
         Value::from(identity.actor.as_str()),
@@ -939,6 +953,7 @@ async fn write(
     for change in &decision.changes {
         match change {
             Change::InsertCard {
+                id,
                 code,
                 title,
                 fields,
@@ -949,6 +964,7 @@ async fn write(
                 // Checked before the insert too, so another project's keys are never hit.
                 in_project(new_project(fields), &format!("new card {code}"))?;
                 let row = q!("insert_card")
+                    .bind(id)
                     .bind(code)
                     .bind(title)
                     .bind(fields.to_string())
@@ -1028,7 +1044,10 @@ async fn write(
                     .bind(&identity.actor)
                     .bind(identity.token_id)
                     .bind(&identity.via)
-                    .bind(&auth.now)
+                    .bind(match &e.at {
+                        Some(at) if identity.via == IMPORT_VIA => at,
+                        _ => &auth.now,
+                    })
                     .fetch_one(&mut *tx)
                     .await?
                     .try_get(0)?;

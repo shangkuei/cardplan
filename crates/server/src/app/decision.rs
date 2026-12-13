@@ -104,7 +104,7 @@ fn title_of(value: Option<&Value>) -> Result<String, Reject> {
 
 /// A decision's body: text that is not blank, of at most [`MAX_LONG_TEXT`] characters,
 /// kept as sent.
-fn body_of(value: Option<&Value>) -> Result<String, Reject> {
+pub(super) fn body_of(value: Option<&Value>) -> Result<String, Reject> {
     match value {
         Some(Value::String(s)) if !s.trim().is_empty() && s.chars().count() <= MAX_LONG_TEXT => {
             Ok(s.clone())

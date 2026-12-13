@@ -59,6 +59,10 @@ pub struct WriteRequest {
     pub body: Vec<u8>,
 }
 
+/// The channel of an import's writes: the store keeps the audit pairs and event times
+/// such a write carries, where any other write gets the write's own.
+pub const IMPORT_VIA: &str = "import";
+
 /// How far the caller reaches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
@@ -251,6 +255,11 @@ pub struct ReadPlan {
     pub project_cards: bool,
     /// Whether to read the id the next inserted plan gets.
     pub next_plan_id: bool,
+    /// Whether to read the id the next inserted card gets.
+    pub next_card_id: bool,
+    /// Whether to read the id the next inserted decision gets, without the route plan's
+    /// decisions (as [`ReadPlan::plan_decisions`] reads them).
+    pub next_decision_id: bool,
 }
 
 /// A token binding as clients name it: `project/*` or `project/plan`.
@@ -352,6 +361,8 @@ pub struct Snapshot {
     pub plans: Vec<(i64, String)>,
     /// The id the next inserted plan gets, when asked for.
     pub next_plan_id: Option<i64>,
+    /// The id the next inserted card gets, when asked for.
+    pub next_card_id: Option<i64>,
     /// The route's plan with its settings, when asked for.
     pub plan: Option<PlanDetail>,
     /// What the route plan's cards and milestones use, when asked for.
@@ -425,6 +436,9 @@ pub enum Change {
     /// store fills `audit` (imports keep the times and authors they carry). The card must
     /// belong to the route's project.
     InsertCard {
+        /// Id, from [`Snapshot::next_card_id`], for an import that links its new cards
+        /// to each other; `None` lets the store pick one.
+        id: Option<i64>,
         /// Code.
         code: String,
         /// Title.
@@ -687,6 +701,9 @@ pub struct EventRow {
     pub pr_number: Option<i64>,
     /// Structured detail.
     pub payload: Option<Value>,
+    /// When it happened, UTC with milliseconds. Kept only for imports (identity `via`
+    /// `import`), which carry the source's times; any other write records its own time.
+    pub at: Option<String>,
 }
 
 /// An accepted decision: the changes and the response to store in the receipt.

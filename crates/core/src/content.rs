@@ -113,6 +113,42 @@ pub fn create(
     input: &CreateInput<'_>,
     request: &CreateRequest,
 ) -> Result<ContentDecision, ContentError> {
+    build(registry, input, request, None)
+}
+
+/// What an import carries beyond a new card's request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Imported {
+    /// The id the card is inserted with, so cards of the same import can link to it.
+    pub id: i64,
+    /// The source's state; `None` starts the card in the workflow's initial state.
+    pub state: Option<String>,
+    /// The source's note.
+    pub note: String,
+    /// The card it is merged into.
+    pub merged_into: Option<i64>,
+}
+
+/// Decides an imported card: as [`create`], with the source's state, note and merge,
+/// and no claim. The links module checks the links against `input.links`, which holds
+/// the cards of the import (this one included); transitions, gates and readiness are
+/// not checked. A note over the workflow note limit, or a merge into the card itself,
+/// is `field_invalid`.
+pub fn import(
+    registry: &Registry,
+    input: &CreateInput<'_>,
+    request: &CreateRequest,
+    imported: &Imported,
+) -> Result<ContentDecision, ContentError> {
+    build(registry, input, request, Some(imported))
+}
+
+fn build(
+    registry: &Registry,
+    input: &CreateInput<'_>,
+    request: &CreateRequest,
+    imported: Option<&Imported>,
+) -> Result<ContentDecision, ContentError> {
     if !input.owner {
         return Err(ContentError::OutOfScope);
     }
@@ -129,7 +165,7 @@ pub fn create(
         ));
     }
 
-    let mut draft = Card::new(0, &request.code, &request.title);
+    let mut draft = Card::new(imported.map_or(0, |i| i.id), &request.code, &request.title);
     let field = |name: &str| request.fields.get(name).cloned();
     let write = |draft: &mut Card, name: &str, value: Value| {
         builtin_schema(name)
@@ -161,13 +197,46 @@ pub fn create(
         .or_insert_with(|| serde_json::json!({ VERSION_KEY: 1 }));
     plan["project_id"] = Value::from(input.project_id);
     plan["plan_id"] = Value::from(input.plan_id);
-    draft.fields.insert(
-        "workflow".into(),
-        serde_json::json!({ VERSION_KEY: 1, "state": input.workflow.initial() }),
-    );
-    draft
-        .fields
-        .insert("lifecycle".into(), serde_json::json!({ VERSION_KEY: 1 }));
+    let mut workflow = serde_json::json!({ VERSION_KEY: 1, "state": input.workflow.initial() });
+    let mut lifecycle = serde_json::json!({ VERSION_KEY: 1 });
+    if let Some(imported) = imported {
+        let chars = imported.note.chars().count();
+        if u64::try_from(chars).map_or(true, |n| n > crate::module::NOTE_MAX_LENGTH) {
+            return Err(invalid(
+                "/fields/workflow/note".into(),
+                FieldReason::TooLong {
+                    max: crate::module::NOTE_MAX_LENGTH,
+                },
+            ));
+        }
+        // A merge names another card of the import, which `input.links` holds.
+        if imported
+            .merged_into
+            .is_some_and(|to| to == imported.id || !input.links.ends.iter().any(|e| e.id == to))
+        {
+            return Err(invalid(
+                "/fields/lifecycle/merged_into".into(),
+                FieldReason::NotInEnum,
+            ));
+        }
+        if let Some(state) = &imported.state {
+            if input.workflow.class_of(state).is_none() {
+                return Err(invalid(
+                    "/fields/workflow/state".into(),
+                    FieldReason::NotInEnum,
+                ));
+            }
+            workflow["state"] = Value::from(state.as_str());
+        }
+        if !imported.note.is_empty() {
+            workflow["note"] = Value::from(imported.note.as_str());
+        }
+        if let Some(to) = imported.merged_into {
+            lifecycle["merged_into"] = Value::from(to);
+        }
+    }
+    draft.fields.insert("workflow".into(), workflow);
+    draft.fields.insert("lifecycle".into(), lifecycle);
 
     let def = CardHead::of(&draft)
         .type_name
@@ -220,13 +289,20 @@ pub fn create(
     };
     let change = CardChange {
         op: Operation::Create,
-        source: Source::Normal,
+        source: if imported.is_some() {
+            Source::Import
+        } else {
+            Source::Normal
+        },
         force: false,
         pr_in_request: false,
         old: CardHead::of(&before),
         new: CardHead::of(&draft),
     };
     let decided = registry.run(&snap, &change, draft, &data, || Ok(()))?;
+    // No module asks for effects when a card is created. An import gives a card its
+    // source state at once; the server's snapshot mapping writes no type with the
+    // decision-on-done behaviour, so no imported card reaches this either.
     if !decided.effects.is_empty() {
         return Err(ContentError::Bug(
             "a module asked for effects on create".into(),

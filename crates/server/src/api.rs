@@ -3,6 +3,7 @@
 mod board;
 mod cards;
 mod error;
+mod imports;
 mod inbox;
 mod plan_rows;
 mod projects;
@@ -16,8 +17,8 @@ use crate::app::write::{App, Incoming, prepare};
 use crate::store::{Outcome, ReadStore, Reads, Route, StoreError, WriteRequest, WriteStore};
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::Query;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
+use axum::extract::{DefaultBodyLimit, Query};
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post, put};
@@ -61,6 +62,15 @@ pub fn routes<S: Store>(app: Shared<S>) -> Router {
         .route(
             "/api/v1/plans",
             get(projects::plans::<S>).post(projects::add_plan::<S>),
+        )
+        .route(
+            "/api/v1/import/artifact/{project}",
+            post(imports::artifact::<S>)
+                .layer(DefaultBodyLimit::max(imports::MAX_BODY))
+                .route_layer(axum::middleware::from_fn_with_state(
+                    app.clone(),
+                    imports::authenticated::<S>,
+                )),
         )
         .route("/api/v1/next", get(board::next::<S>))
         .route("/api/v1/blocked", get(board::blocked::<S>))
