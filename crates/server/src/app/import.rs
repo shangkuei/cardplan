@@ -43,6 +43,9 @@ pub async fn artifact<S: WriteStore>(
     app.write(request, &logic).await
 }
 
+mod status_only;
+pub use status_only::status_only;
+
 struct ImportLogic<'a> {
     registry: &'a Registry,
     /// The mapped snapshot, or the issues that refuse it.

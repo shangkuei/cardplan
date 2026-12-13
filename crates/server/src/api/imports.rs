@@ -11,13 +11,16 @@ use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use serde_json::json;
+use std::collections::BTreeMap;
 
 /// The largest snapshot body: whole plans with their opening texts and every card.
 pub const MAX_BODY: usize = 32 * 1024 * 1024;
 
 /// `POST /api/v1/import/artifact/{project}`: imports an artifact plan snapshot into the
-/// project (owner), which holds nothing yet. Events and audit name the source, not the
-/// caller.
+/// project (owner), which holds nothing yet. With `?statusOnly=1&plan=PLAN` it writes
+/// only the states and notes of that plan's cards, which must all be untouched. Events
+/// and audit name the source, not the caller.
 pub async fn artifact<S: Store>(
     State(app): State<Shared<S>>,
     Extension(caller): Extension<Caller>,
@@ -28,12 +31,13 @@ pub async fn artifact<S: Store>(
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
     let run = async {
-        query(params, &[])?;
+        let params = query(params, &["statusOnly", "plan"])?;
+        let plan = status_only(&params)?;
         let raw = body(raw)?;
         let route = Route {
             project: Some(project),
             card: None,
-            plan: None,
+            plan: plan.clone(),
             inbox: None,
             reservation: None,
         };
@@ -41,9 +45,32 @@ pub async fn artifact<S: Store>(
         request.identity.via = IMPORT_VIA.into();
         request.identity.actor = import::ACTOR.into();
         let registry = app.registry();
-        Ok::<_, ApiError>(written(import::artifact(&app, registry, &request).await))
+        let outcome = match plan {
+            None => import::artifact(&app, registry, &request).await,
+            Some(_) => import::status_only(&app, registry, &request).await,
+        };
+        Ok::<_, ApiError>(written(outcome))
     };
     run.await.unwrap_or_else(IntoResponse::into_response)
+}
+
+/// The plan of a status-only import: `?statusOnly=1` needs `?plan`, and `?plan` goes
+/// only with it.
+fn status_only(params: &BTreeMap<String, String>) -> Result<Option<String>, ApiError> {
+    let refused = |path: &str, reason: &str| {
+        ApiError::new(422, "field_invalid").with_detail(json!({"path": path, "reason": reason}))
+    };
+    let on = match params.get("statusOnly").map(String::as_str) {
+        None | Some("0") => false,
+        Some("1") => true,
+        Some(_) => return Err(refused("?statusOnly", "expected 0 or 1")),
+    };
+    match (on, params.get("plan")) {
+        (true, Some(plan)) if !plan.is_empty() => Ok(Some(plan.clone())),
+        (true, _) => Err(refused("?plan", "required with statusOnly")),
+        (false, Some(_)) => Err(refused("?plan", "only with statusOnly=1")),
+        (false, None) => Ok(None),
+    }
 }
 
 /// Refuses a request without a valid owner token before its body is read, since the

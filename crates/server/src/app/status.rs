@@ -666,6 +666,7 @@ impl StatusLogic<'_> {
                     card: head.id,
                     title,
                     body,
+                    at: None,
                 }),
                 Effect::ReopenDecisions => changes.push(Change::ReopenDecisions { card: head.id }),
                 Effect::AddInbox { kind, text } => {
