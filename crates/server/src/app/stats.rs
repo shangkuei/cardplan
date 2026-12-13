@@ -32,17 +32,27 @@ pub struct Stats {
 }
 
 impl Stats {
-    /// The counts as clients see them: `open` is ready + to decide + waiting, `closed`
-    /// is done + merged.
+    /// Cards not started: ready + to decide + waiting.
+    pub fn open(&self) -> u64 {
+        self.ready + self.to_decide + self.wait
+    }
+
+    /// Closed cards: done + merged.
+    pub fn closed(&self) -> u64 {
+        self.done + self.merged
+    }
+
+    /// The counts as clients see them: `open` is [`Self::open`], `closed`
+    /// [`Self::closed`].
     pub fn json(&self) -> Value {
         json!({
-            "open": self.ready + self.to_decide + self.wait,
+            "open": self.open(),
             "ready": self.ready,
             "to_decide": self.to_decide,
             "wait": self.wait,
             "doing": self.doing,
             "later": self.later,
-            "closed": self.done + self.merged,
+            "closed": self.closed(),
             "done": self.done,
             "merged": self.merged,
             "unknown": self.unknown,
@@ -105,25 +115,40 @@ pub async fn with_stats<S: ReadStore>(
     store: &S,
     rows: &[PlanRow],
 ) -> Result<Vec<Value>, StoreError> {
+    Ok(plan_stats(store, rows)
+        .await?
+        .into_iter()
+        .zip(rows)
+        .map(|(stats, row)| {
+            let mut plan = plan_json(row);
+            plan["stats"] = stats.as_ref().map_or(Value::Null, Stats::json);
+            plan
+        })
+        .collect())
+}
+
+/// The statistics of each plan of `rows`, in order: `None` for a plan whose project's
+/// schemas are missing (logged), which is not expected in one read transaction.
+pub async fn plan_stats<S: ReadStore>(
+    store: &S,
+    rows: &[PlanRow],
+) -> Result<Vec<Option<Stats>>, StoreError> {
     let mut sets: HashMap<&str, Option<ProjectSchemas>> = HashMap::new();
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         if !sets.contains_key(row.project.as_str()) {
             sets.insert(&row.project, store.schemas(&row.project).await?);
         }
-        let mut plan = plan_json(row);
-        plan["stats"] = match &sets[row.project.as_str()] {
-            Some(set) => stats(store, set, row.id).await?.json(),
-            // Not expected in one read transaction; the other plans still list.
+        out.push(match &sets[row.project.as_str()] {
+            Some(set) => Some(stats(store, set, row.id).await?),
             None => {
                 eprintln!(
-                    "cardplan-server: plan {} listed without stats: its project has no schemas",
+                    "cardplan-server: plan {} counted without stats: its project has no schemas",
                     row.id
                 );
-                Value::Null
+                None
             }
-        };
-        out.push(plan);
+        });
     }
     Ok(out)
 }

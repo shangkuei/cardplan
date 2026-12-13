@@ -1,4 +1,3 @@
-use cardplan_server::api;
 use cardplan_server::app::plugins;
 use cardplan_server::app::prime::PublicUrl;
 use cardplan_server::app::secret::Secret;
@@ -273,7 +272,9 @@ async fn serve(settings: Settings) -> Result<(), Box<dyn std::error::Error>> {
     if relative {
         eprintln!("cardplan-server: no public URL; page links in prompts are paths only");
     }
-    let serve = axum::serve(listener, api::router(app))
+    // The web pages need Cloudflare Access settings, which the server does not take yet:
+    // until it does, every web route answers 403.
+    let serve = axum::serve(listener, cardplan_server::router(app, None))
         .with_graceful_shutdown(async move {
             let _ = stopping_tx.send(stop.await);
         })

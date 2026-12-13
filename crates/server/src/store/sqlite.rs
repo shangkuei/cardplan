@@ -3,7 +3,8 @@
 use super::{
     AdminStore, CardHead, DecisionRow, Edge, InboxRow, IndexRow, MilestoneRow, PlanDecision,
     PlanDetail, PlanFinding, PlanMilestone, PlanRow, ProjectRow, ProjectSchemas, ReadStore, Reads,
-    ReservationRow, SchemaRow, Section, StoreError, Target, TokenRow, WorkflowRows, index_rows,
+    RecentEvent, ReservationRow, SchemaRow, Section, StoreError, Target, TokenRow, WorkflowRows,
+    index_rows,
 };
 use serde_json::Value;
 use sqlx::sqlite::{
@@ -678,6 +679,33 @@ impl ReadStore for SqliteRead {
                     plan: r.try_get(7)?,
                     pr: r.try_get(8)?,
                     note: r.try_get(9)?,
+                })
+            })
+            .collect::<Result<_, sqlx::Error>>()
+            .map_err(db)
+    }
+
+    async fn recent_events(&self, limit: i64) -> Result<Vec<RecentEvent>, StoreError> {
+        q!("recent_events")
+            .bind(limit)
+            .fetch_all(&mut **self.tx.lock().await)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(|r| {
+                Ok(RecentEvent {
+                    id: r.try_get(0)?,
+                    kind: r.try_get(1)?,
+                    created_at: r.try_get(2)?,
+                    actor: r.try_get(3)?,
+                    via: r.try_get(4)?,
+                    project: r.try_get(5)?,
+                    plan: r.try_get(6)?,
+                    code: r.try_get(7)?,
+                    title: r.try_get(8)?,
+                    from_state: r.try_get(9)?,
+                    to_state: r.try_get(10)?,
+                    note: r.try_get(11)?,
                 })
             })
             .collect::<Result<_, sqlx::Error>>()
