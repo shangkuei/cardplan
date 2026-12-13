@@ -1,9 +1,10 @@
 //! Importing an artifact plan snapshot into an empty project, in one write.
 
+use super::decision::body_of;
 use super::plan::{MAX_LONG_TEXT, long_text, sections_of, short_text};
 use super::project::{valid_slug, valid_title};
 use super::schema::TYPE;
-use super::status::{bug, data_schemas, error_detail, indexed_paths, types_of};
+use super::status::{bug, data_schemas, error_detail, field_invalid, indexed_paths, types_of};
 use super::write::App;
 use crate::store::{
     Base, CardRef, Change, Decision, EventRow, Outcome, PlanSettings, ReadPlan, Reject, SchemaRow,
@@ -63,11 +64,13 @@ fn issue(path: &str, reason: &str, detail: impl Into<Value>) -> Value {
 }
 
 /// The slugs, titles, keys and texts the mapping leaves to the server, checked with the
-/// rules of the server's own writes.
-fn check_texts(import: &Import) -> Vec<Value> {
+/// rules of the server's own writes. Each issue names where the snapshot holds the
+/// text: `snapshot` is the snapshot as sent.
+fn check_texts(import: &Import, snapshot: &Value) -> Vec<Value> {
     let mut issues = Vec::new();
     for (i, plan) in import.plans.iter().enumerate() {
         let at = format!("/plans/{i}");
+        let sent = &snapshot["plans"][i];
         if !valid_slug(&plan.slug) {
             issues.push(issue(
                 &format!("{at}/slug"),
@@ -82,12 +85,35 @@ fn check_texts(import: &Import) -> Vec<Value> {
                 "1 to 200 characters that show and hide nothing",
             ));
         }
+        // The opening texts come from the page's shared settings document.
+        let common = sent["collections"]["meta"]
+            .as_array()
+            .and_then(|docs| docs.iter().position(|d| d["id"] == "common"))
+            .map_or_else(
+                || format!("{at}/collections/meta"),
+                |k| format!("{at}/collections/meta/{k}/data"),
+            );
         let texts = [
-            ("revision", given(&plan.revision), None),
-            ("preamble", given(&plan.preamble), Some(MAX_LONG_TEXT)),
-            ("op_preamble", given(&plan.op_preamble), Some(MAX_LONG_TEXT)),
+            (
+                format!("{at}/revision"),
+                "revision",
+                given(&plan.revision),
+                None,
+            ),
+            (
+                format!("{common}/text"),
+                "preamble",
+                given(&plan.preamble),
+                Some(MAX_LONG_TEXT),
+            ),
+            (
+                format!("{common}/opText"),
+                "op_preamble",
+                given(&plan.op_preamble),
+                Some(MAX_LONG_TEXT),
+            ),
         ];
-        for (key, text, max) in texts {
+        for (path, key, text, max) in texts {
             let Some(text) = text else { continue };
             let value = Value::from(text);
             let checked = match max {
@@ -95,21 +121,14 @@ fn check_texts(import: &Import) -> Vec<Value> {
                 Some(max) => long_text(&value, key, max).map(|_| ()),
             };
             if let Err(r) = checked {
-                issues.push(issue(
-                    &format!("{at}/{key}"),
-                    "invalid",
-                    r.detail["reason"].clone(),
-                ));
+                issues.push(issue(&path, "invalid", r.detail["reason"].clone()));
             }
         }
-        for (key, list) in [("lanes", &plan.lanes), ("phases", &plan.phases)] {
-            if let Err(r) = sections_of(&sections_json(list), &format!("{at}/{key}"), &[]) {
-                issues.push(issue(
-                    r.detail["path"].as_str().unwrap_or_default(),
-                    "invalid",
-                    r.detail["reason"].clone(),
-                ));
-            }
+        for (key, list, source) in [
+            ("lanes", &plan.lanes, "category"),
+            ("phases", &plan.phases, "phase"),
+        ] {
+            check_sections(&mut issues, plan, sent, &at, key, list, source);
         }
         for (n, d) in plan.decisions.iter().enumerate() {
             let at = format!("{at}/decisions/{n}");
@@ -120,7 +139,7 @@ fn check_texts(import: &Import) -> Vec<Value> {
                     "1 to 200 characters that show and hide nothing",
                 ));
             }
-            if d.body.trim().is_empty() || d.body.chars().count() > MAX_LONG_TEXT {
+            if body_of(Some(&Value::from(d.body.as_str()))).is_err() {
                 issues.push(issue(
                     &format!("{at}/body"),
                     "invalid",
@@ -139,6 +158,68 @@ fn check_texts(import: &Import) -> Vec<Value> {
         }
     }
     issues
+}
+
+/// Checks a plan's lanes or phases one by one, so that every bad one is listed. A
+/// section the snapshot lists is named at its place there; one the mapping added for a
+/// card's `source` field is named at the first card that uses it.
+fn check_sections(
+    issues: &mut Vec<Value>,
+    plan: &PlanImport,
+    sent: &Value,
+    at: &str,
+    key: &str,
+    list: &[import::Section],
+    source: &str,
+) {
+    let listed = sent[key].as_array().map_or(0, Vec::len);
+    let place = |n: usize, section: &import::Section| -> String {
+        if n < listed {
+            return format!("{at}/{key}/{n}");
+        }
+        let used = |c: &&CardImport| {
+            let field = if source == "category" {
+                &c.lane
+            } else {
+                &c.phase
+            };
+            field.as_deref() == Some(section.key.as_str())
+        };
+        plan.cards
+            .iter()
+            .filter(used)
+            .map(|c| c.index)
+            .min()
+            .map_or_else(
+                || format!("{at}/{key}/{n}"),
+                |index| format!("{at}/collections/cards/{index}/data/{source}"),
+            )
+    };
+    let before = issues.len();
+    for (n, section) in list.iter().enumerate() {
+        let one = std::slice::from_ref(section);
+        if let Err(r) = sections_of(&sections_json(one), "", &[]) {
+            let place = place(n, section);
+            // A listed section keeps the field part of the path (`/0/key` → `/key`).
+            let rest = r.detail["path"].as_str().unwrap_or_default();
+            let path = if n < listed {
+                format!("{place}{}", rest.strip_prefix("/0").unwrap_or(rest))
+            } else {
+                place
+            };
+            issues.push(issue(&path, "invalid", r.detail["reason"].clone()));
+        }
+    }
+    // The list as a whole (its length, a key given twice), once each section passes.
+    if issues.len() == before
+        && let Err(r) = sections_of(&sections_json(list), &format!("{at}/{key}"), &[])
+    {
+        issues.push(issue(
+            r.detail["path"].as_str().unwrap_or_default(),
+            "invalid",
+            r.detail["reason"].clone(),
+        ));
+    }
 }
 
 /// An optional text that is given and not blank: a blank one means none.
@@ -222,7 +303,7 @@ impl ImportLogic<'_> {
                 format!("the snapshot is for {}, not {route}", import.project),
             )])));
         }
-        let issues = check_texts(&import);
+        let issues = check_texts(&import, &value);
         if !issues.is_empty() {
             return Ok(Err(refused(issues)));
         }
@@ -252,6 +333,11 @@ impl ImportLogic<'_> {
         let next_card = snapshot.next_card_id.ok_or("no card id read")?;
         let next_decision = snapshot.next_decision_id.ok_or("no decision id read")?;
         let workflow = Workflow::deferrable();
+        // The mapping gives every plan the deferrable workflow; the states are checked
+        // against it.
+        if let Some(plan) = import.plans.iter().find(|p| p.workflow != workflow.name()) {
+            return Err(format!("plan {} has workflow {}", plan.slug, plan.workflow));
+        }
 
         // The settings first: the data schema, then the type settings that apply it.
         let rows = [
@@ -292,15 +378,15 @@ impl ImportLogic<'_> {
             }));
         }
 
-        // Card ids in (plan, code) order, by code: codes are unique in the project (the
+        // Card ids in plan order, then in the page's code order the mapping gives (S2
+        // before S10), since lists break ties by id. Codes are unique in the project (the
         // mapping refuses a repeat), so links and merges can name cards of the import.
-        let mut order: Vec<(usize, &CardImport)> = import
+        let order: Vec<(usize, &CardImport)> = import
             .plans
             .iter()
             .enumerate()
             .flat_map(|(i, p)| p.cards.iter().map(move |c| (i, c)))
             .collect();
-        order.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.code.cmp(&b.1.code)));
         let ids: BTreeMap<&str, i64> = (next_card..)
             .zip(&order)
             .map(|(id, (_, c))| (c.code.as_str(), id))
@@ -386,6 +472,10 @@ impl ImportLogic<'_> {
                     // is named, with the core's own detail.
                     let detail = match &e {
                         ContentError::Invalid(inner) => error_detail(inner, &BTreeMap::new()),
+                        // A module's field refusal reads as on a create: `{path, reason}`.
+                        ContentError::Rejected(r) if r.code == "field_invalid" => {
+                            field_invalid(r.detail.as_deref().unwrap_or_default()).detail
+                        }
                         ContentError::Rejected(r) => {
                             let code = |id: &i64| codes.get(id).copied().unwrap_or_default();
                             let cards: Vec<Value> = r

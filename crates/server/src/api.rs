@@ -55,7 +55,7 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
             "/api/v1/import/artifact/{project}",
             post(imports::artifact::<S>)
                 .layer(DefaultBodyLimit::max(imports::MAX_BODY))
-                .layer(axum::middleware::from_fn_with_state(
+                .route_layer(axum::middleware::from_fn_with_state(
                     app.clone(),
                     imports::authenticated::<S>,
                 )),

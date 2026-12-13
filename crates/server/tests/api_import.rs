@@ -184,6 +184,60 @@ async fn the_snapshot_names_the_route_project_and_the_server_checks_its_texts() 
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
     assert_eq!(answer["detail"]["path"], "/plans/0/slug", "{answer}");
+
+    // Lanes the cards add, and the opening texts, are named where the snapshot holds
+    // them; every bad lane is listed.
+    let mut texts = snapshot();
+    let cards = &mut texts["plans"][0]["collections"]["cards"];
+    cards[0]["data"]["category"] = json!("bad key");
+    cards[1]["data"]["category"] = json!("other bad");
+    texts["plans"][0]["collections"]["meta"][0]["data"]["text"] = json!("x".repeat(100_001));
+    let (status, answer) = s
+        .send("POST", IMPORT, Some(&s.owner), Some("p3"), Some(texts))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    let paths: Vec<&str> = answer["detail"]["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["path"].as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "/plans/0/collections/meta/0/data/text",
+            "/plans/0/collections/cards/0/data/category",
+            "/plans/0/collections/cards/1/data/category",
+        ],
+        "{answer}"
+    );
+}
+
+#[tokio::test]
+async fn card_ids_follow_the_page_code_order_and_other_methods_are_not_allowed() {
+    let s = with_empty_project().await;
+    let mut snap = snapshot();
+    let cards = snap["plans"][0]["collections"]["cards"]
+        .as_array_mut()
+        .unwrap();
+    let mut s10 = cards[0].clone();
+    s10["id"] = json!("S10");
+    cards.push(s10);
+    let (status, answer) = s
+        .send("POST", IMPORT, Some(&s.owner), Some("o1"), Some(snap))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    let codes: Vec<(String,)> = sqlx::query_as("SELECT code FROM card ORDER BY id")
+        .fetch_all(s.store.pool())
+        .await
+        .unwrap();
+    let codes: Vec<&str> = codes.iter().map(|c| c.0.as_str()).collect();
+    let s2 = codes.iter().position(|c| *c == "S2").unwrap();
+    let s10 = codes.iter().position(|c| *c == "S10").unwrap();
+    assert!(s2 < s10, "{codes:?}");
+
+    let (status, answer) = s.send("GET", IMPORT, None, None, None).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{answer}");
 }
 
 #[tokio::test]
