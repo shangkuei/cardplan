@@ -13,6 +13,15 @@ use cardplan_core::workflow::Workflow;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
+/// The actor imports write as (the server's import actor).
+const ARTIFACT: &str = "artifact";
+
+/// The largest snapshot the server takes.
+const MAX_SNAPSHOT: u64 = 32 * 1024 * 1024;
+
+/// Why a card was not read back.
+const NOT_READ: &str = "not read back";
+
 /// An import resolved: its write and the snapshot it sends.
 pub struct Resolved {
     /// Its body is the snapshot.
@@ -45,8 +54,15 @@ pub fn resolve(command: &Command, default: Option<&str>) -> Result<Option<Resolv
     };
     // A given id is checked before the file is read, so a bad one costs nothing.
     crate::write::write_id(write.write_id.as_deref())?;
-    let snapshot =
-        std::fs::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    let cannot = |e: std::io::Error| format!("cannot read {}: {e}", file.display());
+    // Refused here rather than after an upload the server cuts off.
+    if std::fs::metadata(file).map_err(cannot)?.len() > MAX_SNAPSHOT {
+        return Err(Failure::Local(format!(
+            "{} is larger than the 32 MiB a server takes",
+            file.display()
+        )));
+    }
+    let snapshot = std::fs::read(file).map_err(cannot)?;
     // The rerun reads the same file again, so it names it whatever the directory.
     let file = std::path::absolute(file).unwrap_or_else(|_| file.clone());
     let mut rerun = vec![
@@ -94,9 +110,6 @@ pub struct Check {
     pub counts: bool,
 }
 
-/// The actor imports write as.
-const ARTIFACT: &str = "artifact";
-
 /// One value that does not match.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Difference {
@@ -133,7 +146,8 @@ impl Check {
 }
 
 /// Maps the snapshot as the server did, for the check. `None` when this CLI's mapping
-/// refuses what the server took (a server running another version of the mapping).
+/// refuses what the server took (a server running another version of the mapping). A
+/// server whose mapping maps the same snapshot differently shows as differences.
 pub fn mapped(snapshot: &[u8]) -> Option<Import> {
     let value: Value = serde_json::from_slice(snapshot).ok()?;
     cardplan_core::import::map(&value, &[]).ok()
@@ -175,7 +189,7 @@ pub fn verify(
             None => checks.extend(plan.cards.iter().map(|card| Check {
                 plan: plan.slug.clone(),
                 code: card.code.clone(),
-                absent: Some("not read back"),
+                absent: Some(NOT_READ),
                 time: None,
                 differences: Vec::new(),
                 counts: true,
@@ -207,7 +221,9 @@ fn read_plan(
     Ok((initial, cards.clone()))
 }
 
-/// How many snapshot cards were looked for (not the plan's other cards).
+/// How many cards count toward the result: the snapshot's cards, and in a whole import
+/// any card of the new plan the snapshot does not have (not a status-only plan's other
+/// cards).
 pub fn compared(checks: &[Check]) -> usize {
     checks.iter().filter(|c| c.counts).count()
 }
@@ -463,11 +479,18 @@ pub fn text(answer: &Value, checks: Option<&[Check]>) -> String {
             }
             // The plan's other cards a status-only import leaves alone are not compared.
             let compared = compared(checks);
-            match failed(checks) {
-                0 => out.push_str(&format!("All {compared} card(s) match the snapshot")),
-                n => out.push_str(&format!(
-                    "{n} of {compared} card(s) do not match the snapshot"
+            let unread = checks.iter().filter(|c| c.absent == Some(NOT_READ)).count();
+            let differ = failed(checks) - unread;
+            let read = compared - unread;
+            match (read, differ) {
+                (0, _) if unread == 0 => out.push_str("No card of the snapshot to check"),
+                (_, 0) => out.push_str(&format!("All {read} card(s) read match the snapshot")),
+                (_, n) => out.push_str(&format!(
+                    "{n} of {read} card(s) read do not match the snapshot"
                 )),
+            }
+            if unread > 0 {
+                out.push_str(&format!("; {unread} card(s) not read back"));
             }
             match checks.len() - compared {
                 0 => out.push('\n'),
@@ -675,7 +698,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("1 of 2 card(s) do not match the snapshot\n"),
+            text.contains("1 of 2 card(s) read do not match the snapshot\n"),
             "{text}"
         );
         assert!(text.contains("To review (1):\n"), "{text}");
@@ -718,8 +741,9 @@ mod tests {
         let answer = json!({"project": "demo", "plan": "main", "cards": 1, "decisions": 0});
         let report = text(&answer, Some(&found));
         assert!(
-            report
-                .contains("All 2 card(s) match the snapshot; 1 other card(s) left as they were\n"),
+            report.contains(
+                "All 2 card(s) read match the snapshot; 1 other card(s) left as they were\n"
+            ),
             "{report}"
         );
         // A whole import starts from an empty project, so an extra card is wrong there.
@@ -820,5 +844,38 @@ mod tests {
         assert_eq!(checks[2].absent, Some("not read back"));
         assert_eq!(failed(&checks), 2);
         assert_eq!(compared(&checks), 4);
+        let answer = json!({"project": "demo", "cards": 4, "review": []});
+        let report = text(&answer, Some(&checks));
+        assert!(
+            report.contains("All 2 card(s) read match the snapshot; 2 card(s) not read back\n"),
+            "{report}"
+        );
+        assert!(
+            text(&answer, Some(&[])).contains("No card of the snapshot to check\n"),
+            "nothing to check"
+        );
+    }
+
+    #[test]
+    fn a_snapshot_larger_than_a_server_takes_is_refused_before_sending() {
+        let dir = std::env::temp_dir().join(format!("cardplan-import-big-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("big.json");
+        let f = std::fs::File::create(&file).unwrap();
+        f.set_len(MAX_SNAPSHOT + 1).unwrap();
+        let cli = crate::cli::Cli::parse_args([
+            "cardplan",
+            "import",
+            "artifact",
+            file.to_str().unwrap(),
+            "--project=demo",
+        ])
+        .unwrap();
+        let refused = resolve(&cli.command, None).err().unwrap();
+        assert!(
+            matches!(&refused, Failure::Local(m) if m.contains("32 MiB")),
+            "{refused:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

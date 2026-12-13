@@ -1036,7 +1036,10 @@ fn import_artifact_writes_the_snapshot_and_checks_every_card_against_it() {
 
     let text = s.ok(&["import", "artifact", path(&file), "--project", "demo"]);
     assert!(text.starts_with("Imported 9 card(s) into demo\n"), "{text}");
-    assert!(text.contains("All 9 card(s) match the snapshot"), "{text}");
+    assert!(
+        text.contains("All 9 card(s) read match the snapshot"),
+        "{text}"
+    );
     let s2 = text
         .lines()
         .find(|l| l.starts_with("main") && l.contains(" S2 "))
@@ -1181,7 +1184,7 @@ fn a_status_only_import_writes_states_and_reports_cards_that_differ() {
         text.contains("main/A2: title is \"Card A2\", the snapshot has \"Another title\""),
         "{text}"
     );
-    assert!(text.contains("1 of 2 card(s) do not match"), "{text}");
+    assert!(text.contains("1 of 2 card(s) read do not match"), "{text}");
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("1 card(s) do not match the snapshot"),
         "{out:?}"
