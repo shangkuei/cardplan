@@ -425,3 +425,33 @@ async fn a_check_answers_as_the_apply_would() {
         (StatusCode::UNPROCESSABLE_ENTITY, &json!("/findings/0/ord"))
     );
 }
+
+#[tokio::test]
+async fn stored_rows_apply_back_whatever_their_number() {
+    let s = rows().await;
+    for sql in [
+        "INSERT INTO finding (id, plan_id, ord, item, result) VALUES (2, 1, 1000000001, 'Far', 'new')",
+        "INSERT INTO plan_link (plan_id, ord, label, url) VALUES (1, 2, 'Again', 'https://example.com/1')",
+    ] {
+        sqlx::query(sql).execute(s.store.pool()).await.unwrap();
+    }
+    let text = exported(&s).await;
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w1"), &text).await;
+    assert_eq!(
+        (status, body),
+        (StatusCode::OK, json!({"version": 4, "changes": nothing()}))
+    );
+    // A row sent as stored keeps its place, even behind another on its url.
+    let file = "links: [{label: Again, url: \"https://example.com/1\"}]\ncard_decisions: [{ord: 2, title: Not read}, 5]\nplan: {project: null, slug: null}\n";
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w2"), file).await;
+    assert_eq!(
+        (status, body),
+        (StatusCode::OK, json!({"version": 4, "changes": nothing()}))
+    );
+    // A session is refused before its file is read.
+    let (status, body) = s.post_text(APPLY, SESSION, Some("w3"), "{{{").await;
+    assert_eq!(
+        (status, &body["code"]),
+        (StatusCode::FORBIDDEN, &json!("out_of_scope"))
+    );
+}

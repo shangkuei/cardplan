@@ -17,7 +17,6 @@ use crate::store::{
     Base, CardRow, Change, Decision, EventRow, Outcome, PlanDetail, PlanFinding, PlanMilestone,
     ReadPlan, Reject, Section, Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
 };
-use cardplan_core::module::Registry;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 
@@ -71,7 +70,6 @@ pub async fn apply<S: WriteStore>(
     app.write(
         request,
         &ApplyLogic {
-            registry: app.registry(),
             check: false,
             if_version,
         },
@@ -90,7 +88,6 @@ pub async fn check<S: WriteStore>(
     app.check(
         request,
         &ApplyLogic {
-            registry: app.registry(),
             check: true,
             if_version,
         },
@@ -107,9 +104,7 @@ pub async fn check<S: WriteStore>(
 /// kept. A key a row leaves out keeps its stored value; links sharing a url pair up in
 /// order. `card_decisions` is what the plan's cards recorded, which only the cards
 /// change: a file's copy is not read. Nothing changes: no event, only the receipt.
-pub struct ApplyLogic<'a> {
-    /// The plugins registered at start, for schema names.
-    pub registry: &'a Registry,
+pub struct ApplyLogic {
     /// Whether this is a check: the answer then holds the version read, not the one
     /// written.
     pub check: bool,
@@ -132,9 +127,11 @@ fn file(request: &WriteRequest) -> Result<Map<String, Value>, Reject> {
         .map_err(|_| invalid("", "expected a YAML document in UTF-8"))?;
     let parsed: Value = serde_saphyr::from_str(text)
         .map_err(|e| invalid("", &format!("expected one YAML document: {e}")))?;
-    let Value::Object(m) = parsed else {
+    let Value::Object(mut m) = parsed else {
         return Err(invalid("", "expected a YAML mapping"));
     };
+    // A part left empty is a part left out.
+    m.retain(|_, v| !v.is_null());
     if let Some(key) = m.keys().find(|k| !KEYS.contains(&k.as_str())) {
         return Err(invalid(&format!("/{}", segment(key)), "unknown field"));
     }
@@ -171,13 +168,8 @@ fn list<'v>(value: &'v Value, path: &str) -> Result<&'v [Value], Reject> {
 fn ord_of(value: Option<&Value>, path: &str) -> Result<i64, Reject> {
     value
         .and_then(Value::as_i64)
-        .filter(|n| (1..=MAX_ORD).contains(n))
-        .ok_or_else(|| {
-            invalid(
-                path,
-                &format!("expected a whole number from 1 to {MAX_ORD}"),
-            )
-        })
+        .filter(|n| *n >= 1)
+        .ok_or_else(|| invalid(path, "expected a whole number from 1"))
 }
 
 /// Cards as an export writes them for the owner: each card's code, or null for one that
@@ -192,18 +184,33 @@ fn shown(cards: &[CardRow]) -> Value {
         .collect()
 }
 
-/// The stored item each sent item stands for: the first stored item with its key that
-/// no earlier sent item took, so a key held twice (links may share a url) pairs up in
-/// order.
-fn pairs<S, T>(stored: &[S], sent: &[T], same: impl Fn(&S, &T) -> bool) -> Vec<Option<usize>> {
+/// The stored item each sent item stands for: a stored item equal to it, else the first
+/// stored item with its key, that no other sent item took. A key held twice (links may
+/// share a url) so pairs up in order, and a row sent as stored keeps its own place.
+fn pairs<S, T>(
+    stored: &[S],
+    sent: &[T],
+    equal: impl Fn(&S, &T) -> bool,
+    same: impl Fn(&S, &T) -> bool,
+) -> Vec<Option<usize>> {
     let mut taken = vec![false; stored.len()];
-    sent.iter()
+    let mut slots: Vec<Option<usize>> = sent
+        .iter()
         .map(|item| {
-            let slot = (0..stored.len()).find(|&i| !taken[i] && same(&stored[i], item))?;
+            let slot = (0..stored.len()).find(|&i| !taken[i] && equal(&stored[i], item))?;
             taken[slot] = true;
             Some(slot)
         })
-        .collect()
+        .collect();
+    for (item, slot) in sent.iter().zip(slots.iter_mut()) {
+        if slot.is_none() {
+            *slot = (0..stored.len()).find(|&i| !taken[i] && same(&stored[i], item));
+            if let Some(i) = *slot {
+                taken[i] = true;
+            }
+        }
+    }
+    slots
 }
 
 /// The list at `path` with each row's left-out keys taken from the stored row it stands
@@ -215,9 +222,15 @@ fn filled(
     stored: &[Map<String, Value>],
 ) -> Result<Value, Reject> {
     let mut items = list(value, path)?.to_vec();
-    let slots = pairs(stored, &items, |s, item| {
-        item.get(key).is_some_and(|k| s.get(key) == Some(k))
-    });
+    let equal = |s: &Map<String, Value>, item: &Value| {
+        item.get(key).is_some()
+            && item
+                .as_object()
+                .is_some_and(|m| m.iter().all(|(k, v)| s.get(k) == Some(v)))
+    };
+    let same =
+        |s: &Map<String, Value>, item: &Value| item.get(key).is_some_and(|k| s.get(key) == Some(k));
+    let slots = pairs(stored, &items, equal, same);
     for (item, slot) in items.iter_mut().zip(slots) {
         if let (Value::Object(m), Some(slot)) = (item, slot) {
             for (k, v) in &stored[slot] {
@@ -236,7 +249,7 @@ fn upserted<T: Clone + PartialEq>(
     same: impl Fn(&T, &T) -> bool,
 ) -> Option<Vec<T>> {
     let mut out = stored.to_vec();
-    for (item, slot) in sent.iter().zip(pairs(stored, &sent, same)) {
+    for (item, slot) in sent.iter().zip(pairs(stored, &sent, |s, i| s == i, same)) {
         match slot {
             Some(slot) => out[slot] = item.clone(),
             None => out.push(item.clone()),
@@ -265,7 +278,10 @@ fn same_plan(plan: &PlanDetail, f: &Map<String, Value>) -> Result<(), Reject> {
     };
     let sent = object(sent, "/plan", &PLAN_KEYS)?;
     for (key, stored) in [("project", &plan.row.project), ("slug", &plan.row.slug)] {
-        if sent.get(key).is_some_and(|v| v.as_str() != Some(stored)) {
+        if sent
+            .get(key)
+            .is_some_and(|v| !v.is_null() && v.as_str() != Some(stored))
+        {
             return Err(invalid(
                 &format!("/plan/{key}"),
                 "expected the plan the request names",
@@ -333,7 +349,7 @@ struct Out {
     diff: Diff,
 }
 
-impl ApplyLogic<'_> {
+impl ApplyLogic {
     /// The plan's settings, lanes, phases and links. Lanes the file adds are known to the
     /// milestones that follow, through `work`.
     fn settings(
@@ -484,6 +500,12 @@ impl ApplyLogic<'_> {
                 return Err(invalid(&format!("{at}/ord"), "given twice"));
             }
             let stored = stored_by_ord.get(&ord).copied();
+            if stored.is_none() && ord > MAX_ORD {
+                return Err(invalid(
+                    &format!("{at}/ord"),
+                    &format!("expected at most {MAX_ORD} for a new finding"),
+                ));
+            }
             let mut b = b.clone();
             // A stored card that left the project, written as null, is no change.
             if let Some(stored) = stored
@@ -536,7 +558,7 @@ impl ApplyLogic<'_> {
     }
 }
 
-impl WriteLogic for ApplyLogic<'_> {
+impl WriteLogic for ApplyLogic {
     fn plan_reads(&self, base: &Base, _: &WriteRequest) -> ReadPlan {
         plan_rows::reads(
             base,
