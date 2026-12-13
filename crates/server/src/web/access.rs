@@ -62,16 +62,16 @@ impl Access {
         }
     }
 
-    /// Whether the request's token lets the owner in: the Access header when the request
-    /// carries it, else the Access cookies, of which the owner needs one to verify (a
-    /// browser may send another app's cookie of the same name).
+    /// Whether the request's tokens let the owner in: the Access header's, then each
+    /// Access cookie's (a browser may send another app's cookie of the same name); one
+    /// that verifies is enough. Two Access headers, or an empty one, count as a token that
+    /// does not verify.
     pub fn check(&self, headers: &HeaderMap) -> Result<(), Refusal> {
-        if let Some(token) = assertion(headers)? {
-            return self.verify(token);
-        }
+        let header = assertion(headers).into_iter();
         let mut refusal = Refusal::Unauthenticated;
-        for token in cookies(headers) {
-            match self.verify(token) {
+        for token in header.chain(cookies(headers).map(Some)) {
+            let outcome = token.map_or(Err(Refusal::Unauthenticated), |t| self.verify(t));
+            match outcome {
                 Ok(()) => return Ok(()),
                 Err(Refusal::Forbidden) => refusal = Refusal::Forbidden,
                 Err(Refusal::Unauthenticated) => {}
@@ -106,22 +106,15 @@ impl Access {
     }
 }
 
-/// The token in the Access header, when the request has one; two headers, or one that
-/// is empty or not text, is no token.
-fn assertion(headers: &HeaderMap) -> Result<Option<&str>, Refusal> {
+/// The Access header's token: `None` without the header, `Some(None)` when it is sent
+/// twice, empty or not text.
+fn assertion(headers: &HeaderMap) -> Option<Option<&str>> {
     let mut sent = headers.get_all(ASSERTION_HEADER).iter();
-    let Some(first) = sent.next() else {
-        return Ok(None);
-    };
+    let first = sent.next()?;
     if sent.next().is_some() {
-        return Err(Refusal::Unauthenticated);
+        return Some(None);
     }
-    first
-        .to_str()
-        .ok()
-        .filter(|t| !t.is_empty())
-        .map(Some)
-        .ok_or(Refusal::Unauthenticated)
+    Some(first.to_str().ok().filter(|t| !t.is_empty()))
 }
 
 /// The values of the Access cookies, read as bytes so that another cookie's bytes that

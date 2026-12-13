@@ -328,7 +328,7 @@ async fn malformed_or_doubled_tokens_are_refused() {
         let page = fetch(&s.router, "/", &headers).await;
         assert_eq!(page.status, StatusCode::UNAUTHORIZED, "{headers:?}");
     }
-    // A bad header is not rescued by a good cookie: the header is what Access sends.
+    // A bad header does not hide a good cookie.
     let cookie = format!("CF_Authorization={good}");
     let page = fetch(
         &s.router,
@@ -336,7 +336,7 @@ async fn malformed_or_doubled_tokens_are_refused() {
         &[("cf-access-jwt-assertion", "bad"), ("cookie", &cookie)],
     )
     .await;
-    assert_eq!(page.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(page.status, StatusCode::OK);
 }
 
 #[tokio::test]
