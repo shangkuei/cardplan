@@ -159,7 +159,7 @@ fn body_of(value: Option<&Value>) -> Result<String, Reject> {
         }
         _ => Err(invalid(
             "/body",
-            "expected text that is not blank, of at most 100000 characters",
+            &format!("expected text that is not blank, of at most {MAX_LONG_TEXT} characters"),
         )),
     }
 }

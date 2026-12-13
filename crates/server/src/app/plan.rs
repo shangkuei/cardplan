@@ -192,7 +192,7 @@ pub(super) fn short_text(
 }
 
 /// Any text of at most `max` characters, or null.
-pub(super) fn long_text(value: &Value, path: &str, max: usize) -> Result<Option<String>, Reject> {
+fn long_text(value: &Value, path: &str, max: usize) -> Result<Option<String>, Reject> {
     match value {
         Value::Null => Ok(None),
         Value::String(s) if s.chars().count() <= max => Ok(Some(s.clone())),

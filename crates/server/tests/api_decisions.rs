@@ -181,6 +181,15 @@ async fn bad_bodies_are_refused() {
         (json!({"title": "T", "body": 3}), "/body"),
         (json!({"title": "T", "body": "B", "ref": ""}), "/ref"),
         (
+            json!({"title": "T", "body": "B", "ref": "\u{200b}"}),
+            "/ref",
+        ),
+        (
+            json!({"title": "T", "body": "B", "ref": "r".repeat(201)}),
+            "/ref",
+        ),
+        (json!({"title": "T", "body": "b".repeat(100_001)}), "/body"),
+        (
             json!({"title": "T", "body": "B", "supersedes": 13}),
             "/supersedes",
         ),
@@ -264,6 +273,18 @@ async fn an_edit_supersedes_the_decision_with_a_new_one() {
         (StatusCode::OK, json!({"id": 16, "ord": 5, "version": 2}))
     );
     assert_eq!(event_count(&s).await, 1);
+    // Even then a stale version is refused.
+    let (status, err) = patch(
+        &s,
+        "16",
+        "w2b",
+        json!({"title": "Free", "ifVersion": {"plan": 1}}),
+    )
+    .await;
+    assert_eq!(
+        (status, err["code"].clone()),
+        (StatusCode::CONFLICT, json!("version_conflict"))
+    );
     // The superseded decision is locked; supersede the one in force instead.
     let (status, err) = patch(
         &s,
@@ -338,6 +359,33 @@ async fn an_edit_needs_the_version_and_a_decision_of_its_own() {
             "{id}"
         );
     }
+    // A plan that does not exist is not found.
+    let (status, err) = s
+        .send(
+            "POST",
+            "/api/v1/plans/demo/nope/decisions",
+            Some(&s.owner),
+            Some("np"),
+            Some(json!({"title": "T", "body": "B"})),
+        )
+        .await;
+    assert_eq!(
+        (status, err["code"].clone()),
+        (StatusCode::NOT_FOUND, json!("not_found"))
+    );
+    let (status, err) = s
+        .send(
+            "PATCH",
+            "/api/v1/plans/demo/nope/decisions/13",
+            Some(&s.owner),
+            Some("np2"),
+            Some(json!({"title": "X", "ifVersion": {"plan": 1}})),
+        )
+        .await;
+    assert_eq!(
+        (status, err["code"].clone()),
+        (StatusCode::NOT_FOUND, json!("not_found"))
+    );
     assert_eq!(version(&s).await, 1);
     assert_eq!(event_count(&s).await, 0);
 }
@@ -372,6 +420,20 @@ async fn only_the_owner_writes_and_an_archived_plan_takes_no_decisions() {
         (StatusCode::FORBIDDEN, json!("out_of_scope"))
     );
     exec(&s, "UPDATE plan SET status = 'archived' WHERE id = 1").await;
+    // A session is refused before the archived plan is.
+    let (status, err) = s
+        .send(
+            "POST",
+            LIST,
+            Some(SESSION),
+            Some("w5"),
+            Some(json!({"title": "T", "body": "B"})),
+        )
+        .await;
+    assert_eq!(
+        (status, err["code"].clone()),
+        (StatusCode::FORBIDDEN, json!("out_of_scope"))
+    );
     // The archived plan refuses before the body or the id is looked at.
     let (status, err) = post(&s, "w3", json!({"title": 3})).await;
     assert_eq!(
