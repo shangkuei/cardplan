@@ -64,7 +64,7 @@ pub(super) fn settings(schema: &str, plans: &[PlanImport]) -> (Value, Value) {
             ((*kind).to_owned(), def)
         })
         .collect();
-    (json!({ "types": types }), definition(&DATA, &[]))
+    (json!({ "types": types }), definition(&DATA))
 }
 
 /// The plan's decisions, shared opening texts and cards.
@@ -86,11 +86,18 @@ pub(super) fn plan(cx: &mut Cx, obj: &Map<String, Value>, at: &str, plan: &mut P
         .map(|(_, at, doc)| (doc.id.clone(), (at, doc)))
         .collect();
     let cards = cx.docs(collections.get("cards"), &format!("{path}/cards"));
+    cx.card_ids
+        .extend(cards.iter().map(|(_, _, doc)| doc.id.clone()));
     for (i, at, doc) in cards {
         let status = statuses.remove(&doc.id);
         if let Some(card) = card(cx, i, &at, &doc, status, &plan.slug) {
             plan.cards.push(card);
         }
+    }
+    // The page shows its cards by code; that order is the source order.
+    plan.cards.sort_by(|a, b| code_order(&a.code, &b.code));
+    for (n, card) in (1..).zip(plan.cards.iter_mut()) {
+        card.order = n;
     }
     for (code, (at, _)) in statuses {
         cx.issue(
@@ -120,7 +127,7 @@ pub(super) fn plan(cx: &mut Cx, obj: &Map<String, Value>, at: &str, plan: &mut P
 fn decisions(cx: &mut Cx, obj: &Map<String, Value>, at: &str, plan: &mut PlanImport) {
     let path = format!("{at}/decisions");
     let list = match obj.get("decisions") {
-        None => return,
+        None | Some(Value::Null) => return,
         Some(Value::Array(list)) => list,
         Some(_) => return cx.issue(&path, "invalid", Some("an array".into())),
     };
@@ -202,7 +209,10 @@ fn card(
             format!("plan is not a URL but goes into detail_url: {url:?}"),
         );
     }
-    for key in DROPPED.iter().filter(|k| d.contains_key(**k)) {
+    for key in DROPPED
+        .iter()
+        .filter(|k| d.get(**k).is_some_and(|v| !v.is_null()))
+    {
         cx.review(
             &format!("{path}/{key}"),
             plan,
@@ -224,12 +234,32 @@ fn card(
         type_name: kind?,
         lane,
         phase,
-        order: i64::try_from(index).ok()? + 1,
+        order: 0,
+        index,
         deps,
         merged_into,
         data,
         state,
         note,
-        at: at_time?,
+        at: at_time,
     })
+}
+
+/// The order the page shows cards in: codes that are letters then digits sort by the
+/// letters, then by the number (`S2` before `S10`); any other pair sorts as text.
+fn code_order(a: &str, b: &str) -> std::cmp::Ordering {
+    fn split(code: &str) -> Option<(&str, u64)> {
+        let at = code.find(|c: char| c.is_ascii_digit())?;
+        let (letters, digits) = code.split_at(at);
+        let all_letters = !letters.is_empty() && letters.bytes().all(|b| b.is_ascii_uppercase());
+        let number = digits
+            .parse()
+            .ok()
+            .filter(|_| digits.bytes().all(|b| b.is_ascii_digit()));
+        all_letters.then_some(()).and(number).map(|n| (letters, n))
+    }
+    match (split(a), split(b)) {
+        (Some((la, na)), Some((lb, nb))) => la.cmp(lb).then(na.cmp(&nb)).then(a.cmp(b)),
+        _ => a.cmp(b),
+    }
 }

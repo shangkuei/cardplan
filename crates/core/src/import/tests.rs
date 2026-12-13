@@ -95,7 +95,7 @@ fn a_database_snapshot_maps_every_card_with_its_status() {
     assert_eq!(s2.state.as_deref(), Some("review"));
     assert_eq!(s2.note, "種子備註 S2。");
     // The status's own time, cut to milliseconds.
-    assert_eq!(s2.at, "2026-01-06T11:00:00.000Z");
+    assert_eq!(s2.at.as_deref(), Some("2026-01-06T11:00:00.000Z"));
     assert_eq!(s2.data["title_en"], "seed card S2");
     assert_eq!(
         s2.data["asks"],
@@ -121,7 +121,7 @@ fn a_database_snapshot_maps_every_card_with_its_status() {
     let t1 = &plan.cards[8];
     assert_eq!(t1.state, None);
     assert_eq!(t1.note, "");
-    assert_eq!(t1.at, "2026-01-09T09:00:00.200Z");
+    assert_eq!(t1.at.as_deref(), Some("2026-01-09T09:00:00.200Z"));
     assert_eq!(reasons(&import, Some("T1")), ["status_missing"]);
 }
 
@@ -287,11 +287,19 @@ fn references_must_name_cards_of_the_snapshot() {
     let found = issues(&snapshot);
     let base = "/plans/0/collections/cards";
     assert!(
-        has_issue(&found, &format!("{base}/1"), "unknown_card"),
+        has_issue(&found, &format!("{base}/1/data/deps"), "unknown_card"),
         "{found:#?}"
     );
-    assert!(has_issue(&found, &format!("{base}/2"), "invalid"));
-    assert!(has_issue(&found, &format!("{base}/3"), "unknown_card"));
+    assert!(has_issue(
+        &found,
+        &format!("{base}/2/data/mergedInto"),
+        "invalid"
+    ));
+    assert!(has_issue(
+        &found,
+        &format!("{base}/3/data/mergedInto"),
+        "unknown_card"
+    ));
     assert!(has_issue(
         &found,
         "/plans/0/collections/status/8/id",
@@ -300,7 +308,7 @@ fn references_must_name_cards_of_the_snapshot() {
 }
 
 #[test]
-fn source_times_fall_back_and_unreadable_ones_refuse() {
+fn source_times_fall_back_and_unreadable_ones_are_listed() {
     let mut snapshot = database();
     let status = &mut snapshot["plans"][0]["collections"]["status"];
     // An unreadable own time: the document's time is used, for review.
@@ -312,24 +320,44 @@ fn source_times_fall_back_and_unreadable_ones_refuse() {
         .remove("updatedAt");
     let import = ok(&snapshot);
     let plan = &import.plans[0];
-    assert_eq!(plan.cards[0].at, "2026-01-05T12:00:01.000Z");
-    assert_eq!(plan.cards[1].at, "2026-01-06T11:00:01.123Z");
+    assert_eq!(
+        plan.cards[0].at.as_deref(),
+        Some("2026-01-05T12:00:01.000Z")
+    );
+    assert_eq!(
+        plan.cards[1].at.as_deref(),
+        Some("2026-01-06T11:00:01.123Z")
+    );
     assert_eq!(reasons(&import, Some("S1")), ["time_fallback"]);
     assert_eq!(reasons(&import, Some("S2")), ["time_fallback"]);
 
+    // Both status times unreadable: the card document's time is used, for review.
     let mut snapshot = database();
     let status = &mut snapshot["plans"][0]["collections"]["status"][0];
     status["data"]["updatedAt"] = json!("soon");
     status["updatedAt"] = json!("later");
-    let found = issues(&snapshot);
-    assert!(
-        has_issue(
-            &found,
-            "/plans/0/collections/status/0/data/updatedAt",
-            "time_invalid"
-        ),
-        "{found:#?}"
+    let import = ok(&snapshot);
+    assert_eq!(
+        import.plans[0].cards[0].at.as_deref(),
+        Some("2026-01-05T09:10:00.123Z")
     );
+    let review = import
+        .review
+        .iter()
+        .find(|r| r.card.as_deref() == Some("S1"));
+    let review = review.expect("a review item for S1");
+    assert_eq!(review.reason, "time_fallback");
+    assert_eq!(review.path, "/plans/0/collections/cards/0/updatedAt");
+
+    // No readable time anywhere: no time, listed for review.
+    let mut snapshot = database();
+    snapshot["plans"][0]["collections"]["cards"][0]["updatedAt"] = json!("never");
+    let status = &mut snapshot["plans"][0]["collections"]["status"][0];
+    status["data"]["updatedAt"] = json!("soon");
+    status["updatedAt"] = json!("later");
+    let import = ok(&snapshot);
+    assert_eq!(import.plans[0].cards[0].at, None);
+    assert_eq!(reasons(&import, Some("S1")), ["time_missing"]);
 }
 
 #[test]
@@ -400,7 +428,7 @@ fn self_links_link_cycles_and_merge_loops_refuse() {
     snapshot["plans"][0]["collections"]["cards"][1]["data"]["deps"] = json!(["S2"]);
     assert!(has_issue(
         &issues(&snapshot),
-        &format!("{base}/1"),
+        &format!("{base}/1/data/deps"),
         "invalid"
     ));
 
@@ -417,10 +445,14 @@ fn self_links_link_cycles_and_merge_loops_refuse() {
     cards[3]["data"]["mergedInto"] = json!("S3");
     let found = issues(&snapshot);
     assert!(
-        has_issue(&found, &format!("{base}/2"), "invalid"),
+        has_issue(&found, &format!("{base}/2/data/mergedInto"), "invalid"),
         "{found:#?}"
     );
-    assert!(has_issue(&found, &format!("{base}/3"), "invalid"));
+    assert!(has_issue(
+        &found,
+        &format!("{base}/3/data/mergedInto"),
+        "invalid"
+    ));
 
     // A chain of merges is fine.
     let mut snapshot = database();
@@ -454,19 +486,107 @@ fn data_fields_named_like_a_plugin_refuse() {
 }
 
 #[test]
-fn a_card_with_no_time_at_all_refuses() {
+fn a_card_with_no_time_at_all_is_listed() {
     let mut snapshot = database();
     let card = snapshot["plans"][0]["collections"]["cards"][8]
         .as_object_mut()
         .unwrap();
     card.remove("updatedAt");
-    let found = issues(&snapshot);
-    let issue = found
+    let import = ok(&snapshot);
+    assert_eq!(import.plans[0].cards[8].at, None);
+    let review = import
+        .review
         .iter()
-        .find(|i| i.reason == "time_invalid")
-        .expect("time_invalid");
-    assert_eq!(issue.path, "/plans/0/collections/cards/8/updatedAt");
-    assert_eq!(issue.detail.as_deref(), Some("no time given"));
+        .find(|r| r.reason == "time_missing")
+        .expect("time_missing");
+    assert_eq!(review.path, "/plans/0/collections/cards/8/updatedAt");
+    assert_eq!(
+        review.detail,
+        "no time given; the import's own time is used"
+    );
+}
+
+#[test]
+fn a_card_that_does_not_map_still_counts_as_held() {
+    // S1 has no title, so it does not map; S2's link to it is not reported again,
+    // and a cycle elsewhere is still found.
+    let mut snapshot = database();
+    let cards = &mut snapshot["plans"][0]["collections"]["cards"];
+    cards[0]["data"].as_object_mut().unwrap().remove("title");
+    cards[4]["data"]["deps"] = json!(["S6"]);
+    let found = issues(&snapshot);
+    assert!(
+        !found.iter().any(|i| i.reason == "unknown_card"),
+        "{found:#?}"
+    );
+    assert!(has_issue(
+        &found,
+        "/plans/0/collections/cards/0/data/title",
+        "required"
+    ));
+    assert!(
+        found.iter().any(|i| i
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("form a cycle"))),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn cards_take_the_order_the_page_shows_them_in() {
+    let mut snapshot = database();
+    let cards = snapshot["plans"][0]["collections"]["cards"]
+        .as_array_mut()
+        .unwrap();
+    // Listed S10 before S9 (as text sorts them); the page shows S9 first.
+    let mut s9 = cards[0].clone();
+    s9["id"] = json!("S9");
+    let mut s10 = cards[0].clone();
+    s10["id"] = json!("S10");
+    cards.insert(0, s9);
+    cards.insert(0, s10);
+    let import = ok(&snapshot);
+    let order: Vec<(&str, i64, usize)> = import.plans[0]
+        .cards
+        .iter()
+        .map(|c| (c.code.as_str(), c.order, c.index))
+        .collect();
+    assert_eq!(
+        order[..10],
+        [
+            ("S1", 1, 2),
+            ("S2", 2, 3),
+            ("S3", 3, 4),
+            ("S4", 4, 5),
+            ("S5", 5, 6),
+            ("S6", 6, 7),
+            ("S7", 7, 8),
+            ("S8", 8, 9),
+            ("S9", 9, 1),
+            ("S10", 10, 0),
+        ]
+    );
+}
+
+#[test]
+fn null_plan_lists_and_dropped_keys_are_no_value() {
+    let mut snapshot = database();
+    let plan = &mut snapshot["plans"][0];
+    plan["decisions"] = Value::Null;
+    plan["lanes"] = Value::Null;
+    plan["collections"]["meta"] = Value::Null;
+    plan["collections"]["cards"][6]["data"]["status"] = Value::Null;
+    plan["collections"]["cards"][6]["data"]["updatedAt"] = Value::Null;
+    let import = ok(&snapshot);
+    assert!(
+        !import
+            .review
+            .iter()
+            .any(|r| r.card.as_deref() == Some("S7") && r.reason == "dropped"),
+        "{:#?}",
+        import.review
+    );
 }
 
 #[test]

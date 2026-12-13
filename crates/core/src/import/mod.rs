@@ -99,8 +99,12 @@ pub struct CardImport {
     pub lane: Option<String>,
     /// `plan.phase`.
     pub phase: Option<String>,
-    /// `plan.order`: the card's place in the source, from 1.
+    /// `plan.order`, from 1: the card's place in the order the page shows its cards,
+    /// by code (letters, then the number they end in: `S2` before `S10`).
     pub order: i64,
+    /// The card document's place in the snapshot's `cards` collection, from 0, so
+    /// the server can point at it.
+    pub index: usize,
     /// Start links, in source order, each once.
     pub deps: Vec<String>,
     /// `lifecycle.merged_into`.
@@ -113,8 +117,10 @@ pub struct CardImport {
     /// The note, at most [`NOTE_MAX_LENGTH`] characters.
     pub note: String,
     /// When the status last changed (or, without a status, the card), UTC with
-    /// milliseconds: the status event's time and `audit.updated_at`.
-    pub at: String,
+    /// milliseconds: the status event's time and `audit.updated_at`. `None` when the
+    /// source gives no readable time (listed for review as `time_missing`); the server
+    /// then uses the time of the import.
+    pub at: Option<String>,
 }
 
 /// Something mapped that a person should check.
@@ -134,7 +140,7 @@ pub struct Review {
 
 impl Review {
     /// Every reason a review item may carry.
-    pub const REASONS: [&'static str; 9] = [
+    pub const REASONS: [&'static str; 10] = [
         "dropped",
         "lane_untitled",
         "phase_untitled",
@@ -144,6 +150,7 @@ impl Review {
         "not_a_url",
         "status_missing",
         "time_fallback",
+        "time_missing",
     ];
 }
 
@@ -153,9 +160,11 @@ pub struct Issue {
     /// JSON Pointer into the snapshot.
     pub path: String,
     /// `unknown` (a key or value the mapping does not know), `required`, `invalid`
-    /// (wrong type or form), `duplicate` (a plan slug or card code given twice; card
-    /// codes are unique in a project), `unknown_card` (a reference to no card of the
-    /// snapshot), `too_long` or `time_invalid`.
+    /// (wrong type or form, and links the store refuses: a card pointing at itself,
+    /// merges that loop, start links that form a cycle), `duplicate` (a plan slug, card
+    /// code, lane or phase key, or document id given twice; card codes are unique in a
+    /// project), `unknown_card` (a reference to no card document of the snapshot) or
+    /// `too_long`.
     pub reason: &'static str,
     /// What was found, when it helps.
     pub detail: Option<String>,
@@ -285,10 +294,9 @@ impl Kind {
 type DataField = (&'static str, &'static str, Kind, Option<&'static str>);
 
 /// The data schema definition of these fields.
-fn definition(fields: &[DataField], extra: &[DataField]) -> Value {
+fn definition(fields: &[DataField]) -> Value {
     let properties: Map<String, Value> = fields
         .iter()
-        .chain(extra)
         .map(|(_, name, kind, role)| ((*name).to_owned(), kind.definition(*role)))
         .collect();
     serde_json::json!({
@@ -318,6 +326,8 @@ struct Doc<'a> {
 struct Cx {
     issues: Vec<Issue>,
     review: Vec<Review>,
+    /// The id of every card document in the snapshot, mapped or not.
+    card_ids: BTreeSet<String>,
 }
 
 impl Cx {
@@ -448,7 +458,9 @@ impl Cx {
 
     /// The documents of a collection.
     fn docs<'a>(&mut self, v: Option<&'a Value>, path: &str) -> Vec<(usize, String, Doc<'a>)> {
-        let Some(v) = v else { return vec![] };
+        let Some(v) = v.filter(|v| !v.is_null()) else {
+            return vec![];
+        };
         let Some(list) = v.as_array() else {
             self.issue(path, "invalid", Some("an array of documents".into()));
             return vec![];
@@ -539,7 +551,7 @@ impl Cx {
     /// The `lanes` or `phases` the export took from the page, when given.
     fn sections(&mut self, obj: &Map<String, Value>, at: &str, key: &str) -> Option<Vec<Section>> {
         let path = format!("{at}/{key}");
-        let list = match obj.get(key)? {
+        let list = match obj.get(key).filter(|v| !v.is_null())? {
             Value::Array(list) => list,
             _ => {
                 self.issue(&path, "invalid", Some("an array".into()));
@@ -651,11 +663,14 @@ impl Cx {
         }
         let path = candidates.first().map_or("", |(p, _)| p.as_str());
         let detail = if tried.is_empty() {
-            "no time given".to_owned()
+            "no time given; the import's own time is used".to_owned()
         } else {
-            tried.join(", ")
+            format!(
+                "not a time: {}; the import's own time is used",
+                tried.join(", ")
+            )
         };
-        self.issue(path, "time_invalid", Some(detail));
+        self.review(path, plan, Some(card), "time_missing", detail);
         None
     }
 
@@ -679,7 +694,8 @@ impl Cx {
     }
 
     /// A card's state, note and time from its status document. Without one the card
-    /// starts in the initial state and takes `fallback`'s time.
+    /// starts in the initial state. The time is the status's own `updatedAt`, then the
+    /// status document's, then `fallback` (the card document's).
     fn status(
         &mut self,
         status: Option<(String, Doc<'_>)>,
@@ -696,7 +712,7 @@ impl Cx {
                 "status_missing",
                 "no status document; the card starts in the initial state".into(),
             );
-            let time = self.time(&[fallback], plan, code);
+            let time = self.time(&[(fallback.0, fallback.1)], plan, code);
             return (None, String::new(), time);
         };
         let data = format!("{at}/data");
@@ -725,6 +741,7 @@ impl Cx {
             &[
                 (format!("{data}/updatedAt"), own.as_deref()),
                 (format!("{at}/updatedAt"), s.updated_at),
+                fallback,
             ],
             plan,
             code,
@@ -758,7 +775,7 @@ impl Cx {
     /// Plan slugs and card codes are given once across the snapshot.
     fn check_unique(&mut self, plans: &[PlanImport]) {
         let mut slugs = BTreeSet::new();
-        let mut codes: std::collections::BTreeMap<&str, &str> = Default::default();
+        let mut codes: BTreeMap<&str, &str> = BTreeMap::new();
         for (i, plan) in plans.iter().enumerate() {
             if !slugs.insert(plan.slug.as_str()) {
                 self.issue(
@@ -770,7 +787,7 @@ impl Cx {
             for card in &plan.cards {
                 if let Some(first) = codes.insert(&card.code, &plan.slug) {
                     self.issue(
-                        &format!("/plans/{i}/collections/cards/{}/id", card.order - 1),
+                        &format!("/plans/{i}/collections/cards/{}/id", card.index),
                         "duplicate",
                         Some(format!(
                             "card {} is in plans {first} and {}; codes are unique in a project",
@@ -783,16 +800,16 @@ impl Cx {
     }
 
     /// Links and merges name other cards of the snapshot, start links form no cycle,
-    /// and merges form no loop.
+    /// and merges form no loop. A reference to a card document that did not map is
+    /// left alone: that card already has its own issue.
     fn check_references(&mut self, plans: &[PlanImport]) {
-        let before = self.issues.len();
         let cards: BTreeMap<&str, (usize, &CardImport)> = plans
             .iter()
             .enumerate()
             .flat_map(|(i, p)| p.cards.iter().map(move |c| (c.code.as_str(), (i, c))))
             .collect();
-        let at = |i: usize, card: &CardImport| {
-            format!("/plans/{i}/collections/cards/{}", card.order - 1)
+        let at = |i: usize, card: &CardImport, key: &str| {
+            format!("/plans/{i}/collections/cards/{}/data/{key}", card.index)
         };
         for (code, (i, card)) in &cards {
             let refs = card
@@ -803,16 +820,12 @@ impl Cx {
             for (key, to) in refs {
                 if to == code {
                     let detail = format!("{code} {key} {to}: a card cannot point at itself");
-                    self.issue(&at(*i, card), "invalid", Some(detail));
-                } else if !cards.contains_key(to.as_str()) {
+                    self.issue(&at(*i, card, key), "invalid", Some(detail));
+                } else if !self.card_ids.contains(to) {
                     let detail = format!("{code} {key} {to}, which the snapshot does not hold");
-                    self.issue(&at(*i, card), "unknown_card", Some(detail));
+                    self.issue(&at(*i, card, key), "unknown_card", Some(detail));
                 }
             }
-        }
-        // The graph checks below need every reference to name a mapped card.
-        if self.issues.len() > before {
-            return;
         }
         // A merge loop: following merges from a card comes back to it.
         for (code, (i, card)) in &cards {
@@ -822,21 +835,23 @@ impl Cx {
                 if !seen.insert(to) {
                     if to == *code {
                         let detail = format!("the merges from {code} come back to it");
-                        self.issue(&at(*i, card), "invalid", Some(detail));
+                        let path = at(*i, card, database::MERGED_INTO);
+                        self.issue(&path, "invalid", Some(detail));
                     }
                     break;
                 }
                 next = cards.get(to).and_then(|(_, c)| c.merged_into.as_deref());
             }
         }
-        // A start link cycle, by depth-first search over the snapshot's cards.
+        // A start link cycle, by depth-first search over the mapped cards; a link to a
+        // card that did not map ends the path.
         let mut done: BTreeSet<&str> = BTreeSet::new();
         for start in cards.keys() {
-            let mut stack: Vec<(&str, usize)> = vec![(start, 0)];
-            let mut path: BTreeSet<&str> = BTreeSet::from([*start]);
             if done.contains(start) {
                 continue;
             }
+            let mut stack: Vec<(&str, usize)> = vec![(start, 0)];
+            let mut path: BTreeSet<&str> = BTreeSet::from([*start]);
             while let Some((code, next)) = stack.last().copied() {
                 let card = cards[code].1;
                 let Some(dep) = card.deps.get(next) else {
@@ -849,10 +864,13 @@ impl Cx {
                     top.1 += 1;
                 }
                 let dep = dep.as_str();
+                if dep == code || !cards.contains_key(dep) {
+                    continue;
+                }
                 if path.contains(dep) {
                     let (i, card) = cards[code];
                     let detail = format!("the start links through {code} and {dep} form a cycle");
-                    self.issue(&at(i, card), "invalid", Some(detail));
+                    self.issue(&at(i, card, "deps"), "invalid", Some(detail));
                     return;
                 }
                 if !done.contains(dep) {
