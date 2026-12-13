@@ -92,10 +92,10 @@ pub fn prepare(command: &Command, default: Option<&str>) -> Result<Option<Prepar
             value,
             write,
         }) => {
-            // A URL drops `.` and `..` path segments, so such a request would reach
-            // another path; the server takes no such number.
+            // A URL drops empty, `.` and `..` path segments, so such a request would
+            // reach another path; the server takes no such number.
             for part in [namespace, value] {
-                if part.trim() == "." || part.trim() == ".." {
+                if matches!(part.trim(), "" | "." | "..") {
                     return Err(Failure::Local(format!("`{part}` is not a reserved number")));
                 }
             }
@@ -243,11 +243,13 @@ mod tests {
     }
 
     #[test]
-    fn release_refuses_dot_segments_before_sending() {
+    fn release_refuses_empty_and_dot_segments_before_sending() {
         for args in [
             ["cardplan", "reserve", "release", "test", "."],
             ["cardplan", "reserve", "release", "test", ".."],
             ["cardplan", "reserve", "release", "..", "x"],
+            ["cardplan", "reserve", "release", "test", " "],
+            ["cardplan", "reserve", "release", "", "x"],
         ] {
             let cli = Cli::parse_args(&args).unwrap();
             let err = prepare(&cli.command, Some("demo")).err();

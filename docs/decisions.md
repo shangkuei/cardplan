@@ -56,7 +56,7 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 
 ## Reserved numbers
 
-- A reserved number is kept as written, trimmed of leading and trailing whitespace: 1 to 64 characters, none of them control characters or characters that show nothing on their own (format characters, joiners, variation selectors, tag characters), and at least one that shows; a number whose key (below) is `.` or `..` cannot sit in a URL path segment and is refused too. Anything else answers 422 `field_invalid` at `/value`.
+- A reserved number is kept as written, trimmed of leading and trailing whitespace: 1 to 64 characters, none of them control characters or characters that show nothing on their own (format characters, joiners, variation selectors, tag characters, the Hangul fillers and the blank Braille pattern), and at least one that shows; a number whose key (below) is `.` or `..` cannot sit in a URL path segment and is refused too. Anything else answers 422 `field_invalid` at `/value`.
 - Numbers compare by `cardplan_core::reservation::normalize_key()`: NFKC, every whitespace character removed, each character lower-cased and then upper-cased, then NFKC again. Case variants that upper-case differently (`ẞ` and `ß`) name one number.
 - An archived card answers a new reservation with 422 `card_archived`, a merged card with 422 `card_merged`, after the archived-plan check and before the body's other fields. Their numbers can still be released. An archived card that is also merged answers `card_archived`.
 

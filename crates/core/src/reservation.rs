@@ -66,6 +66,26 @@ mod tests {
     }
 
     #[test]
+    fn a_key_is_its_own_key() {
+        for value in [
+            "Rx9-57",
+            "ｒｘ９ - 57",
+            "STRAẞE-1",
+            "straße-1",
+            "\u{0390}-1",
+            "\u{03aa}\u{0301}-1",
+            "ﬁ-2",
+        ] {
+            let key = normalize_key(value).unwrap();
+            assert_eq!(
+                normalize_key(&key).as_deref(),
+                Some(key.as_str()),
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
     fn an_empty_key_is_refused() {
         for value in ["", " ", "\t\n", "\u{3000}"] {
             assert_eq!(normalize_key(value), None, "{value:?}");
