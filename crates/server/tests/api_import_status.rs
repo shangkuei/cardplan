@@ -276,3 +276,50 @@ async fn a_decision_card_done_in_the_source_records_its_decision_at_the_source_t
         "{answer}"
     );
 }
+
+#[tokio::test]
+async fn an_archived_card_is_refused_and_an_archived_plan_takes_nothing() {
+    let s = with_untouched_plan().await;
+    sqlx::query(
+        "UPDATE card SET fields = json_set(fields, '$.lifecycle.archived_at',
+           '2026-12-01T00:00:00.000Z') WHERE code = 'S2'",
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (status, answer) = status_only(&s, "a1", snapshot()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(answer["detail"]["reason"], "card_archived", "{answer}");
+    assert_eq!(
+        answer["detail"]["path"], "/plans/0/collections/cards/1",
+        "{answer}"
+    );
+
+    let s = with_untouched_plan().await;
+    sqlx::query("UPDATE plan SET status = 'archived' WHERE slug = 'main' AND project_id = 3")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let (status, answer) = status_only(&s, "a2", snapshot()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(answer["code"], "plan_archived", "{answer}");
+}
+
+#[tokio::test]
+async fn a_type_that_applies_an_undefined_schema_refuses_its_cards() {
+    let s = with_untouched_plan().await;
+    sqlx::query(
+        "UPDATE schema_def SET body = json_set(body, '$.types.code.schemas',
+           json('[\"seed\", \"ghost\"]')) WHERE project_id = 3 AND name = 'type'",
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (status, answer) = status_only(&s, "g1", snapshot()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(
+        answer["detail"]["path"], "/plans/0/collections/cards/0",
+        "{answer}"
+    );
+    assert_ne!(answer["code"], "internal", "{answer}");
+}

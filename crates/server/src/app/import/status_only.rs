@@ -1,6 +1,7 @@
 //! `POST /api/v1/import/artifact/{project}?statusOnly=1&plan=PLAN`: the states and notes
 //! of a plan's cards from an artifact snapshot, written into cards that are untouched.
 
+use super::super::schema::undefined_refusal;
 use super::super::status::{
     bug, card_of, data_schemas, end_of, error_detail, field_invalid, indexed_paths, types_of,
     workflow_of,
@@ -18,7 +19,8 @@ use cardplan_core::status::{
     self, Auth, Caller, ClaimKeys, ImportedStatus, StatusError, StatusInput,
 };
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Writes the states and notes of the route plan's cards from the snapshot plan of the
 /// same slug. Every card of the plan must still be in its initial state, unclaimed,
@@ -135,10 +137,19 @@ impl StatusOnly<'_> {
 
         let rows: Vec<&SchemaRow> = base.schemas.iter().chain(&snapshot.schemas).collect();
         let types = types_of(&rows, Some(plan_id))?;
+        // The link targets of the plan's cards; no gate or readiness is checked, so
+        // cards elsewhere in the project are not needed.
+        let targets: BTreeSet<i64> = heads
+            .values()
+            .filter_map(|h| h.fields.pointer("/links/items")?.as_array())
+            .flatten()
+            .filter_map(|l| l.get("to")?.as_i64())
+            .collect();
         let ends = snapshot
             .cards
             .iter()
-            .map(|c| end_of(c, &rows, &snapshot.decided))
+            .filter(|c| targets.contains(&c.id))
+            .map(|c| end_of(c, &rows, &[]))
             .collect::<Result<_, _>>()?;
         let links = LinkGraph {
             ends,
@@ -160,15 +171,38 @@ impl StatusOnly<'_> {
         let mut changes = Vec::new();
         let mut refusals = Vec::new();
         let (mut written, mut decisions) = (0, 0);
+        // The merged data schemas of each type, read once.
+        let mut type_schemas: BTreeMap<&str, Result<Vec<DataSchema>, Reject>> = BTreeMap::new();
         for card in &plan.cards {
             let Some(to) = &card.state else { continue };
             let head = heads[card.code.as_str()];
             let stored = card_of(head)?;
-            let applied: Vec<String> = types
-                .get(&head.type_name)
-                .map(|d| d.schemas.clone())
-                .unwrap_or_default();
-            let schemas = data_schemas(&rows, Some(plan_id), &applied)?;
+            let schemas = match type_schemas.entry(head.type_name.as_str()) {
+                Entry::Occupied(e) => e.into_mut(),
+                Entry::Vacant(e) => {
+                    let applied: Vec<String> = types
+                        .get(&head.type_name)
+                        .map(|d| d.schemas.clone())
+                        .unwrap_or_default();
+                    // Stored type settings may list a schema with no project layer.
+                    let schemas = match undefined_refusal(&rows, &head.type_name, &applied) {
+                        Some(refusal) => Err(refusal),
+                        None => Ok(data_schemas(&rows, Some(plan_id), &applied)?),
+                    };
+                    e.insert(schemas)
+                }
+            };
+            let schemas = match schemas {
+                Ok(schemas) => &*schemas,
+                Err(refusal) => {
+                    refusals.push(issue(
+                        &format!("{at}/{}", card.index),
+                        &refusal.code,
+                        refusal.detail.clone(),
+                    ));
+                    continue;
+                }
+            };
             let data: Vec<&DataSchema> = schemas.iter().collect();
             let input = StatusInput {
                 auth: &auth,
@@ -207,7 +241,7 @@ impl StatusOnly<'_> {
                     json!({"updated_at": time, "updated_by": ACTOR}),
                 );
             }
-            let mut indexed = indexed_paths(&schemas);
+            let mut indexed = indexed_paths(schemas);
             indexed.extend(decided.index_rows.iter().map(|r| r.path.clone()));
             indexed.sort();
             indexed.dedup();
@@ -330,7 +364,6 @@ impl WriteLogic for StatusOnly<'_> {
             project_cards: true,
             card_plans: true,
             workflow: true,
-            decisions: true,
             plan_history: true,
             ..ReadPlan::default()
         }
