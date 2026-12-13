@@ -34,7 +34,7 @@
 <span class="muted small">（<span data-stat="done">{{ s.done }}</span> 完成、<span data-stat="merged">{{ s.merged }}</span> 已併入）</span>
 </div>
 {% if s.total > 0 %}
-<div class="bar" role="progressbar" aria-label="已關 {{ s.closed }} / {{ s.total }}" aria-valuemin="0" aria-valuenow="{{ s.closed }}" aria-valuemax="{{ s.total }}">
+<div class="bar" role="progressbar" aria-label="已關 {{ s.closed }}、進行中 {{ s.doing }}，共 {{ s.total }}" aria-valuemin="0" aria-valuenow="{{ s.closed }}" aria-valuemax="{{ s.total }}">
 <span class="closed" style="width: {{ s.closed_pct }}%"></span><span class="doing" style="width: {{ s.doing_pct }}%"></span>
 </div>
 {% endif %}

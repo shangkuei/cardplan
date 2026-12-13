@@ -130,6 +130,9 @@ async fn refusal_pages_link_no_stylesheet_they_could_not_load() {
     let s = web_server(Some(access())).await;
     let page = fetch(&s.router, "/", &[]).await;
     assert!(!page.body.contains("/static/app.css"), "{}", page.body);
+    // Pages the owner reaches through Access keep it.
+    let page = owner_get(&s.router, "/inbox").await;
+    assert!(page.body.contains("/static/app.css"), "{}", page.body);
 }
 
 #[tokio::test]

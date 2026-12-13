@@ -100,6 +100,9 @@ enum Refused {
 struct RefusedPage {
     heading: &'static str,
     text: &'static str,
+    /// Whether the page links the stylesheet: not on refusals by Access, whose browser
+    /// could not load it.
+    styled: bool,
 }
 
 impl IntoResponse for Refused {
@@ -142,7 +145,15 @@ impl IntoResponse for Refused {
                 "伺服器發生錯誤，原因已記在伺服器的紀錄。",
             ),
         };
-        let mut response = page(status, &RefusedPage { heading, text });
+        let styled = !matches!(self, Self::NotSetUp | Self::SignIn | Self::NotOwner);
+        let mut response = page(
+            status,
+            &RefusedPage {
+                heading,
+                text,
+                styled,
+            },
+        );
         if status == StatusCode::UNAUTHORIZED {
             // A 401 names how to authenticate: through Cloudflare Access.
             response.headers_mut().insert(

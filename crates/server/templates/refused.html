@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ heading }}{% endblock %}
-{# The stylesheet is behind Access too: a refused browser could not load it. #}
-{% block head %}{% endblock %}
+{# The stylesheet is behind Access too: a browser Access refused could not load it. #}
+{% block head %}{% if styled %}<link rel="stylesheet" href="/static/app.css">{% endif %}{% endblock %}
 {% block body %}
 <section class="box refused">
 <h1>{{ heading }}</h1>
