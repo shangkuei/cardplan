@@ -131,7 +131,9 @@ pub struct Imported {
 
 /// Decides an imported card: as [`create`], with the source's state, note and merge,
 /// and no claim. The links module checks the links against `input.links`, which holds
-/// the other cards of the import; transitions, gates and readiness are not checked.
+/// the cards of the import (this one included); transitions, gates and readiness are
+/// not checked. A note over the workflow note limit, or a merge into the card itself,
+/// is `field_invalid`.
 pub fn import(
     registry: &Registry,
     input: &CreateInput<'_>,
@@ -198,6 +200,21 @@ fn build(
     let mut workflow = serde_json::json!({ VERSION_KEY: 1, "state": input.workflow.initial() });
     let mut lifecycle = serde_json::json!({ VERSION_KEY: 1 });
     if let Some(imported) = imported {
+        let chars = imported.note.chars().count();
+        if u64::try_from(chars).map_or(true, |n| n > crate::module::NOTE_MAX_LENGTH) {
+            return Err(invalid(
+                "/fields/workflow/note".into(),
+                FieldReason::TooLong {
+                    max: crate::module::NOTE_MAX_LENGTH,
+                },
+            ));
+        }
+        if imported.merged_into == Some(imported.id) {
+            return Err(invalid(
+                "/fields/lifecycle/merged_into".into(),
+                FieldReason::NotInEnum,
+            ));
+        }
         if let Some(state) = &imported.state {
             if input.workflow.class_of(state).is_none() {
                 return Err(invalid(

@@ -95,6 +95,13 @@ async fn a_snapshot_imports_every_card_with_its_state_note_time_and_links() {
     assert_eq!(fields["audit"]["updated_by"], "artifact", "{card}");
     assert_eq!(fields["seed"]["prompt"], "Seed prompt S2.", "{card}");
 
+    let (status, list) = s.get("/api/v1/plans/seed/main/decisions", &s.owner).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let decisions = list["decisions"].as_array().unwrap();
+    assert_eq!(decisions.len(), 1, "{list}");
+    assert_eq!(decisions[0]["title"], "Seed decision", "{list}");
+    assert_eq!(decisions[0]["body"], "Seed decision body.", "{list}");
+
     let (_, merged) = s.get("/api/v1/cards/seed/S3", &s.owner).await;
     assert_eq!(
         merged["fields"]["lifecycle"]["merged_into"], "S2",
@@ -290,4 +297,14 @@ async fn one_write_holds_the_settings_the_plan_and_every_event() {
         plan["plan"]["preamble"], "Seed opening text for {CODE} {TITLE} ({PAGE_URL}).",
         "{plan}"
     );
+}
+
+#[tokio::test]
+async fn a_snapshot_over_the_limit_without_a_token_is_refused_before_it_is_read() {
+    // Over the 32 MiB limit: a 413 would mean the body was read first.
+    let s = with_empty_project().await;
+    let mut big = snapshot();
+    big["padding"] = json!("x".repeat(33 * 1024 * 1024));
+    let (status, _) = s.send("POST", IMPORT, None, Some("b1"), Some(big)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }

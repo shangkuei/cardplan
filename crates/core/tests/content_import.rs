@@ -93,3 +93,22 @@ fn the_card_cannot_link_to_its_own_import_id() {
     );
     assert!(refused.is_err(), "{refused:?}");
 }
+
+#[test]
+fn a_long_note_or_a_merge_into_itself_is_refused() {
+    let mut long = imported(None);
+    long.note = "x".repeat(201);
+    let mut itself = imported(None);
+    itself.merged_into = Some(6);
+    for (case, path) in [
+        (long, "/fields/workflow/note"),
+        (itself, "/fields/lifecycle/merged_into"),
+    ] {
+        match run(json!({"type": {"name": "code"}}), &case) {
+            Err(ContentError::Invalid(Error::FieldInvalid(errors))) => {
+                assert_eq!(errors[0].path, path);
+            }
+            other => panic!("expected field_invalid at {path}, got {other:?}"),
+        }
+    }
+}

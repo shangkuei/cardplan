@@ -305,6 +305,7 @@ impl ImportLogic<'_> {
             .zip(&order)
             .map(|(id, (_, c))| (c.code.as_str(), id))
             .collect();
+        let codes: BTreeMap<i64, &str> = ids.iter().map(|(c, id)| (*id, *c)).collect();
         let mut ends = Vec::new();
         for (_, card) in &order {
             ends.push(end_of(ids[card.code.as_str()], card, &workflow)?);
@@ -381,7 +382,16 @@ impl ImportLogic<'_> {
                     // is named, with the core's own detail.
                     let detail = match &e {
                         ContentError::Invalid(inner) => error_detail(inner, &BTreeMap::new()),
-                        ContentError::Rejected(r) => json!({"code": r.code, "message": r.detail}),
+                        ContentError::Rejected(r) => {
+                            let code = |id: &i64| codes.get(id).copied().unwrap_or_default();
+                            let cards: Vec<Value> = r
+                                .cards
+                                .iter()
+                                .map(|c| json!({"ref": code(&c.card), "state": c.state, "kind": c.kind.as_str()}))
+                                .collect();
+                            let path: Vec<&str> = r.path.iter().map(code).collect();
+                            json!({"code": r.code, "message": r.detail, "cards": cards, "path": path})
+                        }
                         _ => Value::Null,
                     };
                     refusals.push(issue(

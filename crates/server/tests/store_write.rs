@@ -1485,3 +1485,33 @@ async fn a_decision_kept_under_an_earlier_plan_bumps_that_plan_when_reopened() {
     expected[0] += 1;
     assert_eq!(versions().await, expected);
 }
+
+#[tokio::test]
+async fn an_event_keeps_its_carried_time_only_for_imports() {
+    let store = seeded().await;
+    let event = Change::Event(EventRow {
+        kind: "plan".into(),
+        project_id: Some(1),
+        at: Some("2020-01-01T00:00:00.000Z".into()),
+        ..EventRow::default()
+    });
+    for (write_id, via) in [("w1", "cli"), ("w2", "import")] {
+        let event = event.clone();
+        let logic = Logic::new(move |_| ok(vec![event.clone()]));
+        let mut req = request(write_id, Some(1), None);
+        req.identity.via = via.into();
+        store.execute(&req, &logic).await.unwrap();
+    }
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT e.via, e.created_at FROM event e ORDER BY e.id")
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].0, "cli");
+    assert_ne!(rows[0].1, "2020-01-01T00:00:00.000Z");
+    assert_eq!(
+        rows[1],
+        ("import".into(), "2020-01-01T00:00:00.000Z".into())
+    );
+}
