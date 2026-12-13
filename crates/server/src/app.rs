@@ -1,3 +1,4 @@
+pub mod apply;
 pub mod archive;
 pub mod board;
 pub mod card;

@@ -1,9 +1,10 @@
 //! `/api/v1/projects` and `/api/v1/plans`.
 
 use super::{
-    ApiError, Shared, Store, body, json_response, query, reader, write_request, writer, written,
+    ApiError, Shared, Store, body, check_request, json_response, query, reader, write_request,
+    writer, written,
 };
-use crate::app::{export, plan, project, stats};
+use crate::app::{apply, export, plan, project, stats};
 use crate::store::Route;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
@@ -108,6 +109,56 @@ pub async fn export<S: Store>(
             .map_err(ApiError::from)?;
         let kind = [(header::CONTENT_TYPE, YAML)];
         Ok::<_, ApiError>((kind, text).into_response())
+    };
+    run.await.unwrap_or_else(IntoResponse::into_response)
+}
+
+/// `POST /api/v1/plans/{project}/{plan}/apply`: applies a plan file (YAML) to the plan
+/// (owner); with `?check=1`, answers only what it would change, and keeps nothing. With
+/// `?ifVersion=N`, a plan whose version is not N answers 409 `version_conflict`.
+pub async fn apply<S: Store>(
+    State(app): State<Shared<S>>,
+    Path((project, slug)): Path<(String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    params: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    raw: Result<Bytes, BytesRejection>,
+) -> Response {
+    let run = async {
+        let caller = writer(&app, &headers).await?;
+        let params = query(params, &["check", "ifVersion"])?;
+        let refused = |path: &str, reason: &str| {
+            ApiError::new(422, "field_invalid").with_detail(json!({"path": path, "reason": reason}))
+        };
+        let check = match params.get("check").map(String::as_str) {
+            None => false,
+            Some("1") => true,
+            Some(_) => return Err(refused("?check", "expected 1")),
+        };
+        let if_version = match params.get("ifVersion") {
+            None => None,
+            Some(v) => Some(
+                v.parse::<i64>()
+                    .ok()
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| refused("?ifVersion", "expected a version"))?,
+            ),
+        };
+        let raw = body(raw)?;
+        let route = Route {
+            project: Some(project),
+            card: None,
+            plan: Some(slug),
+            inbox: None,
+            reservation: None,
+        };
+        if check {
+            let request = check_request(&caller, route, &method, &uri, &raw)?;
+            return Ok(written(apply::check(&app, &request, if_version).await));
+        }
+        let request = write_request(&caller, route, &method, &uri, &headers, &raw)?;
+        Ok::<_, ApiError>(written(apply::apply(&app, &request, if_version).await))
     };
     run.await.unwrap_or_else(IntoResponse::into_response)
 }

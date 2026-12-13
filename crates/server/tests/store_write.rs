@@ -795,6 +795,10 @@ impl WriteStore for Scripted {
         self.1.fetch_add(1, Ordering::SeqCst);
         Ok(self.0.lock().unwrap().remove(0))
     }
+
+    async fn check(&self, r: &WriteRequest, l: &dyn WriteLogic) -> Result<Outcome, StoreError> {
+        self.execute(r, l).await
+    }
 }
 
 #[tokio::test]
