@@ -4,6 +4,7 @@
 
 use super::super::create::{refusal, valid_code};
 use super::super::plan::reject;
+use super::super::project::{MAX_TITLE_CHARS, valid_title};
 use super::super::status::{
     Refs, card_of, data_schemas, end_with, indexed_paths, types_of, workflow_of,
 };
@@ -66,10 +67,16 @@ pub(super) fn cards(
         if !seen.insert(code.clone()) {
             return Err(invalid(&format!("{at}/code"), "given twice"));
         }
+        // As on a create or an edit: stored trimmed.
         let title = match b.get("title") {
             None => None,
-            Some(Value::String(t)) => Some(t.clone()),
-            Some(_) => return Err(invalid(&format!("{at}/title"), "expected text")),
+            Some(Value::String(t)) if valid_title(t) => Some(t.trim().to_owned()),
+            Some(_) => {
+                return Err(invalid(
+                    &format!("{at}/title"),
+                    &format!("expected a title of 1 to {MAX_TITLE_CHARS} characters"),
+                ));
+            }
         };
         let fields = match b.get("fields") {
             None | Some(Value::Null) => Map::new(),
@@ -77,6 +84,10 @@ pub(super) fn cards(
             Some(_) => return Err(invalid(&format!("{at}/fields"), "expected a mapping")),
         };
         let stored = work.cards.iter().find(|c| c.code == code).cloned();
+        // A stored card whose fields don't read refuses here, before anything indexes them.
+        if let Some(s) = &stored {
+            card_of(s).map_err(bug)?;
+        }
         if let Some(other) = stored.as_ref().filter(|c| c.plan_id != plan.row.id) {
             let slug = work
                 .plans
@@ -126,8 +137,6 @@ pub(super) fn cards(
     let initial_class = workflow
         .class_of(&initial)
         .ok_or_else(|| bug("the initial state has no class"))?;
-    // Only a card's own decisions lock its type, not its status history.
-    let recorded: BTreeSet<i64> = work.plan_decisions.iter().filter_map(|d| d.card).collect();
 
     // The batch's final state: every card of the project, the file's written over the
     // stored ones, as the link checks see them.
@@ -294,7 +303,8 @@ pub(super) fn cards(
                     plan: &settings,
                     links: &links,
                     schemas: &schemas,
-                    decision_history: recorded.contains(&stored.id),
+                    // Only a card's own decisions lock its type, not its status history.
+                    decision_history: work.plan_recorded.contains(&stored.id),
                     merge_target: None,
                     merge_chain: &[],
                 };
@@ -486,9 +496,10 @@ fn prepare(
         let path = format!("{at}/lifecycle");
         if !lifecycle.is_null() {
             let l = object(&lifecycle, &path, &["archived_at", "merged_into"])?;
-            // `archived_at` is the export's, not applied.
-            let merge = l.get("merged_into").cloned().unwrap_or(Value::Null);
-            if merge != stored_merge {
+            // `archived_at` is the export's, not applied; a merge left out is kept.
+            if l.get("merged_into")
+                .is_some_and(|merge| *merge != stored_merge)
+            {
                 return Err(invalid(
                     &format!("{path}/merged_into"),
                     "changing a merge is not supported yet",
@@ -525,11 +536,19 @@ fn prepare(
         }
     }
     let group = object(links, &path, &["items"])?;
-    let Some(Value::Array(items)) = group.get("items").cloned() else {
-        return Err(invalid(
-            &format!("{path}/items"),
-            "expected a list of links",
-        ));
+    let items = match group.get("items") {
+        // A group with no list sets nothing, as on a create or an edit.
+        None => {
+            card.fields.remove("links");
+            return Ok(());
+        }
+        Some(Value::Array(items)) => items.clone(),
+        Some(_) => {
+            return Err(invalid(
+                &format!("{path}/items"),
+                "expected a list of links",
+            ));
+        }
     };
     let mut resolved = Vec::new();
     for (j, mut item) in items.into_iter().enumerate() {

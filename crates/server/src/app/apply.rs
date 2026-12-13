@@ -126,6 +126,14 @@ fn under(prefix: &str, mut r: Reject) -> Reject {
     if let Some(Value::String(path)) = r.detail.get_mut("path") {
         *path = format!("{prefix}{path}");
     }
+    // The paths of each field error too, so a client reading them finds the row.
+    if let Some(Value::Array(errors)) = r.detail.get_mut("errors") {
+        for e in errors {
+            if let Some(Value::String(path)) = e.get_mut("path") {
+                *path = format!("{prefix}{path}");
+            }
+        }
+    }
     r
 }
 
@@ -919,6 +927,7 @@ impl WriteLogic for ApplyLogic<'_> {
                 workflow: true,
                 decisions: true,
                 plan_reserved: true,
+                plan_recorded: true,
                 ..ReadPlan::default()
             },
         )

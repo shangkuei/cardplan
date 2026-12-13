@@ -111,6 +111,12 @@ async fn a_batch_is_refused_whole() {
             "/cards/0/fields/workflow",
         ),
         (
+            "cards: [{code: A1, fields: {audit: {updated_at: t}}}]",
+            422,
+            "/cards/0/fields/audit",
+        ),
+        ("cards: [{code: A1, title: '  '}]", 422, "/cards/0/title"),
+        (
             "cards: [{code: A1, reserved: [{namespace: adr, value: '1'}]}]",
             422,
             "/cards/0/reserved",
@@ -224,6 +230,11 @@ async fn an_export_with_links_merges_archives_and_numbers_applies_back_unchanged
         json!({"added": [], "changed": []})
     );
     assert_eq!(s.events().await.len(), events);
+    // A merge the lifecycle leaves out is kept.
+    let file = "cards: [{code: A3, fields: {lifecycle: {archived_at: null}}}]";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"]["cards"]["changed"], json!([]), "{body}");
     // Changing the numbers through a file is not supported yet.
     let file = "cards: [{code: A1, reserved: []}]";
     let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
@@ -297,8 +308,11 @@ async fn a_cycle_through_a_stored_card_outside_the_file_is_refused() {
 #[tokio::test]
 async fn rows_after_the_cards_may_name_a_card_the_file_adds() {
     let s = server().await;
-    let file = "cards: [{code: N1, title: t, fields: {type: {name: code}}}]
+    // A phase the file adds may place a card it adds; the title is stored trimmed.
+    let file = "phases: [{key: read, title: Reading}]
+cards: [{code: N1, title: '  New  ', fields: {type: {name: code}, plan: {phase: read}}}]
 milestones: [{code: M1, title: Gate, deps: [N1]}]
+findings: [{ord: 1, item: i, result: new, card: N1}]
 ";
     let (status, body) = s.post_text(APPLY, &s.owner, Some("w"), file).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -307,6 +321,10 @@ milestones: [{code: M1, title: Gate, deps: [N1]}]
         json!(["M1"]),
         "{body}"
     );
+    assert_eq!(body["changes"]["findings"]["added"], json!([1]), "{body}");
+    let n1 = card(&s, "N1").await;
+    assert_eq!(n1["title"], "New");
+    assert_eq!(n1["fields"]["plan"]["phase"], "read");
 }
 
 #[tokio::test]
@@ -314,12 +332,23 @@ async fn a_links_group_must_hold_a_list_and_cards_lock_the_workflow() {
     let s = server().await;
     for file in [
         "cards: [{code: A1, fields: {links: null}}]",
-        "cards: [{code: A1, fields: {links: {}}}]",
+        "cards: [{code: A1, fields: {links: {items: {}}}}]",
     ] {
         let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{file}: {body}");
         assert_eq!(body["code"], "field_invalid", "{file}: {body}");
     }
+    // A group with no list sets nothing, as on a create.
+    let (status, body) = s
+        .post_text(
+            CHECK,
+            &s.owner,
+            None,
+            "cards: [{code: A1, fields: {links: {}}}]",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"]["cards"]["changed"], json!([]), "{body}");
     // A plan with no cards may change its workflow, but not while the file adds cards
     // that would start in the old one.
     sql(
@@ -366,13 +395,31 @@ async fn only_a_recorded_decision_locks_a_cards_type() {
     let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["changes"]["cards"]["changed"], json!(["A2"]));
+    // A decision recorded while the card was in another plan counts too.
     sql(
         &s,
         "INSERT INTO decision (plan_id, ord, title, body, card_id)
-             VALUES (1, 1, 't', 'b', 3)",
+             VALUES (2, 1, 't', 'b', 3)",
     )
     .await;
     let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(body["detail"]["card"], "A2", "{body}");
+}
+
+#[tokio::test]
+async fn a_field_error_names_its_card_in_every_path() {
+    let s = server().await;
+    let file = "cards: [{code: A1}, {code: N1, title: t, fields: {type: {name: code}, extra: {model: 3}}}]";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["detail"]["card"], "N1", "{body}");
+    let path = body["detail"]["path"].as_str().unwrap();
+    assert!(path.starts_with("/cards/1/fields/extra"), "{body}");
+    for e in body["detail"]["errors"].as_array().unwrap() {
+        assert!(
+            e["path"].as_str().unwrap().starts_with("/cards/1/"),
+            "{body}"
+        );
+    }
 }
