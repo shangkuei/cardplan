@@ -984,6 +984,55 @@ async fn writes_outside_the_route_project_are_internal_errors() {
 }
 
 #[tokio::test]
+async fn a_decision_links_only_to_a_newer_decision_of_its_plan_in_force() {
+    let store = seeded().await;
+    sqlx::query(
+        "INSERT INTO decision (id, plan_id, ord, title, body, superseded_by, reopened_at)
+           VALUES (1, 1, 2, 'D', 'd', NULL, NULL), (2, 1, 1, 'Older', 'o', NULL, NULL),
+                  (3, 2, 3, 'Other plan', 'o', NULL, NULL), (4, 1, 4, 'Gone', 'g', 6, NULL),
+                  (5, 1, 5, 'Reopened', 'r', NULL, 't'), (6, 1, 6, 'Now', 'n', NULL, NULL)",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let link = |by| {
+        vec![
+            Change::LinkDecision {
+                id: 1,
+                plan_id: 1,
+                by,
+            },
+            Change::Event(EventRow {
+                kind: "plan".into(),
+                project_id: Some(1),
+                plan_id: Some(1),
+                ..EventRow::default()
+            }),
+        ]
+    };
+    for by in [2, 3, 4, 5, 99] {
+        let changes = link(by);
+        let logic = Logic::new(move |_| ok(changes.clone()));
+        let out = store
+            .execute(&request(&format!("w{by}"), Some(1), None), &logic)
+            .await;
+        assert!(matches!(out, Err(StoreError::Internal(_))), "{by}: {out:?}");
+    }
+    let changes = link(6);
+    let logic = Logic::new(move |_| ok(changes.clone()));
+    store
+        .execute(&request("w6", Some(1), None), &logic)
+        .await
+        .unwrap();
+    let by: Option<i64> = sqlx::query("SELECT superseded_by FROM decision WHERE id = 1")
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(by, Some(6));
+}
+
+#[tokio::test]
 async fn audit_is_filled_whatever_the_logic_sends() {
     let store = seeded().await;
     let mut f = fields(1, "todo", json!([]));

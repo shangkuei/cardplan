@@ -1,6 +1,7 @@
 //! A plan's decisions: the listing, adding a decision with no source card, and
-//! superseding one, with an edited copy or with a newer decision of the plan. Decisions are never deleted, and a
-//! decision a card recorded is managed only by that card's status writes.
+//! superseding one, with an edited copy or with a newer decision of the plan. Decisions
+//! are never deleted, and a decision a card recorded is managed only by that card's
+//! status writes.
 
 use super::plan::{MAX_LONG_TEXT, check_version, reject, short_text};
 use super::plan_rows::{self, edited, not_found, plan_of, reached, same_as, unchanged, written};
@@ -60,8 +61,9 @@ pub async fn add<S: WriteStore>(
 
 /// Supersedes the decision `id` of the route's plan (owner): body `{title?, body?, ref?,
 /// ifVersion}` or `{superseded_by, ifVersion}`; see [`SupersedeLogic`]. `None` names no
-/// decision. Answers 200 with the id and number of the decision that supersedes it (or,
-/// for a no-change edit, of the decision itself) and the plan's version.
+/// decision. Answers 200 with the id and number of the decision in force (the one that
+/// supersedes it, or, for an edit that changes nothing, the decision itself) and the
+/// plan's version.
 pub async fn supersede<S: WriteStore>(
     app: &App<S>,
     request: &WriteRequest,
@@ -80,8 +82,7 @@ pub struct AddLogic;
 /// superseded nor reopened); a card's decision may be one. Order: scope, archived plan,
 /// the decision (404 `not_found` when it is not the plan's), body, version (required),
 /// then a decision with a source card, or one already superseded, is `decision_locked`.
-/// A body that changes nothing adds nothing; naming the decision that already
-/// supersedes one with no source card is such a body.
+/// A body that changes nothing adds nothing.
 pub struct SupersedeLogic {
     /// The decision's id, from the route.
     pub id: Option<i64>,
@@ -205,10 +206,6 @@ impl WriteLogic for SupersedeLogic {
             }
             let by = successor(snapshot, stored, value)?;
             check_version(b.get("ifVersion"), plan.row.version, true)?;
-            let response = |version| json!({"id": by.id, "ord": by.ord, "version": version});
-            if stored.card.is_none() && stored.superseded_by == Some(by.id) {
-                return Ok(unchanged(response(plan.row.version)));
-            }
             locked(stored)?;
             let change = Change::LinkDecision {
                 id: stored.id,
@@ -222,7 +219,7 @@ impl WriteLogic for SupersedeLogic {
                 change,
                 payload,
                 200,
-                response(plan.row.version + 1),
+                json!({"id": by.id, "ord": by.ord, "version": plan.row.version + 1}),
             ));
         }
         let title = edited(
@@ -269,9 +266,8 @@ fn locked(stored: &PlanDecision) -> Result<(), Reject> {
     Ok(())
 }
 
-/// The decision `value` names to supersede `stored`: the one that supersedes it already,
-/// or the id of a decision of the plan with a higher number that is in force (neither
-/// superseded nor reopened).
+/// The decision `value` names to supersede `stored`: the id of a decision of the plan
+/// with a higher number that is in force (neither superseded nor reopened).
 fn successor<'a>(
     snapshot: &'a Snapshot,
     stored: &PlanDecision,
@@ -280,10 +276,7 @@ fn successor<'a>(
     value
         .as_i64()
         .and_then(|id| snapshot.plan_decisions.iter().find(|d| d.id == id))
-        .filter(|d| {
-            stored.superseded_by == Some(d.id)
-                || (d.ord > stored.ord && d.superseded_by.is_none() && !d.reopened)
-        })
+        .filter(|d| d.ord > stored.ord && d.superseded_by.is_none() && !d.reopened)
         .ok_or_else(|| {
             invalid(
                 "/superseded_by",

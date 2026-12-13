@@ -473,6 +473,7 @@ async fn a_decision_can_be_superseded_by_a_newer_one() {
         (json!({"superseded_by": null}), "/superseded_by"),
         (json!({"superseded_by": 18, "title": "T"}), "/title"),
         (json!({"superseded_by": 18, "ref": null}), "/ref"),
+        (json!({"superseded_by": 18, "body": "b"}), "/body"),
     ]
     .into_iter()
     .enumerate()
@@ -517,36 +518,17 @@ async fn a_decision_can_be_superseded_by_a_newer_one() {
         s.payloads().await.last().unwrap(),
         &json!({"op": "decision_supersede", "id": 13, "by": 18})
     );
-    // Naming the decision that already supersedes it changes nothing, even once that
-    // one is superseded in turn.
-    exec(
-        &s,
-        "INSERT INTO decision (id, plan_id, ord, title, body) VALUES (19, 1, 8, 'L', 'l');
-         UPDATE decision SET superseded_by = 19 WHERE id = 18",
-    )
-    .await;
-    let (status, out) = patch(
-        &s,
-        "13",
-        "w2",
-        json!({"superseded_by": 18, "ifVersion": {"plan": 2}}),
-    )
-    .await;
-    assert_eq!(
-        (status, out),
-        (StatusCode::OK, json!({"id": 18, "ord": 7, "version": 2}))
-    );
-    assert_eq!(event_count(&s).await, 1);
-    // Another one, or any for a card's decision, is locked.
+    // A superseded decision, even naming the one that supersedes it, or a card's
+    // decision is locked.
     for (id, by, detail) in [
-        ("13", 19, json!({"superseded_by": 18})),
+        ("13", 18, json!({"superseded_by": 18})),
+        ("13", 17, json!({"superseded_by": 18})),
         ("12", 17, json!({"card": true})),
-        ("11", 12, json!({"card": true})),
     ] {
         let (status, err) = patch(
             &s,
             id,
-            &format!("l{id}"),
+            &format!("l{id}-{by}"),
             json!({"superseded_by": by, "ifVersion": {"plan": 2}}),
         )
         .await;
