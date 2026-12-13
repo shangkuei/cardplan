@@ -325,7 +325,7 @@ async fn a_type_that_applies_an_undefined_schema_refuses_its_cards() {
 }
 
 #[tokio::test]
-async fn a_status_event_alone_or_a_moved_state_alone_is_not_clean() {
+async fn a_status_event_a_moved_state_or_a_note_alone_is_not_clean() {
     for (key, sql) in [
         (
             "h1",
@@ -335,6 +335,11 @@ async fn a_status_event_alone_or_a_moved_state_alone_is_not_clean() {
         (
             "h2",
             "UPDATE card SET fields = json_set(fields, '$.workflow.state', 'deferred')
+              WHERE code = 'S6'",
+        ),
+        (
+            "h3",
+            "UPDATE card SET fields = json_set(fields, '$.workflow.note', 'kept')
               WHERE code = 'S6'",
         ),
     ] {

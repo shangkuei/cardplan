@@ -9,11 +9,11 @@ use super::super::status::{
 use super::super::write::App;
 use super::{ACTOR, issue, refused, reject};
 use crate::store::{
-    Base, CardRef, Change, Decision, EventRow, Outcome, ReadPlan, Reject, SchemaRow, Scope,
-    Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
+    Base, CardHead, CardRef, Change, Decision, EventRow, Outcome, ReadPlan, Reject, SchemaRow,
+    Scope, Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
 };
 use cardplan_core::import::{self, Import, PlanImport};
-use cardplan_core::module::{Effect, InboxKind, LinkGraph, Registry};
+use cardplan_core::module::{Edge, Effect, InboxKind, LinkGraph, LinkKind, Registry};
 use cardplan_core::schema::DataSchema;
 use cardplan_core::status::{
     self, Auth, Caller, ClaimKeys, ImportedStatus, StatusError, StatusInput,
@@ -118,15 +118,23 @@ impl StatusOnly<'_> {
             return Ok(Err(refused(unknown)));
         }
 
-        // Only untouched cards take a source status.
+        // Only untouched cards take a source status: in the initial state with no note,
+        // no claim, no status event and no recorded decision. Listed in id order, which
+        // follows the plan's card order.
         let workflow = workflow_of(snapshot)?;
-        let touched: Vec<&str> = heads
-            .values()
+        let set = |h: &CardHead, key: &str| {
+            h.fields
+                .pointer(&format!("/workflow/{key}"))
+                .is_some_and(|v| !v.is_null())
+        };
+        let touched: Vec<&str> = snapshot
+            .cards
+            .iter()
+            .filter(|c| c.plan_id == plan_id)
             .filter(|h| {
                 h.state != workflow.initial()
-                    || h.fields
-                        .pointer("/workflow/claim_hash")
-                        .is_some_and(|v| !v.is_null())
+                    || set(h, "claim_hash")
+                    || set(h, "note")
                     || snapshot.plan_history.contains(&h.id)
             })
             .map(|h| h.code.as_str())
@@ -137,24 +145,43 @@ impl StatusOnly<'_> {
 
         let rows: Vec<&SchemaRow> = base.schemas.iter().chain(&snapshot.schemas).collect();
         let types = types_of(&rows, Some(plan_id))?;
-        // The link targets of the plan's cards; no gate or readiness is checked, so
-        // cards elsewhere in the project are not needed.
-        let targets: BTreeSet<i64> = heads
-            .values()
-            .filter_map(|h| h.fields.pointer("/links/items")?.as_array())
-            .flatten()
-            .filter_map(|l| l.get("to")?.as_i64())
-            .collect();
+        // The links of the plan's cards, both ways, from the stored links of the project's
+        // cards; no gate or readiness is checked, so no other card is needed.
+        let ids: BTreeSet<i64> = heads.values().map(|h| h.id).collect();
+        let mut incoming = Vec::new();
+        let mut linked = BTreeSet::new();
+        for c in &snapshot.cards {
+            let items = c.fields.pointer("/links/items").and_then(Value::as_array);
+            for item in items.into_iter().flatten() {
+                let to = item.get("to").and_then(Value::as_i64);
+                let kind = item.get("kind").and_then(Value::as_str);
+                let (Some(to), Some(kind)) = (to, kind) else {
+                    return Err(format!("card {}: a malformed link", c.code));
+                };
+                if ids.contains(&c.id) {
+                    linked.insert(to);
+                }
+                if ids.contains(&to) {
+                    let kind = LinkKind::parse(kind).ok_or_else(|| format!("link kind {kind}"))?;
+                    incoming.push(Edge {
+                        from: c.id,
+                        to,
+                        kind,
+                    });
+                    linked.insert(c.id);
+                }
+            }
+        }
         let ends = snapshot
             .cards
             .iter()
-            .filter(|c| targets.contains(&c.id))
+            .filter(|c| linked.contains(&c.id))
             .map(|c| end_of(c, &rows, &[]))
             .collect::<Result<_, _>>()?;
         let links = LinkGraph {
             ends,
             reachable: vec![],
-            incoming: vec![],
+            incoming,
         };
         let auth = Auth {
             caller: Caller::Owner,
@@ -360,7 +387,8 @@ fn detail(error: &StatusError, snapshot: &Snapshot) -> Value {
                 .iter()
                 .map(|c| json!({"ref": code(c.card), "state": c.state, "kind": c.kind.as_str()}))
                 .collect();
-            json!({"code": r.code, "message": r.detail, "cards": cards})
+            let path: Vec<String> = r.path.iter().map(|id| code(*id)).collect();
+            json!({"code": r.code, "message": r.detail, "cards": cards, "path": path})
         }
         _ => Value::Null,
     }
@@ -383,7 +411,8 @@ fn review(import: &Import, plan: &PlanImport) -> Vec<Value> {
 
 impl WriteLogic for StatusOnly<'_> {
     fn plan_reads(&self, base: &Base, _: &WriteRequest) -> ReadPlan {
-        if base.auth.scope == Scope::Session || base.plan_archived {
+        // A refusal decided before the reads needs none of them.
+        if base.auth.scope == Scope::Session || base.plan_archived || self.checked.is_err() {
             return ReadPlan::default();
         }
         ReadPlan {
