@@ -127,7 +127,7 @@ pub(super) const MAX_LONG_TEXT: usize = 100_000;
 /// The most characters a lane or phase key may hold.
 const MAX_KEY: usize = 64;
 /// The most characters a lane or phase note may hold.
-const MAX_NOTE: usize = 2_000;
+pub(super) const MAX_NOTE: usize = 2_000;
 /// The most characters a link URL may hold.
 const MAX_URL: usize = 2_000;
 /// The most lanes or phases a plan may hold.
@@ -192,7 +192,7 @@ pub(super) fn short_text(
 }
 
 /// Any text of at most `max` characters, or null.
-fn long_text(value: &Value, path: &str, max: usize) -> Result<Option<String>, Reject> {
+pub(super) fn long_text(value: &Value, path: &str, max: usize) -> Result<Option<String>, Reject> {
     match value {
         Value::Null => Ok(None),
         Value::String(s) if s.chars().count() <= max => Ok(Some(s.clone())),

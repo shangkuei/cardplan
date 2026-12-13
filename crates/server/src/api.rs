@@ -2,9 +2,9 @@
 
 mod board;
 mod cards;
-mod decisions;
 mod error;
 mod inbox;
+mod plan_rows;
 mod projects;
 mod schemas;
 
@@ -75,11 +75,21 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
         )
         .route(
             "/api/v1/plans/{project}/{plan}/decisions",
-            get(decisions::list::<S>).post(decisions::add::<S>),
+            get(plan_rows::list::<S, { plan_rows::DECISIONS }>)
+                .post(plan_rows::add::<S, { plan_rows::DECISIONS }>),
         )
         .route(
             "/api/v1/plans/{project}/{plan}/decisions/{id}",
-            patch(decisions::supersede::<S>),
+            patch(plan_rows::edit::<S, { plan_rows::DECISIONS }>),
+        )
+        .route(
+            "/api/v1/plans/{project}/{plan}/milestones",
+            get(plan_rows::list::<S, { plan_rows::MILESTONES }>)
+                .post(plan_rows::add::<S, { plan_rows::MILESTONES }>),
+        )
+        .route(
+            "/api/v1/plans/{project}/{plan}/milestones/{id}",
+            patch(plan_rows::edit::<S, { plan_rows::MILESTONES }>),
         )
         .route(
             "/api/v1/plans/{project}/{plan}/cards",

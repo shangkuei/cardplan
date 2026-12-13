@@ -202,6 +202,27 @@ pub struct PlanDecision {
     pub card_head: Option<(String, i64)>,
 }
 
+/// A card a plan row names: its id, and its code and plan when it is a card of the
+/// plan's project.
+pub type CardRow = (i64, Option<(String, i64)>);
+
+/// A milestone of a plan as its milestone listing shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanMilestone {
+    /// Row id.
+    pub id: i64,
+    /// Code, unique in the plan.
+    pub code: String,
+    /// Title.
+    pub title: String,
+    /// Description.
+    pub body: Option<String>,
+    /// Lane key.
+    pub lane: Option<String>,
+    /// The cards it waits on, in the order they were given.
+    pub deps: Vec<CardRow>,
+}
+
 /// An inbox item not handled yet, with its card and the event it came with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InboxRow {
@@ -347,6 +368,11 @@ pub trait ReadStore: Send + Sync {
         &self,
         plan: i64,
     ) -> impl Future<Output = Result<Vec<PlanDecision>, StoreError>> + Send;
+    /// Every milestone of the plan `plan`, in the order they were added.
+    fn plan_milestones(
+        &self,
+        plan: i64,
+    ) -> impl Future<Output = Result<Vec<PlanMilestone>, StoreError>> + Send;
     /// The lane keys of the plan `plan`, in board order.
     fn lanes(&self, plan: i64) -> impl Future<Output = Result<Vec<String>, StoreError>> + Send;
     /// Every inbox item not handled yet in an active plan: newest write first, and the
