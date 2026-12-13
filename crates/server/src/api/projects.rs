@@ -3,12 +3,12 @@
 use super::{
     ApiError, Shared, Store, body, json_response, query, reader, write_request, writer, written,
 };
-use crate::app::{plan, project, stats};
+use crate::app::{export, plan, project, stats};
 use crate::store::Route;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, Method, Uri};
+use axum::http::{HeaderMap, Method, Uri, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
@@ -89,6 +89,28 @@ pub async fn one<S: Store>(
     };
     run.await.unwrap_or_else(IntoResponse::into_response)
 }
+
+/// `GET /api/v1/plans/{project}/{plan}/export`: the plan's content as YAML.
+pub async fn export<S: Store>(
+    State(app): State<Shared<S>>,
+    Path((project, slug)): Path<(String, String)>,
+    raw: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    headers: HeaderMap,
+) -> Response {
+    let run = async {
+        let (read, caller) = reader(&app, &headers).await?;
+        query(raw, &[])?;
+        let text = export::export(&read, &caller, &project, &slug)
+            .await?
+            .map_err(ApiError::from)?;
+        let kind = [(header::CONTENT_TYPE, YAML)];
+        Ok::<_, ApiError>((kind, text).into_response())
+    };
+    run.await.unwrap_or_else(IntoResponse::into_response)
+}
+
+/// The media type of a plan export.
+pub const YAML: &str = "application/yaml; charset=utf-8";
 
 /// `PATCH /api/v1/plans/{project}/{plan}`: edits the plan's settings (owner).
 pub async fn edit<S: Store>(

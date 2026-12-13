@@ -7,7 +7,7 @@
 use super::card::{Edited, Editor, View, not_cardplan};
 use super::{Get, Prepared, args, body, read_body_file};
 use crate::cli::{Command, PlanCommand, PlanEdit};
-use crate::client::{Failure, Method};
+use crate::client::{Api, Failure, Method};
 use crate::editor;
 use crate::output;
 use crate::target::{self, PlanRef};
@@ -32,6 +32,11 @@ const SETTINGS: [&str; 11] = [
 /// Settings `--unset` clears (null), and lists it empties.
 const NULLABLE: [&str; 5] = ["kicker", "lede", "revision", "preamble", "op_preamble"];
 const LISTS: [&str; 3] = ["lanes", "phases", "links"];
+
+/// The plan's content as YAML, exactly as the server exports it.
+pub fn export(api: &dyn Api, plan: &PlanRef) -> Result<String, Failure> {
+    api.get_as(&format!("{}/export", plan_path(plan)), "application/yaml")
+}
 
 fn plan_path(plan: &PlanRef) -> String {
     format!("/api/v1/plans/{}/{}", plan.project, plan.plan)

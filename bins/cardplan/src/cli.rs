@@ -129,6 +129,14 @@ pub enum Command {
     /// a number taken once, released or not, is refused; numbers compare without
     /// whitespace, case or width differences.
     Reserve(ReserveArgs),
+    /// Print a plan's content as YAML, for a backup or a batch edit: its settings,
+    /// lanes, phases, links, schemas (the project's read-only), milestones, decisions,
+    /// findings, and its cards with their live reserved numbers. Card states, claims,
+    /// notes, the inbox and events are not content and stay out.
+    Export {
+        /// PROJECT/PLAN, or PLAN in the default project.
+        plan: String,
+    },
     /// The CLI's local state.
     #[command(subcommand)]
     Cache(CacheCommand),
