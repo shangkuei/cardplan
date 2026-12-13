@@ -223,6 +223,23 @@ pub struct PlanMilestone {
     pub deps: Vec<CardRow>,
 }
 
+/// A finding (test result) of a plan as its finding listing shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanFinding {
+    /// Row id.
+    pub id: i64,
+    /// Number in the plan, from 1.
+    pub ord: i64,
+    /// What was tested.
+    pub item: String,
+    /// `pass`, `fail` or `new`.
+    pub result: String,
+    /// What the owner wrote about it.
+    pub said: Option<String>,
+    /// The card it belongs to.
+    pub card: Option<CardRow>,
+}
+
 /// An inbox item not handled yet, with its card and the event it came with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InboxRow {
@@ -373,6 +390,11 @@ pub trait ReadStore: Send + Sync {
         &self,
         plan: i64,
     ) -> impl Future<Output = Result<Vec<PlanMilestone>, StoreError>> + Send;
+    /// Every finding of the plan `plan`, by number.
+    fn plan_findings(
+        &self,
+        plan: i64,
+    ) -> impl Future<Output = Result<Vec<PlanFinding>, StoreError>> + Send;
     /// The lane keys of the plan `plan`, in board order.
     fn lanes(&self, plan: i64) -> impl Future<Output = Result<Vec<String>, StoreError>> + Send;
     /// Every inbox item not handled yet in an active plan: newest write first, and the

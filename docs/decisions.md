@@ -54,10 +54,10 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 - A path names a decision by its database `id`; the listing shows it next to the decision's number in the plan (`ord`).
 - Adding or superseding a decision raises the plan's version. Superseding requires `ifVersion: {plan: n}`; adding checks it only when it is sent.
 
-## Plan milestones
+## Plan milestones and findings
 
-- Only the owner adds or edits a plan's milestones; a session token reads them where it reads the plan, and any write answers 403 `out_of_scope`. A milestone is never deleted.
-- `PATCH /api/v1/plans/{project}/{plan}/milestones/{id}` edits the milestone in place, names it by its database `id`, and requires `ifVersion: {plan: n}`; adding one checks `ifVersion` only when it is sent. Every add, and every edit that changes a field, raises the plan's version; an edit that changes nothing writes nothing.
+- Only the owner adds or edits a plan's milestones and findings; a session token reads them where it reads the plan, and any write answers 403 `out_of_scope`. Neither is ever deleted.
+- `PATCH /api/v1/plans/{project}/{plan}/milestones/{id}` and `…/findings/{id}` edit the row in place, name it by its database `id`, and require `ifVersion: {plan: n}`; adding one checks `ifVersion` only when it is sent. Every add, and every edit that changes a field, raises the plan's version; an edit that changes nothing writes nothing. A finding keeps its number in the plan.
 
 ## Data schemas
 
