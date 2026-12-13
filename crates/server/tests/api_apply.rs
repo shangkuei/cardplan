@@ -728,3 +728,18 @@ async fn a_refused_plan_layer_names_its_schema() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(body["detail"]["path"], "/project_schemas/extra/body");
 }
+
+#[tokio::test]
+async fn a_new_decision_takes_the_writes_time() {
+    let s = rows().await;
+    let file = "decisions: [{ord: 5, title: New, body: b, decided_at: \"2001-01-01T00:00:00Z\"}]";
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w"), file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"]["decisions"]["added"], json!([5]));
+    let decided_at: String =
+        sqlx::query_scalar("SELECT decided_at FROM decision WHERE plan_id = 1 AND ord = 5")
+            .fetch_one(s.store.pool())
+            .await
+            .unwrap();
+    assert!(!decided_at.starts_with("2001"), "{decided_at}");
+}
