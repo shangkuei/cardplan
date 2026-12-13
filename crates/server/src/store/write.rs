@@ -557,6 +557,17 @@ pub enum Change {
         /// new one supersedes.
         supersedes: Option<i64>,
     },
+    /// Point the decision `id` of the route's plan, with no source card and not
+    /// superseded yet, at another decision `by` of the same plan whose successors do not
+    /// lead back to `id`, and bump the plan's version. Owners only.
+    LinkDecision {
+        /// Id of the superseded decision.
+        id: i64,
+        /// Plan id.
+        plan_id: i64,
+        /// Id of the decision that supersedes it.
+        by: i64,
+    },
     /// Insert (with `insert`) or rewrite the milestone `id` of the route's plan, replace
     /// the cards it waits on when `deps` is given, and bump the plan's version. Owners
     /// only.

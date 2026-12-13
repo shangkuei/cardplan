@@ -984,6 +984,59 @@ async fn writes_outside_the_route_project_are_internal_errors() {
 }
 
 #[tokio::test]
+async fn a_decision_links_only_to_another_decision_of_its_plan_without_a_loop() {
+    let store = seeded().await;
+    // 4 is superseded by 5, which is superseded by 1: linking 1 to 4 or 5 would loop.
+    sqlx::query(
+        "INSERT INTO decision (id, plan_id, ord, title, body, superseded_by, reopened_at)
+           VALUES (1, 1, 3, 'D', 'd', NULL, NULL), (2, 1, 1, 'Older', 'o', 6, 't'),
+                  (3, 2, 4, 'Other plan', 'o', NULL, NULL), (4, 1, 5, 'A', 'a', 5, NULL),
+                  (5, 1, 6, 'B', 'b', 1, NULL), (6, 1, 2, 'C', 'c', NULL, NULL)",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let link_from = |id, by| {
+        vec![
+            Change::LinkDecision { id, plan_id: 1, by },
+            Change::Event(EventRow {
+                kind: "plan".into(),
+                project_id: Some(1),
+                plan_id: Some(1),
+                ..EventRow::default()
+            }),
+        ]
+    };
+    let link = |by| link_from(1, by);
+    // Decision 2 is superseded already.
+    let changes = link_from(2, 6);
+    let logic = Logic::new(move |_| ok(changes.clone()));
+    let out = store.execute(&request("s2", Some(1), None), &logic).await;
+    assert!(matches!(out, Err(StoreError::Internal(_))), "{out:?}");
+    for by in [1, 3, 4, 5, 99] {
+        let changes = link(by);
+        let logic = Logic::new(move |_| ok(changes.clone()));
+        let out = store
+            .execute(&request(&format!("w{by}"), Some(1), None), &logic)
+            .await;
+        assert!(matches!(out, Err(StoreError::Internal(_))), "{by}: {out:?}");
+    }
+    // An older, superseded and reopened decision may supersede it.
+    let changes = link(2);
+    let logic = Logic::new(move |_| ok(changes.clone()));
+    store
+        .execute(&request("w2", Some(1), None), &logic)
+        .await
+        .unwrap();
+    let by: Option<i64> = sqlx::query("SELECT superseded_by FROM decision WHERE id = 1")
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(by, Some(2));
+}
+
+#[tokio::test]
 async fn audit_is_filled_whatever_the_logic_sends() {
     let store = seeded().await;
     let mut f = fields(1, "todo", json!([]));

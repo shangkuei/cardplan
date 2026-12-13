@@ -87,7 +87,7 @@ fn id_of(segment: &str) -> Option<i64> {
 }
 
 /// `PATCH …/{rows}/{id}`: edits a milestone or a finding, or supersedes a decision
-/// with an edited copy (owner).
+/// with an edited copy or with another decision of the plan (owner).
 pub async fn edit<S: Store, const ROWS: u8>(
     State(app): State<Shared<S>>,
     Path((project, slug, id)): Path<(String, String, String)>,
