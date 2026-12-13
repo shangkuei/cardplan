@@ -1,0 +1,218 @@
+//! Every web route asks for the owner's Cloudflare Access token: a valid signature from
+//! a trusted key, the team's issuer, the application's audience, a time inside its
+//! validity and the owner's email.
+
+mod common;
+
+use axum::http::StatusCode;
+use common::web::{
+    AUD, KID, OTHER_KEY, OWNER_EMAIL, TEAM, TEST_KEY, access, claims, fetch, jwt, now, owner_get,
+    sign, web_server,
+};
+use serde_json::{Value, json};
+
+/// The web routes this module serves.
+const ROUTES: [&str; 2] = ["/", "/static/app.css"];
+
+async fn status_with(token: &str) -> StatusCode {
+    let s = web_server(Some(access())).await;
+    fetch(&s.router, "/", &[("cf-access-jwt-assertion", token)])
+        .await
+        .status
+}
+
+fn with(changes: Value) -> Value {
+    let mut c = claims();
+    for (k, v) in changes.as_object().unwrap() {
+        if v.is_null() {
+            c.as_object_mut().unwrap().remove(k);
+        } else {
+            c[k] = v.clone();
+        }
+    }
+    c
+}
+
+#[tokio::test]
+async fn the_owner_s_token_opens_every_route() {
+    let s = web_server(Some(access())).await;
+    for route in ROUTES {
+        let page = owner_get(&s.router, route).await;
+        assert_eq!(page.status, StatusCode::OK, "{route}: {}", page.body);
+    }
+}
+
+#[tokio::test]
+async fn the_token_may_come_in_the_access_cookie() {
+    let s = web_server(Some(access())).await;
+    let cookie = format!("theme=dark; CF_Authorization={}", jwt(&claims()));
+    let page = fetch(&s.router, "/", &[("cookie", &cookie)]).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+}
+
+#[tokio::test]
+async fn no_token_is_refused_on_every_route() {
+    let s = web_server(Some(access())).await;
+    for route in ROUTES {
+        let page = fetch(&s.router, route, &[]).await;
+        assert_eq!(page.status, StatusCode::UNAUTHORIZED, "{route}");
+        assert!(page.content_type.starts_with("text/html"), "{route}");
+        assert!(!page.body.contains("demo"), "{route}: {}", page.body);
+    }
+}
+
+#[tokio::test]
+async fn an_unconfigured_web_refuses_every_route() {
+    let s = web_server(None).await;
+    for route in ROUTES {
+        let page = owner_get(&s.router, route).await;
+        assert_eq!(page.status, StatusCode::FORBIDDEN, "{route}");
+    }
+    // The API is not behind Access.
+    let (code, _) = s.get("/api/v1/projects", &s.owner.clone()).await;
+    assert_eq!(code, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_token_from_another_key_or_kid_is_refused() {
+    assert_eq!(
+        status_with(&sign(OTHER_KEY, Some(KID), &claims())).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        status_with(&sign(TEST_KEY, Some("other"), &claims())).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        status_with(&sign(TEST_KEY, None, &claims())).await,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn a_token_signed_with_a_shared_secret_is_refused() {
+    let header = jsonwebtoken::Header {
+        kid: Some(KID.to_owned()),
+        ..jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256)
+    };
+    let token = jsonwebtoken::encode(
+        &header,
+        &claims(),
+        &jsonwebtoken::EncodingKey::from_secret(b"guess").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(status_with(&token).await, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_token_for_another_team_or_application_is_refused() {
+    for changes in [
+        json!({"iss": "https://other.cloudflareaccess.com"}),
+        json!({"iss": null}),
+        json!({"aud": ["other"]}),
+        json!({"aud": null}),
+    ] {
+        assert_eq!(
+            status_with(&jwt(&with(changes.clone()))).await,
+            StatusCode::UNAUTHORIZED,
+            "{changes}"
+        );
+    }
+    // Access may send the audience as one string.
+    assert_eq!(
+        status_with(&jwt(&with(json!({"aud": AUD})))).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        status_with(&jwt(&with(
+            json!({"iss": format!("https://{TEAM}.cloudflareaccess.com")})
+        )))
+        .await,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn a_token_outside_its_validity_is_refused() {
+    let now = now();
+    for changes in [
+        json!({"exp": now - 120}),
+        json!({"exp": null}),
+        json!({"nbf": now + 120}),
+    ] {
+        assert_eq!(
+            status_with(&jwt(&with(changes.clone()))).await,
+            StatusCode::UNAUTHORIZED,
+            "{changes}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_token_without_the_owner_s_email_is_forbidden() {
+    // A service token's JWT carries no email.
+    for changes in [
+        json!({"email": null, "common_name": "client-id.access"}),
+        json!({"email": "someone@example.com"}),
+        json!({"email": ""}),
+        json!({"email": 7}),
+    ] {
+        assert_eq!(
+            status_with(&jwt(&with(changes.clone()))).await,
+            StatusCode::FORBIDDEN,
+            "{changes}"
+        );
+    }
+    // Email addresses compare without regard to ASCII case.
+    let upper = OWNER_EMAIL.to_ascii_uppercase();
+    assert_eq!(
+        status_with(&jwt(&with(json!({"email": upper})))).await,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn malformed_or_doubled_tokens_are_refused() {
+    let s = web_server(Some(access())).await;
+    let good = jwt(&claims());
+    for headers in [
+        vec![("cf-access-jwt-assertion", "not-a-jwt")],
+        vec![("cf-access-jwt-assertion", "")],
+        vec![
+            ("cf-access-jwt-assertion", good.as_str()),
+            ("cf-access-jwt-assertion", good.as_str()),
+        ],
+    ] {
+        let page = fetch(&s.router, "/", &headers).await;
+        assert_eq!(page.status, StatusCode::UNAUTHORIZED, "{headers:?}");
+    }
+    // A bad header is not rescued by a good cookie: the header is what Access sends.
+    let cookie = format!("CF_Authorization={good}");
+    let page = fetch(
+        &s.router,
+        "/",
+        &[("cf-access-jwt-assertion", "bad"), ("cookie", &cookie)],
+    )
+    .await;
+    assert_eq!(page.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn the_stylesheet_is_embedded() {
+    let s = web_server(Some(access())).await;
+    let page = owner_get(&s.router, "/static/app.css").await;
+    assert!(
+        page.content_type.starts_with("text/css"),
+        "{}",
+        page.content_type
+    );
+    for token in [
+        "--paper",
+        "--panel",
+        "Noto Sans TC",
+        "prefers-color-scheme: dark",
+        "44px",
+    ] {
+        assert!(page.body.contains(token), "{token}");
+    }
+}

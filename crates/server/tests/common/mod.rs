@@ -2,6 +2,8 @@
 //! data schema and two cards.
 #![allow(dead_code)]
 
+pub mod web;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

@@ -20,10 +20,12 @@ name = "cardplan-server"
 path = "src/main.rs"
 
 [dependencies]
+askama.workspace = true
 axum.workspace = true
 cardplan-core.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
+jsonwebtoken.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true

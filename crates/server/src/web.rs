@@ -1,1 +1,164 @@
+//! The web pages: server-rendered HTML from askama templates, with the stylesheet
+//! embedded in the binary. Every route asks for the owner's Cloudflare Access token
+//! ([`access`]); a server without Access settings refuses them all.
 
+pub mod access;
+mod overview;
+
+pub use access::{Access, Refusal};
+
+use crate::api::{Shared, Store};
+use crate::store::StoreError;
+use askama::Template;
+use axum::Router;
+use axum::extract::{Request, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::get;
+use std::sync::Arc;
+
+/// The stylesheet every page links.
+const STYLESHEET: &str = include_str!("../static/app.css");
+
+/// Shared state of the web handlers.
+struct WebState<S> {
+    app: Shared<S>,
+}
+
+impl<S> Clone for WebState<S> {
+    fn clone(&self) -> Self {
+        Self {
+            app: self.app.clone(),
+        }
+    }
+}
+
+/// The web routes over `app`, open to the owner's Access token as `access` checks it;
+/// with `None` (Access not set up) every route answers 403.
+pub fn router<S: Store>(app: Shared<S>, access: Option<Arc<Access>>) -> Router {
+    Router::new()
+        .route("/", get(overview_page::<S>))
+        .route("/static/app.css", get(stylesheet))
+        .layer(middleware::from_fn_with_state(access, guard))
+        .with_state(WebState { app })
+}
+
+/// Lets a request through only with the owner's Access token.
+async fn guard(
+    State(access): State<Option<Arc<Access>>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let refusal = match &access {
+        None => Some(Refused::NotSetUp),
+        Some(access) => access.check(request.headers()).err().map(|r| match r {
+            Refusal::Unauthenticated => Refused::SignIn,
+            Refusal::Forbidden => Refused::NotOwner,
+        }),
+    };
+    match refusal {
+        None => next.run(request).await,
+        Some(why) => why.into_response(),
+    }
+}
+
+/// Why a page is not shown, as the refusal page says it.
+#[derive(Clone, Copy)]
+enum Refused {
+    NotSetUp,
+    SignIn,
+    NotOwner,
+    Busy,
+    Failed,
+}
+
+#[derive(Template)]
+#[template(path = "refused.html")]
+struct RefusedPage {
+    heading: &'static str,
+    text: &'static str,
+}
+
+impl IntoResponse for Refused {
+    fn into_response(self) -> Response {
+        let (status, heading, text) = match self {
+            Self::NotSetUp => (
+                StatusCode::FORBIDDEN,
+                "網頁尚未開放",
+                "這台伺服器還沒有設定 Cloudflare Access，所以不提供網頁。",
+            ),
+            Self::SignIn => (
+                StatusCode::UNAUTHORIZED,
+                "需要登入",
+                "請經由 Cloudflare Access 開啟這個網頁。",
+            ),
+            Self::NotOwner => (
+                StatusCode::FORBIDDEN,
+                "沒有權限",
+                "只有計畫的擁有者可以開啟這個網頁。",
+            ),
+            Self::Busy => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "伺服器忙碌中",
+                "請稍後重新整理。",
+            ),
+            Self::Failed => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "無法顯示這一頁",
+                "伺服器發生錯誤，原因已記在伺服器的紀錄。",
+            ),
+        };
+        page(status, &RefusedPage { heading, text })
+    }
+}
+
+impl From<StoreError> for Refused {
+    fn from(e: StoreError) -> Self {
+        match e {
+            StoreError::Busy => Self::Busy,
+            StoreError::Internal(m) => {
+                eprintln!("cardplan-server: internal error: {m}");
+                Self::Failed
+            }
+        }
+    }
+}
+
+/// `template` rendered as an HTML response with `status`; never cached, since every
+/// page shows the store as it is now.
+fn page(status: StatusCode, template: &impl Template) -> Response {
+    match template.render() {
+        Ok(html) => {
+            let mut response = (status, Html(html)).into_response();
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            response
+        }
+        Err(e) => {
+            eprintln!("cardplan-server: template failed: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "template failed").into_response()
+        }
+    }
+}
+
+/// `GET /`: the overview.
+async fn overview_page<S: Store>(State(state): State<WebState<S>>) -> Response {
+    match overview::overview(&state.app).await {
+        Ok(view) => page(StatusCode::OK, &view),
+        Err(e) => Refused::from(e).into_response(),
+    }
+}
+
+/// `GET /static/app.css`: the embedded stylesheet.
+async fn stylesheet() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        STYLESHEET,
+    )
+        .into_response()
+}

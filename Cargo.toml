@@ -11,12 +11,14 @@ publish = false
 repository = "https://github.com/shangkuei/cardplan"
 
 [workspace.dependencies]
+askama = { version = "0.16.1", default-features = false, features = ["derive", "std"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 cardplan-core = { path = "crates/core" }
 clap = { version = "4", features = ["derive"] }
 getrandom = "0.4"
 hmac = "0.13"
 http-body-util = "0.1.5"
+jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto", "use_pem"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls", "system-proxy"] }
 rpassword = "7.5.5"
 serde_json = { version = "1", features = ["float_roundtrip"] }
