@@ -381,3 +381,37 @@ async fn a_card_without_a_source_time_takes_the_write_time_for_its_event_and_dec
         "{event_at}"
     );
 }
+
+#[tokio::test]
+async fn recorded_decisions_are_numbered_in_the_order_they_were_decided() {
+    let s = with_untouched_plan().await;
+    for sql in [
+        "UPDATE schema_def SET body = json_set(body, '$.types.decision.behaviours',
+           json('[\"decision_on_done\"]')) WHERE project_id = 3 AND name = 'type'",
+        // S1 is a decision card too, done on 2026-01-05.
+        "UPDATE card SET fields = json_set(fields, '$.type.name', 'decision') WHERE code = 'S1'",
+    ] {
+        sqlx::query(sql).execute(s.store.pool()).await.unwrap();
+    }
+    // S7 comes after S1 in the plan but was decided earlier.
+    let mut snap = snapshot();
+    snap["plans"][0]["collections"]["status"][6]["data"]["updatedAt"] =
+        json!("2026-01-01T00:00:00Z");
+    let (status, answer) = status_only(&s, "o1", snap).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["decisions"], 2, "{answer}");
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT c.code, d.decided_at FROM decision d JOIN card c ON c.id = d.card_id
+          ORDER BY d.ord",
+    )
+    .fetch_all(s.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        [
+            ("S7".to_owned(), "2026-01-01T00:00:00.000Z".to_owned()),
+            ("S1".to_owned(), "2026-01-05T12:00:00.000Z".to_owned()),
+        ]
+    );
+}

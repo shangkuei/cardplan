@@ -314,7 +314,9 @@ impl StatusOnly<'_> {
             return Ok(Err(refused(refusals)));
         }
         // Decisions are numbered in the plan's log as they are recorded: in the order they
-        // were decided in the source (a card without a time was decided now), then by code.
+        // were decided in the source (a card without a time was decided now), then in the
+        // plan's card order. Times compare as text: source times and the write's time are
+        // all UTC with milliseconds.
         let now = base.auth.now.as_str();
         recorded.sort_by_key(|c| match c {
             Change::RecordDecision { at, .. } => at.clone().unwrap_or_else(|| now.to_owned()),
