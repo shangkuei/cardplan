@@ -996,13 +996,9 @@ async fn a_decision_links_only_to_another_decision_of_its_plan_without_a_loop() 
     .execute(store.pool())
     .await
     .unwrap();
-    let link = |by| {
+    let link_from = |id, by| {
         vec![
-            Change::LinkDecision {
-                id: 1,
-                plan_id: 1,
-                by,
-            },
+            Change::LinkDecision { id, plan_id: 1, by },
             Change::Event(EventRow {
                 kind: "plan".into(),
                 project_id: Some(1),
@@ -1011,6 +1007,12 @@ async fn a_decision_links_only_to_another_decision_of_its_plan_without_a_loop() 
             }),
         ]
     };
+    let link = |by| link_from(1, by);
+    // Decision 2 is superseded already.
+    let changes = link_from(2, 6);
+    let logic = Logic::new(move |_| ok(changes.clone()));
+    let out = store.execute(&request("s2", Some(1), None), &logic).await;
+    assert!(matches!(out, Err(StoreError::Internal(_))), "{out:?}");
     for by in [1, 3, 4, 5, 99] {
         let changes = link(by);
         let logic = Logic::new(move |_| ok(changes.clone()));

@@ -537,6 +537,8 @@ async fn a_decision_can_be_superseded_by_another_one_of_the_plan() {
     for (id, by, detail) in [
         ("13", 14, json!({"superseded_by": 14})),
         ("13", 18, json!({"superseded_by": 14})),
+        // Locked comes before the loop 20 would make.
+        ("13", 20, json!({"superseded_by": 14})),
         ("18", 21, json!({"card": true})),
     ] {
         let (status, err) = patch(

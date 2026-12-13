@@ -1,5 +1,5 @@
 //! A plan's decisions: the listing, adding a decision with no source card, and
-//! superseding one, with an edited copy or with a newer decision of the plan. Decisions
+//! superseding one, with an edited copy or with another decision of the plan. Decisions
 //! are never deleted, and a decision a card recorded is managed only by that card's
 //! status writes.
 
@@ -61,9 +61,9 @@ pub async fn add<S: WriteStore>(
 
 /// Supersedes the decision `id` of the route's plan (owner): body `{title?, body?, ref?,
 /// ifVersion}` or `{superseded_by, ifVersion}`; see [`SupersedeLogic`]. `None` names no
-/// decision. Answers 200 with the id and number of the decision in force (the one that
-/// supersedes it, or, for an edit that changes nothing, the decision itself) and the
-/// plan's version.
+/// decision. Answers 200 with the id and number of the decision that now supersedes it
+/// (or, for an edit that changes nothing, of the decision itself) and the plan's
+/// version.
 pub async fn supersede<S: WriteStore>(
     app: &App<S>,
     request: &WriteRequest,
@@ -79,10 +79,10 @@ pub struct AddLogic;
 /// decision (the old one's title, body and reference where the body leaves them out)
 /// and points the old one at it. With `superseded_by`, the old one points at that
 /// decision instead: any other decision of the plan whose successors do not lead back
-/// to it. Order: scope, archived plan,
-/// the decision (404 `not_found` when it is not the plan's), body, version (required),
-/// then a decision with a source card, or one already superseded, is `decision_locked`.
-/// A body that changes nothing adds nothing.
+/// to it. Order: scope, archived plan, the decision (404 `not_found` when it is not the
+/// plan's), body, version (required), then a decision with a source card, or one
+/// already superseded, is `decision_locked`; a link that would make a loop is refused
+/// last. A body that changes nothing adds nothing.
 pub struct SupersedeLogic {
     /// The decision's id, from the route.
     pub id: Option<i64>,
@@ -204,9 +204,10 @@ impl WriteLogic for SupersedeLogic {
                     "cannot be sent with superseded_by",
                 ));
             }
-            let by = successor(snapshot, stored, value)?;
+            let by = named(snapshot, stored, value)?;
             check_version(b.get("ifVersion"), plan.row.version, true)?;
             locked(stored)?;
+            no_loop(snapshot, stored, by)?;
             let change = Change::LinkDecision {
                 id: stored.id,
                 plan_id: plan.row.id,
@@ -267,23 +268,28 @@ fn locked(stored: &PlanDecision) -> Result<(), Reject> {
 }
 
 /// The decision `value` names to supersede `stored`: the id of another decision of the
-/// plan whose own chain of successors does not lead back to `stored`.
-fn successor<'a>(
+/// plan.
+fn named<'a>(
     snapshot: &'a Snapshot,
     stored: &PlanDecision,
     value: &Value,
 ) -> Result<&'a PlanDecision, Reject> {
-    let find = |id: i64| snapshot.plan_decisions.iter().find(|d| d.id == id);
-    let by = value
+    value
         .as_i64()
-        .and_then(find)
+        .and_then(|id| snapshot.plan_decisions.iter().find(|d| d.id == id))
         .filter(|d| d.id != stored.id)
         .ok_or_else(|| {
             invalid(
                 "/superseded_by",
                 "expected the id of another decision of the plan",
             )
-        })?;
+        })
+}
+
+/// Refuses `by` as the successor of `stored` when `by`'s own chain of successors leads
+/// back to `stored`.
+fn no_loop(snapshot: &Snapshot, stored: &PlanDecision, by: &PlanDecision) -> Result<(), Reject> {
+    let find = |id: i64| snapshot.plan_decisions.iter().find(|d| d.id == id);
     // Each step moves to a decision of the plan, so a chain longer than the plan's
     // decisions has a loop of its own; stop there.
     let mut next = by.superseded_by;
@@ -299,5 +305,5 @@ fn successor<'a>(
             None => break,
         }
     }
-    Ok(by)
+    Ok(())
 }
