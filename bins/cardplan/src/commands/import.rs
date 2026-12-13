@@ -15,8 +15,8 @@ use std::collections::BTreeSet;
 
 /// An import resolved: its write and the snapshot it sends.
 pub struct Resolved {
+    /// Its body is the snapshot.
     pub prepared: Prepared,
-    pub snapshot: Vec<u8>,
     /// The plan a status-only import writes; `None` for a whole import.
     pub plan: Option<PlanRef>,
     pub project: String,
@@ -43,7 +43,7 @@ pub fn resolve(command: &Command, default: Option<&str>) -> Result<Option<Resolv
         (None, Some(p)) => target::project(Some(p), None)?,
         (None, None) => unreachable!("clap requires --project or --status-only"),
     };
-    // Checked before the file is read, so a bad id costs nothing; `Prepared::new` keeps it.
+    // A given id is checked before the file is read, so a bad one costs nothing.
     crate::write::write_id(write.write_id.as_deref())?;
     let snapshot =
         std::fs::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
@@ -68,14 +68,13 @@ pub fn resolve(command: &Command, default: Option<&str>) -> Result<Option<Resolv
     let w = Write {
         method: Method::Post,
         path,
-        body: snapshot.clone(),
+        body: snapshot,
         rerun,
         // The file is the user's: the rerun sends it again instead of a copy.
         content: false,
     };
     Ok(Some(Resolved {
         prepared: Prepared::new(w, write)?,
-        snapshot,
         plan,
         project,
     }))
@@ -197,7 +196,8 @@ pub fn check_plan(
                 // Whether the import wrote it shows in who last wrote its audit.
                 let kept = status_only
                     && card.note.is_empty()
-                    && card.state.as_deref().is_none_or(|s| Some(s) == initial)
+                    && (initial.is_none()
+                        || card.state.as_deref().is_none_or(|s| Some(s) == initial))
                     && found.pointer("/fields/audit/updated_by") != Some(&json!(ARTIFACT));
                 check_card(plan, card, schema, initial, kept, found)
             }
@@ -730,6 +730,15 @@ mod tests {
         card["fields"]["workflow"]["state"] = json!("queued");
         let found = check_plan(&import.plans[0], &import.schema, None, true, &[card, a2()]);
         assert_eq!(failed(&found), 0, "{found:?}");
+        // A2's source state may be that workflow's initial one, which the import leaves
+        // alone, so a time no import wrote is kept.
+        let mut import = import;
+        import.plans[0].cards[1].note = String::new();
+        let mut card = a2();
+        card["fields"]["workflow"]["note"] = json!("");
+        card["fields"]["audit"] = json!({"updated_at": "2026-12-01T00:00:00.000Z"});
+        let found = check_plan(&import.plans[0], &import.schema, None, true, &[a1(), card]);
+        assert_eq!(found[1].part("time"), "kept", "{found:?}");
     }
 
     #[test]

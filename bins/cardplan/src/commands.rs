@@ -125,11 +125,12 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 if cli.json {
                     resolved.prepared.write.rerun.insert(0, "--json".into());
                 }
-                let api = client()?;
+                // A snapshot may be large, and the server writes it all at once.
+                let api = &Client::new(&settings)?.with_timeout(crate::client::UPLOAD_TIMEOUT);
                 let answer = resolved.prepared.send(api, &BodyFiles::default())?;
                 // Read back after the write, against the same mapping the server made.
                 // A failed read still shows what the server answered.
-                let checks = match import::mapped(&resolved.snapshot) {
+                let checks = match import::mapped(&resolved.prepared.write.body) {
                     Some(mapped) => import::verify(
                         &mapped,
                         &resolved.project,
