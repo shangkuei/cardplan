@@ -191,22 +191,19 @@ impl WriteLogic for ReserveLogic {
         if base.plan_archived {
             return Err(plan_archived());
         }
-        let marked = |field: &str| {
-            card.fields
-                .pointer(&format!("/lifecycle/{field}"))
-                .is_some_and(|v| !v.is_null())
+        let mark = if card.archived {
+            Some("card_archived")
+        } else if super::card::merged(card) {
+            Some("card_merged")
+        } else {
+            None
         };
-        for (field, code) in [
-            ("archived_at", "card_archived"),
-            ("merged_into", "card_merged"),
-        ] {
-            if marked(field) {
-                return Err(Reject {
-                    status: 422,
-                    code: code.into(),
-                    detail: Value::Null,
-                });
-            }
+        if let Some(code) = mark {
+            return Err(Reject {
+                status: 422,
+                code: code.into(),
+                detail: Value::Null,
+            });
         }
         let obj = body(request, &KEYS)?;
         let text = |key: &str| obj.get(key).and_then(Value::as_str);

@@ -414,12 +414,14 @@ async fn an_archived_or_merged_card_takes_no_numbers_but_releases_them() {
     reserve(&s, &s.owner, "k0", number("test", "T-1", "demo/A1")).await;
     reserve(&s, &s.owner, "k1", number("test", "T-2", "demo/B1")).await;
     for sql in [
+        // Archived and merged: the archive is named.
         r#"UPDATE card SET fields = json_set(fields, '$.lifecycle.archived_at',
-             '2026-12-11T00:00:00.000Z') WHERE id = 1"#,
+             '2026-12-11T00:00:00.000Z', '$.lifecycle.merged_into', 2) WHERE id = 1"#,
         r#"UPDATE card SET fields = json_set(fields, '$.lifecycle.merged_into', 1) WHERE id = 2"#,
     ] {
         sqlx::query(sql).execute(s.store.pool()).await.unwrap();
     }
+    let (before_rows, before_events) = (rows(&s).await, reservation_events(&s).await);
     for (key, card, refused) in [
         ("k2", "demo/A1", "card_archived"),
         ("k3", "demo/B1", "card_merged"),
@@ -430,6 +432,9 @@ async fn an_archived_or_merged_card_takes_no_numbers_but_releases_them() {
         assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{card}: {reply}");
         assert_eq!(reply["code"], refused, "{card}: {reply}");
     }
+    // A refusal writes nothing.
+    assert_eq!(rows(&s).await, before_rows);
+    assert_eq!(reservation_events(&s).await, before_events);
     // Their numbers are still released.
     for (key, path) in [("r1", "test/T-1"), ("r2", "test/T-2")] {
         let (code, body) = release(&s, &s.owner, key, path).await;
@@ -440,7 +445,8 @@ async fn an_archived_or_merged_card_takes_no_numbers_but_releases_them() {
         .execute(s.store.pool())
         .await
         .unwrap();
-    let (_, reply) = reserve(&s, &s.owner, "k4", number("test", "T-9", "demo/A1")).await;
+    let (code, reply) = reserve(&s, &s.owner, "k4", number("test", "T-9", "demo/A1")).await;
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{reply}");
     assert_eq!(reply["code"], "plan_archived", "{reply}");
 }
 

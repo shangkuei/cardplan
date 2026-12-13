@@ -91,28 +91,37 @@ pub fn prepare(command: &Command, default: Option<&str>) -> Result<Option<Prepar
             namespace,
             value,
             write,
-        }) => (
-            Write {
-                method: Method::Post,
-                path: format!(
-                    "/api/v1/reservations/{}/{}/release",
-                    encode(namespace),
-                    encode(value)
-                ),
-                body: b"{}".to_vec(),
-                // After `--`, which the rerun line keeps last, so a number that reads
-                // like a flag stays a number.
-                rerun: vec![
-                    "reserve".into(),
-                    "release".into(),
-                    "--".into(),
-                    namespace.clone(),
-                    value.clone(),
-                ],
-                content: false,
-            },
-            write,
-        ),
+        }) => {
+            // A URL drops `.` and `..` path segments, so such a request would reach
+            // another path; the server takes no such number.
+            for part in [namespace, value] {
+                if part.trim() == "." || part.trim() == ".." {
+                    return Err(Failure::Local(format!("`{part}` is not a reserved number")));
+                }
+            }
+            (
+                Write {
+                    method: Method::Post,
+                    path: format!(
+                        "/api/v1/reservations/{}/{}/release",
+                        encode(namespace),
+                        encode(value)
+                    ),
+                    body: b"{}".to_vec(),
+                    // After `--`, which the rerun line keeps last, so a number that reads
+                    // like a flag stays a number.
+                    rerun: vec![
+                        "reserve".into(),
+                        "release".into(),
+                        "--".into(),
+                        namespace.clone(),
+                        value.clone(),
+                    ],
+                    content: false,
+                },
+                write,
+            )
+        }
         None => {
             let (Some(namespace), Some(value), Some(card)) =
                 (&args.namespace, &args.value, &args.card)
@@ -231,6 +240,25 @@ mod tests {
             out.push(word);
         }
         out
+    }
+
+    #[test]
+    fn release_refuses_dot_segments_before_sending() {
+        for args in [
+            ["cardplan", "reserve", "release", "test", "."],
+            ["cardplan", "reserve", "release", "test", ".."],
+            ["cardplan", "reserve", "release", "..", "x"],
+        ] {
+            let cli = Cli::parse_args(&args).unwrap();
+            let err = prepare(&cli.command, Some("demo")).err();
+            assert!(
+                matches!(&err, Some(Failure::Local(m)) if m.contains("is not a reserved number")),
+                "{args:?}: {err:?}"
+            );
+        }
+        // A dot inside a number is fine.
+        let p = prepared(&["cardplan", "reserve", "release", "test", "v1.2"]);
+        assert_eq!(p.write.path, "/api/v1/reservations/test/v1.2/release");
     }
 
     #[test]
