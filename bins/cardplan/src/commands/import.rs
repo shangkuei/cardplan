@@ -139,40 +139,77 @@ pub fn mapped(snapshot: &[u8]) -> Option<Import> {
     cardplan_core::import::map(&value, &[]).ok()
 }
 
-/// Reads the cards of each plan the import wrote and checks them against `import`.
+/// Reads the cards of each plan the import wrote and checks them against `import`. A
+/// plan that cannot be read lists its snapshot cards as not read back, and the first
+/// such failure comes back with the checks.
 pub fn verify(
     import: &Import,
     project: &str,
     only: Option<&str>,
     get: &mut Get<'_>,
-) -> Result<Vec<Check>, Failure> {
+) -> (Vec<Check>, Option<Failure>) {
     let mut checks = Vec::new();
+    let mut failure = None;
     for plan in &import.plans {
         if only.is_some_and(|p| p != plan.slug) {
             continue;
         }
-        let base = format!("/api/v1/plans/{}/{}", encode(project), encode(&plan.slug));
-        // The stored plan's workflow, which a status-only import writes by.
-        let stored = get(&base)?;
-        let workflow = stored
-            .pointer("/plan/workflow")
-            .and_then(Value::as_str)
-            .ok_or_else(not_cardplan)?;
-        let initial = Workflow::builtins()
-            .into_iter()
-            .find(|w| w.name() == workflow)
-            .map(|w| w.initial().to_owned());
-        let listed = get(&format!("{base}/cards"))?;
-        let cards = listed["cards"].as_array().ok_or_else(not_cardplan)?;
-        checks.extend(check_plan(
-            plan,
-            &import.schema,
-            initial.as_deref(),
-            only.is_some(),
-            cards,
-        ));
+        let read = match &failure {
+            Some(_) => None,
+            None => match read_plan(project, &plan.slug, get) {
+                Ok(read) => Some(read),
+                Err(f) => {
+                    failure = Some(f);
+                    None
+                }
+            },
+        };
+        match read {
+            Some((initial, cards)) => checks.extend(check_plan(
+                plan,
+                &import.schema,
+                initial.as_deref(),
+                only.is_some(),
+                &cards,
+            )),
+            None => checks.extend(plan.cards.iter().map(|card| Check {
+                plan: plan.slug.clone(),
+                code: card.code.clone(),
+                absent: Some("not read back"),
+                time: None,
+                differences: Vec::new(),
+                counts: true,
+            })),
+        }
     }
-    Ok(checks)
+    (checks, failure)
+}
+
+/// A plan's initial state, when its workflow is a built-in one, and its cards.
+fn read_plan(
+    project: &str,
+    plan: &str,
+    get: &mut Get<'_>,
+) -> Result<(Option<String>, Vec<Value>), Failure> {
+    let base = format!("/api/v1/plans/{}/{}", encode(project), encode(plan));
+    // The stored plan's workflow, which a status-only import writes by.
+    let stored = get(&base)?;
+    let workflow = stored
+        .pointer("/plan/workflow")
+        .and_then(Value::as_str)
+        .ok_or_else(not_cardplan)?;
+    let initial = Workflow::builtins()
+        .into_iter()
+        .find(|w| w.name() == workflow)
+        .map(|w| w.initial().to_owned());
+    let listed = get(&format!("{base}/cards"))?;
+    let cards = listed["cards"].as_array().ok_or_else(not_cardplan)?;
+    Ok((initial, cards.clone()))
+}
+
+/// How many snapshot cards were looked for (not the plan's other cards).
+pub fn compared(checks: &[Check]) -> usize {
+    checks.iter().filter(|c| c.counts).count()
 }
 
 /// Checks a plan's cards as read against the snapshot's: every snapshot card in its
@@ -375,8 +412,8 @@ pub fn failed(checks: &[Check]) -> usize {
 
 /// The report: the server's answer, the per-card table, each difference, and the review
 /// list.
-/// `unread`: the cards could not be read back.
-pub fn text(answer: &Value, checks: Option<&[Check]>, unread: bool) -> String {
+/// `checks` is `None` when the snapshot could not be mapped.
+pub fn text(answer: &Value, checks: Option<&[Check]>) -> String {
     let mut out = String::new();
     let cards = output::cell(&answer["cards"]);
     match answer["plan"].as_str() {
@@ -392,7 +429,6 @@ pub fn text(answer: &Value, checks: Option<&[Check]>, unread: bool) -> String {
         )),
     }
     match checks {
-        None if unread => out.push_str("\nNot checked: the cards could not be read back\n"),
         None => out.push_str(
             "\nNot checked: this CLI cannot map the snapshot as the server did; compare the cards by hand\n",
         ),
@@ -426,7 +462,7 @@ pub fn text(answer: &Value, checks: Option<&[Check]>, unread: bool) -> String {
                 }
             }
             // The plan's other cards a status-only import leaves alone are not compared.
-            let compared = checks.iter().filter(|c| c.counts).count();
+            let compared = compared(checks);
             match failed(checks) {
                 0 => out.push_str(&format!("All {compared} card(s) match the snapshot")),
                 n => out.push_str(&format!(
@@ -466,8 +502,8 @@ pub fn text(answer: &Value, checks: Option<&[Check]>, unread: bool) -> String {
 }
 
 /// The report as JSON: the server's answer and the checks.
-/// `unread`: the cards could not be read back.
-pub fn json(answer: &Value, checks: Option<&[Check]>, unread: bool) -> Value {
+/// `checks` is `None` when the snapshot could not be mapped.
+pub fn json(answer: &Value, checks: Option<&[Check]>) -> Value {
     let checks = checks.map(|checks| {
         checks
             .iter()
@@ -480,6 +516,7 @@ pub fn json(answer: &Value, checks: Option<&[Check]>, unread: bool) -> Value {
                     "plan": c.plan,
                     "card": c.code,
                     "ok": c.ok(),
+                    "compared": c.counts,
                     "absent": c.absent,
                     "parts": parts,
                     "differences": c.differences.iter().map(|d| json!({
@@ -490,10 +527,9 @@ pub fn json(answer: &Value, checks: Option<&[Check]>, unread: bool) -> Value {
             })
             .collect::<Vec<_>>()
     });
-    let unchecked = match (&checks, unread) {
-        (Some(_), _) => Value::Null,
-        (None, true) => "unread".into(),
-        (None, false) => "unmapped".into(),
+    let unchecked = match &checks {
+        Some(_) => Value::Null,
+        None => "unmapped".into(),
     };
     json!({ "import": answer, "checks": checks, "unchecked": unchecked })
 }
@@ -632,7 +668,7 @@ mod tests {
             {"plan": "main", "card": "A1", "reason": "status_missing",
              "path": "/plans/0/collections/cards/0/id", "detail": "no status document"},
         ]});
-        let text = text(&answer, Some(&found), false);
+        let text = text(&answer, Some(&found));
         assert!(text.starts_with("Imported 2 card(s) into demo\n"), "{text}");
         assert!(
             text.contains("main/A2: title is \"Changed\", the snapshot has \"Two\"\n"),
@@ -643,11 +679,11 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("To review (1):\n"), "{text}");
-        let json = json(&answer, Some(&found), false);
+        let json = json(&answer, Some(&found));
         assert_eq!(json["checks"][1]["parts"]["content"], "differs");
         assert_eq!(json["checks"][1]["differences"][0]["field"], "title");
 
-        let unchecked = super::text(&answer, None, false);
+        let unchecked = super::text(&answer, None);
         assert!(unchecked.contains("Not checked"), "{unchecked}");
     }
 
@@ -680,7 +716,7 @@ mod tests {
         assert_eq!(found[2].absent, Some("not in the snapshot, left as it was"));
         assert_eq!(failed(&found), 0, "{found:?}");
         let answer = json!({"project": "demo", "plan": "main", "cards": 1, "decisions": 0});
-        let report = text(&answer, Some(&found), false);
+        let report = text(&answer, Some(&found));
         assert!(
             report
                 .contains("All 2 card(s) match the snapshot; 1 other card(s) left as they were\n"),
@@ -760,8 +796,29 @@ mod tests {
     #[test]
     fn the_json_says_why_nothing_was_checked() {
         let answer = json!({"project": "demo", "cards": 0, "review": []});
-        assert_eq!(json(&answer, None, true)["unchecked"], "unread");
-        assert_eq!(json(&answer, None, false)["unchecked"], "unmapped");
-        assert_eq!(json(&answer, Some(&[]), false)["unchecked"], Value::Null);
+        assert_eq!(json(&answer, None)["unchecked"], "unmapped");
+        assert_eq!(json(&answer, Some(&[]))["unchecked"], Value::Null);
+    }
+
+    #[test]
+    fn a_plan_that_cannot_be_read_keeps_the_plans_read_before_it() {
+        let mut import = import();
+        let mut second = import.plans[0].clone();
+        second.slug = "ops".into();
+        import.plans.push(second);
+        let mut get = |path: &str| -> Result<Value, Failure> {
+            match path {
+                "/api/v1/plans/demo/main" => Ok(json!({"plan": {"workflow": "deferrable"}})),
+                "/api/v1/plans/demo/main/cards" => Ok(json!({"cards": [a1(), a2()]})),
+                _ => Err(Failure::Local("timed out".into())),
+            }
+        };
+        let (checks, failure) = verify(&import, "demo", None, &mut get);
+        assert!(matches!(failure, Some(Failure::Local(m)) if m == "timed out"));
+        assert_eq!(checks.len(), 4);
+        assert!(checks[..2].iter().all(Check::ok), "{checks:?}");
+        assert_eq!(checks[2].absent, Some("not read back"));
+        assert_eq!(failed(&checks), 2);
+        assert_eq!(compared(&checks), 4);
     }
 }

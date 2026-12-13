@@ -130,39 +130,40 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 let answer = resolved.prepared.send(api, &BodyFiles::default())?;
                 // Read back after the write, against the same mapping the server made.
                 // A failed read still shows what the server answered.
-                let checks = match import::mapped(&resolved.prepared.write.body) {
-                    Some(mapped) => import::verify(
+                let verified = import::mapped(&resolved.prepared.write.body).map(|mapped| {
+                    import::verify(
                         &mapped,
                         &resolved.project,
                         resolved.plan.as_ref().map(|p| p.plan.as_str()),
                         // Reads keep the usual timeout.
                         &mut |path: &str| client()?.get(path),
                     )
-                    .map(Some),
-                    None => Ok(None),
-                };
-                let shown = checks.as_ref().ok().and_then(Option::as_deref);
+                });
+                let shown = verified.as_ref().map(|(checks, _)| checks.as_slice());
                 if cli.json {
-                    output::json(&import::json(&answer, shown, checks.is_err()));
+                    output::json(&import::json(&answer, shown));
                 } else {
-                    print!("{}", import::text(&answer, shown, checks.is_err()));
+                    print!("{}", import::text(&answer, shown));
                 }
-                return match checks {
-                    Err(failure) => {
-                        eprintln!(
-                            "The import was written, but its cards could not be read back to check them:"
-                        );
-                        Err(failure)
-                    }
-                    Ok(Some(checks)) => match import::failed(&checks) {
-                        0 => Ok(()),
-                        n => Err(Failure::Local(format!(
-                            "{n} card(s) do not match the snapshot; the import itself was written"
-                        ))),
-                    },
-                    Ok(None) => Err(Failure::Local(
+                let Some((checks, failure)) = verified else {
+                    return Err(Failure::Local(
                         "the import was written but not checked: this CLI cannot map the snapshot as the server did".into(),
+                    ));
+                };
+                if let Some(failure) = failure {
+                    eprintln!(
+                        "The import was written, but some of its cards could not be read back to check them:"
+                    );
+                    return Err(failure);
+                }
+                return match (import::compared(&checks), import::failed(&checks)) {
+                    (0, _) => Err(Failure::Local(
+                        "the import was written, but the snapshot has no card to check".into(),
                     )),
+                    (_, 0) => Ok(()),
+                    (_, n) => Err(Failure::Local(format!(
+                        "{n} card(s) do not match the snapshot; the import itself was written"
+                    ))),
                 };
             }
             if let Some(mut report) = report::resolve(command, default, env.var("CARDPLAN_CLAIM"))?
