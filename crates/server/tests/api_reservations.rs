@@ -191,8 +191,9 @@ async fn releasing_finds_any_spelling_and_the_number_is_never_reissued() {
             json!({"released": {"namespace": "test", "value": "Rx9-57"}})
         )
     );
-    // Released again under a new write id: the stored time, and no event.
-    let (code, again) = release(&s, &s.owner, "r2", "test/RX9-57").await;
+    // Released again under a new write id, by its full-width spelling: the stored time,
+    // and no event.
+    let (code, again) = release(&s, &s.owner, "r2", "test/%EF%BC%B2%EF%BD%98%EF%BC%99-57").await;
     assert_eq!(code, StatusCode::OK, "{again}");
     assert_eq!(again["released_at"], at.as_str());
     assert_eq!(reservation_events(&s).await.len(), 3);
@@ -228,6 +229,17 @@ async fn only_the_owner_reserves_and_releases() {
             let (code, body) = release(&s, token, "s3", path).await;
             assert_eq!(code, StatusCode::FORBIDDEN, "{path}: {body}");
         }
+        // Before the query and the body are read.
+        let (code, body) = s
+            .send(
+                "POST",
+                "/api/v1/reservations/test/Rx9-57/release?x=1",
+                Some(token),
+                Some("s5"),
+                Some(json!({"x": 1})),
+            )
+            .await;
+        assert_eq!(code, StatusCode::FORBIDDEN, "{body}");
     }
     assert_eq!(reservation_events(&s).await.len(), 1);
     let (code, _) = s
@@ -469,10 +481,27 @@ async fn the_listing_shows_the_numbers_of_cards_the_caller_reads() {
     assert_eq!(listed(&list), [triple("test", "T-1", "demo/A1")]);
     let (_, list) = s.get("/api/v1/reservations?card=demo/B1", SESSION).await;
     assert!(listed(&list).is_empty(), "{list}");
+    for bad in ["namespace=Test", "card=A1", "card=demo/a1", "card=demo/"] {
+        let (code, body) = s
+            .get(&format!("/api/v1/reservations?{bad}"), &s.owner)
+            .await;
+        assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{bad}: {body}");
+        assert_eq!(body["code"], "field_invalid", "{bad}: {body}");
+    }
     let (code, body) = s.get("/api/v1/reservations?all=1", &s.owner).await;
     assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     let (code, _) = s
         .send("GET", "/api/v1/reservations", None, None, None)
         .await;
     assert_eq!(code, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_number_with_a_slash_is_released_through_an_encoded_segment() {
+    let s = setup().await;
+    let (code, body) = reserve(&s, &s.owner, "k1", number("test", "A/B 1", "demo/A1")).await;
+    assert_eq!(code, StatusCode::CREATED, "{body}");
+    let (code, body) = release(&s, &s.owner, "r1", "test/a%2Fb1").await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["value"], "A/B 1");
 }

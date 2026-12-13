@@ -571,8 +571,15 @@ impl ReadStore for SqliteRead {
         .await
     }
 
-    async fn reservations(&self) -> Result<Vec<ReservationRow>, StoreError> {
+    async fn reservations(
+        &self,
+        namespace: Option<&str>,
+        card: Option<(&str, &str)>,
+    ) -> Result<Vec<ReservationRow>, StoreError> {
         q!("reservations_all")
+            .bind(namespace)
+            .bind(card.map(|(project, _)| project))
+            .bind(card.map(|(_, code)| code))
             .fetch_all(&mut **self.tx.lock().await)
             .await
             .map_err(db)?

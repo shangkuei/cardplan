@@ -23,8 +23,15 @@ pub const MAX_NAMESPACE_CHARS: usize = 32;
 /// The most characters a number holds as written, after trimming.
 pub const MAX_VALUE_CHARS: usize = 64;
 
-/// A lowercase ASCII letter, then up to 31 lowercase ASCII letters, digits or `-`.
+/// Names the CLI reads as `reserve` subcommands, so no namespace takes them.
+const SUBCOMMANDS: [&str; 3] = ["ls", "release", "help"];
+
+/// A lowercase ASCII letter, then up to 31 lowercase ASCII letters, digits or `-`; not
+/// `ls`, `release` or `help`, which the CLI reads as subcommands.
 pub fn valid_namespace(namespace: &str) -> bool {
+    if SUBCOMMANDS.contains(&namespace) {
+        return false;
+    }
     let mut chars = namespace.chars();
     // Bytes count as characters: every accepted character is ASCII.
     chars.next().is_some_and(|c| c.is_ascii_lowercase())
@@ -70,15 +77,25 @@ fn card_ref(text: &str) -> Option<(String, String)> {
 /// The numbers on the cards of plans the caller reads, released ones included, by
 /// namespace, then by when they were reserved and by number: `{items: [{namespace,
 /// value, card, reserved_at, released_at}]}`, where `card` is `PROJECT/CODE`.
-/// `namespace` and `card` keep only the numbers of that namespace or card.
+/// `namespace` and `card` keep only the numbers of that namespace or card; one that
+/// could name none is `field_invalid` at `?namespace` or `?card`.
 pub async fn list<S: ReadStore>(
     store: &S,
     caller: &Caller,
     namespace: Option<&str>,
     card: Option<&str>,
-) -> Result<Value, StoreError> {
+) -> Result<Result<Value, Reject>, StoreError> {
+    if namespace.is_some_and(|n| !valid_namespace(n)) {
+        return Ok(Err(invalid("?namespace", "not a namespace")));
+    }
+    let card = match card.map(card_ref) {
+        None => None,
+        Some(Some(card)) => Some(card),
+        Some(None) => return Ok(Err(invalid("?card", "expected PROJECT/CODE"))),
+    };
+    let card = card.as_ref().map(|(p, c)| (p.as_str(), c.as_str()));
     let items: Vec<Value> = store
-        .reservations()
+        .reservations(namespace, card)
         .await?
         .iter()
         .filter(|row| match caller.read_scope(&row.project) {
@@ -86,11 +103,9 @@ pub async fn list<S: ReadStore>(
             Some(ReadScope::All) => true,
             Some(ReadScope::Plans(plans)) => plans.contains(&row.plan),
         })
-        .filter(|row| namespace.is_none_or(|n| n == row.namespace))
         .map(row_json)
-        .filter(|item| card.is_none_or(|c| item["card"] == c))
         .collect();
-    Ok(json!({ "items": items }))
+    Ok(Ok(json!({ "items": items })))
 }
 
 fn row_json(row: &ReservationRow) -> Value {
@@ -285,6 +300,10 @@ mod tests {
             "a b",
             "a_b",
             "ä",
+            // These would read as CLI subcommands.
+            "ls",
+            "release",
+            "help",
             &"n".repeat(33),
         ] {
             assert!(!valid_namespace(bad), "{bad:?}");

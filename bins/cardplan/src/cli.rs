@@ -117,8 +117,7 @@ pub enum Command {
     /// Reserved numbers (such as Rx9-57 or HW-18): `reserve NAMESPACE VALUE --card
     /// REF` gives a number to a card (owner). A namespace is shared by every project, and
     /// a number taken once, released or not, is refused; numbers compare without
-    /// whitespace, case or width differences. A namespace named `ls` or `release`
-    /// reads as the subcommand here.
+    /// whitespace, case or width differences.
     Reserve(ReserveArgs),
     /// The CLI's local state.
     #[command(subcommand)]
@@ -136,7 +135,7 @@ pub struct ReserveArgs {
     #[command(subcommand)]
     pub command: Option<ReserveCommand>,
     /// The namespace: a lowercase letter, then lowercase letters, digits or `-` (such
-    /// as backlog, test or device).
+    /// as backlog, test or device); not ls, release or help.
     #[arg(required = true)]
     pub namespace: Option<String>,
     /// The number, kept as written.

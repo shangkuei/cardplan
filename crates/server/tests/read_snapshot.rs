@@ -116,8 +116,12 @@ impl ReadStore for Interleaving {
         self.inner.reserved(card).await
     }
 
-    async fn reservations(&self) -> Result<Vec<ReservationRow>, StoreError> {
-        self.inner.reservations().await
+    async fn reservations(
+        &self,
+        namespace: Option<&str>,
+        card: Option<(&str, &str)>,
+    ) -> Result<Vec<ReservationRow>, StoreError> {
+        self.inner.reservations(namespace, card).await
     }
     async fn plan_detail(&self, plan: i64) -> Result<Option<PlanDetail>, StoreError> {
         self.inner.plan_detail(plan).await

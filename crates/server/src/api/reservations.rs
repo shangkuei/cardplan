@@ -5,7 +5,7 @@ use super::{
     ApiError, Shared, Store, body, json_response, query, reader, write_request, writer, written,
 };
 use crate::app::reservation;
-use crate::store::{NumberKey, Route, Scope};
+use crate::store::{NumberKey, Rejection, Route, Scope};
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -29,7 +29,8 @@ pub async fn list<S: Store>(
             params.get("namespace").map(String::as_str),
             params.get("card").map(String::as_str),
         )
-        .await?;
+        .await?
+        .map_err(|r| ApiError::from(Rejection::Logic(r)))?;
         Ok::<_, ApiError>(json_response(200, &items))
     };
     run.await.unwrap_or_else(IntoResponse::into_response)
@@ -80,14 +81,16 @@ pub async fn release<S: Store>(
 ) -> Response {
     let run = async {
         let caller = writer(&app, &headers).await?;
+        // Only owners release: a session is refused whatever the number, before the
+        // query, the body or the number is read.
+        if caller.scope == Scope::Session {
+            return Err(ApiError::new(403, "out_of_scope"));
+        }
         query(params, &[])?;
         let raw = body(raw)?;
-        // An empty key names no number. A session is refused whatever the number.
+        // An empty key names no number.
         let Some(key) = normalize_key(&value) else {
-            return Err(match caller.scope {
-                Scope::Session => ApiError::new(403, "out_of_scope"),
-                _ => ApiError::new(404, "not_found"),
-            });
+            return Err(ApiError::new(404, "not_found"));
         };
         let route = Route {
             reservation: Some(NumberKey { namespace, key }),

@@ -348,8 +348,13 @@ pub trait ReadStore: Send + Sync {
         card: i64,
     ) -> impl Future<Output = Result<Vec<(String, String)>, StoreError>> + Send;
     /// Every reserved number, released ones included, by namespace, then by when they
-    /// were reserved and by number.
-    fn reservations(&self) -> impl Future<Output = Result<Vec<ReservationRow>, StoreError>> + Send;
+    /// were reserved and by number; only those of `namespace` and of the card `(project
+    /// slug, code)` when given.
+    fn reservations(
+        &self,
+        namespace: Option<&str>,
+        card: Option<(&str, &str)>,
+    ) -> impl Future<Output = Result<Vec<ReservationRow>, StoreError>> + Send;
 }
 
 /// Server-side maintenance.
