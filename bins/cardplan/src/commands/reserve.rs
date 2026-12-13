@@ -251,7 +251,7 @@ mod tests {
             ["cardplan", "reserve", "release", "test", " "],
             ["cardplan", "reserve", "release", "", "x"],
         ] {
-            let cli = Cli::parse_args(&args).unwrap();
+            let cli = Cli::parse_args(args).unwrap();
             let err = prepare(&cli.command, Some("demo")).err();
             assert!(
                 matches!(&err, Some(Failure::Local(m)) if m.contains("is not a reserved number")),
