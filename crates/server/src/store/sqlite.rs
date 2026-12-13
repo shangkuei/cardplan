@@ -1,9 +1,9 @@
 //! SQLite store.
 
 use super::{
-    AdminStore, CardHead, DecisionRow, Edge, InboxRow, IndexRow, MilestoneRow, PlanDetail, PlanRow,
-    ProjectRow, ProjectSchemas, ReadStore, Reads, ReservationRow, SchemaRow, Section, StoreError,
-    Target, TokenRow, WorkflowRows, index_rows,
+    AdminStore, CardHead, DecisionRow, Edge, InboxRow, IndexRow, MilestoneRow, PlanDecision,
+    PlanDetail, PlanRow, ProjectRow, ProjectSchemas, ReadStore, Reads, ReservationRow, SchemaRow,
+    Section, StoreError, Target, TokenRow, WorkflowRows, index_rows,
 };
 use serde_json::Value;
 use sqlx::sqlite::{
@@ -241,6 +241,38 @@ fn plan_row(row: &SqliteRow) -> Result<PlanRow, sqlx::Error> {
         created_at: row.try_get(7)?,
         updated_at: row.try_get(8)?,
     })
+}
+
+/// Every decision of the plan `plan`, by number, read on `conn`.
+pub(super) async fn plan_decisions(
+    conn: &mut SqliteConnection,
+    plan: i64,
+) -> Result<Vec<PlanDecision>, StoreError> {
+    q!("plan_decisions")
+        .bind(plan)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db)?
+        .iter()
+        .map(|r| {
+            Ok(PlanDecision {
+                id: r.try_get(0)?,
+                ord: r.try_get(1)?,
+                title: r.try_get(2)?,
+                body: r.try_get(3)?,
+                decided_at: r.try_get(4)?,
+                reference: r.try_get(5)?,
+                card: r.try_get(6)?,
+                reopened: r.try_get(7)?,
+                superseded_by: r.try_get(8)?,
+                card_head: match r.try_get::<Option<String>, _>(9)? {
+                    Some(code) => Some((code, r.try_get(10)?)),
+                    None => None,
+                },
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()
+        .map_err(db)
 }
 
 /// The plan `plan` with its lanes, phases, links, milestones and decisions, read on `conn`.
@@ -525,6 +557,10 @@ impl ReadStore for SqliteRead {
 
     async fn plan_detail(&self, plan: i64) -> Result<Option<PlanDetail>, StoreError> {
         plan_detail(&mut **self.tx.lock().await, plan).await
+    }
+
+    async fn plan_decisions(&self, plan: i64) -> Result<Vec<PlanDecision>, StoreError> {
+        plan_decisions(&mut **self.tx.lock().await, plan).await
     }
 
     async fn lanes(&self, plan: i64) -> Result<Vec<String>, StoreError> {

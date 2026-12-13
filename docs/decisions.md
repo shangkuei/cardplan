@@ -47,6 +47,13 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 - A session holds an active card in `prime` only when it sends the claim id whose hash the card stores, in the `claim-id` request header; without it, or with another id, a session is offered no move on an active card. The owner needs no claim id.
 - An endpoint that reads or writes fields a plugin defines is routed only when that plugin is registered in the server; without it the route answers 404. Endpoints that use only built-in data are always routed.
 
+## Plan decisions
+
+- Only the owner adds or supersedes a plan's decisions; a session token reads them where it reads the plan, and any write answers 403 `out_of_scope`.
+- A stored decision never changes. `POST /api/v1/plans/{project}/{plan}/decisions` adds a decision with no source card; `PATCH /api/v1/plans/{project}/{plan}/decisions/{id}` supersedes decision `id`: it adds a new decision, with the plan's next number and the write's time, that takes the old one's `title`, `body` and `ref` where the body leaves them out, and points the old one's `superseded_by` at the new one. A body that changes nothing adds nothing. A decision a card recorded, or one already superseded, answers 422 `decision_locked`.
+- A path names a decision by its database `id`; the listing shows it next to the decision's number in the plan (`ord`).
+- Adding or superseding a decision raises the plan's version. Superseding requires `ifVersion: {plan: n}`; adding checks it only when it is sent.
+
 ## Reserved numbers
 
 - A reserved number is kept as written, trimmed of leading and trailing whitespace: 1 to 64 characters, none of them control characters or characters that show nothing on their own (format characters, joiners, variation selectors, tag characters), and at least one that shows; a number whose key (below) is `.` or `..` cannot sit in a URL path segment and is refused too. Anything else answers 422 `field_invalid` at `/value`.
