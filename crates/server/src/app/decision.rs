@@ -75,8 +75,8 @@ pub struct AddLogic;
 /// Superseding a decision: a stored decision never changes, so an edit adds a new
 /// decision (the old one's title, body and reference where the body leaves them out)
 /// and points the old one at it. With `superseded_by`, the old one points at that
-/// decision instead: a decision of the plan with a higher number, not superseded itself
-/// (a card's decision may be one). Order: scope, archived plan, the decision (404
+/// decision instead: a decision of the plan with a higher number, in force (neither
+/// superseded nor reopened); a card's decision may be one. Order: scope, archived plan, the decision (404
 /// `not_found` when it is not the plan's), body, version (required), then a decision
 /// with a source card, or one already superseded, is `decision_locked`. A body that
 /// changes nothing adds nothing.
@@ -201,10 +201,10 @@ impl WriteLogic for SupersedeLogic {
                     "cannot be sent with superseded_by",
                 ));
             }
-            let by = newer(snapshot, stored, value)?;
+            let by = successor(snapshot, stored, value)?;
             check_version(b.get("ifVersion"), plan.row.version, true)?;
             let response = |version| json!({"id": by.id, "ord": by.ord, "version": version});
-            if stored.superseded_by == Some(by.id) {
+            if stored.card.is_none() && stored.superseded_by == Some(by.id) {
                 return Ok(unchanged(response(plan.row.version)));
             }
             locked(stored)?;
@@ -267,9 +267,10 @@ fn locked(stored: &PlanDecision) -> Result<(), Reject> {
     Ok(())
 }
 
-/// The decision `value` names to supersede `stored`: the id of a decision of the plan
-/// with a higher number that is not superseded itself.
-fn newer<'a>(
+/// The decision `value` names to supersede `stored`: the one that supersedes it already,
+/// or the id of a decision of the plan with a higher number that is in force (neither
+/// superseded nor reopened).
+fn successor<'a>(
     snapshot: &'a Snapshot,
     stored: &PlanDecision,
     value: &Value,
@@ -277,11 +278,14 @@ fn newer<'a>(
     value
         .as_i64()
         .and_then(|id| snapshot.plan_decisions.iter().find(|d| d.id == id))
-        .filter(|d| d.ord > stored.ord && d.superseded_by.is_none())
+        .filter(|d| {
+            stored.superseded_by == Some(d.id)
+                || (d.ord > stored.ord && d.superseded_by.is_none() && !d.reopened)
+        })
         .ok_or_else(|| {
             invalid(
                 "/superseded_by",
-                "expected the id of a newer decision of the plan that is not superseded",
+                "expected the id of a newer decision of the plan that is in force",
             )
         })
 }
