@@ -734,3 +734,23 @@ fn a_card_merged_into_itself_is_reported_once() {
     let found = issues(&snapshot);
     assert_eq!(found.len(), 1, "{found:#?}");
 }
+
+#[test]
+fn a_status_in_another_plan_than_its_card_refuses() {
+    let mut snapshot = database();
+    let mut second = snapshot["plans"][0].clone();
+    second["slug"] = json!("second");
+    second["collections"]["cards"] = json!([]);
+    second["collections"]["meta"] = json!([]);
+    let status = snapshot["plans"][0]["collections"]["status"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    second["collections"]["status"] = json!([status]);
+    snapshot["plans"].as_array_mut().unwrap().push(second);
+    let found = issues(&snapshot);
+    assert!(
+        has_issue(&found, "/plans/1/collections/status/0/id", "unknown_card"),
+        "{found:#?}"
+    );
+}

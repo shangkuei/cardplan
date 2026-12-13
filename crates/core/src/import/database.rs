@@ -98,9 +98,18 @@ pub(super) fn plan(cx: &mut Cx, obj: &Map<String, Value>, at: &str, plan: &mut P
     for (n, card) in (1..).zip(plan.cards.iter_mut()) {
         card.order = n;
     }
+    // A status whose card document is in this plan but did not map is not reported
+    // again; a status for a card of another plan is.
+    let here: BTreeSet<&str> = collections
+        .get("cards")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d.get("id")?.as_str())
+        .collect();
     let leftover: Vec<_> = statuses
         .into_iter()
-        .filter(|(code, _)| !cx.card_ids.contains(code))
+        .filter(|(code, _)| !here.contains(code.as_str()))
         .collect();
     for (code, (at, _)) in leftover {
         cx.issue(
