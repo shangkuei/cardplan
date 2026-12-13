@@ -33,11 +33,47 @@ pub async fn artifact<S: WriteStore>(
     registry: &Registry,
     request: &WriteRequest,
 ) -> Result<Outcome, StoreError> {
-    app.write(request, &ImportLogic { registry }).await
+    // Parsing, mapping and checking the texts need nothing stored: they run before the
+    // write takes the database lock, and the write uses their outcome.
+    let checked = check(registry, request);
+    let logic = ImportLogic {
+        registry,
+        checked: &checked,
+    };
+    app.write(request, &logic).await
 }
 
 struct ImportLogic<'a> {
     registry: &'a Registry,
+    /// The mapped snapshot, or the issues that refuse it.
+    checked: &'a Result<Import, Vec<Value>>,
+}
+
+/// The snapshot mapped and its texts checked, or every issue that refuses it.
+fn check(registry: &Registry, request: &WriteRequest) -> Result<Import, Vec<Value>> {
+    let route = request.route.project.as_deref().unwrap_or_default();
+    let Ok(value) = serde_json::from_slice::<Value>(&request.body) else {
+        return Err(vec![issue("", "invalid", "a JSON object")]);
+    };
+    let plugins = registry.plugin_names();
+    let import = import::map(&value, &plugins).map_err(|issues| {
+        issues
+            .iter()
+            .map(|i| issue(&i.path, i.reason, i.detail.clone()))
+            .collect::<Vec<_>>()
+    })?;
+    if import.project != route {
+        return Err(vec![issue(
+            "/project",
+            "invalid",
+            format!("the snapshot is for {}, not {route}", import.project),
+        )]);
+    }
+    let issues = check_texts(&import, &value);
+    if !issues.is_empty() {
+        return Err(issues);
+    }
+    Ok(import)
 }
 
 fn reject(status: u16, code: &str, detail: Value) -> Reject {
@@ -271,42 +307,16 @@ fn end_of(id: i64, card: &CardImport, workflow: &Workflow) -> Result<LinkEnd, St
 }
 
 impl ImportLogic<'_> {
-    fn decide_inner(
-        &self,
-        snapshot: &Snapshot,
-        request: &WriteRequest,
-    ) -> Result<Result<Decision, Reject>, String> {
+    fn decide_inner(&self, snapshot: &Snapshot) -> Result<Result<Decision, Reject>, String> {
         let base = &snapshot.base;
         if base.auth.scope == Scope::Session {
             return Ok(Err(reject(403, "out_of_scope", Value::Null)));
         }
         let project_id = base.auth.project_id.ok_or("an import without a project")?;
-        let route = request.route.project.as_deref().unwrap_or_default();
-        let Ok(value) = serde_json::from_slice::<Value>(&request.body) else {
-            return Ok(Err(refused(vec![issue("", "invalid", "a JSON object")])));
-        };
-        let plugins = self.registry.plugin_names();
-        let import = match import::map(&value, &plugins) {
+        let import = match self.checked {
             Ok(import) => import,
-            Err(issues) => {
-                let issues = issues
-                    .iter()
-                    .map(|i| issue(&i.path, i.reason, i.detail.clone()))
-                    .collect();
-                return Ok(Err(refused(issues)));
-            }
+            Err(issues) => return Ok(Err(refused(issues.clone()))),
         };
-        if import.project != route {
-            return Ok(Err(refused(vec![issue(
-                "/project",
-                "invalid",
-                format!("the snapshot is for {}, not {route}", import.project),
-            )])));
-        }
-        let issues = check_texts(&import, &value);
-        if !issues.is_empty() {
-            return Ok(Err(refused(issues)));
-        }
         // Only an empty project takes an import: a second import starts from a wipe.
         if !snapshot.plans.is_empty() || !snapshot.schemas.is_empty() || !snapshot.cards.is_empty()
         {
@@ -320,7 +330,7 @@ impl ImportLogic<'_> {
                 }),
             )));
         }
-        self.changes(snapshot, project_id, &import)
+        self.changes(snapshot, project_id, import)
     }
 
     fn changes(
@@ -700,8 +710,7 @@ impl WriteLogic for ImportLogic<'_> {
         }
     }
 
-    fn decide(&self, snapshot: &Snapshot, request: &WriteRequest) -> Result<Decision, Reject> {
-        self.decide_inner(snapshot, request)
-            .unwrap_or_else(|m| Err(bug(m)))
+    fn decide(&self, snapshot: &Snapshot, _: &WriteRequest) -> Result<Decision, Reject> {
+        self.decide_inner(snapshot).unwrap_or_else(|m| Err(bug(m)))
     }
 }

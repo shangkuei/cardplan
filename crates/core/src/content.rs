@@ -300,8 +300,9 @@ fn build(
         new: CardHead::of(&draft),
     };
     let decided = registry.run(&snap, &change, draft, &data, || Ok(()))?;
-    // An imported card whose type records decisions arrives already decided only
-    // through the status-only path; a whole import has no such type.
+    // No module asks for effects when a card is created. An import gives a card its
+    // source state at once; the server's snapshot mapping writes no type with the
+    // decision-on-done behaviour, so no imported card reaches this either.
     if !decided.effects.is_empty() {
         return Err(ContentError::Bug(
             "a module asked for effects on create".into(),
