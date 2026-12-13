@@ -291,7 +291,7 @@ pub fn failure(failure: &Failure) {
                 eprintln!("{}", cell(body));
             }
         }
-        Failure::Unknown => {}
+        Failure::Unknown | Failure::Replayed => {}
     }
 }
 

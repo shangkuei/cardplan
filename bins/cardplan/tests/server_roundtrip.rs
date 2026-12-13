@@ -702,3 +702,107 @@ fn prime_keeps_versions_per_token_and_session_and_cache_clear_drops_them() {
         "{out:?}"
     );
 }
+
+#[test]
+fn a_session_claims_reports_and_resends_a_kept_write_first() {
+    let s = serve();
+    s.ok(&["project", "add", "demo"]);
+    s.ok(&["plan", "add", "r", "--title=Round", "--workflow=merge"]);
+    let types = s.file(
+        "type.json",
+        &json!({"types": {"code": {"behaviours": ["pr_on_review"]}}}),
+    );
+    s.ok(&["schema", "put", "type", "--file", path(&types)]);
+    for code in ["C1", "C2"] {
+        s.ok(&[
+            "card",
+            "add",
+            code,
+            "--plan=r",
+            "--title=Build",
+            "--type=code",
+        ]);
+    }
+    let agent = s.session_token(&["demo/*"]);
+    let as_agent = |args: &[&str]| {
+        s.cli_with(
+            args,
+            &[
+                ("CARDPLAN_TOKEN", agent.as_str()),
+                ("CARDPLAN_SESSION", "one"),
+            ],
+        )
+    };
+    let json_of = |out: &std::process::Output| -> Value {
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+
+    // A claim with no state kept reads the version first and keeps the claim id, so
+    // the next prime shows the holder's moves without CARDPLAN_CLAIM.
+    let claimed = json_of(&as_agent(&[
+        "--json",
+        "status",
+        "demo/C1",
+        "doing",
+        "--note=start",
+    ]));
+    assert!(claimed["claimId"].is_string(), "{claimed}");
+    let primed = json_of(&as_agent(&["--json", "prime", "demo/C1"]));
+    assert_eq!(primed["allowed_next"], json!(["review"]), "{primed}");
+    assert_eq!(primed["card"]["fields"]["workflow"]["note"], "start");
+
+    let out = as_agent(&["note", "demo/C1", "halfway"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "Saved the note of demo/C1\n"
+    );
+    let out = as_agent(&["status", "demo/C1", "review", "--pr=9", "--todo=check it"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "Moved demo/C1\n");
+    let inbox = String::from_utf8(s.cli(&["inbox"]).stdout).unwrap();
+    assert!(inbox.contains("check it"), "{inbox}");
+
+    // A write kept as unanswered goes first, alone: this command is not run (exit 3).
+    let root = s.dir.0.join("cache").join("cardplan").join("state");
+    let one = state_files(&s)
+        .into_iter()
+        .map(|f| root.join(f))
+        .find(|f| f.ends_with("demo/C1/one.json"))
+        .unwrap();
+    let mut kept: Value = serde_json::from_str(&std::fs::read_to_string(&one).unwrap()).unwrap();
+    let version = kept["versions"]["workflow"].as_u64().unwrap();
+    kept["pending"] = json!({
+        "writeId": "kept-1",
+        "method": "POST",
+        "path": "/api/v1/cards/demo/C1/status",
+        "body": json!({"note": "kept note", "ifVersion": {"workflow": version},
+            "claimId": kept["claimId"]}).to_string(),
+        "summary": {"op": "note", "note": "kept note"},
+    });
+    std::fs::write(&one, kept.to_string()).unwrap();
+    let primed = json_of(&as_agent(&["--json", "prime", "demo/C1"]));
+    assert_eq!(primed["pending"]["op"], "note", "{primed}");
+    let out = as_agent(&["--json", "status", "demo/C1", "doing"]);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    let replayed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(replayed["executed"], false, "{replayed}");
+    assert_eq!(replayed["replayed"]["writeId"], "kept-1");
+    assert_eq!(replayed["replayed"]["status"], 200);
+    assert!(replayed["replayed"]["result"].get("claimId").is_none());
+    let shown = json_of(&s.cli(&["--json", "card", "show", "demo/C1"]));
+    assert_eq!(shown["fields"]["workflow"]["note"], "kept note", "{shown}");
+    assert_eq!(shown["fields"]["workflow"]["state"], "review", "{shown}");
+
+    // The owner, with no state kept, finishes it after reading the version; a note
+    // with no version kept asks for a prime first.
+    let out = s.cli(&["status", "demo/C1", "merged"]);
+    assert!(out.status.success(), "{out:?}");
+    let out = as_agent(&["note", "demo/C2", "x"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("run `cardplan prime demo/C2` first"),
+        "{out:?}"
+    );
+}

@@ -7,8 +7,10 @@ use std::path::PathBuf;
 
 /// cardplan: one CLI for every card plan.
 ///
-/// Exit codes: 0 success, 1 error, 2 the command line does not parse, 4 a write's
-/// outcome is unknown (the command to rerun it is printed).
+/// Exit codes: 0 success, 1 error, 2 the command line does not parse, 3 a status or
+/// note write still to be sent went first and this command was not run, 4 a write's
+/// outcome is unknown (the command to rerun it is printed, or, for a status or note
+/// write, it stays kept and is sent again first).
 #[derive(Debug, Parser)]
 #[command(name = "cardplan", version = cardplan_core::VERSION, about)]
 pub struct Cli {
@@ -84,6 +86,34 @@ pub enum Command {
     },
     /// The cards that wait, with the cards they wait on, and the cards in progress.
     Blocked,
+    /// Move a card to STATE. Moving into an active state claims the card, and the CLI
+    /// keeps the claim id it answers. A write still to be sent for this card goes
+    /// first, alone, and this command is not run (exit 3).
+    Status(Box<StatusArgs>),
+    /// Change only a card's note. A session sends the claim id the CLI keeps for the
+    /// card (or --claim / CARDPLAN_CLAIM). A write still to be sent for this card goes
+    /// first, alone, and this command is not run (exit 3).
+    Note {
+        /// PROJECT/CODE, or CODE in the default project.
+        card: CardArg,
+        /// The note (at most 200 characters).
+        #[arg(allow_hyphen_values = true)]
+        text: String,
+        /// The card's workflow version; the version the CLI kept when left out.
+        #[arg(long, value_name = "V")]
+        if_version: Option<u64>,
+        /// The claim id to send instead of the one the CLI kept (CARDPLAN_CLAIM too,
+        /// with this flag first), for when this machine's state is gone; kept once the
+        /// write succeeds.
+        #[arg(long, value_name = "ID")]
+        claim: Option<String>,
+        /// Send the write with no claim id, not even a kept one or CARDPLAN_CLAIM
+        /// (rerun lines use it for a write first sent without one).
+        #[arg(long, conflicts_with = "claim")]
+        no_claim: bool,
+        #[command(flatten)]
+        write: WriteOpts,
+    },
     /// The CLI's local state.
     #[command(subcommand)]
     Cache(CacheCommand),
@@ -196,6 +226,51 @@ impl std::str::FromStr for NewLink {
             finish: false,
         })
     }
+}
+
+/// `cardplan status`.
+#[derive(Debug, Args)]
+pub struct StatusArgs {
+    /// PROJECT/CODE, or CODE in the default project.
+    pub card: CardArg,
+    /// The state to move to.
+    pub state: String,
+    /// The note (at most 200 characters).
+    #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
+    pub note: Option<String>,
+    /// The pull request number.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(i64).range(1..))]
+    pub pr: Option<i64>,
+    /// Remove the pull request number.
+    #[arg(long, conflicts_with = "pr")]
+    pub clear_pr: bool,
+    /// Something left for the owner to do; repeat for more.
+    #[arg(long = "todo", value_name = "TEXT", allow_hyphen_values = true)]
+    pub todo: Vec<String>,
+    /// A question for the owner; repeat for more.
+    #[arg(long = "ask", value_name = "QUESTION", allow_hyphen_values = true)]
+    pub ask: Vec<String>,
+    /// The card's workflow version; the version the CLI kept when left out (read from
+    /// the server when it kept none).
+    #[arg(long, value_name = "V")]
+    pub if_version: Option<u64>,
+    /// The claim id to send instead of the one the CLI kept (CARDPLAN_CLAIM too, with
+    /// this flag first), for when this machine's state is gone; kept once the write
+    /// succeeds.
+    #[arg(long, value_name = "ID")]
+    pub claim: Option<String>,
+    /// Send the write with no claim id, not even a kept one or CARDPLAN_CLAIM (rerun
+    /// lines use it for a write first sent without one).
+    #[arg(long, conflicts_with = "claim")]
+    pub no_claim: bool,
+    /// Skip the transition table, the PR check and readiness (owner).
+    #[arg(long)]
+    pub force: bool,
+    /// Skip the finish links' check when finishing (owner).
+    #[arg(long)]
+    pub ignore_gates: bool,
+    #[command(flatten)]
+    pub write: WriteOpts,
 }
 
 /// Options every write takes.

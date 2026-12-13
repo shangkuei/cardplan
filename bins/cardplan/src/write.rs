@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 /// Exit code when a write's outcome is unknown and the rerun line was printed.
 pub const EXIT_UNKNOWN: u8 = 4;
 
+/// The exit code when a write still to be sent went instead of the command given.
+pub const EXIT_REPLAYED: u8 = 3;
+
 /// The most characters a write id may hold, as the server accepts.
 const MAX_WRITE_ID_CHARS: usize = 128;
 
@@ -259,7 +262,14 @@ fn save(path: &Path, body: &[u8]) -> Result<bool, String> {
 /// the write id, and the body file for content writes. It never carries the token.
 pub fn rerun_line(server: &str, write: &Write, write_id: &str, file: Option<&Path>) -> String {
     let mut args: Vec<String> = vec!["cardplan".into()];
-    args.extend(write.rerun.iter().cloned());
+    // Arguments after a `--` stay last, after the flags added here (only status and
+    // note reruns have one; other values go as `--key=value`).
+    let split = write
+        .rerun
+        .iter()
+        .position(|a| a == "--")
+        .unwrap_or(write.rerun.len());
+    args.extend(write.rerun[..split].iter().cloned());
     // `--key=value`, so a value starting with `-` reads back as a value.
     args.extend([
         format!("--server={server}"),
@@ -270,6 +280,7 @@ pub fn rerun_line(server: &str, write: &Write, write_id: &str, file: Option<&Pat
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         args.push(format!("--from-file={}", path.display()));
     }
+    args.extend(write.rerun[split..].iter().cloned());
     args.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ")
 }
 

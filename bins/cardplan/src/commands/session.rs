@@ -344,7 +344,7 @@ pub fn prime(
 }
 
 /// Whether `claim` can go in a header as is: 1 or more visible ASCII characters.
-fn is_claim_id(claim: &str) -> bool {
+pub(super) fn is_claim_id(claim: &str) -> bool {
     !claim.is_empty() && claim.bytes().all(|b| b.is_ascii_graphic())
 }
 
@@ -487,7 +487,7 @@ pub fn prime_text(primed: &Value) -> String {
     match &primed["pending"] {
         Value::Null => {}
         pending => out.push_str(&format!(
-            "pending: {} (the next write to this card sends it again first)\n",
+            "pending: {} (the card's next status or note sends it again first)\n",
             summary(pending)
         )),
     }
@@ -500,8 +500,10 @@ pub fn summary(pending: &Value) -> String {
     if let Some(to) = pending["to"].as_str() {
         parts[0] = format!("{} to {}", parts[0], output::cell(&Value::from(to)));
     }
-    if !pending["pr"].is_null() {
-        parts.push(format!("PR {}", at(pending, "/pr")));
+    match pending.get("pr") {
+        Some(Value::Null) => parts.push("PR removed".to_owned()),
+        Some(_) => parts.push(format!("PR {}", at(pending, "/pr"))),
+        None => {}
     }
     if let Some(note) = pending["note"].as_str() {
         parts.push(format!("note \"{}\"", output::cell(&Value::from(note))));

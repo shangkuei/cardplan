@@ -109,6 +109,27 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 }
                 return Ok(());
             }
+            if let Some(mut report) = report::resolve(command, default, env.var("CARDPLAN_CLAIM"))?
+            {
+                if cli.json {
+                    report.rerun.insert(0, "--json".into());
+                }
+                let api = client()?;
+                let token = settings.token.as_deref().expect("a client has a token");
+                let local = crate::state::Local::new(env, &settings.server, token)?;
+                let reported = report::send(api, &local.card(&report.card), &report)?;
+                if cli.json {
+                    output::json(match &reported {
+                        report::Reported::Sent(v) | report::Reported::Replayed(v) => v,
+                    });
+                } else {
+                    print!("{}", report::text(&reported, report.op, &report.card));
+                }
+                return match reported {
+                    report::Reported::Sent(_) => Ok(()),
+                    report::Reported::Replayed(_) => Err(Failure::Replayed),
+                };
+            }
             let mut get = |path: &str| client()?.get(path);
             let view = match card::view(command, default, &mut get)? {
                 Some(view) => Some(view),
@@ -499,6 +520,8 @@ pub fn prepare(
         | Command::Blocked
         | Command::Inbox { command: None }
         | Command::Prime { .. }
+        | Command::Status(_)
+        | Command::Note { .. }
         | Command::Cache(_) => unreachable!("run handles these first"),
     };
     Ok(prepared)
@@ -617,12 +640,15 @@ fn done_line(command: &Command, response: &Value, default: Option<&str>) -> Stri
         | Command::Blocked
         | Command::Inbox { command: None }
         | Command::Prime { .. }
+        | Command::Status(_)
+        | Command::Note { .. }
         | Command::Cache(_) => unreachable!("run handles these first"),
     }
 }
 
 mod card;
 mod plan;
+mod report;
 mod session;
 
 #[cfg(test)]
