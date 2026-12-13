@@ -25,7 +25,7 @@ use crate::store::{
 use cardplan_core::module::{Registry, TypeConfig};
 use cardplan_core::schema::{Layer, SchemaDef, check_project_change};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The top-level keys a plan file may hold.
 const KEYS: [&str; 11] = [
@@ -384,15 +384,21 @@ fn check_project_schemas(snapshot: &Snapshot, value: &Value) -> Result<(), Rejec
         if name == TYPE {
             let sent = TypeConfig::parse(body, &[])
                 .map_err(|e| invalid(&format!("{path}/body"), &e.to_string()))?;
-            let held = TypeConfig::parse(&stored.body, &[])
-                .map_err(|e| bug(&format!("stored type settings: {e}")))?;
+            // Stored settings may no longer pass today's rules: a mismatch, not a fault.
+            let Ok(held) = TypeConfig::parse(&stored.body, &[]) else {
+                mismatches.push(json!({"name": name, "reason": "stored layer does not parse"}));
+                continue;
+            };
+            // Lists are compared as sets: their order means nothing.
+            let set = |v: &[String]| v.iter().cloned().collect::<BTreeSet<_>>();
+            let targets = |v: &Option<Vec<String>>| v.as_deref().map(set);
             for (ty, def) in sent.iter() {
                 let differs = match held.get(ty) {
                     None => Some("missing"),
                     Some(h)
-                        if h.schemas != def.schemas
-                            || h.behaviours != def.behaviours
-                            || h.finish_targets != def.finish_targets =>
+                        if set(&h.schemas) != set(&def.schemas)
+                            || set(&h.behaviours) != set(&def.behaviours)
+                            || targets(&h.finish_targets) != targets(&def.finish_targets) =>
                     {
                         Some("differs")
                     }
@@ -406,8 +412,10 @@ fn check_project_schemas(snapshot: &Snapshot, value: &Value) -> Result<(), Rejec
         }
         let sent = SchemaDef::parse(body, Layer::Project, &[])
             .map_err(|e| invalid(&format!("{path}/body"), &e.to_string()))?;
-        let held = SchemaDef::parse(&stored.body, Layer::Project, &[])
-            .map_err(|e| bug(&format!("stored schema {name}: {e}")))?;
+        let Ok(held) = SchemaDef::parse(&stored.body, Layer::Project, &[]) else {
+            mismatches.push(json!({"name": name, "reason": "stored layer does not parse"}));
+            continue;
+        };
         if let Err(e) = check_project_change(name, Some(&sent), &held, &[]) {
             mismatches.push(json!({"name": name, "reason": e.to_string()}));
         }
@@ -527,7 +535,8 @@ impl ApplyLogic<'_> {
             let version = stored.map_or(0, |r| r.version) + 1;
             let put = plan_layer(self.registry, work, request, &plan.row.slug, name, body)
                 .map_err(|mut r| {
-                    // Name the layer: the schema write's own paths are inside it.
+                    // Name the layer: the schema write's issue paths are paths of the
+                    // schema's fields, inside it.
                     match &mut r.detail {
                         Value::Object(detail) => {
                             detail.insert("schema".into(), Value::from(name.as_str()));
@@ -651,11 +660,8 @@ impl ApplyLogic<'_> {
             };
             match stored.iter().find(|d| d.ord == ord) {
                 Some(d) if d.card.is_some() => {
-                    return Err(reject(
-                        409,
-                        "conflict",
-                        json!({"constraint": "decision_ord_taken", "path": format!("{at}/ord")}),
-                    ));
+                    // A decision a card recorded is locked, as for a supersede.
+                    return Err(reject(422, "decision_locked", json!({ "path": at })));
                 }
                 Some(d) => {
                     let same = |key: &str, held: Option<&str>| match b.get(key) {

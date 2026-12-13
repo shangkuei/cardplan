@@ -642,7 +642,11 @@ async fn stored_decisions_never_change() {
             "decision_locked",
         ),
         ("decisions: [{ord: 1, ref: null}]", 422, "decision_locked"),
-        ("decisions: [{ord: 2, title: From A1}]", 409, "conflict"),
+        (
+            "decisions: [{ord: 2, title: From A1}]",
+            422,
+            "decision_locked",
+        ),
     ] {
         let (got, body) = s.post_text(APPLY, &s.owner, Some("w"), file).await;
         assert_eq!(
@@ -742,4 +746,46 @@ async fn a_new_decision_takes_the_writes_time() {
             .await
             .unwrap();
     assert!(!decided_at.starts_with("2001"), "{decided_at}");
+}
+
+#[tokio::test]
+async fn project_schemas_compare_sets_and_report_what_does_not_parse() {
+    let s = rows().await;
+    sqlx::query(
+        "UPDATE schema_def SET body = '{\"types\": {\"code\": {\"schemas\": [\"extra\", \"risk\"]}}}' \
+         WHERE plan_id IS NULL AND name = 'type'",
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let file = "project_schemas:\n  type:\n    version: 1\n    body: {types: {code: {schemas: [risk, extra]}}}\n";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    sqlx::query("UPDATE schema_def SET body = '{\"properties\": 5}' WHERE plan_id IS NULL AND name = 'extra'")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let file = "project_schemas:\n  extra: {version: 1, body: {properties: {}}}\n";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["detail"]["mismatches"],
+        json!([{"name": "extra", "reason": "stored layer does not parse"}])
+    );
+}
+
+#[tokio::test]
+async fn a_check_of_schemas_and_decisions_answers_as_the_apply() {
+    let s = rows().await;
+    let file = "schemas:\n  extra:\n    properties:\n      size: {type: integer}\ndecisions: [{ord: 5, title: New, body: b}, {ord: 1, superseded_by: 5}]\n";
+    let (status, checked) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::OK, "{checked}");
+    let (status, applied) = s.post_text(APPLY, &s.owner, Some("w"), file).await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    assert_eq!(checked["changes"], applied["changes"]);
+    assert_eq!(applied["changes"]["schemas"], json!(["extra"]));
+    assert_eq!(
+        applied["changes"]["decisions"],
+        json!({"added": [5], "superseded": [1]})
+    );
 }
