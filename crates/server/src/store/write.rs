@@ -59,6 +59,10 @@ pub struct WriteRequest {
     pub body: Vec<u8>,
 }
 
+/// The channel of an import's writes: the store keeps the audit pairs and event times
+/// such a write carries, where any other write gets the write's own.
+pub const IMPORT_VIA: &str = "import";
+
 /// How far the caller reaches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {

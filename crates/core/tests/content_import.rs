@@ -95,14 +95,17 @@ fn the_card_cannot_link_to_its_own_import_id() {
 }
 
 #[test]
-fn a_long_note_or_a_merge_into_itself_is_refused() {
+fn a_long_note_or_a_merge_into_itself_or_outside_the_import_is_refused() {
     let mut long = imported(None);
     long.note = "x".repeat(201);
     let mut itself = imported(None);
     itself.merged_into = Some(6);
+    let mut outside = imported(None);
+    outside.merged_into = Some(999);
     for (case, path) in [
         (long, "/fields/workflow/note"),
         (itself, "/fields/lifecycle/merged_into"),
+        (outside, "/fields/lifecycle/merged_into"),
     ] {
         match run(json!({"type": {"name": "code"}}), &case) {
             Err(ContentError::Invalid(Error::FieldInvalid(errors))) => {

@@ -6,10 +6,10 @@ use super::sqlite::{
     token_rows, write_index,
 };
 use super::{
-    Auth, Base, CardHead, CardRef, Change, Constraint, Decision, Edge, Identity, InboxItem,
-    NumberItem, Outcome, PlanUse, Receipt, Rejection, Resolved, SchemaRow, Scope, Snapshot,
-    SqliteStore, StateRow, StoreError, TransitionRow, WorkflowRows, WriteLogic, WriteRequest,
-    WriteStore,
+    Auth, Base, CardHead, CardRef, Change, Constraint, Decision, Edge, IMPORT_VIA, Identity,
+    InboxItem, NumberItem, Outcome, PlanUse, Receipt, Rejection, Resolved, SchemaRow, Scope,
+    Snapshot, SqliteStore, StateRow, StoreError, TransitionRow, WorkflowRows, WriteLogic,
+    WriteRequest, WriteStore,
 };
 use serde_json::{Map, Value};
 use sqlx::sqlite::SqliteRow;
@@ -825,7 +825,7 @@ fn stamp(
         Some(Value::Object(m)) => m,
         _ => Map::new(),
     };
-    let import = identity.via == "import";
+    let import = identity.via == IMPORT_VIA;
     let server = (
         Value::from(auth.now.as_str()),
         Value::from(identity.actor.as_str()),
@@ -1045,7 +1045,7 @@ async fn write(
                     .bind(identity.token_id)
                     .bind(&identity.via)
                     .bind(match &e.at {
-                        Some(at) if identity.via == "import" => at,
+                        Some(at) if identity.via == IMPORT_VIA => at,
                         _ => &auth.now,
                     })
                     .fetch_one(&mut *tx)

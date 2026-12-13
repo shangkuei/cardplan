@@ -209,7 +209,11 @@ fn build(
                 },
             ));
         }
-        if imported.merged_into == Some(imported.id) {
+        // A merge names another card of the import, which `input.links` holds.
+        if imported
+            .merged_into
+            .is_some_and(|to| to == imported.id || !input.links.ends.iter().any(|e| e.id == to))
+        {
             return Err(invalid(
                 "/fields/lifecycle/merged_into".into(),
                 FieldReason::NotInEnum,

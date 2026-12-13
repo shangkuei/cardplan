@@ -273,7 +273,15 @@ async fn one_write_holds_the_settings_the_plan_and_every_event() {
         (0..i64::try_from(events.len()).unwrap()).collect::<Vec<_>>()
     );
     let kinds: Vec<&str> = events.iter().map(|e| e.2.as_str()).collect();
-    assert_eq!(kinds[..3], ["schema", "schema", "plan"]);
+    assert_eq!(kinds[..4], ["schema", "schema", "plan", "plan"]);
+    let (added,): (String,) =
+        sqlx::query_as("SELECT payload FROM event WHERE project_id = 3 AND seq = 3")
+            .fetch_one(s.store.pool())
+            .await
+            .unwrap();
+    let added: Value = serde_json::from_str(&added).unwrap();
+    assert_eq!(added["op"], "decision_add", "{added}");
+    assert_eq!(added["ord"], 1, "{added}");
 
     let (_, t1) = s.get("/api/v1/cards/seed/T1", &s.owner).await;
     let audit = &t1["fields"]["audit"];
@@ -300,11 +308,40 @@ async fn one_write_holds_the_settings_the_plan_and_every_event() {
 }
 
 #[tokio::test]
-async fn a_snapshot_over_the_limit_without_a_token_is_refused_before_it_is_read() {
-    // Over the 32 MiB limit: a 413 would mean the body was read first.
+async fn only_an_owner_token_gets_a_large_snapshot_read() {
     let s = with_empty_project().await;
-    let mut big = snapshot();
-    big["padding"] = json!("x".repeat(33 * 1024 * 1024));
-    let (status, _) = s.send("POST", IMPORT, None, Some("b1"), Some(big)).await;
+    sqlx::query("INSERT INTO token_scope (token_id, project_id, plan_id) VALUES (9, 3, NULL)")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let padded = |mib: usize| {
+        let mut big = snapshot();
+        big["padding"] = json!("x".repeat(mib * 1024 * 1024));
+        big
+    };
+    // Over the 32 MiB limit: a 413 would mean the body was read before the token.
+    let (status, _) = s
+        .send("POST", IMPORT, None, Some("b1"), Some(padded(33)))
+        .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, answer) = s
+        .send(
+            "POST",
+            IMPORT,
+            Some(common::SESSION),
+            Some("b2"),
+            Some(padded(33)),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(answer["code"], "out_of_scope", "{answer}");
+    let (status, answer) = s
+        .send("POST", IMPORT, Some(&s.owner), Some("b3"), Some(padded(33)))
+        .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{answer}");
+    // Past the usual 2 MiB limit, the owner's snapshot is read.
+    let (status, answer) = s
+        .send("POST", IMPORT, Some(&s.owner), Some("b4"), Some(padded(3)))
+        .await;
+    assert_ne!(status, StatusCode::PAYLOAD_TOO_LARGE, "{answer}");
 }

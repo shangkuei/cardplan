@@ -366,13 +366,17 @@ impl ImportLogic<'_> {
             let request = CreateRequest {
                 code: card.code.clone(),
                 title: card.title.trim().to_owned(),
-                fields: card_fields(card, &import.schema, &ids),
+                fields: card_fields(card, &import.schema, &ids)?,
             };
             let imported = Imported {
                 id,
                 state: card.state.clone(),
                 note: card.note.clone(),
-                merged_into: card.merged_into.as_deref().map(|m| ids[m]),
+                merged_into: card
+                    .merged_into
+                    .as_deref()
+                    .map(|m| id_of(&ids, m))
+                    .transpose()?,
             };
             let decided = match content::import(self.registry, &input, &request, &imported) {
                 Ok(decided) => decided,
@@ -542,13 +546,31 @@ fn plan_changes(
             reference: None,
             supersedes: None,
         });
+        changes.push(Change::Event(EventRow {
+            kind: "plan".into(),
+            project_id: Some(project_id),
+            plan_id: Some(id),
+            payload: Some(json!({"op": "decision_add", "id": *next_decision, "ord": ord})),
+            ..EventRow::default()
+        }));
         *next_decision += 1;
     }
     changes
 }
 
+/// The new id of a card the import holds; the mapping refuses a name outside it.
+fn id_of(ids: &BTreeMap<&str, i64>, code: &str) -> Result<i64, String> {
+    ids.get(code)
+        .copied()
+        .ok_or_else(|| format!("card {code} is not in the import"))
+}
+
 /// The request fields of an imported card: links name cards by their new ids.
-fn card_fields(card: &CardImport, schema: &str, ids: &BTreeMap<&str, i64>) -> Map<String, Value> {
+fn card_fields(
+    card: &CardImport,
+    schema: &str,
+    ids: &BTreeMap<&str, i64>,
+) -> Result<Map<String, Value>, String> {
     let mut plan = json!({"order": card.order});
     if let Some(lane) = &card.lane {
         plan["lane"] = Value::from(lane.as_str());
@@ -560,17 +582,17 @@ fn card_fields(card: &CardImport, schema: &str, ids: &BTreeMap<&str, i64>) -> Ma
     fields.insert("type".into(), json!({"name": card.type_name}));
     fields.insert("plan".into(), plan);
     if !card.deps.is_empty() {
-        let items: Vec<Value> = card
+        let items = card
             .deps
             .iter()
-            .map(|d| json!({"to": ids[d.as_str()], "kind": "start"}))
-            .collect();
+            .map(|d| Ok(json!({"to": id_of(ids, d)?, "kind": "start"})))
+            .collect::<Result<Vec<Value>, String>>()?;
         fields.insert("links".into(), json!({ "items": items }));
     }
     if !card.data.is_empty() {
         fields.insert(schema.into(), Value::Object(card.data.clone()));
     }
-    fields
+    Ok(fields)
 }
 
 impl WriteLogic for ImportLogic<'_> {
