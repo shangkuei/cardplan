@@ -55,7 +55,7 @@ async fn seeded() -> Server {
                                reopened_at, superseded_by) VALUES
            (11, 1, 1, 'Old', 'old body', '2026-12-01T00:00:00.000Z', NULL, 1, NULL, 12),
            (12, 1, 2, 'Card', 'card body', '2026-12-02T00:00:00.000Z', NULL, 1, NULL, NULL),
-           (13, 1, 3, 'Free', 'free body', '2026-12-03T00:00:00.000Z', 'M701 #3', NULL,
+           (13, 1, 3, 'Free', 'free body', '2026-12-03T00:00:00.000Z', 'notes #3', NULL,
             NULL, NULL),
            (14, 1, 4, 'Other', 'other body', NULL, NULL, 2, '2026-12-05T00:00:00.000Z', NULL),
            (15, 2, 1, 'P2', 'p2 body', NULL, NULL, NULL, NULL, NULL)",
@@ -77,7 +77,7 @@ async fn the_listing_shows_every_decision_with_what_supersedes_it() {
              "decided_at": "2026-12-02T00:00:00.000Z", "ref": null, "card": "A1",
              "reopened": false, "superseded_by": null},
             {"id": 13, "ord": 3, "title": "Free", "body": "free body",
-             "decided_at": "2026-12-03T00:00:00.000Z", "ref": "M701 #3", "card": null,
+             "decided_at": "2026-12-03T00:00:00.000Z", "ref": "notes #3", "card": null,
              "reopened": false, "superseded_by": null},
             {"id": 14, "ord": 4, "title": "Other", "body": "other body", "decided_at": null,
              "ref": null, "card": "B1", "reopened": true, "superseded_by": null},
@@ -230,7 +230,7 @@ async fn an_edit_supersedes_the_decision_with_a_new_one() {
     let all = list(&s).await;
     // The old decision is kept as it was and points at the new one.
     assert_eq!(all[2]["body"], "free body");
-    assert_eq!(all[2]["ref"], "M701 #3");
+    assert_eq!(all[2]["ref"], "notes #3");
     assert_eq!(all[2]["superseded_by"], 16);
     // The new one takes what the edit leaves out from the old one.
     assert_eq!(all[4]["title"], "Free");
