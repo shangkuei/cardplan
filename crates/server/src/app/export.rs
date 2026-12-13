@@ -115,7 +115,10 @@ pub async fn export<S: ReadStore>(
                 );
             }
             Some(id) if id == plan_id => {
-                schemas.insert(def.name.clone(), def.body.clone());
+                schemas.insert(
+                    def.name.clone(),
+                    json!({"version": def.version, "body": def.body}),
+                );
             }
             Some(_) => {}
         }
