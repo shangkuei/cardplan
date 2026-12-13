@@ -84,7 +84,7 @@ async fn an_export_holds_the_plans_whole_content() {
     // The plan layer as stored; the project layer read-only, with its versions.
     assert_eq!(
         doc["schemas"],
-        json!({"extra": {"properties": {"model": {"type": "string", "x-indexed": true}}}})
+        json!({"extra": {"version": 2, "body": {"properties": {"model": {"type": "string", "x-indexed": true}}}}})
     );
     assert_eq!(
         doc["project_schemas"],

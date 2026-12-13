@@ -583,7 +583,7 @@ async fn existing_rows_change_their_cards_and_parts_may_be_null() {
 #[tokio::test]
 async fn plan_layer_schemas_follow_the_schema_write_rules() {
     let s = rows().await;
-    let file = "schemas:\n  extra:\n    properties:\n      model: {type: string}\n      size: {type: integer}\n";
+    let file = "schemas:\n  extra:\n    version: 2\n    body:\n      properties:\n        model: {type: string}\n        size: {type: integer}\n";
     let (status, body) = s.post_text(APPLY, &s.owner, Some("w1"), file).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["changes"]["schemas"], json!(["extra"]));
@@ -605,8 +605,22 @@ async fn plan_layer_schemas_follow_the_schema_write_rules() {
             json!({"op": "apply", "changed": ["schemas"], "rows": body["changes"]}),
         ]
     );
+    // A file read before the layer changed is not written over it.
+    let stale = "schemas:\n  extra:\n    version: 2\n    body:\n      properties:\n        model: {type: string}\n";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, stale).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        body["detail"],
+        json!({"schema": "extra", "versions": {"schema": 3}}),
+        "{body}"
+    );
+    // A layer given as stored is no change, whatever version the file names.
+    let same = "schemas:\n  extra:\n    version: 1\n    body:\n      properties:\n        model: {type: string}\n        size: {type: integer}\n";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, same).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"]["schemas"], json!([]));
     // An incompatible change answers as a schema write does.
-    let file = "schemas:\n  extra:\n    properties:\n      model: {type: integer}\n";
+    let file = "schemas:\n  extra:\n    version: 3\n    body:\n      properties:\n        model: {type: integer}\n";
     let (status, body) = s.post_text(APPLY, &s.owner, Some("w2"), file).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(body["code"], "schema_incompatible");
@@ -736,7 +750,7 @@ async fn successors_name_another_decision_and_never_loop() {
 #[tokio::test]
 async fn a_refused_plan_layer_names_its_schema() {
     let s = rows().await;
-    let file = "schemas:\n  extra:\n    properties:\n      model: {type: integer}\n";
+    let file = "schemas:\n  extra:\n    version: 2\n    body:\n      properties:\n        model: {type: integer}\n";
     let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(body["detail"]["schema"], "extra", "{body}");
@@ -790,7 +804,7 @@ async fn project_schemas_compare_sets_and_report_what_does_not_parse() {
 #[tokio::test]
 async fn a_check_of_schemas_and_decisions_answers_as_the_apply() {
     let s = rows().await;
-    let file = "schemas:\n  extra:\n    properties:\n      size: {type: integer}\ndecisions: [{ord: 5, title: New, body: b}, {ord: 1, superseded_by: 5}]\n";
+    let file = "schemas:\n  extra:\n    version: 2\n    body:\n      properties:\n        size: {type: integer}\ndecisions: [{ord: 5, title: New, body: b}, {ord: 1, superseded_by: 5}]\n";
     let (status, checked) = s
         .post_text(&format!("{CHECK}&ifVersion=4"), &s.owner, None, file)
         .await;
@@ -822,7 +836,7 @@ async fn a_file_with_new_decisions_applies_twice_alike() {
 #[tokio::test]
 async fn plan_data_layers_are_written_before_the_plan_type_layer() {
     let s = rows().await;
-    let file = "schemas:\n  type: {types: {local: {schemas: [extra]}}}\n  extra:\n    properties:\n      size: {type: integer}\n";
+    let file = "schemas:\n  type: {body: {types: {local: {schemas: [extra]}}}}\n  extra:\n    version: 2\n    body:\n      properties:\n        size: {type: integer}\n";
     let (status, body) = s.post_text(APPLY, &s.owner, Some("w"), file).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["changes"]["schemas"], json!(["extra", "type"]));

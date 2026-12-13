@@ -535,13 +535,34 @@ impl ApplyLogic<'_> {
         let mut names: Vec<&String> = sent.keys().collect();
         names.sort_by_key(|n| (n.as_str() == TYPE, n.as_str()));
         for name in names {
-            let body = &sent[name];
+            let path = format!("/schemas/{}", segment(name));
+            let entry = object(&sent[name], &path, &["version", "body"])?;
+            let body = entry
+                .get("body")
+                .ok_or_else(|| invalid(&format!("{path}/body"), "required"))?;
+            // The version the file read; left out or null for a layer it adds.
+            let read = match entry.get("version") {
+                None | Some(Value::Null) => 0,
+                Some(v) => v
+                    .as_i64()
+                    .ok_or_else(|| invalid(&format!("{path}/version"), "expected a version"))?,
+            };
             let stored = work
                 .schemas
                 .iter()
                 .find(|r| r.plan_id == Some(plan.row.id) && &r.name == name);
             if stored.is_some_and(|r| r.body == *body) {
                 continue;
+            }
+            // A layer changed since the file read it is not written over: the plan's
+            // `ifVersion` does not cover schema layers, their own versions do.
+            let held = stored.map_or(0, |r| r.version);
+            if read != held {
+                return Err(reject(
+                    409,
+                    "version_conflict",
+                    json!({ "schema": name, "versions": { "schema": held } }),
+                ));
             }
             let version = stored.map_or(0, |r| r.version) + 1;
             let put = plan_layer(self.registry, work, request, &plan.row.slug, name, body)
