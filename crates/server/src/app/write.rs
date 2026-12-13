@@ -3,7 +3,7 @@
 use super::secret::{Secret, claim_hash};
 use crate::store::{
     Base, Decision, Identity, Outcome, ReadPlan, Reject, Rejection, Route, Snapshot, StoreError,
-    WriteLogic, WriteRequest, WriteStore, execute_with_retry,
+    WriteLogic, WriteRequest, WriteStore, check_with_retry, execute_with_retry,
 };
 use cardplan_core::module::Registry;
 use serde_json::{Value, json};
@@ -210,6 +210,17 @@ impl<S: WriteStore> App<S> {
                 other => other,
             },
         )
+    }
+
+    /// What `logic` would answer `request` now, written and rolled back in one
+    /// transaction, retrying while the store asks to. No receipt is read or kept, and
+    /// nothing is published. The logic must not issue a claim.
+    pub async fn check(
+        &self,
+        request: &WriteRequest,
+        logic: &dyn WriteLogic,
+    ) -> Result<Outcome, StoreError> {
+        check_with_retry(&self.store, request, logic).await
     }
 }
 

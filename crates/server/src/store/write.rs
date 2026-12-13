@@ -883,6 +883,15 @@ pub trait WriteStore: Send + Sync {
         request: &WriteRequest,
         logic: &dyn WriteLogic,
     ) -> impl Future<Output = Result<Outcome, StoreError>> + Send;
+
+    /// Runs one write as [`WriteStore::execute`] does, without looking up or storing a
+    /// receipt, and rolls it back: what the write would answer now. An applied answer
+    /// lists no events, since none were kept.
+    fn check(
+        &self,
+        request: &WriteRequest,
+        logic: &dyn WriteLogic,
+    ) -> impl Future<Output = Result<Outcome, StoreError>> + Send;
 }
 
 /// Attempts per write before answering busy.
@@ -897,6 +906,21 @@ pub async fn execute_with_retry<S: WriteStore>(
 ) -> Result<Outcome, StoreError> {
     for _ in 0..MAX_ATTEMPTS {
         match store.execute(request, logic).await? {
+            Outcome::Retry => continue,
+            other => return Ok(other),
+        }
+    }
+    Err(StoreError::Busy)
+}
+
+/// As [`execute_with_retry`], for [`WriteStore::check`].
+pub async fn check_with_retry<S: WriteStore>(
+    store: &S,
+    request: &WriteRequest,
+    logic: &dyn WriteLogic,
+) -> Result<Outcome, StoreError> {
+    for _ in 0..MAX_ATTEMPTS {
+        match store.check(request, logic).await? {
             Outcome::Retry => continue,
             other => return Ok(other),
         }

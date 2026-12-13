@@ -109,6 +109,10 @@ pub fn routes<S: Store>(app: Shared<S>) -> Router {
             get(projects::export::<S>),
         )
         .route(
+            "/api/v1/plans/{project}/{plan}/apply",
+            post(projects::apply::<S>),
+        )
+        .route(
             "/api/v1/plans/{project}/{plan}/decisions",
             get(plan_rows::list::<S, { plan_rows::DECISIONS }>)
                 .post(plan_rows::add::<S, { plan_rows::DECISIONS }>),
@@ -301,6 +305,31 @@ pub fn written(outcome: Result<Outcome, StoreError>) -> Response {
         Ok(Outcome::Retry) => ApiError::from(StoreError::Busy).into_response(),
         Err(e) => ApiError::from(e).into_response(),
     }
+}
+
+/// The write id of a check, which neither reads nor keeps a receipt. No client write
+/// carries it: [`write_request`] takes only ids without spaces.
+const CHECK_ID: &str = "check only";
+
+/// A write to run as a check (see `App::check`) from the request parts: it needs no
+/// Idempotency-Key, and one that is sent is not used.
+pub fn check_request(
+    caller: &Caller,
+    route: Route,
+    method: &Method,
+    uri: &Uri,
+    body: &Bytes,
+) -> Result<WriteRequest, ApiError> {
+    let path_and_query = uri.path_and_query().map_or(uri.path(), |p| p.as_str());
+    prepare(Incoming {
+        write_id: Some(CHECK_ID),
+        identity: caller.identity(VIA),
+        route,
+        method: method.as_str(),
+        path_and_query,
+        body: body.to_vec(),
+    })
+    .map_err(|_| ApiError::from(StoreError::Internal("a check without its write id".into())))
 }
 
 /// `value` as a JSON response with `status`.

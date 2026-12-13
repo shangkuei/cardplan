@@ -82,6 +82,12 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 - A type that has cards may not move from a plan layer to the project layer: the project and plan layers never define the same type name.
 - A status, archive or unarchive write to a card whose type, as merged in the card's plan, lists a data schema with no project layer (possible only through stored type settings) answers 422 `schema_incompatible`, with one `unknown_schema` issue per such name (`detail` is the name, `path` is `/types/<type>/schemas/<index>`; no `plan` key, even when the type comes from a plan layer). A schema with only a plan layer counts as undefined. The refusal comes after the scope and archived-plan checks and before the core's own checks (an archived or merged card, claim, `ifVersion`, transition, an archive that changes nothing). The write is not applied; admin tooling repairs the type settings.
 
+## Plan files
+
+- `POST /api/v1/plans/{project}/{plan}/apply` upserts a plan's rows by their keys and never deletes one.
+- `?ifVersion=N` is optional on apply and on `?check=1`: when sent, a plan whose version is not N answers 409 `version_conflict` (`versions: {plan: …}`). Without it, the apply writes over whatever the plan holds; `?check=1` answers the version it read so an apply can send it.
+- The order of lanes, phases and links in a file is not applied: stored rows keep their place and new ones go at the end. A plan edit (`PATCH …/plans/{project}/{plan}`) reorders them.
+
 ## Storage
 
 - Every timestamp column ends in `_at` and holds UTC ISO 8601 with milliseconds (`2026-12-11T06:06:04.123Z`). A recorded decision's `decided_at` is the time of the event that recorded it.
