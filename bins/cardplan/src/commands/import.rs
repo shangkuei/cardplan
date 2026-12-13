@@ -22,6 +22,9 @@ const MAX_SNAPSHOT: u64 = 32 * 1024 * 1024;
 /// Why a card was not read back.
 const NOT_READ: &str = "not read back";
 
+/// Why a status-only plan's other card was not compared.
+const LEFT: &str = "not in the snapshot, left as it was";
+
 /// An import resolved: its write and the snapshot it sends.
 pub struct Resolved {
     /// Its body is the snapshot.
@@ -221,13 +224,6 @@ fn read_plan(
     Ok((initial, cards.clone()))
 }
 
-/// How many cards count toward the result: the snapshot's cards, and in a whole import
-/// any card of the new plan the snapshot does not have (not a status-only plan's other
-/// cards).
-pub fn compared(checks: &[Check]) -> usize {
-    checks.iter().filter(|c| c.counts).count()
-}
-
 /// Checks a plan's cards as read against the snapshot's: every snapshot card in its
 /// order, then the plan's cards the snapshot does not have. `initial` is the plan's
 /// initial state. A status-only import may leave a card that stays in its initial state
@@ -276,7 +272,7 @@ pub fn check_plan(
                 plan: plan.slug.clone(),
                 code: code.to_owned(),
                 absent: Some(if status_only {
-                    "not in the snapshot, left as it was"
+                    LEFT
                 } else {
                     "not in the snapshot"
                 }),
@@ -478,24 +474,26 @@ pub fn text(answer: &Value, checks: Option<&[Check]>) -> String {
                 }
             }
             // The plan's other cards a status-only import leaves alone are not compared.
-            let compared = compared(checks);
-            let unread = checks.iter().filter(|c| c.absent == Some(NOT_READ)).count();
-            let differ = failed(checks) - unread;
-            let read = compared - unread;
-            match (read, differ) {
-                (0, _) if unread == 0 => out.push_str("No card of the snapshot to check"),
-                (_, 0) => out.push_str(&format!("All {read} card(s) read match the snapshot")),
-                (_, n) => out.push_str(&format!(
-                    "{n} of {read} card(s) read do not match the snapshot"
-                )),
+            let read: Vec<&Check> = checks.iter().filter(|c| c.absent.is_none()).collect();
+            let differ = read.iter().filter(|c| !c.differences.is_empty()).count();
+            match (read.len(), differ) {
+                (0, _) => out.push_str("No card was compared"),
+                (n, 0) => out.push_str(&format!("All {n} card(s) read match the snapshot")),
+                (n, d) => out.push_str(&format!("{d} of {n} card(s) read do not match the snapshot")),
             }
-            if unread > 0 {
-                out.push_str(&format!("; {unread} card(s) not read back"));
+            for (why, label) in [
+                ("missing", "missing from the plan"),
+                ("not in the snapshot", "in the plan but not in the snapshot"),
+                (NOT_READ, "not read back"),
+                (LEFT, "other card(s) left as they were"),
+            ] {
+                let n = checks.iter().filter(|c| c.absent == Some(why)).count();
+                if n > 0 {
+                    let card = if why == LEFT { "" } else { "card(s) " };
+                    out.push_str(&format!("; {n} {card}{label}"));
+                }
             }
-            match checks.len() - compared {
-                0 => out.push('\n'),
-                others => out.push_str(&format!("; {others} other card(s) left as they were\n")),
-            }
+            out.push('\n');
         }
     }
     let review = answer["review"].as_array().map_or(&[][..], Vec::as_slice);
@@ -539,7 +537,8 @@ pub fn json(answer: &Value, checks: Option<&[Check]>) -> Value {
                     "plan": c.plan,
                     "card": c.code,
                     "ok": c.ok(),
-                    "compared": c.counts,
+                    "compared": c.absent.is_none(),
+                    "counts": c.counts,
                     "absent": c.absent,
                     "parts": parts,
                     "differences": c.differences.iter().map(|d| json!({
@@ -668,6 +667,25 @@ mod tests {
         assert_eq!(found[2].absent, Some("not in the snapshot"));
         assert_eq!(found[2].part("state"), "-");
         assert_eq!(failed(&found), 2);
+        let answer = json!({"project": "demo", "cards": 2, "review": []});
+        let report = text(&answer, Some(&found));
+        assert!(
+            report.contains(
+                "All 1 card(s) read match the snapshot; 1 card(s) missing from the plan; 1 card(s) in the plan but not in the snapshot\n"
+            ),
+            "{report}"
+        );
+        let unread: Vec<Check> = found
+            .iter()
+            .map(|c| Check {
+                absent: Some(NOT_READ),
+                ..c.clone()
+            })
+            .collect();
+        assert!(
+            text(&answer, Some(&unread))
+                .contains("No card was compared; 3 card(s) not read back\n")
+        );
     }
 
     #[test]
@@ -843,7 +861,6 @@ mod tests {
         assert!(checks[..2].iter().all(Check::ok), "{checks:?}");
         assert_eq!(checks[2].absent, Some("not read back"));
         assert_eq!(failed(&checks), 2);
-        assert_eq!(compared(&checks), 4);
         let answer = json!({"project": "demo", "cards": 4, "review": []});
         let report = text(&answer, Some(&checks));
         assert!(
@@ -851,8 +868,8 @@ mod tests {
             "{report}"
         );
         assert!(
-            text(&answer, Some(&[])).contains("No card of the snapshot to check\n"),
-            "nothing to check"
+            text(&answer, Some(&[])).contains("No card was compared\n"),
+            "nothing compared"
         );
     }
 

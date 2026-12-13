@@ -156,12 +156,10 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                     );
                     return Err(failure);
                 }
-                return match (import::compared(&checks), import::failed(&checks)) {
-                    (0, _) => Err(Failure::Local(
-                        "the import was written, but the snapshot has no card to check".into(),
-                    )),
-                    (_, 0) => Ok(()),
-                    (_, n) => Err(Failure::Local(format!(
+                // A snapshot plan with no cards leaves nothing to compare, and nothing wrong.
+                return match import::failed(&checks) {
+                    0 => Ok(()),
+                    n => Err(Failure::Local(format!(
                         "{n} card(s) do not match the snapshot; the import itself was written"
                     ))),
                 };
