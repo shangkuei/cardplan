@@ -6,7 +6,7 @@ use super::super::create::{refusal, valid_code};
 use super::super::plan::reject;
 use super::super::project::{MAX_TITLE_CHARS, valid_title};
 use super::super::status::{
-    Refs, card_of, data_schemas, end_with, indexed_paths, types_of, workflow_of,
+    Refs, card_of, data_schemas, end_with, indexed_paths, link_changes, types_of, workflow_of,
 };
 use super::{Out, invalid, list, object, under};
 use crate::store::{CardHead, CardRef, Change, EventRow, PlanDetail, Reject, SchemaRow, Snapshot};
@@ -70,9 +70,12 @@ pub(super) fn cards(
         if !seen.insert(code.clone()) {
             return Err(invalid(&format!("{at}/code"), "given twice"));
         }
-        // As on a create or an edit: stored trimmed.
+        let stored = work.cards.iter().find(|c| c.code == code).cloned();
+        // As on a create or an edit: stored trimmed. The stored title, as exported, is no
+        // change even where today's rule would refuse it.
         let title = match b.get("title") {
             None => None,
+            Some(Value::String(t)) if stored.as_ref().is_some_and(|s| s.title == *t) => None,
             Some(Value::String(t)) if valid_title(t) => Some(t.trim().to_owned()),
             Some(_) => {
                 return Err(invalid(
@@ -86,7 +89,6 @@ pub(super) fn cards(
             Some(Value::Object(m)) => m.clone(),
             Some(_) => return Err(invalid(&format!("{at}/fields"), "expected a mapping")),
         };
-        let stored = work.cards.iter().find(|c| c.code == code).cloned();
         if let Some(other) = stored.as_ref().filter(|c| c.plan_id != plan.row.id) {
             let slug = work
                 .plans
@@ -289,8 +291,8 @@ pub(super) fn cards(
             Some(stored) => {
                 let current = card_of(stored).map_err(bug)?;
                 let versions = current.versions();
-                // The file is applied over what it was read from: every key it names is
-                // checked at its stored version.
+                // The file carries no versions (`?ifVersion` covers the plan's rows), so
+                // each key it names is checked at the version just read: always current.
                 let mut if_version: BTreeMap<String, u64> = card
                     .fields
                     .keys()
@@ -388,25 +390,6 @@ fn type_of(fields: &Map<String, Value>) -> Option<String> {
         .and_then(|t| t.get("name"))
         .and_then(Value::as_str)
         .map(str::to_owned)
-}
-
-/// The links an edit added and removed, as an edit's event writes them; `None` when the
-/// links only moved.
-fn link_changes(old: &[Link], new: &[Link]) -> Option<Value> {
-    let item = |l: &Link| json!({"to": l.to, "kind": l.kind.as_str()});
-    let mut added: Vec<Value> = new.iter().filter(|l| !old.contains(l)).map(item).collect();
-    let mut removed: Vec<Value> = old.iter().filter(|l| !new.contains(l)).map(item).collect();
-    // A link stored twice is one link.
-    for list in [&mut added, &mut removed] {
-        let mut seen = Vec::new();
-        list.retain(|l| {
-            let new = !seen.contains(l);
-            seen.push(l.clone());
-            new
-        });
-    }
-    (!added.is_empty() || !removed.is_empty())
-        .then(|| json!({ "added": added, "removed": removed }))
 }
 
 /// The cards of the final state as link ends, read once each, with each plan's type
@@ -519,8 +502,6 @@ fn prepare(
                 ));
             }
         }
-    } else if card.stored.is_none() && !stored_merge.is_null() {
-        return Err(bug("a new card with a stored merge"));
     }
     let Some(links) = card.fields.get("links") else {
         return Ok(());

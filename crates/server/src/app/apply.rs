@@ -980,11 +980,16 @@ impl WriteLogic for ApplyLogic<'_> {
         let parts = out.diff.parts();
         let changes = out.diff.json();
         if !parts.is_empty() {
+            // Each card has its own event, so the plan's lists only plan rows.
+            let mut rows = changes.clone();
+            if let Some(r) = rows.as_object_mut() {
+                r.remove("cards");
+            }
             out.changes.push(Change::Event(EventRow {
                 kind: "plan".into(),
                 project_id: snapshot.base.auth.project_id,
                 plan_id: Some(plan.row.id),
-                payload: Some(json!({"op": "apply", "changed": parts, "rows": changes})),
+                payload: Some(json!({"op": "apply", "changed": parts, "rows": rows})),
                 ..EventRow::default()
             }));
         }

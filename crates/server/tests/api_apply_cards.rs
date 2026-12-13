@@ -484,3 +484,40 @@ async fn a_changed_card_logs_its_links_and_new_cards_need_a_type_and_live_target
         json!({"added": [{"to": 2, "kind": "finish"}], "removed": []})
     );
 }
+
+#[tokio::test]
+async fn an_apply_keeps_status_and_a_stored_title_as_exported() {
+    let s = server().await;
+    // A card in progress, with a title today's rule refuses.
+    let long = "x".repeat(250);
+    sql(
+        &s,
+        &format!(
+            "UPDATE card SET title = '{long}',
+               fields = json_set(fields, '$.workflow.state', 'doing') WHERE id = 1"
+        ),
+    )
+    .await;
+    let (_, _, text) = s.get_raw("/api/v1/plans/demo/p1/export", &s.owner).await;
+    let (status, body) = s
+        .post_text(
+            APPLY,
+            &s.owner,
+            Some("w1"),
+            std::str::from_utf8(&text).unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"]["cards"]["changed"], json!([]), "{body}");
+    let file = format!("cards: [{{code: A1, title: {long}, fields: {{extra: {{model: m2}}}}}}]");
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w2"), &file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let a1 = card(&s, "A1").await;
+    assert_eq!(a1["fields"]["workflow"]["state"], "doing", "{a1}");
+    assert_eq!(a1["fields"]["extra"]["model"], "m2", "{a1}");
+    // A code of another plan is refused by an apply as by a check.
+    let (status, body) = s
+        .post_text(APPLY, &s.owner, Some("w3"), "cards: [{code: B1, title: t}]")
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+}

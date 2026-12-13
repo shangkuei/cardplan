@@ -763,3 +763,22 @@ impl WriteLogic for StatusLogic<'_> {
             .unwrap_or_else(|m| Err(bug(m)))
     }
 }
+
+/// The links an edit added and removed, as an edit's event writes them; `None` when the
+/// links only moved.
+pub(super) fn link_changes(old: &[module::Link], new: &[module::Link]) -> Option<Value> {
+    let item = |l: &module::Link| json!({"to": l.to, "kind": l.kind.as_str()});
+    let mut added: Vec<Value> = new.iter().filter(|l| !old.contains(l)).map(item).collect();
+    let mut removed: Vec<Value> = old.iter().filter(|l| !new.contains(l)).map(item).collect();
+    // A link stored twice is one link.
+    for list in [&mut added, &mut removed] {
+        let mut seen = Vec::new();
+        list.retain(|l| {
+            let new = !seen.contains(l);
+            seen.push(l.clone());
+            new
+        });
+    }
+    (!added.is_empty() || !removed.is_empty())
+        .then(|| json!({ "added": added, "removed": removed }))
+}

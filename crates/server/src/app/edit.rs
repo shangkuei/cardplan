@@ -4,7 +4,7 @@ use super::create::{refusal, target_codes};
 use super::project::valid_title;
 use super::status::{
     Refs, bug, card_of, data_schemas, edge_of, end_of, field_invalid, field_refused, indexed_paths,
-    plan_archived, refused_at, segment, types_of, workflow_of,
+    link_changes, plan_archived, refused_at, segment, types_of, workflow_of,
 };
 use super::write::App;
 use crate::store::{
@@ -395,22 +395,9 @@ impl EditLogic<'_> {
             Mode::Edit => json!({ "op": "edit" }),
             Mode::Link { add } => json!({ "op": if add { "add" } else { "remove" } }),
         };
-        let (old, new) = (links_of(&card), links_of(&decided.card));
-        let item = |l: &cardplan_core::module::Link| json!({"to": l.to, "kind": l.kind.as_str()});
-        let mut added: Vec<Value> = new.iter().filter(|l| !old.contains(l)).map(item).collect();
-        let mut removed: Vec<Value> = old.iter().filter(|l| !new.contains(l)).map(item).collect();
-        // A link stored twice is one link.
-        for list in [&mut added, &mut removed] {
-            let mut seen = Vec::new();
-            list.retain(|l| {
-                let new = !seen.contains(l);
-                seen.push(l.clone());
-                new
-            });
-        }
         // A write that only reorders the links adds and removes nothing.
-        if !added.is_empty() || !removed.is_empty() {
-            payload["links"] = json!({ "added": added, "removed": removed });
+        if let Some(changed) = link_changes(&links_of(&card), &links_of(&decided.card)) {
+            payload["links"] = changed;
         }
         let (from, to) = (content::merge_of(&card), content::merge_of(&decided.card));
         if !content::same_merge(from, to) {

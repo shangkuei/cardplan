@@ -133,7 +133,7 @@ async fn a_file_upserts_the_plans_rows_by_their_keys() {
         &json!({
             "op": "apply",
             "changed": ["findings", "lanes", "links", "milestones", "phases", "title"],
-            "rows": diff,
+            "rows": without_cards(&diff),
         })
     );
 
@@ -602,7 +602,7 @@ async fn plan_layer_schemas_follow_the_schema_write_rules() {
         payloads[payloads.len() - 2..],
         [
             json!({"name": "extra", "version": 3, "plan": "p1"}),
-            json!({"op": "apply", "changed": ["schemas"], "rows": body["changes"]}),
+            json!({"op": "apply", "changed": ["schemas"], "rows": without_cards(&body["changes"])}),
         ]
     );
     // A file read before the layer changed is not written over it.
@@ -914,4 +914,11 @@ async fn an_exported_plan_with_a_successor_applies_with_no_change() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["changes"], nothing(), "{body}");
     assert_eq!(version(&s).await, before);
+}
+
+/// An answer's diff as the plan event lists it: cards have their own events.
+fn without_cards(diff: &Value) -> Value {
+    let mut rows = diff.clone();
+    rows.as_object_mut().unwrap().remove("cards");
+    rows
 }
