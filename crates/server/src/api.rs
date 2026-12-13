@@ -39,8 +39,20 @@ impl<S: Reads + WriteStore + 'static> Store for S {}
 /// Shared state of the handlers.
 pub type Shared<S> = Arc<App<S>>;
 
-/// The API routes over `app`.
+/// The API routes over `app`, answering unknown paths and methods with the API's error
+/// shape.
 pub fn router<S: Store>(app: Shared<S>) -> Router {
+    routes(app).fallback(not_found)
+}
+
+/// The answer to a path no route serves.
+pub async fn not_found() -> ApiError {
+    ApiError::new(404, "not_found")
+}
+
+/// The API routes over `app`, answering a method a route does not serve with the API's
+/// 405, and without a fallback for unknown paths: the server's router adds its own.
+pub fn routes<S: Store>(app: Shared<S>) -> Router {
     Router::new()
         .route(
             "/api/v1/projects",
@@ -141,7 +153,6 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
             "/api/v1/cards/{project}/{code}/links",
             post(cards::add_link::<S>).delete(cards::remove_link::<S>),
         )
-        .fallback(|| async { ApiError::new(404, "not_found") })
         .method_not_allowed_fallback(|| async { ApiError::new(405, "method_not_allowed") })
         .with_state(app)
 }
