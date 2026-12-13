@@ -38,7 +38,7 @@ fn plan_path(plan: &PlanRef) -> String {
 }
 
 /// Reads the plan; refuses an answer without a plan object.
-fn read_plan(get: &mut Get<'_>, plan: &PlanRef) -> Result<Value, Failure> {
+pub(super) fn read_plan(get: &mut Get<'_>, plan: &PlanRef) -> Result<Value, Failure> {
     let shown = get(&plan_path(plan))?;
     if !shown["plan"].is_object() {
         return Err(not_cardplan());
@@ -260,7 +260,7 @@ fn projection(shown: &Value) -> Result<Value, Failure> {
 
 /// The plan's version in its read; `hint` says what to do when it is not a whole
 /// number.
-fn version_of(shown: &Value, hint: &str) -> Result<u64, Failure> {
+pub(super) fn version_of(shown: &Value, hint: &str) -> Result<u64, Failure> {
     shown["plan"]["version"]
         .as_u64()
         .ok_or_else(|| Failure::Local(format!("the plan's version is not a whole number; {hint}")))
