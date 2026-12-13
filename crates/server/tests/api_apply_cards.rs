@@ -423,3 +423,51 @@ async fn a_field_error_names_its_card_in_every_path() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_changed_card_logs_its_links_and_new_cards_need_a_type_and_live_targets() {
+    let s = server().await;
+    sql(
+        &s,
+        &stored(
+            3,
+            "A4",
+            1,
+            r#", "lifecycle": {"_v": 1, "archived_at": "2026-12-10T09:00:00.000Z"},
+            "links": {"_v": 1, "items": []}"#,
+        ),
+    )
+    .await;
+    for (file, path) in [
+        ("cards: [{code: N1, title: t}]", "/cards/0/fields/type"),
+        (
+            "cards: [{code: N1, title: t, fields: {type: {name: ''}}}]",
+            "/cards/0/fields/type",
+        ),
+    ] {
+        let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{file}: {body}");
+        let got = body["detail"]["path"].as_str().unwrap_or_default();
+        assert!(got.starts_with(path), "{file}: {body}");
+    }
+    // A link to an archived card is refused as on a create, naming the card.
+    let file = "cards: [{code: N1, title: t, fields: {type: {name: code}, links: {items: [{to: A4, kind: start}]}}}]";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        (&body["code"], &body["detail"]["card"]),
+        (&json!("card_archived"), &json!("N1"))
+    );
+    let file = "cards:
+  - {code: A1, fields: {links: {items: [{to: B1, kind: finish}]}}}
+";
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w"), file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let payloads = s.payloads().await;
+    let last = payloads.last().unwrap();
+    assert_eq!(last["op"], "apply", "{payloads:?}");
+    assert_eq!(
+        last["links"],
+        json!({"added": [{"to": 2, "kind": "finish"}], "removed": []})
+    );
+}

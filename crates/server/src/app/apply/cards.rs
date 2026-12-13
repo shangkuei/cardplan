@@ -48,6 +48,9 @@ pub(super) fn cards(
     out: &mut Out,
 ) -> Result<Vec<CardHead>, Reject> {
     let items = list(value, "/cards")?;
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
     let project_id = work
         .base
         .auth
@@ -84,10 +87,6 @@ pub(super) fn cards(
             Some(_) => return Err(invalid(&format!("{at}/fields"), "expected a mapping")),
         };
         let stored = work.cards.iter().find(|c| c.code == code).cloned();
-        // A stored card whose fields don't read refuses here, before anything indexes them.
-        if let Some(s) = &stored {
-            card_of(s).map_err(bug)?;
-        }
         if let Some(other) = stored.as_ref().filter(|c| c.plan_id != plan.row.id) {
             let slug = work
                 .plans
@@ -99,6 +98,10 @@ pub(super) fn cards(
                 "conflict",
                 json!({"constraint": "card_code_taken", "path": format!("{at}/code"), "plan": slug}),
             ));
+        }
+        // A stored card whose fields don't read refuses here, before anything indexes them.
+        if let Some(s) = &stored {
+            card_of(s).map_err(bug)?;
         }
         if stored.is_none() && title.is_none() {
             return Err(invalid(&format!("{at}/title"), "required"));

@@ -102,7 +102,8 @@ pub async fn check<S: WriteStore>(
 /// Applying a plan file. Order: scope, archived plan, the file (YAML holding one
 /// mapping of [`KEYS`]), its plan naming the route's, `ifVersion` when sent, the project
 /// schemas it was written against, then the settings, lanes, phases and links, the
-/// plan's schema layers, the cards (see [`cards`]; before the rows that name cards, so
+/// plan's schema layers (checked against the cards as stored, before the file's cards),
+/// the cards (see [`cards`]; before the rows that name cards, so
 /// those may name a card the file adds), the milestones, the decisions with no card and
 /// the findings. A part the file leaves out is kept; within a part, each row
 /// is upserted by its key (lanes and phases by `key`, links by `url`, schemas by name,
@@ -913,7 +914,14 @@ impl ApplyLogic<'_> {
 }
 
 impl WriteLogic for ApplyLogic<'_> {
-    fn plan_reads(&self, base: &Base, _: &WriteRequest) -> ReadPlan {
+    fn plan_reads(&self, base: &Base, request: &WriteRequest) -> ReadPlan {
+        // What only cards need is read only for a file that holds some; a file that
+        // doesn't parse is refused by `decide`.
+        let cards = file(request).is_ok_and(|f| {
+            f.get("cards")
+                .and_then(Value::as_array)
+                .is_some_and(|c| !c.is_empty())
+        });
         plan_rows::reads(
             base,
             ReadPlan {
@@ -923,11 +931,11 @@ impl WriteLogic for ApplyLogic<'_> {
                 plan_decisions: true,
                 project_cards: true,
                 project_plans: true,
-                next_card_id: true,
-                workflow: true,
-                decisions: true,
-                plan_reserved: true,
-                plan_recorded: true,
+                next_card_id: cards,
+                workflow: cards,
+                decisions: cards,
+                plan_reserved: cards,
+                plan_recorded: cards,
                 ..ReadPlan::default()
             },
         )
