@@ -1,0 +1,586 @@
+//! `import artifact`: sends an artifact snapshot, then reads the plan's cards back and
+//! checks each one against what the snapshot maps to.
+
+use super::card::{encode, not_cardplan};
+use super::{Get, Prepared};
+use crate::cli::{Command, ImportCommand};
+use crate::client::{Failure, Method};
+use crate::output;
+use crate::target::{self, PlanRef};
+use crate::write::Write;
+use cardplan_core::import::{CardImport, Import, PlanImport};
+use cardplan_core::workflow::Workflow;
+use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
+
+/// An import resolved: its write and the snapshot it sends.
+pub struct Resolved {
+    pub prepared: Prepared,
+    pub snapshot: Vec<u8>,
+    /// The plan a status-only import writes; `None` for a whole import.
+    pub plan: Option<PlanRef>,
+    pub project: String,
+}
+
+/// `import artifact`; `None` for any other command.
+pub fn resolve(command: &Command, default: Option<&str>) -> Result<Option<Resolved>, Failure> {
+    let Command::Import(ImportCommand::Artifact {
+        file,
+        project,
+        status_only: _,
+        plan,
+        write,
+    }) = command
+    else {
+        return Ok(None);
+    };
+    let plan = plan
+        .as_deref()
+        .map(|p| target::plan(p, default))
+        .transpose()?;
+    let project = match (&plan, project) {
+        (Some(p), _) => p.project.clone(),
+        (None, Some(p)) => target::project(Some(p), None)?,
+        (None, None) => unreachable!("clap requires --project or --status-only"),
+    };
+    // Before the file is read, so a bad id costs nothing.
+    crate::write::write_id(write.write_id.as_deref())?;
+    let snapshot =
+        std::fs::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    // The rerun reads the same file again, so it names it whatever the directory.
+    let file = std::path::absolute(file).unwrap_or_else(|_| file.clone());
+    let mut rerun = vec![
+        "import".to_owned(),
+        "artifact".to_owned(),
+        file.display().to_string(),
+    ];
+    let mut path = format!("/api/v1/import/artifact/{}", encode(&project));
+    match &plan {
+        Some(p) => {
+            path.push_str(&format!("?statusOnly=1&plan={}", encode(&p.plan)));
+            rerun.push("--status-only".into());
+            rerun.push(format!("--plan={}", p.full()));
+        }
+        None => rerun.push(format!("--project={project}")),
+    }
+    let w = Write {
+        method: Method::Post,
+        path,
+        body: snapshot.clone(),
+        rerun,
+        // The file is the user's: the rerun sends it again instead of a copy.
+        content: false,
+    };
+    Ok(Some(Resolved {
+        prepared: Prepared::new(w, write)?,
+        snapshot,
+        plan,
+        project,
+    }))
+}
+
+/// One card's check: the differences found, by part.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Check {
+    pub plan: String,
+    pub code: String,
+    /// What happened to the card as a whole: `None` when it was compared.
+    pub absent: Option<&'static str>,
+    /// Where its time comes from, when it is not checked.
+    pub time: Option<&'static str>,
+    pub differences: Vec<Difference>,
+}
+
+/// One value that does not match.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Difference {
+    /// `content`, `state`, `note`, `time` or `links`.
+    pub part: &'static str,
+    /// The field, such as `title` or `plan.lane`.
+    pub field: String,
+    pub expected: Value,
+    pub found: Value,
+}
+
+/// The parts a card is checked on, in report order.
+const PARTS: [&str; 5] = ["content", "state", "note", "time", "links"];
+
+impl Check {
+    fn part(&self, part: &str) -> &'static str {
+        if self.absent.is_some() {
+            "-"
+        } else if self.differences.iter().any(|d| d.part == part) {
+            "differs"
+        } else if let Some(time) = self.time.filter(|_| part == "time") {
+            time
+        } else {
+            "ok"
+        }
+    }
+
+    fn ok(&self) -> bool {
+        self.absent.is_none() && self.differences.is_empty()
+    }
+}
+
+/// Maps the snapshot as the server did, for the check. `None` when this CLI's mapping
+/// refuses what the server took (a server with plugins this CLI does not know of).
+pub fn mapped(snapshot: &[u8]) -> Option<Import> {
+    let value: Value = serde_json::from_slice(snapshot).ok()?;
+    cardplan_core::import::map(&value, &[]).ok()
+}
+
+/// Reads the cards of each plan the import wrote and checks them against `import`.
+pub fn verify(
+    import: &Import,
+    project: &str,
+    only: Option<&str>,
+    get: &mut Get<'_>,
+) -> Result<Vec<Check>, Failure> {
+    let mut checks = Vec::new();
+    for plan in &import.plans {
+        if only.is_some_and(|p| p != plan.slug) {
+            continue;
+        }
+        let listed = get(&format!(
+            "/api/v1/plans/{}/{}/cards",
+            encode(project),
+            encode(&plan.slug)
+        ))?;
+        let cards = listed["cards"].as_array().ok_or_else(not_cardplan)?;
+        checks.extend(check_plan(plan, &import.schema, only.is_some(), cards));
+    }
+    Ok(checks)
+}
+
+/// Checks a plan's cards as read against the snapshot's: every snapshot card in its
+/// order, then the plan's cards the snapshot does not have. A status-only import leaves
+/// a card still in its initial state with no note as it was, time included.
+pub fn check_plan(
+    plan: &PlanImport,
+    schema: &str,
+    status_only: bool,
+    cards: &[Value],
+) -> Vec<Check> {
+    let initial = Workflow::builtins()
+        .into_iter()
+        .find(|w| w.name() == plan.workflow)
+        .map(|w| w.initial().to_owned());
+    let find = |code: &str| cards.iter().find(|c| c["code"] == code);
+    let mut checks: Vec<Check> = plan
+        .cards
+        .iter()
+        .map(|card| match find(&card.code) {
+            Some(found) => {
+                let initial = initial.as_deref();
+                let kept = status_only
+                    && card.note.is_empty()
+                    && card.state.as_deref().is_none_or(|s| Some(s) == initial);
+                check_card(plan, card, schema, initial, kept, found)
+            }
+            None => Check {
+                plan: plan.slug.clone(),
+                code: card.code.clone(),
+                absent: Some("missing"),
+                time: None,
+                differences: Vec::new(),
+            },
+        })
+        .collect();
+    let known: BTreeSet<&str> = plan.cards.iter().map(|c| c.code.as_str()).collect();
+    for card in cards {
+        let code = card["code"].as_str().unwrap_or_default();
+        if !known.contains(code) {
+            checks.push(Check {
+                plan: plan.slug.clone(),
+                code: code.to_owned(),
+                absent: Some("not in the snapshot"),
+                time: None,
+                differences: Vec::new(),
+            });
+        }
+    }
+    checks
+}
+
+fn check_card(
+    plan: &PlanImport,
+    card: &CardImport,
+    schema: &str,
+    initial: Option<&str>,
+    kept: bool,
+    found: &Value,
+) -> Check {
+    let fields = &found["fields"];
+    let at = |pointer: &str| fields.pointer(pointer).cloned().unwrap_or(Value::Null);
+    let text = |v: &Option<String>| v.clone().map_or(Value::Null, Value::from);
+    let mut differences = Vec::new();
+    let mut compare = |part: &'static str, field: &str, expected: Value, found: Value| {
+        if expected != found {
+            differences.push(Difference {
+                part,
+                field: field.to_owned(),
+                expected,
+                found,
+            });
+        }
+    };
+
+    compare(
+        "content",
+        "title",
+        card.title.clone().into(),
+        found["title"].clone(),
+    );
+    compare(
+        "content",
+        "type",
+        card.type_name.clone().into(),
+        at("/type/name"),
+    );
+    compare("content", "plan.lane", text(&card.lane), at("/plan/lane"));
+    compare(
+        "content",
+        "plan.phase",
+        text(&card.phase),
+        at("/plan/phase"),
+    );
+    compare(
+        "content",
+        "plan.order",
+        card.order.into(),
+        at("/plan/order"),
+    );
+    compare(
+        "content",
+        "lifecycle.merged_into",
+        text(&card.merged_into),
+        at("/lifecycle/merged_into"),
+    );
+    let data = match fields.get(schema) {
+        Some(Value::Object(found)) => found.clone(),
+        _ => Map::new(),
+    };
+    for key in card.data.keys().chain(data.keys()).collect::<BTreeSet<_>>() {
+        compare(
+            "content",
+            &format!("{schema}.{key}"),
+            card.data.get(key).cloned().unwrap_or(Value::Null),
+            data.get(key).cloned().unwrap_or(Value::Null),
+        );
+    }
+
+    let state = card.state.as_deref().or(initial).map(Value::from);
+    compare(
+        "state",
+        "workflow.state",
+        state.unwrap_or(Value::Null),
+        at("/workflow/state"),
+    );
+    let claimed = fields.pointer("/workflow/claimed").unwrap_or(&Value::Null);
+    if claimed != &Value::Bool(false) {
+        compare("state", "workflow.claimed", false.into(), claimed.clone());
+    }
+    let note = match at("/workflow/note") {
+        Value::Null => Value::from(""),
+        note => note,
+    };
+    compare("note", "workflow.note", card.note.clone().into(), note);
+    let time = match (&card.at, kept) {
+        (_, true) => Some("kept"),
+        (None, false) => Some("import"),
+        (Some(_), false) => None,
+    };
+    if let (Some(time), None) = (&card.at, time) {
+        compare(
+            "time",
+            "audit.updated_at",
+            time.clone().into(),
+            at("/audit/updated_at"),
+        );
+    }
+
+    let starts: Vec<Value> = fields
+        .pointer("/links/items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|item| item["kind"] == "start")
+        .map(|item| item["to"].clone())
+        .collect();
+    compare(
+        "links",
+        "links.start",
+        json!(card.deps),
+        Value::Array(starts),
+    );
+
+    Check {
+        plan: plan.slug.clone(),
+        code: card.code.clone(),
+        absent: None,
+        time,
+        differences,
+    }
+}
+
+/// How many checks found a card that does not match.
+pub fn failed(checks: &[Check]) -> usize {
+    checks.iter().filter(|c| !c.ok()).count()
+}
+
+/// The report: the server's answer, the per-card table, each difference, and the review
+/// list.
+pub fn text(answer: &Value, checks: Option<&[Check]>) -> String {
+    let mut out = String::new();
+    let cards = output::cell(&answer["cards"]);
+    match answer["plan"].as_str() {
+        Some(plan) => out.push_str(&format!(
+            "Imported the states of {cards} card(s) of {}/{plan}\n",
+            output::cell(&answer["project"])
+        )),
+        None => out.push_str(&format!(
+            "Imported {cards} card(s) into {}\n",
+            output::cell(&answer["project"])
+        )),
+    }
+    match checks {
+        None => out.push_str(
+            "\nNot checked: this CLI cannot map the snapshot as the server did; compare the cards by hand\n",
+        ),
+        Some(checks) => {
+            let headers = ["PLAN", "CARD", "CONTENT", "STATE", "NOTE", "TIME", "LINKS"];
+            let rows: Vec<Vec<String>> = checks
+                .iter()
+                .map(|c| {
+                    let mut row = vec![c.plan.clone(), c.code.clone()];
+                    row.extend(PARTS.iter().map(|p| c.part(p).to_owned()));
+                    row
+                })
+                .collect();
+            out.push('\n');
+            out.push_str(&output::table(&headers, &rows));
+            for c in checks {
+                if let Some(why) = c.absent {
+                    out.push_str(&format!("{}/{}: {why}\n", c.plan, c.code));
+                }
+                for d in &c.differences {
+                    out.push_str(&format!(
+                        "{}/{}: {} is {}, the snapshot has {}\n",
+                        c.plan,
+                        c.code,
+                        d.field,
+                        d.found,
+                        d.expected
+                    ));
+                }
+            }
+            match failed(checks) {
+                0 => out.push_str(&format!("All {} card(s) match the snapshot\n", checks.len())),
+                n => out.push_str(&format!(
+                    "{n} of {} card(s) do not match the snapshot\n",
+                    checks.len()
+                )),
+            }
+        }
+    }
+    let review = answer["review"].as_array().map_or(&[][..], Vec::as_slice);
+    if review.is_empty() {
+        out.push_str("\nNothing to review\n");
+    } else {
+        let at = |item: &Value, key: &str| output::cell(&item[key]);
+        let rows: Vec<Vec<String>> = review
+            .iter()
+            .map(|r| {
+                vec![
+                    at(r, "plan"),
+                    at(r, "card"),
+                    at(r, "reason"),
+                    at(r, "path"),
+                    at(r, "detail"),
+                ]
+            })
+            .collect();
+        out.push_str(&format!("\nTo review ({}):\n", review.len()));
+        out.push_str(&output::table(
+            &["PLAN", "CARD", "REASON", "PATH", "DETAIL"],
+            &rows,
+        ));
+    }
+    out
+}
+
+/// The report as JSON: the server's answer and the checks.
+pub fn json(answer: &Value, checks: Option<&[Check]>) -> Value {
+    let checks = checks.map(|checks| {
+        checks
+            .iter()
+            .map(|c| {
+                let mut parts = Map::new();
+                for p in PARTS {
+                    parts.insert(p.into(), c.part(p).into());
+                }
+                json!({
+                    "plan": c.plan,
+                    "card": c.code,
+                    "ok": c.ok(),
+                    "absent": c.absent,
+                    "parts": parts,
+                    "differences": c.differences.iter().map(|d| json!({
+                        "part": d.part, "field": d.field,
+                        "expected": d.expected, "found": d.found,
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect::<Vec<_>>()
+    });
+    json!({ "import": answer, "checks": checks })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn import() -> Import {
+        let snapshot = json!({
+            "format": "cardplan-artifact-snapshot/1",
+            "project": "demo", "schema": "demo", "shape": "database", "source": {},
+            "plans": [{"slug": "main", "title": "Main", "collections": {
+                "cards": [
+                    {"id": "A1", "updatedAt": "2026-01-01T00:00:00Z",
+                     "data": {"kind": "code", "title": "One"}},
+                    {"id": "A2", "updatedAt": "2026-01-01T00:00:00Z",
+                     "data": {"kind": "code", "title": "Two", "deps": ["A1"]}},
+                ],
+                "status": [{"id": "A2", "data": {"state": "review", "note": "Look.",
+                                                  "updatedAt": "2026-01-02T00:00:00Z"}}],
+                "meta": [],
+            }}],
+        });
+        cardplan_core::import::map(&snapshot, &[]).unwrap()
+    }
+
+    /// A card as the server lists it, matching the snapshot's `A2`.
+    fn a2() -> Value {
+        json!({"code": "A2", "title": "Two", "fields": {
+            "type": {"name": "code"},
+            "plan": {"order": 2},
+            "workflow": {"state": "review", "note": "Look.", "claimed": false},
+            "audit": {"updated_at": "2026-01-02T00:00:00.000Z"},
+            "links": {"items": [{"to": "A1", "kind": "start"}, {"to": "A1", "kind": "related"}]},
+        }})
+    }
+
+    fn a1() -> Value {
+        json!({"code": "A1", "title": "One", "fields": {
+            "type": {"name": "code"},
+            "plan": {"order": 1},
+            "workflow": {"state": "todo", "claimed": false},
+            "audit": {"updated_at": "2026-01-01T00:00:00.000Z"},
+        }})
+    }
+
+    fn checks(status_only: bool, cards: &[Value]) -> Vec<Check> {
+        let import = import();
+        check_plan(&import.plans[0], &import.schema, status_only, cards)
+    }
+
+    #[test]
+    fn matching_cards_pass_and_only_start_links_count() {
+        let found = checks(false, &[a1(), a2()]);
+        assert_eq!(failed(&found), 0, "{found:?}");
+        // A card with no status starts in the workflow's initial state, with no note.
+        assert_eq!(found[0].part("state"), "ok");
+        assert_eq!(found[0].part("note"), "ok");
+    }
+
+    #[test]
+    fn each_difference_names_its_part_field_and_both_values() {
+        let mut card = a2();
+        card["fields"]["workflow"]["note"] = json!("Other.");
+        card["fields"]["workflow"]["claimed"] = json!(true);
+        card["fields"]["links"]["items"] = json!([]);
+        let found = checks(false, &[a1(), card]);
+        let a2 = &found[1];
+        let parts: Vec<(&str, &str)> = a2
+            .differences
+            .iter()
+            .map(|d| (d.part, d.field.as_str()))
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                ("state", "workflow.claimed"),
+                ("note", "workflow.note"),
+                ("links", "links.start"),
+            ]
+        );
+        assert_eq!(a2.differences[1].expected, json!("Look."));
+        assert_eq!(a2.differences[1].found, json!("Other."));
+        assert_eq!(
+            [a2.part("content"), a2.part("state"), a2.part("time")],
+            ["ok", "differs", "ok"]
+        );
+        assert_eq!(failed(&found), 1);
+    }
+
+    #[test]
+    fn data_values_compare_both_ways() {
+        let mut card = a1();
+        card["fields"]["demo"] = json!({"extra": 1});
+        let found = checks(false, &[card, a2()]);
+        assert_eq!(found[0].differences.len(), 1, "{found:?}");
+        assert_eq!(found[0].differences[0].field, "demo.extra");
+        assert_eq!(found[0].differences[0].expected, Value::Null);
+    }
+
+    #[test]
+    fn missing_and_extra_cards_fail_without_part_results() {
+        let found = checks(false, &[a2(), json!({"code": "Z9", "fields": {}})]);
+        assert_eq!(found[0].absent, Some("missing"));
+        assert_eq!(found[2].code, "Z9");
+        assert_eq!(found[2].absent, Some("not in the snapshot"));
+        assert_eq!(found[2].part("state"), "-");
+        assert_eq!(failed(&found), 2);
+    }
+
+    #[test]
+    fn a_status_only_import_keeps_the_time_of_a_card_it_leaves_alone() {
+        let mut card = a1();
+        card["fields"]["audit"]["updated_at"] = json!("2026-12-01T00:00:00.000Z");
+        let found = checks(true, &[card.clone(), a2()]);
+        assert_eq!(failed(&found), 0, "{found:?}");
+        assert_eq!(found[0].part("time"), "kept");
+        // A whole import writes every card's time.
+        let found = checks(false, &[card, a2()]);
+        assert_eq!(found[0].part("time"), "differs");
+    }
+
+    #[test]
+    fn the_report_lists_cards_differences_and_review_items() {
+        let mut card = a2();
+        card["title"] = json!("Changed");
+        let found = checks(false, &[a1(), card]);
+        let answer = json!({"project": "demo", "cards": 2, "review": [
+            {"plan": "main", "card": "A1", "reason": "status_missing",
+             "path": "/plans/0/collections/cards/0/id", "detail": "no status document"},
+        ]});
+        let text = text(&answer, Some(&found));
+        assert!(text.starts_with("Imported 2 card(s) into demo\n"), "{text}");
+        assert!(
+            text.contains("main/A2: title is \"Changed\", the snapshot has \"Two\"\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("1 of 2 card(s) do not match the snapshot\n"),
+            "{text}"
+        );
+        assert!(text.contains("To review (1):\n"), "{text}");
+        let json = json(&answer, Some(&found));
+        assert_eq!(json["checks"][1]["parts"]["content"], "differs");
+        assert_eq!(json["checks"][1]["differences"][0]["field"], "title");
+
+        let unchecked = super::text(&answer, None);
+        assert!(unchecked.contains("Not checked"), "{unchecked}");
+    }
+}

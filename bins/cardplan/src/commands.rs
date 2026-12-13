@@ -121,6 +121,34 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 }
                 return Ok(());
             }
+            if let Some(mut resolved) = import::resolve(command, default)? {
+                if cli.json {
+                    resolved.prepared.write.rerun.insert(0, "--json".into());
+                }
+                let api = client()?;
+                let answer = resolved.prepared.send(api, &BodyFiles::default())?;
+                // Read back after the write, against the same mapping the server made.
+                let checks = match import::mapped(&resolved.snapshot) {
+                    Some(mapped) => Some(import::verify(
+                        &mapped,
+                        &resolved.project,
+                        resolved.plan.as_ref().map(|p| p.plan.as_str()),
+                        &mut |path: &str| api.get(path),
+                    )?),
+                    None => None,
+                };
+                if cli.json {
+                    output::json(&import::json(&answer, checks.as_deref()));
+                } else {
+                    print!("{}", import::text(&answer, checks.as_deref()));
+                }
+                return match checks.as_deref().map(import::failed) {
+                    Some(n) if n > 0 => Err(Failure::Local(format!(
+                        "{n} card(s) do not match the snapshot; the import itself was written"
+                    ))),
+                    _ => Ok(()),
+                };
+            }
             if let Some(mut report) = report::resolve(command, default, env.var("CARDPLAN_CLAIM"))?
             {
                 if cli.json {
@@ -551,6 +579,7 @@ pub fn prepare(
         | Command::Status(_)
         | Command::Note { .. }
         | Command::Export { .. }
+        | Command::Import(_)
         | Command::Cache(_) => unreachable!("run handles these first"),
     };
     Ok(prepared)
@@ -682,11 +711,13 @@ fn done_line(command: &Command, response: &Value, default: Option<&str>) -> Stri
         | Command::Status(_)
         | Command::Note { .. }
         | Command::Export { .. }
+        | Command::Import(_)
         | Command::Cache(_) => unreachable!("run handles these first"),
     }
 }
 
 mod card;
+mod import;
 mod plan;
 mod report;
 mod reserve;

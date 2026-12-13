@@ -997,3 +997,195 @@ fn a_plans_decisions_milestones_findings_and_links_round_trip() {
         "{missing:?}"
     );
 }
+
+/// The seed snapshot for `project`, read from the fixtures.
+fn seed_snapshot(project: &str) -> Value {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/import/db-plan");
+    let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
+    let jsonl = |file: &str| -> Value {
+        read(file)
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .collect()
+    };
+    json!({
+        "format": "cardplan-artifact-snapshot/1",
+        "project": project,
+        "schema": "seed",
+        "shape": "database",
+        "source": serde_json::from_str::<Value>(&read("source.json")).unwrap(),
+        "plans": [{
+            "slug": "main",
+            "title": "Seed plan",
+            "revision": "r1",
+            "collections": {
+                "cards": jsonl("cards.jsonl"),
+                "status": jsonl("status.jsonl"),
+                "meta": jsonl("meta.jsonl"),
+            },
+        }],
+    })
+}
+
+#[test]
+fn import_artifact_writes_the_snapshot_and_checks_every_card_against_it() {
+    let s = serve();
+    s.ok(&["project", "add", "demo"]);
+    let file = s.file("snapshot.json", &seed_snapshot("demo"));
+
+    let text = s.ok(&["import", "artifact", path(&file), "--project", "demo"]);
+    assert!(text.starts_with("Imported 9 card(s) into demo\n"), "{text}");
+    assert!(text.contains("All 9 card(s) match the snapshot"), "{text}");
+    let s2 = text
+        .lines()
+        .find(|l| l.starts_with("main") && l.contains(" S2 "))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert_eq!(
+        s2.split_whitespace().collect::<Vec<_>>(),
+        ["main", "S2", "ok", "ok", "ok", "ok", "ok"],
+        "{text}"
+    );
+    // What the mapping asks a person to look at comes after the cards.
+    let review = text
+        .split("To review")
+        .nth(1)
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(
+        review
+            .lines()
+            .any(|l| l.contains("T1") && l.contains("status_missing")),
+        "{text}"
+    );
+
+    // A second import finds the project taken and writes nothing.
+    let again = s.cli(&["import", "artifact", path(&file), "--project", "demo"]);
+    assert!(!again.status.success());
+    assert!(
+        String::from_utf8_lossy(&again.stderr).contains("not_clean"),
+        "{again:?}"
+    );
+}
+
+#[test]
+fn import_artifact_json_carries_the_answer_and_each_cards_parts() {
+    let s = serve();
+    s.ok(&["project", "add", "demo"]);
+    let file = s.file("snapshot.json", &seed_snapshot("demo"));
+    let out: Value = serde_json::from_str(&s.ok(&[
+        "--json",
+        "import",
+        "artifact",
+        path(&file),
+        "--project=demo",
+    ]))
+    .unwrap();
+    assert_eq!(out["import"]["cards"], 9, "{out}");
+    let checks = out["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 9, "{out}");
+    assert!(checks.iter().all(|c| c["ok"] == true), "{out}");
+    let s2 = checks.iter().find(|c| c["card"] == "S2").unwrap();
+    assert_eq!(
+        s2["parts"],
+        json!({"content": "ok", "state": "ok", "note": "ok", "time": "ok", "links": "ok"})
+    );
+}
+
+#[test]
+fn a_status_only_import_writes_states_and_reports_cards_that_differ() {
+    let s = serve();
+    s.ok(&["project", "add", "demo"]);
+    s.ok(&[
+        "plan",
+        "add",
+        "main",
+        "--title",
+        "Main",
+        "--workflow",
+        "deferrable",
+    ]);
+    let types = s.file("type.json", &json!({"types": {"code": {}}}));
+    s.ok(&["schema", "put", "type", "--file", path(&types)]);
+    for (code, order) in [("A1", "1"), ("A2", "2")] {
+        s.ok(&[
+            "card",
+            "add",
+            code,
+            "--plan=main",
+            &format!("--title=Card {code}"),
+            "--type=code",
+            &format!("--set=plan.order={order}"),
+        ]);
+    }
+    let snapshot = json!({
+        "format": "cardplan-artifact-snapshot/1",
+        "project": "demo",
+        "schema": "demo",
+        "shape": "database",
+        "source": {},
+        "plans": [{
+            "slug": "main",
+            "title": "Main",
+            "collections": {
+                "cards": [
+                    {"id": "A1", "updatedAt": "2026-01-01T00:00:00Z",
+                     "data": {"kind": "code", "title": "Card A1"}},
+                    {"id": "A2", "updatedAt": "2026-01-01T00:00:00Z",
+                     "data": {"kind": "code", "title": "Another title", "deps": ["A1"]}},
+                ],
+                "status": [
+                    {"id": "A1", "data": {"state": "done", "note": "Shipped.",
+                                          "updatedAt": "2026-01-02T03:04:05Z"}},
+                ],
+                "meta": [],
+            },
+        }],
+    });
+    let file = s.file("snapshot.json", &snapshot);
+    let out = s.cli(&[
+        "import",
+        "artifact",
+        path(&file),
+        "--status-only",
+        "--plan",
+        "demo/main",
+    ]);
+    let text = String::from_utf8(out.stdout.clone()).unwrap();
+    // The states are written; A2's content and links are not the snapshot's, so the
+    // check fails and says where.
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        text.starts_with("Imported the states of 1 card(s) of demo/main\n"),
+        "{out:?}"
+    );
+    let row = |code: &str| -> Vec<String> {
+        text.lines()
+            .find(|l| l.starts_with("main") && l.split_whitespace().nth(1) == Some(code))
+            .unwrap_or_else(|| panic!("{text}"))
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(
+        row("A1"),
+        ["main", "A1", "ok", "ok", "ok", "ok", "ok"],
+        "{text}"
+    );
+    assert_eq!(
+        row("A2"),
+        ["main", "A2", "differs", "ok", "ok", "kept", "differs"],
+        "{text}"
+    );
+    assert!(
+        text.contains("main/A2: title is \"Card A2\", the snapshot has \"Another title\""),
+        "{text}"
+    );
+    assert!(text.contains("1 of 2 card(s) do not match"), "{text}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("1 card(s) do not match the snapshot"),
+        "{out:?}"
+    );
+    let shown: Value = serde_json::from_str(&s.ok(&["--json", "card", "show", "A1"])).unwrap();
+    assert_eq!(shown["fields"]["workflow"]["state"], "done", "{shown}");
+    assert_eq!(shown["fields"]["workflow"]["note"], "Shipped.", "{shown}");
+}
