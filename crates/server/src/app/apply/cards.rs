@@ -499,7 +499,17 @@ fn prepare(
         let path = format!("{at}/lifecycle");
         if !lifecycle.is_null() {
             let l = object(&lifecycle, &path, &["archived_at", "merged_into"])?;
-            // `archived_at` is the export's, not applied; a merge left out is kept.
+            // `archived_at` is the export's: as stored it is no change, and archiving goes
+            // through its own route. A merge left out is kept.
+            let archived = card.stored.as_ref().is_some_and(|s| s.archived);
+            if l.get("archived_at")
+                .is_some_and(|a| a.is_null() == archived)
+            {
+                return Err(invalid(
+                    &format!("{path}/archived_at"),
+                    "an apply does not archive or unarchive a card; use card archive",
+                ));
+            }
             if l.get("merged_into")
                 .is_some_and(|merge| *merge != stored_merge)
             {

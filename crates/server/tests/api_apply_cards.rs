@@ -230,6 +230,19 @@ async fn an_export_with_links_merges_archives_and_numbers_applies_back_unchanged
         json!({"added": [], "changed": []})
     );
     assert_eq!(s.events().await.len(), events);
+    // An apply does not archive or unarchive.
+    for file in [
+        "cards: [{code: A4, fields: {lifecycle: {archived_at: null}}}]",
+        "cards: [{code: A1, fields: {lifecycle: {archived_at: '2026-12-10T09:00:00.000Z'}}}]",
+        "cards: [{code: N1, title: t, fields: {type: {name: code}, lifecycle: {archived_at: '2026-12-10T09:00:00.000Z'}}}]",
+    ] {
+        let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{file}: {body}");
+        assert_eq!(
+            body["detail"]["path"], "/cards/0/fields/lifecycle/archived_at",
+            "{file}: {body}"
+        );
+    }
     // A merge the lifecycle leaves out is kept.
     let file = "cards: [{code: A3, fields: {lifecycle: {archived_at: null}}}]";
     let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
