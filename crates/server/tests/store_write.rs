@@ -1374,6 +1374,7 @@ async fn recorded_decisions_supersede_the_last_and_reopening_marks_the_current_o
                 card: 1,
                 title: "T".into(),
                 body: body.into(),
+                at: None,
             }])
         })
     };
@@ -1456,6 +1457,7 @@ async fn a_decision_kept_under_an_earlier_plan_bumps_that_plan_when_reopened() {
             card: 1,
             title: "T".into(),
             body: "b".into(),
+            at: None,
         }])
     });
     store
@@ -1514,4 +1516,31 @@ async fn an_event_keeps_its_carried_time_only_for_imports() {
         rows[1],
         ("import".into(), "2020-01-01T00:00:00.000Z".into())
     );
+}
+
+#[tokio::test]
+async fn a_recorded_decision_keeps_its_carried_time_only_for_imports() {
+    let store = seeded().await;
+    create(&store, "w1", vec![("A1", fields(1, "todo", json!([])))]).await;
+    for (write_id, via) in [("w2", "cli"), ("w3", "import")] {
+        let logic = Logic::new(|_| {
+            ok(vec![Change::RecordDecision {
+                card: 1,
+                title: "T".into(),
+                body: "b".into(),
+                at: Some("2020-01-01T00:00:00.000Z".into()),
+            }])
+        });
+        let mut req = request(write_id, Some(1), Some("A1"));
+        req.identity.via = via.into();
+        store.execute(&req, &logic).await.unwrap();
+    }
+    let times: Vec<(String,)> =
+        sqlx::query_as("SELECT decided_at FROM decision WHERE card_id = 1 ORDER BY id")
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(times.len(), 2);
+    assert_ne!(times[0].0, "2020-01-01T00:00:00.000Z");
+    assert_eq!(times[1].0, "2020-01-01T00:00:00.000Z");
 }

@@ -138,3 +138,13 @@ fn a_state_outside_the_workflow_or_an_archived_card_is_refused() {
         "card_archived"
     );
 }
+
+#[test]
+fn a_merged_card_takes_its_source_status() {
+    let mut merged = card("code");
+    merged
+        .fields
+        .insert("lifecycle".into(), json!({"_v": 1, "merged_into": 2}));
+    let d = run(&merged, "done", "Folded into C2.").unwrap();
+    assert_eq!(d.card.fields["workflow"]["state"], "done");
+}

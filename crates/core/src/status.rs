@@ -439,7 +439,8 @@ pub struct ImportedStatus {
 
 /// Decides a status-only import of one card: writes the source's state and note as
 /// they are, with no claim, and checks no transition, readiness, gate or PR rule. The
-/// card must exist, not be archived or merged, and the state must be in the workflow;
+/// card must exist and not be archived (a merged card takes its source status too),
+/// and the state must be in the workflow;
 /// the modules' `on_change` still runs, so a decision card entering done needs a note
 /// (`decision_empty`) and records its decision.
 pub fn import(
@@ -450,9 +451,6 @@ pub fn import(
     let card = input.card.ok_or(StatusError::NotFound)?;
     if marked(card, "archived_at") {
         return Err(StatusError::CardArchived);
-    }
-    if marked(card, "merged_into") {
-        return Err(StatusError::CardMerged);
     }
     let old = CardHead::of(card);
     let from = old.state.clone().unwrap_or_default();
@@ -470,12 +468,15 @@ pub fn import(
         ])));
     }
     let mut draft = card.clone();
-    let value = serde_json::json!({
+    // An empty source note leaves the card without one.
+    let mut value = serde_json::json!({
         "state": status.to,
-        "note": status.note,
         "claim_hash": null,
         "claimed_at": null,
     });
+    if !status.note.is_empty() {
+        value["note"] = Value::from(status.note.as_str());
+    }
     builtin_schema(WORKFLOW_KEY)
         .expect("workflow is a built-in schema")
         .write(&mut draft, &value, true)

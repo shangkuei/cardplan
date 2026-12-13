@@ -329,6 +329,12 @@ async fn run(
             plan_schemas.extend(rows.into_iter().filter(|s| s.plan_id.is_some()));
         }
     }
+    let mut plan_history = Vec::new();
+    if let (Some(id), true) = (base.plan, plan.plan_history) {
+        for row in q!("plan_history").bind(id).fetch_all(&mut *tx).await? {
+            plan_history.push(row.try_get(0)?);
+        }
+    }
     let decision_history = match (&base.card, plan.decision_history) {
         (Some(card), true) => q!("decision_history")
             .bind(card.id)
@@ -453,6 +459,7 @@ async fn run(
         schemas: plan_schemas,
         edges,
         decision_history,
+        plan_history,
         merge_chain,
         merge_plan_archived,
         incoming,
@@ -1276,13 +1283,22 @@ async fn write(
                     return Err(internal(format!("token {id} not revocable")));
                 }
             }
-            Change::RecordDecision { card, title, body } => {
+            Change::RecordDecision {
+                card,
+                title,
+                body,
+                at,
+            } => {
                 in_project(card_project(tx, *card).await?, &format!("card {card}"))?;
+                let decided_at = match at {
+                    Some(at) if identity.via == IMPORT_VIA => at,
+                    _ => &auth.now,
+                };
                 let row = q!("insert_decision")
                     .bind(card)
                     .bind(title)
                     .bind(body)
-                    .bind(&auth.now)
+                    .bind(decided_at)
                     .fetch_one(&mut *tx)
                     .await?;
                 let id: i64 = row.try_get(0)?;

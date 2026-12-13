@@ -1,0 +1,278 @@
+//! `POST /api/v1/import/artifact/{project}?statusOnly=1&plan=PLAN`: the source states
+//! and notes of a plan's untouched cards.
+
+mod common;
+
+use axum::http::StatusCode;
+use common::server;
+use serde_json::{Value, json};
+
+const IMPORT: &str = "/api/v1/import/artifact/seed";
+const STATUS: &str = "/api/v1/import/artifact/seed?statusOnly=1&plan=main";
+
+fn fixture(file: &str) -> String {
+    let path = format!(
+        "{}/../../fixtures/import/db-plan/{file}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+fn jsonl(file: &str) -> Value {
+    fixture(file)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .collect()
+}
+
+fn snapshot() -> Value {
+    json!({
+        "format": "cardplan-artifact-snapshot/1",
+        "project": "seed",
+        "schema": "seed",
+        "shape": "database",
+        "source": serde_json::from_str::<Value>(&fixture("source.json")).unwrap(),
+        "plans": [{
+            "slug": "main",
+            "title": "Seed plan",
+            "revision": "r1",
+            "decisions": [{"title": "Seed decision", "body": "Seed decision body."}],
+            "collections": {
+                "cards": jsonl("cards.jsonl"),
+                "status": jsonl("status.jsonl"),
+                "meta": jsonl("meta.jsonl"),
+            },
+        }],
+    })
+}
+
+/// Project `seed` with the snapshot's plan and cards as content alone: every card in
+/// its initial state, with no status event and no recorded decision, as a plan built
+/// from its content (`apply`) leaves them.
+async fn with_untouched_plan() -> common::Server {
+    let s = server().await;
+    sqlx::query("INSERT INTO project (id, slug, name, created_at) VALUES (3, 'seed', 'Seed', 't')")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let (status, answer) = s
+        .send("POST", IMPORT, Some(&s.owner), Some("c1"), Some(snapshot()))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    for sql in [
+        "UPDATE card SET fields = json_remove(json_set(fields, '$.workflow.state', 'todo',
+           '$.audit.updated_at', '2026-12-01T00:00:00.000Z', '$.audit.updated_by', 'owner'),
+           '$.workflow.note') WHERE project_id = 3",
+        "DELETE FROM event WHERE kind = 'status'",
+        "DELETE FROM decision WHERE card_id IS NOT NULL",
+    ] {
+        sqlx::query(sql).execute(s.store.pool()).await.unwrap();
+    }
+    s
+}
+
+async fn status_only(s: &common::Server, key: &str, body: Value) -> (StatusCode, Value) {
+    s.send("POST", STATUS, Some(&s.owner), Some(key), Some(body))
+        .await
+}
+
+#[tokio::test]
+async fn untouched_cards_take_their_source_state_note_and_time() {
+    let s = with_untouched_plan().await;
+    let (status, answer) = status_only(&s, "s1", snapshot()).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    // S6 is still in todo with no note in the source: nothing to write.
+    assert_eq!(answer["cards"], 7, "{answer}");
+    assert_eq!(answer["plan"], "main", "{answer}");
+    assert!(
+        answer["review"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["reason"] == "status_missing" && r["card"] == "T1"),
+        "{answer}"
+    );
+
+    let (_, card) = s.get("/api/v1/cards/seed/S2", &s.owner).await;
+    let fields = &card["fields"];
+    assert_eq!(fields["workflow"]["state"], "review", "{card}");
+    assert_eq!(fields["workflow"]["note"], "種子備註 S2。", "{card}");
+    assert_eq!(
+        fields["audit"]["updated_at"], "2026-01-06T11:00:00.000Z",
+        "{card}"
+    );
+    assert_eq!(fields["audit"]["updated_by"], "artifact", "{card}");
+    // Active in the source, and no claim here.
+    let (_, s8) = s.get("/api/v1/cards/seed/S8", &s.owner).await;
+    assert_eq!(s8["fields"]["workflow"]["state"], "doing", "{s8}");
+    assert_eq!(s8["fields"]["workflow"]["claimed"], false, "{s8}");
+    // S3 is merged into S2 and still takes its status.
+    let (_, s3) = s.get("/api/v1/cards/seed/S3", &s.owner).await;
+    assert_eq!(s3["fields"]["workflow"]["state"], "done", "{s3}");
+
+    let rows: Vec<(String, String, String, String, i64)> = sqlx::query_as(
+        "SELECT e.via, e.actor, e.created_at, c.code, e.seq FROM event e
+           JOIN card c ON c.id = e.card_id WHERE e.kind = 'status' ORDER BY e.seq",
+    )
+    .fetch_all(s.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 7, "{rows:?}");
+    assert!(rows.iter().all(|r| r.0 == "import" && r.1 == "artifact"));
+    assert_eq!(
+        rows.iter().map(|r| r.4).collect::<Vec<_>>(),
+        (0..7).collect::<Vec<_>>()
+    );
+    let s2 = rows.iter().find(|r| r.3 == "S2").unwrap();
+    assert_eq!(s2.2, "2026-01-06T11:00:00.000Z");
+
+    // The same write replays; a new one finds the plan touched.
+    let (status, again) = status_only(&s, "s1", snapshot()).await;
+    assert_eq!((status, &again), (StatusCode::OK, &answer));
+    let (status, taken) = status_only(&s, "s2", snapshot()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{taken}");
+    assert_eq!(taken["code"], "not_clean", "{taken}");
+    assert!(
+        taken["detail"]["cards"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("S2"))
+    );
+}
+
+#[tokio::test]
+async fn a_claimed_card_or_one_with_history_is_not_clean_and_nothing_is_written() {
+    let s = with_untouched_plan().await;
+    sqlx::query(
+        "UPDATE card SET fields = json_set(fields, '$.workflow.claim_hash', 'h')
+          WHERE code = 'S6'",
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (status, answer) = status_only(&s, "n1", snapshot()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(answer["code"], "not_clean");
+    assert_eq!(answer["detail"]["cards"], json!(["S6"]), "{answer}");
+    let (events,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM event WHERE kind = 'status'")
+        .fetch_one(s.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(events, 0);
+
+    let s = with_untouched_plan().await;
+    sqlx::query(
+        "INSERT INTO decision (plan_id, ord, card_id, title, body, decided_at)
+         SELECT plan_id, 99, id, 'T', 'B', 't' FROM card WHERE code = 'S1'",
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (status, answer) = status_only(&s, "n2", snapshot()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(answer["detail"]["cards"], json!(["S1"]), "{answer}");
+}
+
+#[tokio::test]
+async fn every_source_card_must_name_a_card_of_the_plan() {
+    let s = with_untouched_plan().await;
+    let mut snap = snapshot();
+    let cards = snap["plans"][0]["collections"]["cards"]
+        .as_array_mut()
+        .unwrap();
+    let mut extra = cards[0].clone();
+    extra["id"] = json!("S10");
+    cards.push(extra);
+    let (status, answer) = status_only(&s, "u1", snap).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(
+        answer["detail"]["path"], "/plans/0/collections/cards/9/id",
+        "{answer}"
+    );
+    assert_eq!(answer["detail"]["reason"], "unknown_card", "{answer}");
+
+    let mut other = snapshot();
+    other["plans"][0]["slug"] = json!("other");
+    let (status, answer) = status_only(&s, "u2", other).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(answer["detail"]["path"], "/plans", "{answer}");
+}
+
+#[tokio::test]
+async fn the_query_names_the_plan_only_with_status_only() {
+    let s = with_untouched_plan().await;
+    for (uri, path) in [
+        ("/api/v1/import/artifact/seed?statusOnly=1", "?plan"),
+        ("/api/v1/import/artifact/seed?plan=main", "?plan"),
+        (
+            "/api/v1/import/artifact/seed?statusOnly=yes&plan=main",
+            "?statusOnly",
+        ),
+        (
+            "/api/v1/import/artifact/seed?statusOnly=1&plan=main&x=1",
+            "?x",
+        ),
+    ] {
+        let (status, answer) = s
+            .send("POST", uri, Some(&s.owner), Some("q1"), Some(snapshot()))
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {answer}");
+        assert_eq!(answer["detail"]["path"], path, "{uri}: {answer}");
+    }
+    let (status, answer) = s
+        .send(
+            "POST",
+            "/api/v1/import/artifact/seed?statusOnly=1&plan=nope",
+            Some(&s.owner),
+            Some("q2"),
+            Some(snapshot()),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+}
+
+#[tokio::test]
+async fn a_decision_card_done_in_the_source_records_its_decision_at_the_source_time() {
+    let s = with_untouched_plan().await;
+    sqlx::query(
+        "UPDATE schema_def SET body = json_set(body, '$.types.decision.behaviours',
+           json('[\"decision_on_done\"]')) WHERE project_id = 3 AND name = 'type'",
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (status, answer) = status_only(&s, "d1", snapshot()).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["decisions"], 1, "{answer}");
+    let (body, at): (String, String) = sqlx::query_as(
+        "SELECT d.body, d.decided_at FROM decision d JOIN card c ON c.id = d.card_id
+          WHERE c.code = 'S7'",
+    )
+    .fetch_one(s.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        (body.as_str(), at.as_str()),
+        ("種子備註 S7。", "2026-01-07T09:30:00.000Z")
+    );
+
+    // A decision finished with no note is refused, and nothing is written.
+    let s = with_untouched_plan().await;
+    sqlx::query(
+        "UPDATE schema_def SET body = json_set(body, '$.types.decision.behaviours',
+           json('[\"decision_on_done\"]')) WHERE project_id = 3 AND name = 'type'",
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let mut empty = snapshot();
+    empty["plans"][0]["collections"]["status"][6]["data"]["note"] = json!("");
+    let (status, answer) = status_only(&s, "d2", empty).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(answer["detail"]["reason"], "decision_empty", "{answer}");
+    assert_eq!(
+        answer["detail"]["path"], "/plans/0/collections/cards/6",
+        "{answer}"
+    );
+}

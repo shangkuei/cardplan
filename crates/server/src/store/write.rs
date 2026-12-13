@@ -208,6 +208,8 @@ pub struct ReadPlan {
     pub codes_reachable: bool,
     /// Whether to check if the route card ever recorded a decision.
     pub decision_history: bool,
+    /// Whether to load [`Snapshot::plan_history`] for the route's plan.
+    pub plan_history: bool,
     /// A card code of the route's project whose head to load, with the stored merges
     /// followed from it into [`Snapshot::merge_chain`].
     pub merge_code: Option<String>,
@@ -333,6 +335,9 @@ pub struct Snapshot {
     pub edges: Vec<Edge>,
     /// When asked for, whether the route card ever recorded a decision.
     pub decision_history: bool,
+    /// When asked for, the route plan's cards that have a status event or recorded a
+    /// decision, by id.
+    pub plan_history: Vec<i64>,
     /// Stored merges `(card, merged into)` followed from [`ReadPlan::merge_code`].
     pub merge_chain: Vec<(i64, i64)>,
     /// Whether the plan of the [`ReadPlan::merge_code`] card is archived.
@@ -551,6 +556,9 @@ pub enum Change {
         title: String,
         /// Body.
         body: String,
+        /// The decision time an import carries (its status event's); any other write's
+        /// decision takes the write's time.
+        at: Option<String>,
     },
     /// Add a decision with no source card to the route's plan, decided at the write's
     /// time, and bump the plan's version. Owners only.
