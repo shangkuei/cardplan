@@ -288,6 +288,9 @@ async fn a_malformed_reservation_is_refused() {
         (number("", "T-1", "demo/A1"), "/namespace"),
         (number("a b", "T-1", "demo/A1"), "/namespace"),
         (number("1test", "T-1", "demo/A1"), "/namespace"),
+        (number("ls", "T-1", "demo/A1"), "/namespace"),
+        (number("release", "T-1", "demo/A1"), "/namespace"),
+        (number("help", "T-1", "demo/A1"), "/namespace"),
         (number(&"n".repeat(33), "T-1", "demo/A1"), "/namespace"),
         (
             json!({"namespace": 1, "value": "T-1", "card": "demo/A1"}),
@@ -418,6 +421,16 @@ async fn an_archived_or_merged_card_still_takes_numbers() {
     let (code, body) = reserve(&s, &s.owner, "k1", number("test", "T-1", "demo/A1")).await;
     assert_eq!(code, StatusCode::CREATED, "{body}");
     let (code, body) = release(&s, &s.owner, "r1", "test/T-1").await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    sqlx::query(
+        r#"UPDATE card SET fields = json_set(fields, '$.lifecycle.merged_into', 1) WHERE id = 2"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (code, body) = reserve(&s, &s.owner, "k2", number("test", "T-2", "demo/B1")).await;
+    assert_eq!(code, StatusCode::CREATED, "{body}");
+    let (code, body) = release(&s, &s.owner, "r2", "test/T-2").await;
     assert_eq!(code, StatusCode::OK, "{body}");
 }
 

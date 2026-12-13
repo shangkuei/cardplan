@@ -100,9 +100,12 @@ pub fn prepare(command: &Command, default: Option<&str>) -> Result<Option<Prepar
                     encode(value)
                 ),
                 body: b"{}".to_vec(),
+                // After `--`, which the rerun line keeps last, so a number that reads
+                // like a flag stays a number.
                 rerun: vec![
                     "reserve".into(),
                     "release".into(),
+                    "--".into(),
                     namespace.clone(),
                     value.clone(),
                 ],
@@ -125,9 +128,10 @@ pub fn prepare(command: &Command, default: Option<&str>) -> Result<Option<Prepar
                     body: serde_json::to_vec(&body).expect("a JSON value serializes"),
                     rerun: vec![
                         "reserve".into(),
+                        format!("--card={card}"),
+                        "--".into(),
                         namespace.clone(),
                         value.clone(),
-                        format!("--card={card}"),
                     ],
                     content: false,
                 },
@@ -180,7 +184,7 @@ mod tests {
         );
         assert_eq!(
             p.write.rerun,
-            ["reserve", "test", "Rx9-57", "--card=demo/A1"]
+            ["reserve", "--card=demo/A1", "--", "test", "Rx9-57"]
         );
         // A number may start with a hyphen.
         let p = prepared(&["cardplan", "reserve", "test", "-1", "--card", "other/B2"]);
@@ -205,6 +209,52 @@ mod tests {
         assert!(prepare(&cli.command, Some("demo")).is_err());
     }
 
+    /// The words of `line` as the shell reads them; enough for [`crate::write::quote`].
+    fn words(line: &str) -> Vec<String> {
+        let (mut out, mut word, mut quoted, mut any) = (Vec::new(), String::new(), false, false);
+        for c in line.chars() {
+            match c {
+                '\'' => {
+                    quoted = !quoted;
+                    any = true;
+                }
+                ' ' if !quoted => {
+                    if any || !word.is_empty() {
+                        out.push(std::mem::take(&mut word));
+                    }
+                    any = false;
+                }
+                c => word.push(c),
+            }
+        }
+        if any || !word.is_empty() {
+            out.push(word);
+        }
+        out
+    }
+
+    #[test]
+    fn rerun_lines_send_the_same_write_whatever_the_number() {
+        for args in [
+            &["cardplan", "reserve", "--card", "A1", "test", "--", "-h"][..],
+            &[
+                "cardplan", "reserve", "--card", "A1", "test", "--", "--json",
+            ],
+            &["cardplan", "reserve", "release", "test", "--", "-V"],
+            &["cardplan", "reserve", "release", "test", "x y"],
+        ] {
+            let p = prepared(args);
+            let line = crate::write::rerun_line("http://s", &p.write, "w1", None);
+            let again = Cli::parse_args(words(&line)).unwrap_or_else(|e| panic!("{line}: {e}"));
+            let q = prepare(&again.command, None).unwrap().unwrap();
+            assert_eq!(
+                (q.write.path, q.write.body, q.write_id),
+                (p.write.path.clone(), p.write.body.clone(), "w1".to_owned()),
+                "{line}"
+            );
+        }
+    }
+
     #[test]
     fn release_names_the_number_in_the_path() {
         let p = prepared(&["cardplan", "reserve", "release", "test", "rx9 57/a"]);
@@ -213,7 +263,10 @@ mod tests {
             "/api/v1/reservations/test/rx9%2057%2Fa/release"
         );
         assert_eq!(p.write.body, b"{}");
-        assert_eq!(p.write.rerun, ["reserve", "release", "test", "rx9 57/a"]);
+        assert_eq!(
+            p.write.rerun,
+            ["reserve", "release", "--", "test", "rx9 57/a"]
+        );
     }
 
     #[test]

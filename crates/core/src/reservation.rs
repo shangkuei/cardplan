@@ -1,4 +1,4 @@
-//! Reserved numbers: the key that reserving, releasing, imports and `apply` compare.
+//! Reserved numbers: the key every reserved number is compared by.
 
 use unicode_normalization::UnicodeNormalization;
 
