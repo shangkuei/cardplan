@@ -6,6 +6,7 @@ pub mod error;
 pub mod module;
 pub mod prompt;
 pub mod readiness;
+pub mod reservation;
 pub mod schema;
 pub mod status;
 pub mod workflow;

@@ -806,3 +806,61 @@ fn a_session_claims_reports_and_resends_a_kept_write_first() {
         "{out:?}"
     );
 }
+
+#[test]
+fn reserve_gives_numbers_lists_them_and_releases_one() {
+    let s = serve();
+    s.ok(&["project", "add", "demo"]);
+    s.ok(&["plan", "add", "r", "--title=Round", "--workflow=merge"]);
+    let types = s.file("type.json", &json!({"types": {"op": {}}}));
+    s.ok(&["schema", "put", "type", "--file", path(&types)]);
+    s.ok(&[
+        "card",
+        "add",
+        "--plan=r",
+        "C1",
+        "--title=Build",
+        "--type=op",
+    ]);
+    s.ok(&[
+        "card",
+        "add",
+        "--plan=r",
+        "C2",
+        "--title=After",
+        "--type=op",
+    ]);
+
+    assert_eq!(
+        s.ok(&["reserve", "test", "Rx9-57", "--card", "C1"]),
+        "Reserved test Rx9-57 for demo/C1\n"
+    );
+    s.ok(&["reserve", "device", "HW-18", "--card", "demo/C2"]);
+    // Another spelling of a taken number is refused.
+    let out = s.cli(&["reserve", "test", "rx9 - 57", "--card", "C2"]);
+    assert!(!out.status.success(), "{out:?}");
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("reservation_taken"), "{err}");
+
+    let listed = s.ok(&["reserve", "ls", "--namespace", "test"]);
+    assert!(listed.starts_with("NAMESPACE"), "{listed}");
+    assert!(
+        listed.contains("Rx9-57") && !listed.contains("HW-18"),
+        "{listed}"
+    );
+
+    let released = s.ok(&["reserve", "release", "test", "rx9-57"]);
+    assert!(
+        released.starts_with("Released test Rx9-57 of demo/C1 at "),
+        "{released}"
+    );
+    let listed: Value =
+        serde_json::from_str(&s.ok(&["--json", "reserve", "ls", "--card", "C1"])).unwrap();
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1, "{listed}");
+    assert!(listed["items"][0]["released_at"].is_string(), "{listed}");
+    let prime: Value = serde_json::from_str(&s.ok(&["--json", "prime", "C1"])).unwrap();
+    assert_eq!(prime["reserved"], json!({}), "{prime}");
+    // Still taken after its release.
+    let out = s.cli(&["reserve", "test", "Rx9-57", "--card", "C2"]);
+    assert!(!out.status.success(), "{out:?}");
+}

@@ -7,8 +7,9 @@ use super::sqlite::{
 };
 use super::{
     Auth, Base, CardHead, CardRef, Change, Constraint, Decision, Edge, Identity, InboxItem,
-    Outcome, PlanUse, Receipt, Rejection, Resolved, SchemaRow, Scope, Snapshot, SqliteStore,
-    StateRow, StoreError, TransitionRow, WorkflowRows, WriteLogic, WriteRequest, WriteStore,
+    NumberItem, Outcome, PlanUse, Receipt, Rejection, Resolved, SchemaRow, Scope, Snapshot,
+    SqliteStore, StateRow, StoreError, TransitionRow, WorkflowRows, WriteLogic, WriteRequest,
+    WriteStore,
 };
 use serde_json::{Map, Value};
 use sqlx::sqlite::SqliteRow;
@@ -88,7 +89,7 @@ async fn run(
     logic: &dyn WriteLogic,
 ) -> Result<Outcome, Failure> {
     let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let (auth, card_id, route_plan, inbox) = match authorize(&mut tx, request).await? {
+    let (auth, card_id, route_plan, inbox, reservation) = match authorize(&mut tx, request).await? {
         Ok(found) => found,
         Err(rejection) => return Ok(Outcome::Rejected(rejection)),
     };
@@ -108,12 +109,13 @@ async fn run(
         None => None,
     };
     // The plan the write is about: the route card's, the one the route names, or the
-    // plan of the route inbox item's card.
+    // plan of the card of the route's inbox item or reserved number.
     let home_plan = card
         .as_ref()
         .map(|c| c.plan_id)
         .or(route_plan)
-        .or(inbox.as_ref().map(|i| i.plan_id));
+        .or(inbox.as_ref().map(|i| i.plan_id))
+        .or(reservation.as_ref().map(|r| r.plan_id));
     let plan_archived = match home_plan {
         Some(id) => q!("plan_archived")
             .bind(id)
@@ -133,6 +135,7 @@ async fn run(
         plan_archived,
         schemas: base_schemas,
         inbox,
+        reservation,
     };
     let mut plan = logic.plan_reads(&base, request);
     for ids in [
@@ -470,9 +473,18 @@ async fn run(
     })
 }
 
-/// The authorization, the route card's id, the route plan's id and the route's inbox
-/// item.
-type Authorized = Result<(Auth, Option<i64>, Option<i64>, Option<InboxItem>), Rejection>;
+/// The authorization, the route card's id, the route plan's id, the route's inbox item
+/// and the route's reserved number.
+type Authorized = Result<
+    (
+        Auth,
+        Option<i64>,
+        Option<i64>,
+        Option<InboxItem>,
+        Option<NumberItem>,
+    ),
+    Rejection,
+>;
 
 /// Token validity, project scope, then the card and its plan scope, all inside the lock.
 async fn authorize(
@@ -533,13 +545,45 @@ async fn authorize(
             plan_id: row.try_get(2)?,
             handled_at: row.try_get(3)?,
         };
-        return Ok(Ok((auth, None, None, Some(item))));
+        return Ok(Ok((auth, None, None, Some(item), None)));
+    }
+    if let Some(number) = &request.route.reservation {
+        let route = &request.route;
+        if route.project.is_some() || route.card.is_some() || route.plan.is_some() {
+            return Err(internal("reservation route with a project, card or plan"));
+        }
+        // Only owners release numbers: a session is refused whatever the number, before
+        // it is read, as for inbox items.
+        if scope == Scope::Session {
+            return Ok(Err(Rejection::OutOfScope));
+        }
+        let Some(row) = q!("reservation_item")
+            .bind(&number.namespace)
+            .bind(&number.key)
+            .fetch_optional(&mut *tx)
+            .await?
+        else {
+            return Ok(Err(Rejection::NotFound));
+        };
+        auth.project_id = Some(row.try_get(4)?);
+        let item = NumberItem {
+            namespace: number.namespace.clone(),
+            value: row.try_get(0)?,
+            key: number.key.clone(),
+            card_id: row.try_get(1)?,
+            code: row.try_get(2)?,
+            plan_id: row.try_get(3)?,
+            project: row.try_get(5)?,
+            reserved_at: row.try_get(6)?,
+            released_at: row.try_get(7)?,
+        };
+        return Ok(Ok((auth, None, None, None, Some(item))));
     }
     let Some(slug) = &request.route.project else {
         if request.route.card.is_some() || request.route.plan.is_some() {
             return Err(internal("card or plan route without a project"));
         }
-        return Ok(Ok((auth, None, None, None)));
+        return Ok(Ok((auth, None, None, None, None)));
     };
     let row = q!("project_scope")
         .bind(token)
@@ -596,7 +640,7 @@ async fn authorize(
         }
     };
     let Some(code) = &request.route.card else {
-        return Ok(Ok((auth, None, plan, None)));
+        return Ok(Ok((auth, None, plan, None, None)));
     };
     let Some(row) = q!("card_scope")
         .bind(token)
@@ -616,7 +660,7 @@ async fn authorize(
     if !row.try_get::<bool, _>(1)? {
         return Ok(Err(Rejection::OutOfScope));
     }
-    Ok(Ok((auth, Some(row.try_get(0)?), plan, None)))
+    Ok(Ok((auth, Some(row.try_get(0)?), plan, None, None)))
 }
 
 /// A receipt answers only the same identity and the same request bytes.
@@ -1327,6 +1371,51 @@ async fn write(
                 // settles one in between.
                 if handled != auth.now {
                     return Err(internal(format!("inbox item {id} was already handled")));
+                }
+            }
+            Change::Reserve {
+                card,
+                namespace,
+                value,
+                key,
+            } => {
+                admin("reserve numbers")?;
+                in_project(card_project(tx, *card).await?, &format!("card {card}"))?;
+                // A key its namespace holds already, live or released, is the primary key's
+                // `reservation_taken` conflict.
+                q!("insert_reservation")
+                    .bind(namespace)
+                    .bind(value)
+                    .bind(key)
+                    .bind(card)
+                    .bind(&auth.now)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            Change::Release { namespace, key } => {
+                admin("release numbers")?;
+                let Some(row) = q!("reservation_item")
+                    .bind(namespace)
+                    .bind(key)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                else {
+                    return Err(internal(format!("no reserved number {namespace}/{key}")));
+                };
+                in_project(Some(row.try_get(4)?), &format!("number {namespace}/{key}"))?;
+                let released: String = q!("release_reservation")
+                    .bind(namespace)
+                    .bind(key)
+                    .bind(&auth.now)
+                    .fetch_one(&mut *tx)
+                    .await?
+                    .try_get(0)?;
+                // The logic releases only live numbers; under the write lock nothing else
+                // releases one in between.
+                if released != auth.now {
+                    return Err(internal(format!(
+                        "number {namespace}/{key} was already released"
+                    )));
                 }
             }
             Change::Inbox {

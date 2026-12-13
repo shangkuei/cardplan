@@ -76,6 +76,7 @@ fn write(write_id: &str, token: i64, state: &str) -> WriteRequest {
             card: Some("A1".into()),
             plan: None,
             inbox: None,
+            reservation: None,
         },
         method: "POST",
         path_and_query: "/api/v1/cards/demo/A1/status",

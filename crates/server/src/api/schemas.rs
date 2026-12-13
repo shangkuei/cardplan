@@ -81,6 +81,7 @@ async fn writing<S: Store>(
             card: None,
             plan: None,
             inbox: None,
+            reservation: None,
         };
         let request = write_request(&caller, route, &method, &uri, &headers, &raw)?;
         let registry = app.registry();
