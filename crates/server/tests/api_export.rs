@@ -123,7 +123,7 @@ async fn an_export_holds_the_plans_whole_content() {
         ])
     );
     // Cards by id: content without versions, workflow or audit, a nullable built-in
-    // field the card has not as null, link and merge targets as codes, live numbers only.
+    // field (or group) the card has not as null, link and merge targets as codes, live numbers only.
     assert_eq!(
         doc["cards"],
         json!([
@@ -133,7 +133,7 @@ async fn an_export_holds_the_plans_whole_content() {
                 "lifecycle": {"archived_at": null, "merged_into": null},
                 "links": {"items": []},
                 "extra": {"model": "m1"},
-            }},
+            }, "reserved": []},
             {"code": "A2", "title": "Second \"card\"", "fields": {
                 "plan": {"project_id": 1, "plan_id": 1, "lane": "a", "phase": null, "order": null},
                 "type": {"name": "code"},
@@ -322,6 +322,11 @@ async fn bad_stored_cards_export_as_card_reads_show_them() {
                 r#"{"_v": 1, "merged_into": 99}"#,
             ),
         ),
+        (
+            7,
+            "X3",
+            card(r#"{"_v": 1, "items": []}"#, "{}").replace(r#", "lifecycle": {}"#, ""),
+        ),
     ] {
         sqlx::query("INSERT INTO card (id, code, title, fields) VALUES (?, ?, ?, ?)")
             .bind(id)
@@ -336,7 +341,7 @@ async fn bad_stored_cards_export_as_card_reads_show_them() {
     // A link or merge to no card of the project shows as null, as in card reads.
     let (_, listed) = s.get("/api/v1/plans/other/x/cards", &s.owner).await;
     let cards = doc["cards"].as_array().unwrap();
-    assert_eq!(cards.len(), 2);
+    assert_eq!(cards.len(), 3);
     for (exported, read) in cards.iter().zip(listed["cards"].as_array().unwrap()) {
         assert_eq!(exported["fields"]["links"], read["fields"]["links"]);
     }
@@ -345,4 +350,9 @@ async fn bad_stored_cards_export_as_card_reads_show_them() {
         json!([{"to": null, "kind": "start"}])
     );
     assert_eq!(cards[1]["fields"]["lifecycle"]["merged_into"], Value::Null);
+    // A card stored without a lifecycle exports it as nulls.
+    assert_eq!(
+        cards[2]["fields"]["lifecycle"],
+        json!({"archived_at": null, "merged_into": null})
+    );
 }

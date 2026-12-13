@@ -12,6 +12,9 @@ use axum::http::{HeaderMap, Method, Uri, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
+/// The media type of a plan export.
+pub const YAML: &str = "application/yaml; charset=utf-8";
+
 /// `GET /api/v1/projects`: the projects the caller may read.
 pub async fn list<S: Store>(
     State(app): State<Shared<S>>,
@@ -108,9 +111,6 @@ pub async fn export<S: Store>(
     };
     run.await.unwrap_or_else(IntoResponse::into_response)
 }
-
-/// The media type of a plan export.
-pub const YAML: &str = "application/yaml; charset=utf-8";
 
 /// `PATCH /api/v1/plans/{project}/{plan}`: edits the plan's settings (owner).
 pub async fn edit<S: Store>(

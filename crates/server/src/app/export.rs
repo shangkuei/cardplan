@@ -13,6 +13,9 @@ use std::collections::HashMap;
 /// state and history are not content.
 const NOT_CONTENT: [&str; 2] = ["workflow", "audit"];
 
+/// Built-in groups that hold nullable fields and nothing a card must have.
+const NULLABLE_GROUPS: [&str; 1] = ["lifecycle"];
+
 /// A YAML node whose mappings keep the order they are built in, so the file reads top
 /// down; plain values keep the key order of their maps.
 #[derive(Debug)]
@@ -213,9 +216,8 @@ pub async fn export<S: ReadStore>(
             ("title", val(head.title.clone())),
             ("fields", Node::Value(fields)),
         ];
-        if let Some(numbers) = reserved.remove(head.code.as_str()) {
-            card.push(("reserved", Node::List(numbers)));
-        }
+        let numbers = reserved.remove(head.code.as_str()).unwrap_or_default();
+        card.push(("reserved", Node::List(numbers)));
         cards.push(Node::Map(card));
     }
 
@@ -267,6 +269,10 @@ fn content_of(
             m.remove(name);
         }
         // A cleared built-in field reads as null, the way a file clears it.
+        // A built-in group the card does not store at all is all nulls too.
+        for name in NULLABLE_GROUPS {
+            m.entry(name).or_insert_with(|| Value::Object(Map::new()));
+        }
         for (name, value) in m.iter_mut() {
             let (Some(schema), Value::Object(fields)) = (builtin_schema(name), value) else {
                 continue;
