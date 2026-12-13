@@ -1,0 +1,235 @@
+//! The `database` shape: a page whose cards, statuses and shared opening text live in
+//! its database collections `cards`, `status` and `meta`.
+
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::{CardImport, Cx, DataField, DecisionImport, Doc, Kind, PlanImport, definition};
+
+/// The source key of a card's merge target.
+pub(super) const MERGED_INTO: &str = "mergedInto";
+
+/// The card kinds the source uses: the type each becomes, the shared opening text it
+/// starts with, and whether it asks for a pull request on review.
+const KINDS: [(&str, &str, bool); 6] = [
+    ("code", "preamble", true),
+    ("op", "op_preamble", false),
+    ("operator", "op_preamble", false),
+    ("review", "preamble", false),
+    ("decision", "preamble", false),
+    ("docs", "preamble", false),
+];
+
+/// Card keys that go into the data schema.
+const DATA: [DataField; 15] = [
+    ("titleEn", "title_en", Kind::Text, Some("title_en")),
+    ("brief", "brief", Kind::Text, Some("summary")),
+    ("asks", "asks", Kind::TextList, Some("asks")),
+    ("prompt", "prompt", Kind::Text, Some("prompt")),
+    ("model", "model", Kind::Text, Some("model")),
+    ("effort", "effort", Kind::Text, Some("effort")),
+    ("plan", "detail_url", Kind::Text, None),
+    ("planText", "detail_label", Kind::Text, None),
+    ("priority", "priority", Kind::Text, None),
+    // `decision` is a built-in name, so the field takes another.
+    ("decision", "decision_text", Kind::Text, None),
+    ("decision_zh", "decision_zh", Kind::Text, None),
+    ("decisions", "decisions", Kind::Text, None),
+    ("inventory", "inventory", Kind::Text, None),
+    ("phase1_zh", "phase1_zh", Kind::Text, None),
+    ("order", "order", Kind::Integer, None),
+];
+
+/// Card keys the import leaves out: the status lives in its own collection, and the
+/// document carries the time the card was written.
+const DROPPED: [&str; 2] = ["status", "updatedAt"];
+
+/// Card keys the mapping reads itself.
+const CORE: [&str; 6] = ["title", "kind", "category", "phase", "deps", MERGED_INTO];
+
+/// The type settings and the data schema definition.
+pub(super) fn settings(schema: &str, plans: &[PlanImport]) -> (Value, Value) {
+    let used: BTreeSet<&str> = plans
+        .iter()
+        .flat_map(|p| p.cards.iter().map(|c| c.type_name.as_str()))
+        .collect();
+    let types: Map<String, Value> = KINDS
+        .iter()
+        .filter(|(kind, ..)| used.contains(kind))
+        .map(|(kind, preamble, pr)| {
+            let mut def = json!({"schemas": [schema], "preamble": preamble});
+            if *pr {
+                def["behaviours"] = json!(["pr_on_review"]);
+            }
+            ((*kind).to_owned(), def)
+        })
+        .collect();
+    (json!({ "types": types }), definition(&DATA, &[]))
+}
+
+/// The plan's decisions, shared opening texts and cards.
+pub(super) fn plan(cx: &mut Cx, obj: &Map<String, Value>, at: &str, plan: &mut PlanImport) {
+    decisions(cx, obj, at, plan);
+    let path = format!("{at}/collections");
+    let collections = match obj.get("collections") {
+        Some(Value::Object(c)) => c,
+        Some(_) => return cx.issue(&path, "invalid", Some("an object".into())),
+        None => return cx.issue(&path, "required", None),
+    };
+    cx.keys(collections, &path, &["cards", "status", "meta"]);
+    for (_, at, doc) in cx.docs(collections.get("meta"), &format!("{path}/meta")) {
+        meta(cx, &at, &doc, plan);
+    }
+    let statuses = cx.docs(collections.get("status"), &format!("{path}/status"));
+    let mut statuses: BTreeMap<String, (String, Doc<'_>)> = statuses
+        .into_iter()
+        .map(|(_, at, doc)| (doc.id.clone(), (at, doc)))
+        .collect();
+    let cards = cx.docs(collections.get("cards"), &format!("{path}/cards"));
+    for (i, at, doc) in cards {
+        let status = statuses.remove(&doc.id);
+        if let Some(card) = card(cx, i, &at, &doc, status, &plan.slug) {
+            plan.cards.push(card);
+        }
+    }
+    for (code, (at, _)) in statuses {
+        cx.issue(
+            &format!("{at}/id"),
+            "unknown_card",
+            Some(format!("a status for {code}, which has no card")),
+        );
+    }
+    let slug = plan.slug.clone();
+    cx.near_duplicates(
+        plan.cards.iter().map(|c| c.type_name.as_str()),
+        &format!("{path}/cards"),
+        &slug,
+        "kind",
+        &[("op", "operator")],
+    );
+    cx.near_duplicates(
+        plan.cards.iter().filter_map(|c| c.lane.as_deref()),
+        &format!("{path}/cards"),
+        &slug,
+        "category",
+        &[],
+    );
+}
+
+/// The decisions the export took from the page.
+fn decisions(cx: &mut Cx, obj: &Map<String, Value>, at: &str, plan: &mut PlanImport) {
+    let path = format!("{at}/decisions");
+    let list = match obj.get("decisions") {
+        None => return,
+        Some(Value::Array(list)) => list,
+        Some(_) => return cx.issue(&path, "invalid", Some("an array".into())),
+    };
+    for (i, d) in list.iter().enumerate() {
+        let at = format!("{path}/{i}");
+        let Some(d) = cx.object(d, &at) else { continue };
+        cx.keys(d, &at, &["title", "body"]);
+        let title = cx.required_string(d, &at, "title");
+        let body = cx.required_string(d, &at, "body");
+        if let (Some(title), Some(body)) = (title, body) {
+            plan.decisions.push(DecisionImport { title, body });
+        }
+    }
+}
+
+/// `meta/common`: the shared opening texts.
+fn meta(cx: &mut Cx, at: &str, doc: &Doc<'_>, plan: &mut PlanImport) {
+    if doc.id != "common" {
+        return cx.issue(&format!("{at}/id"), "unknown", Some(doc.id.clone()));
+    }
+    let data = format!("{at}/data");
+    cx.keys(doc.data, &data, &["text", "opText", "schema", "updatedAt"]);
+    plan.preamble = cx.string(doc.data, &data, "text");
+    plan.op_preamble = cx.string(doc.data, &data, "opText");
+    cx.string(doc.data, &data, "updatedAt");
+    if let Some(text) = cx.string(doc.data, &data, "schema") {
+        let slug = plan.slug.clone();
+        cx.review(
+            &format!("{data}/schema"),
+            &slug,
+            None,
+            "dropped",
+            format!("the page's card format note is not imported: {text:?}"),
+        );
+    }
+}
+
+/// One card document with its status document.
+fn card(
+    cx: &mut Cx,
+    index: usize,
+    at: &str,
+    doc: &Doc<'_>,
+    status: Option<(String, Doc<'_>)>,
+    plan: &str,
+) -> Option<CardImport> {
+    let path = format!("{at}/data");
+    let d = doc.data;
+    let mut known: Vec<&str> = CORE.to_vec();
+    known.extend(DATA.iter().map(|f| f.0));
+    known.extend(DROPPED);
+    cx.keys(d, &path, &known);
+    let code = cx.code(Some(doc.id.clone()), &format!("{at}/id"));
+    let title = cx.required_string(d, &path, "title");
+    let kind = cx.required_string(d, &path, "kind");
+    if let Some(k) = &kind
+        && !KINDS.iter().any(|(name, ..)| name == k)
+    {
+        cx.issue(&format!("{path}/kind"), "unknown", Some(k.clone()));
+    }
+    let lane = cx.string(d, &path, "category");
+    let phase = cx.string(d, &path, "phase");
+    let deps = cx.deps(d, &path, plan, &doc.id);
+    let merged_into = cx.string(d, &path, MERGED_INTO);
+    let mut data = Map::new();
+    for (key, name, kind, _) in DATA {
+        if let Some(v) = cx.typed(d, &path, key, kind) {
+            data.insert(name.to_owned(), v.clone());
+        }
+    }
+    if let Some(url) = d.get("plan").and_then(Value::as_str)
+        && !(url.starts_with("https://") || url.starts_with("http://"))
+    {
+        cx.review(
+            &format!("{path}/plan"),
+            plan,
+            Some(&doc.id),
+            "not_a_url",
+            format!("plan is not a URL but goes into detail_url: {url:?}"),
+        );
+    }
+    for key in DROPPED.iter().filter(|k| d.contains_key(**k)) {
+        cx.review(
+            &format!("{path}/{key}"),
+            plan,
+            Some(&doc.id),
+            "dropped",
+            format!("the card's own {key} is not imported: {}", d[*key]),
+        );
+    }
+    let (state, note, at_time) = cx.status(
+        status,
+        &format!("{at}/id"),
+        (format!("{at}/updatedAt"), doc.updated_at),
+        plan,
+        &doc.id,
+    );
+    Some(CardImport {
+        code: code?,
+        title: title?,
+        type_name: kind?,
+        lane,
+        phase,
+        order: i64::try_from(index).ok()? + 1,
+        deps,
+        merged_into,
+        data,
+        state,
+        note,
+        at: at_time?,
+    })
+}

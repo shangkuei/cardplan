@@ -1,3 +1,785 @@
-//! Importing data from outside cardplan.
+//! Importing an artifact snapshot: the field mapping from a plan page's fixed snapshot
+//! to cardplan's type settings, data schema, plans and cards. Pure: the server checks
+//! the result against the store and writes it in one transaction.
+//!
+//! A snapshot is one JSON object:
+//!
+//! ```json
+//! {"format": "cardplan-artifact-snapshot/1", "project": "demo", "schema": "demo",
+//!  "shape": "database", "source": {},
+//!  "plans": [{"slug": "main", "title": "…", "revision": "r1",
+//!             "lanes": [{"key": "ui", "title": "…", "note": "…"}], "phases": [],
+//!             "decisions": [{"title": "…", "body": "…"}],
+//!             "collections": {"cards": [], "status": [], "meta": []}}]}
+//! ```
+//!
+//! `shape` names where the page keeps its cards: `database` (collections `cards`,
+//! `status` and `meta`, one document each as the artifact database lists it). `lanes`,
+//! `phases` and `decisions` are what the export took from the page itself. `source`
+//! describes where the snapshot came from and is not imported.
+//!
+//! Anything the mapping does not know refuses the whole snapshot ([`Issue`]); anything
+//! it maps but a person should look at is listed for review ([`Review`]).
 
+mod database;
 pub mod time;
+
+use serde_json::{Map, Value};
+use std::collections::BTreeSet;
+
+use crate::schema::check_schema_name;
+
+/// The `format` a snapshot declares.
+pub const FORMAT: &str = "cardplan-artifact-snapshot/1";
+
+/// The longest note a status carries, in characters.
+pub const MAX_NOTE_CHARS: usize = 200;
+
+/// A snapshot mapped onto cardplan, ready for the server to check and write.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Import {
+    /// The project slug the snapshot is for.
+    pub project: String,
+    /// The name of the project data schema every imported type applies.
+    pub schema: String,
+    /// The project's type settings (`schema put type` body).
+    pub types: Value,
+    /// The data schema's project layer definition.
+    pub definition: Value,
+    /// The plans, in snapshot order.
+    pub plans: Vec<PlanImport>,
+    /// What a person should check, in snapshot order.
+    pub review: Vec<Review>,
+}
+
+/// One plan of a snapshot.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanImport {
+    pub slug: String,
+    pub title: String,
+    pub revision: Option<String>,
+    /// The built-in workflow its cards follow.
+    pub workflow: &'static str,
+    pub preamble: Option<String>,
+    pub op_preamble: Option<String>,
+    /// Lanes in board order.
+    pub lanes: Vec<Section>,
+    /// Phases in board order.
+    pub phases: Vec<Section>,
+    /// Decisions with no source card, in order.
+    pub decisions: Vec<DecisionImport>,
+    /// Cards in source order.
+    pub cards: Vec<CardImport>,
+}
+
+/// A lane or phase.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Section {
+    pub key: String,
+    pub title: String,
+    pub note: Option<String>,
+}
+
+/// A decision with no source card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionImport {
+    pub title: String,
+    pub body: String,
+}
+
+/// One card with its status. Card references are codes of the snapshot.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CardImport {
+    pub code: String,
+    pub title: String,
+    /// `type.name`.
+    pub type_name: String,
+    /// `plan.lane`.
+    pub lane: Option<String>,
+    /// `plan.phase`.
+    pub phase: Option<String>,
+    /// `plan.order`: the card's place in the source, from 1.
+    pub order: i64,
+    /// Start links, in source order, each once.
+    pub deps: Vec<String>,
+    /// `lifecycle.merged_into`.
+    pub merged_into: Option<String>,
+    /// The data schema's values.
+    pub data: Map<String, Value>,
+    /// The state; `None` when the source has no status for the card, so it starts in
+    /// the workflow's initial state.
+    pub state: Option<String>,
+    /// The note, at most [`MAX_NOTE_CHARS`] characters.
+    pub note: String,
+    /// When the status last changed (or, without a status, the card), UTC with
+    /// milliseconds: the status event's time and `audit.updated_at`.
+    pub at: String,
+}
+
+/// Something mapped that a person should check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Review {
+    /// JSON Pointer into the snapshot.
+    pub path: String,
+    /// The plan's slug.
+    pub plan: String,
+    /// The card code, when it is about one.
+    pub card: Option<String>,
+    /// Why, as a stable code: one of [`Review::REASONS`].
+    pub reason: &'static str,
+    /// What was found and what the import did with it.
+    pub detail: String,
+}
+
+impl Review {
+    /// Every reason a review item may carry.
+    pub const REASONS: [&'static str; 8] = [
+        "dropped",
+        "lane_untitled",
+        "phase_untitled",
+        "lane_added",
+        "near_duplicate",
+        "not_a_url",
+        "status_missing",
+        "time_fallback",
+    ];
+}
+
+/// Why a snapshot cannot be imported as it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Issue {
+    /// JSON Pointer into the snapshot.
+    pub path: String,
+    /// `unknown` (a key or value the mapping does not know), `required`, `invalid`
+    /// (wrong type or form), `duplicate` (a plan slug or card code given twice; card
+    /// codes are unique in a project), `unknown_card` (a reference to no card of the
+    /// snapshot), `too_long` or `time_invalid`.
+    pub reason: &'static str,
+    /// What was found, when it helps.
+    pub detail: Option<String>,
+}
+
+/// Maps a snapshot. `plugins` names the server's plugins, whose names the data schema
+/// may not take.
+pub fn map(snapshot: &Value, plugins: &[&str]) -> Result<Import, Vec<Issue>> {
+    let mut cx = Cx::default();
+    let Some(root) = cx.object(snapshot, "") else {
+        return Err(cx.issues);
+    };
+    cx.keys(
+        root,
+        "",
+        &["format", "project", "schema", "shape", "source", "plans"],
+    );
+    match root.get("format") {
+        Some(Value::String(f)) if f == FORMAT => {}
+        Some(_) => cx.issue("/format", "unknown", Some(format!("expected {FORMAT}"))),
+        None => cx.issue("/format", "required", None),
+    }
+    let project = cx.required_string(root, "", "project").unwrap_or_default();
+    let schema = cx.required_string(root, "", "schema").unwrap_or_default();
+    if !schema.is_empty() && check_schema_name(&schema, plugins).is_err() {
+        cx.issue(
+            "/schema",
+            "invalid",
+            Some("a lowercase letter, then lowercase letters, digits or _, not a built-in or plugin name".into()),
+        );
+    }
+    let shape = match cx.required_string(root, "", "shape").as_deref() {
+        Some("database") => true,
+        Some(other) => {
+            cx.issue("/shape", "unknown", Some(other.to_owned()));
+            false
+        }
+        None => false,
+    };
+    let plans = match root.get("plans") {
+        Some(Value::Array(p)) if !p.is_empty() => p.as_slice(),
+        Some(_) => {
+            cx.issue("/plans", "invalid", Some("a non-empty array".into()));
+            &[]
+        }
+        None => {
+            cx.issue("/plans", "required", None);
+            &[]
+        }
+    };
+    if !shape {
+        return Err(cx.issues);
+    }
+    let mut mapped = Vec::new();
+    for (i, plan) in plans.iter().enumerate() {
+        let at = format!("/plans/{i}");
+        if let Some(p) = cx.plan(plan, &at) {
+            mapped.push(p);
+        }
+    }
+    cx.check_unique(&mapped);
+    cx.check_references(&mapped);
+    if !cx.issues.is_empty() {
+        return Err(cx.issues);
+    }
+    let (types, definition) = database::settings(&schema, &mapped);
+    Ok(Import {
+        project,
+        schema,
+        types,
+        definition,
+        plans: mapped,
+        review: cx.review,
+    })
+}
+
+/// What a source field becomes in the data schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Text,
+    TextList,
+    Integer,
+}
+
+impl Kind {
+    fn matches(self, v: &Value) -> bool {
+        match self {
+            Kind::Text => v.is_string(),
+            Kind::TextList => v.as_array().is_some_and(|a| a.iter().all(Value::is_string)),
+            Kind::Integer => v.is_i64(),
+        }
+    }
+
+    fn expected(self) -> &'static str {
+        match self {
+            Kind::Text => "a string",
+            Kind::TextList => "an array of strings",
+            Kind::Integer => "an integer",
+        }
+    }
+
+    /// The field's JSON Schema type, with the role the engine reads it by.
+    fn definition(self, role: Option<&str>) -> Value {
+        let mut def = match self {
+            Kind::Text => serde_json::json!({"type": "string"}),
+            Kind::TextList => serde_json::json!({"type": "array", "items": {"type": "string"}}),
+            Kind::Integer => serde_json::json!({"type": "integer"}),
+        };
+        if let Some(role) = role {
+            def["x-role"] = Value::from(role);
+        }
+        def
+    }
+}
+
+/// One source field that goes into the data schema: source key, field name, kind and
+/// role.
+type DataField = (&'static str, &'static str, Kind, Option<&'static str>);
+
+/// The data schema definition of these fields.
+fn definition(fields: &[DataField], extra: &[DataField]) -> Value {
+    let properties: Map<String, Value> = fields
+        .iter()
+        .chain(extra)
+        .map(|(_, name, kind, role)| ((*name).to_owned(), kind.definition(*role)))
+        .collect();
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": properties,
+    })
+}
+
+/// An uppercase ASCII letter, then up to 15 uppercase ASCII letters or digits.
+pub fn valid_code(code: &str) -> bool {
+    let mut chars = code.chars();
+    chars.next().is_some_and(|c| c.is_ascii_uppercase())
+        && code.len() <= 16
+        && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+}
+
+/// One JSON Pointer segment.
+fn segment(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
+}
+
+/// A database document as the artifact database lists it.
+struct Doc<'a> {
+    id: String,
+    data: &'a Map<String, Value>,
+    updated_at: Option<&'a str>,
+}
+
+/// The mapping's working state: issues and review items found so far.
+#[derive(Default)]
+struct Cx {
+    issues: Vec<Issue>,
+    review: Vec<Review>,
+}
+
+impl Cx {
+    fn issue(&mut self, path: &str, reason: &'static str, detail: Option<String>) {
+        self.issues.push(Issue {
+            path: path.to_owned(),
+            reason,
+            detail,
+        });
+    }
+
+    fn review(
+        &mut self,
+        path: &str,
+        plan: &str,
+        card: Option<&str>,
+        reason: &'static str,
+        detail: String,
+    ) {
+        debug_assert!(Review::REASONS.contains(&reason), "{reason}");
+        self.review.push(Review {
+            path: path.to_owned(),
+            plan: plan.to_owned(),
+            card: card.map(str::to_owned),
+            reason,
+            detail,
+        });
+    }
+
+    fn object<'a>(&mut self, v: &'a Value, path: &str) -> Option<&'a Map<String, Value>> {
+        let obj = v.as_object();
+        if obj.is_none() {
+            self.issue(path, "invalid", Some("an object".into()));
+        }
+        obj
+    }
+
+    /// Refuses every key of `obj` not in `known`.
+    fn keys(&mut self, obj: &Map<String, Value>, path: &str, known: &[&str]) {
+        for key in obj.keys().filter(|k| !known.contains(&k.as_str())) {
+            self.issue(&format!("{path}/{}", segment(key)), "unknown", None);
+        }
+    }
+
+    /// The value at `key` when it has the kind's type; refuses one that does not.
+    fn typed<'a>(
+        &mut self,
+        obj: &'a Map<String, Value>,
+        path: &str,
+        key: &str,
+        kind: Kind,
+    ) -> Option<&'a Value> {
+        let v = obj.get(key)?;
+        if kind.matches(v) {
+            Some(v)
+        } else {
+            let at = format!("{path}/{}", segment(key));
+            self.issue(&at, "invalid", Some(kind.expected().into()));
+            None
+        }
+    }
+
+    fn string(&mut self, obj: &Map<String, Value>, path: &str, key: &str) -> Option<String> {
+        self.typed(obj, path, key, Kind::Text)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    }
+
+    fn required_string(
+        &mut self,
+        obj: &Map<String, Value>,
+        path: &str,
+        key: &str,
+    ) -> Option<String> {
+        let at = format!("{path}/{}", segment(key));
+        match self.string(obj, path, key) {
+            Some(s) if !s.trim().is_empty() => Some(s),
+            Some(_) => {
+                self.issue(&at, "required", Some("not empty".into()));
+                None
+            }
+            None if !obj.contains_key(key) => {
+                self.issue(&at, "required", None);
+                None
+            }
+            None => None,
+        }
+    }
+
+    fn strings(&mut self, obj: &Map<String, Value>, path: &str, key: &str) -> Vec<String> {
+        self.typed(obj, path, key, Kind::TextList)
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// A card code: refuses one outside the code rule.
+    fn code(&mut self, value: Option<String>, path: &str) -> Option<String> {
+        let code = value?;
+        if valid_code(&code) {
+            Some(code)
+        } else {
+            self.issue(
+                path,
+                "invalid",
+                Some(format!("{code:?} is not A-Z, then up to 15 of A-Z or 0-9")),
+            );
+            None
+        }
+    }
+
+    /// The documents of a collection.
+    fn docs<'a>(&mut self, v: Option<&'a Value>, path: &str) -> Vec<(usize, String, Doc<'a>)> {
+        let Some(v) = v else { return vec![] };
+        let Some(list) = v.as_array() else {
+            self.issue(path, "invalid", Some("an array of documents".into()));
+            return vec![];
+        };
+        let mut docs = Vec::new();
+        let mut seen = BTreeSet::new();
+        for (i, d) in list.iter().enumerate() {
+            let at = format!("{path}/{i}");
+            let Some(obj) = self.object(d, &at) else {
+                continue;
+            };
+            self.keys(obj, &at, &["id", "data", "updatedAt", "version"]);
+            let id = self.required_string(obj, &at, "id");
+            let data = match obj.get("data") {
+                Some(Value::Object(m)) => Some(m),
+                Some(_) => {
+                    self.issue(&format!("{at}/data"), "invalid", Some("an object".into()));
+                    None
+                }
+                None => {
+                    self.issue(&format!("{at}/data"), "required", None);
+                    None
+                }
+            };
+            let updated_at = self
+                .typed(obj, &at, "updatedAt", Kind::Text)
+                .and_then(Value::as_str);
+            self.typed(obj, &at, "version", Kind::Integer);
+            let (Some(id), Some(data)) = (id, data) else {
+                continue;
+            };
+            if !seen.insert(id.clone()) {
+                self.issue(&format!("{at}/id"), "duplicate", Some(id));
+                continue;
+            }
+            docs.push((
+                i,
+                at,
+                Doc {
+                    id,
+                    data,
+                    updated_at,
+                },
+            ));
+        }
+        docs
+    }
+
+    /// The plan's own keys, then its collections.
+    fn plan(&mut self, v: &Value, at: &str) -> Option<PlanImport> {
+        let obj = self.object(v, at)?;
+        let known = [
+            "slug",
+            "title",
+            "revision",
+            "lanes",
+            "phases",
+            "decisions",
+            "collections",
+        ];
+        self.keys(obj, at, &known);
+        let slug = self.required_string(obj, at, "slug");
+        let title = self.required_string(obj, at, "title");
+        let revision = self.string(obj, at, "revision");
+        let lanes = self.sections(obj, at, "lanes");
+        let phases = self.sections(obj, at, "phases");
+        let (Some(slug), Some(title)) = (slug, title) else {
+            return None;
+        };
+        let given = (lanes.is_some(), phases.is_some());
+        let mut plan = PlanImport {
+            slug,
+            title,
+            revision,
+            workflow: "deferrable",
+            preamble: None,
+            op_preamble: None,
+            lanes: lanes.unwrap_or_default(),
+            phases: phases.unwrap_or_default(),
+            decisions: vec![],
+            cards: vec![],
+        };
+        database::plan(self, obj, at, &mut plan);
+        self.complete_sections(&mut plan, at, given);
+        Some(plan)
+    }
+
+    /// The `lanes` or `phases` the export took from the page, when given.
+    fn sections(&mut self, obj: &Map<String, Value>, at: &str, key: &str) -> Option<Vec<Section>> {
+        let path = format!("{at}/{key}");
+        let list = match obj.get(key)? {
+            Value::Array(list) => list,
+            _ => {
+                self.issue(&path, "invalid", Some("an array".into()));
+                return None;
+            }
+        };
+        let mut out: Vec<Section> = Vec::new();
+        for (i, s) in list.iter().enumerate() {
+            let at = format!("{path}/{i}");
+            let Some(s) = self.object(s, &at) else {
+                continue;
+            };
+            self.keys(s, &at, &["key", "title", "note"]);
+            let key = self.required_string(s, &at, "key");
+            let title = self.required_string(s, &at, "title");
+            let note = self.string(s, &at, "note");
+            let (Some(key), Some(title)) = (key, title) else {
+                continue;
+            };
+            if out.iter().any(|o| o.key == key) {
+                self.issue(&format!("{at}/key"), "duplicate", Some(key));
+                continue;
+            }
+            out.push(Section { key, title, note });
+        }
+        Some(out)
+    }
+
+    /// Adds the lanes and phases cards use that the plan does not list:
+    /// titled by their key, for review.
+    fn complete_sections(&mut self, plan: &mut PlanImport, at: &str, given: (bool, bool)) {
+        let lanes: Vec<String> = plan.cards.iter().filter_map(|c| c.lane.clone()).collect();
+        let phases: Vec<String> = plan.cards.iter().filter_map(|c| c.phase.clone()).collect();
+        for (keys, list, given, reason, what) in [
+            (lanes, &mut plan.lanes, given.0, "lane", "lanes"),
+            (phases, &mut plan.phases, given.1, "phase", "phases"),
+        ] {
+            for key in keys {
+                if list.iter().any(|s| s.key == key) {
+                    continue;
+                }
+                let (reason, detail) = match (given, reason) {
+                    (true, "lane") => (
+                        "lane_added",
+                        format!("lane {key:?} is not in the plan's lanes; added, titled {key:?}"),
+                    ),
+                    (true, _) => (
+                        "lane_added",
+                        format!("phase {key:?} is not in the plan's phases; added, titled {key:?}"),
+                    ),
+                    (false, "lane") => (
+                        "lane_untitled",
+                        format!(
+                            "the snapshot gives no lane titles; lane {key:?} is titled {key:?}"
+                        ),
+                    ),
+                    (false, _) => (
+                        "phase_untitled",
+                        format!(
+                            "the snapshot gives no phase titles; phase {key:?} is titled {key:?}"
+                        ),
+                    ),
+                };
+                let path = format!("{at}/{what}");
+                let slug = plan.slug.clone();
+                self.review(&path, &slug, None, reason, detail);
+                list.push(Section {
+                    title: key.clone(),
+                    key,
+                    note: None,
+                });
+            }
+        }
+    }
+
+    /// The card's time: the status's own `updatedAt`, else its document's, else (with
+    /// no status) the card document's.
+    fn time(
+        &mut self,
+        candidates: &[(String, Option<&str>)],
+        plan: &str,
+        card: &str,
+    ) -> Option<String> {
+        let mut tried = Vec::new();
+        for (i, (path, text)) in candidates.iter().enumerate() {
+            let Some(text) = text else { continue };
+            if let Some(t) = time::normalize(text) {
+                if !tried.is_empty() || i > 0 {
+                    let detail = format!(
+                        "used {path} ({text}); {}",
+                        if tried.is_empty() {
+                            "the earlier times are missing".to_owned()
+                        } else {
+                            format!("not a time: {}", tried.join(", "))
+                        }
+                    );
+                    self.review(path, plan, Some(card), "time_fallback", detail);
+                }
+                return Some(t);
+            }
+            tried.push(format!("{path} = {text:?}"));
+        }
+        let path = candidates.first().map_or("", |(p, _)| p.as_str());
+        self.issue(path, "time_invalid", Some(tried.join(", ")));
+        None
+    }
+
+    /// A card's start dependencies, each once.
+    fn deps(&mut self, d: &Map<String, Value>, path: &str, plan: &str, code: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for dep in self.strings(d, path, "deps") {
+            if out.contains(&dep) {
+                self.review(
+                    &format!("{path}/deps"),
+                    plan,
+                    Some(code),
+                    "dropped",
+                    format!("dependency {dep} is listed twice; imported once"),
+                );
+            } else {
+                out.push(dep);
+            }
+        }
+        out
+    }
+
+    /// A card's state, note and time from its status document. Without one the card
+    /// starts in the initial state and takes `fallback`'s time.
+    fn status(
+        &mut self,
+        status: Option<(String, Doc<'_>)>,
+        card_at: &str,
+        fallback: (String, Option<&str>),
+        plan: &str,
+        code: &str,
+    ) -> (Option<String>, String, Option<String>) {
+        let Some((at, s)) = status else {
+            self.review(
+                card_at,
+                plan,
+                Some(code),
+                "status_missing",
+                "no status document; the card starts in the initial state".into(),
+            );
+            let time = self.time(&[fallback], plan, code);
+            return (None, String::new(), time);
+        };
+        let data = format!("{at}/data");
+        self.keys(s.data, &data, &["state", "note", "updatedAt"]);
+        let state = self.required_string(s.data, &data, "state");
+        let note = self.string(s.data, &data, "note").unwrap_or_default();
+        let chars = note.chars().count();
+        if chars > MAX_NOTE_CHARS {
+            self.issue(
+                &format!("{data}/note"),
+                "too_long",
+                Some(format!("{chars} characters; at most {MAX_NOTE_CHARS}")),
+            );
+        }
+        let own = self.string(s.data, &data, "updatedAt");
+        let time = self.time(
+            &[
+                (format!("{data}/updatedAt"), own.as_deref()),
+                (format!("{at}/updatedAt"), s.updated_at),
+            ],
+            plan,
+            code,
+        );
+        (state, note, time)
+    }
+
+    /// Values that look like one value spelled twice (`test` and `tests`).
+    fn near_duplicates<'a>(
+        &mut self,
+        values: impl Iterator<Item = &'a str>,
+        path: &str,
+        plan: &str,
+        what: &str,
+        pairs: &[(&str, &str)],
+    ) {
+        let values: BTreeSet<&str> = values.collect();
+        for a in &values {
+            for b in &values {
+                let plural = *b == format!("{a}s");
+                if plural || pairs.contains(&(*a, *b)) {
+                    let detail = format!(
+                        "{what} {a:?} and {b:?} look like one value spelled twice; both kept"
+                    );
+                    self.review(path, plan, None, "near_duplicate", detail);
+                }
+            }
+        }
+    }
+
+    /// Plan slugs and card codes are given once across the snapshot.
+    fn check_unique(&mut self, plans: &[PlanImport]) {
+        let mut slugs = BTreeSet::new();
+        let mut codes: std::collections::BTreeMap<&str, &str> = Default::default();
+        for (i, plan) in plans.iter().enumerate() {
+            if !slugs.insert(plan.slug.as_str()) {
+                self.issue(
+                    &format!("/plans/{i}/slug"),
+                    "duplicate",
+                    Some(plan.slug.clone()),
+                );
+            }
+            for card in &plan.cards {
+                if let Some(first) = codes.insert(&card.code, &plan.slug) {
+                    self.issue(
+                        &format!("/plans/{i}"),
+                        "duplicate",
+                        Some(format!(
+                            "card {} is in plans {first} and {}; codes are unique in a project",
+                            card.code, plan.slug
+                        )),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Links and merges name cards of the snapshot.
+    fn check_references(&mut self, plans: &[PlanImport]) {
+        let codes: BTreeSet<&str> = plans
+            .iter()
+            .flat_map(|p| p.cards.iter().map(|c| c.code.as_str()))
+            .collect();
+        for (i, plan) in plans.iter().enumerate() {
+            let base = format!("/plans/{i}/collections/cards");
+            for card in &plan.cards {
+                let refs = card
+                    .deps
+                    .iter()
+                    .map(|d| ("deps", d))
+                    .chain(card.merged_into.iter().map(|m| (database::MERGED_INTO, m)));
+                for (key, to) in refs {
+                    if !codes.contains(to.as_str()) {
+                        self.issue(
+                            &format!("{base}/{}", card.order - 1),
+                            "unknown_card",
+                            Some(format!(
+                                "{} {key} {to}, which the snapshot does not hold",
+                                card.code
+                            )),
+                        );
+                    }
+                }
+                if card.merged_into.as_deref() == Some(card.code.as_str()) {
+                    self.issue(
+                        &format!("{base}/{}", card.order - 1),
+                        "invalid",
+                        Some(format!("{} is merged into itself", card.code)),
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
