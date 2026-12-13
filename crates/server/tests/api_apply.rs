@@ -455,3 +455,89 @@ async fn stored_rows_apply_back_whatever_their_number() {
         (StatusCode::FORBIDDEN, &json!("out_of_scope"))
     );
 }
+
+#[tokio::test]
+async fn whole_rows_pair_first_and_limits_hold_on_the_result() {
+    let s = rows().await;
+    sqlx::query("INSERT INTO plan_link (plan_id, ord, label, url) VALUES (1, 2, 'Again', 'https://example.com/1')")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    // The whole row pairs with its own stored row; the partial one takes the other.
+    let file =
+        "links: [{url: \"https://example.com/1\"}, {label: One, url: \"https://example.com/1\"}]";
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w1"), file).await;
+    assert_eq!(
+        (status, body),
+        (StatusCode::OK, json!({"version": 4, "changes": nothing()}))
+    );
+    // Plain YAML words stay text: `n` is a note, not false.
+    let (status, body) = s
+        .post_text(
+            APPLY,
+            &s.owner,
+            Some("w2"),
+            "lanes: [{key: a, title: First, note: n}]\nother: ~\n",
+        )
+        .await;
+    assert_eq!(
+        (status, &body["detail"]["path"]),
+        (StatusCode::UNPROCESSABLE_ENTITY, &json!("/other"))
+    );
+    let (status, body) = s
+        .post_text(
+            APPLY,
+            &s.owner,
+            Some("w3"),
+            "lanes: [{key: a, title: First, note: n}]",
+        )
+        .await;
+    assert_eq!(
+        (status, body),
+        (StatusCode::OK, json!({"version": 4, "changes": nothing()}))
+    );
+    let many: Vec<String> = (2..=50)
+        .map(|i| format!("{{label: L{i}, url: \"https://example.com/l{i}\"}}"))
+        .collect();
+    let file = format!("links: [{}]", many.join(", "));
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w4"), &file).await;
+    assert_eq!(
+        (status, &body["detail"]["path"]),
+        (StatusCode::UNPROCESSABLE_ENTITY, &json!("/links"))
+    );
+    let (status, body) = s
+        .post_text(
+            &format!("{APPLY}?ifVersion=abc"),
+            &s.owner,
+            Some("w5"),
+            "plan: {}",
+        )
+        .await;
+    assert_eq!(
+        (status, &body["detail"]["path"]),
+        (StatusCode::UNPROCESSABLE_ENTITY, &json!("?ifVersion"))
+    );
+}
+
+#[tokio::test]
+async fn a_plan_with_no_cards_takes_another_workflow() {
+    let s = rows().await;
+    sqlx::query("INSERT INTO plan (id, project_id, slug, title, workflow_id, created_at, updated_at) VALUES (4, 1, 'p4', 'P4', 1, 't', 't')")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let (status, body) = s
+        .post_text(
+            "/api/v1/plans/demo/p4/apply",
+            &s.owner,
+            Some("w1"),
+            "plan: {workflow: deferrable}",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"]["plan"], json!(["workflow"]));
+    assert_eq!(
+        s.payloads().await.last().unwrap(),
+        &json!({"op": "apply", "changed": ["workflow"]})
+    );
+}

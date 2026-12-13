@@ -433,16 +433,9 @@ fn still_used(stored: &[Section], edited: &[Section], used: &[String]) -> Vec<St
         .collect()
 }
 
-/// The plan's scalar settings (all but lanes, phases and links) as `b` leaves them, from
-/// `stored` where it leaves them out; each key's path is `prefix` then `/key`. A text
-/// equal to the stored one is no change, checked or not, so stored data round-trips.
-/// Lists are left `None`, and keys other than the scalar settings are ignored.
-pub(super) fn scalar_settings(
-    stored: &PlanDetail,
-    b: &serde_json::Map<String, Value>,
-    prefix: &str,
-) -> Result<PlanSettings, Reject> {
-    let mut next = PlanSettings {
+/// The plan's settings as stored, with no list changed.
+pub(super) fn stored_settings(stored: &PlanDetail) -> PlanSettings {
+    PlanSettings {
         title: stored.row.title.clone(),
         kicker: stored.kicker.clone(),
         lede: stored.lede.clone(),
@@ -454,44 +447,54 @@ pub(super) fn scalar_settings(
         lanes: None,
         phases: None,
         links: None,
-    };
-    for (key, value) in b {
-        let same = match key.as_str() {
-            "title" => same_text(Some(value), Some(&stored.row.title)),
-            "lane_label" => same_text(Some(value), Some(&stored.lane_label)),
-            "kicker" => same_text(Some(value), stored.kicker.as_deref()),
-            "revision" => same_text(Some(value), stored.revision.as_deref()),
-            "lede" => same_text(Some(value), stored.lede.as_deref()),
-            "preamble" => same_text(Some(value), stored.preamble.as_deref()),
-            "op_preamble" => same_text(Some(value), stored.op_preamble.as_deref()),
-            _ => false,
-        };
-        if same {
-            continue;
-        }
-        let path = format!("{prefix}/{key}");
-        match key.as_str() {
-            "title" => next.title = short_text(value, &path, false)?.unwrap_or_default(),
-            "lane_label" => next.lane_label = short_text(value, &path, false)?.unwrap_or_default(),
-            "kicker" => next.kicker = short_text(value, &path, true)?,
-            "revision" => next.revision = short_text(value, &path, true)?,
-            "lede" => next.lede = long_text(value, &path, MAX_LONG_TEXT)?,
-            "preamble" => next.preamble = long_text(value, &path, MAX_LONG_TEXT)?,
-            "op_preamble" => next.op_preamble = long_text(value, &path, MAX_LONG_TEXT)?,
-            "workflow" => match value.as_str() {
-                // The stored workflow is no change, built in or not.
-                Some(w)
-                    if w == stored.row.workflow
-                        || Workflow::builtins().iter().any(|b| b.name() == w) =>
-                {
-                    next.workflow = w.to_owned();
-                }
-                _ => return Err(invalid(&path, "no such workflow")),
-            },
-            _ => {}
-        }
     }
-    Ok(next)
+}
+
+/// Sets the scalar setting `key` (any but lanes, phases and links) of `next` to `value`,
+/// checked at `prefix` then `/key`; other keys are left to the caller. A text equal to
+/// the stored one is no change, checked or not, so stored data round-trips.
+pub(super) fn scalar_setting(
+    next: &mut PlanSettings,
+    stored: &PlanDetail,
+    key: &str,
+    value: &Value,
+    prefix: &str,
+) -> Result<(), Reject> {
+    let same = match key {
+        "title" => same_text(Some(value), Some(&stored.row.title)),
+        "lane_label" => same_text(Some(value), Some(&stored.lane_label)),
+        "kicker" => same_text(Some(value), stored.kicker.as_deref()),
+        "revision" => same_text(Some(value), stored.revision.as_deref()),
+        "lede" => same_text(Some(value), stored.lede.as_deref()),
+        "preamble" => same_text(Some(value), stored.preamble.as_deref()),
+        "op_preamble" => same_text(Some(value), stored.op_preamble.as_deref()),
+        _ => false,
+    };
+    if same {
+        return Ok(());
+    }
+    let path = format!("{prefix}/{key}");
+    match key {
+        "title" => next.title = short_text(value, &path, false)?.unwrap_or_default(),
+        "lane_label" => next.lane_label = short_text(value, &path, false)?.unwrap_or_default(),
+        "kicker" => next.kicker = short_text(value, &path, true)?,
+        "revision" => next.revision = short_text(value, &path, true)?,
+        "lede" => next.lede = long_text(value, &path, MAX_LONG_TEXT)?,
+        "preamble" => next.preamble = long_text(value, &path, MAX_LONG_TEXT)?,
+        "op_preamble" => next.op_preamble = long_text(value, &path, MAX_LONG_TEXT)?,
+        "workflow" => match value.as_str() {
+            // The stored workflow is no change, built in or not.
+            Some(w)
+                if w == stored.row.workflow
+                    || Workflow::builtins().iter().any(|b| b.name() == w) =>
+            {
+                next.workflow = w.to_owned();
+            }
+            _ => return Err(invalid(&path, "no such workflow")),
+        },
+        _ => {}
+    }
+    Ok(())
 }
 
 /// The settings `next` changes from `stored`, sorted; a list is changed when it is set.
@@ -545,14 +548,14 @@ impl WriteLogic for PlanLogic {
             .plan
             .as_ref()
             .ok_or_else(|| bug("a plan edit without its plan"))?;
-        let mut next = scalar_settings(stored, &b, "")?;
+        let mut next = stored_settings(stored);
         for (key, value) in &b {
             let path = format!("/{key}");
             match key.as_str() {
                 "lanes" => next.lanes = Some(sections_of(value, &path, &stored.lanes)?),
                 "phases" => next.phases = Some(sections_of(value, &path, &stored.phases)?),
                 "links" => next.links = Some(links_of(value, &path, &stored.links)?),
-                _ => {}
+                _ => scalar_setting(&mut next, stored, key, value, "")?,
             }
         }
         let current = stored.row.version;

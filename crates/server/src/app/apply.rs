@@ -7,7 +7,7 @@
 use super::finding;
 use super::milestone;
 use super::plan::{
-    changed_settings, check_version, links_of, reject, scalar_settings, sections_of,
+    changed_settings, check_version, links_of, reject, scalar_setting, sections_of, stored_settings,
 };
 use super::plan_rows::{self, plan_of};
 use super::project::{bug, invalid};
@@ -125,16 +125,19 @@ fn under(prefix: &str, mut r: Reject) -> Reject {
 fn file(request: &WriteRequest) -> Result<Map<String, Value>, Reject> {
     let text = std::str::from_utf8(&request.body)
         .map_err(|_| invalid("", "expected a YAML document in UTF-8"))?;
-    let parsed: Value = serde_saphyr::from_str(text)
+    // Only `true` and `false` are booleans, so `y`, `no` or `ON` stay text (a code or a
+    // note) as YAML 1.2 reads them.
+    let options = serde_saphyr::options! { strict_booleans: true };
+    let parsed: Value = serde_saphyr::from_str_with_options(text, options)
         .map_err(|e| invalid("", &format!("expected one YAML document: {e}")))?;
     let Value::Object(mut m) = parsed else {
         return Err(invalid("", "expected a YAML mapping"));
     };
-    // A part left empty is a part left out.
-    m.retain(|_, v| !v.is_null());
     if let Some(key) = m.keys().find(|k| !KEYS.contains(&k.as_str())) {
         return Err(invalid(&format!("/{}", segment(key)), "unknown field"));
     }
+    // A part left empty is a part left out.
+    m.retain(|_, v| !v.is_null());
     Ok(m)
 }
 
@@ -222,12 +225,9 @@ fn filled(
     stored: &[Map<String, Value>],
 ) -> Result<Value, Reject> {
     let mut items = list(value, path)?.to_vec();
-    let equal = |s: &Map<String, Value>, item: &Value| {
-        item.get(key).is_some()
-            && item
-                .as_object()
-                .is_some_and(|m| m.iter().all(|(k, v)| s.get(k) == Some(v)))
-    };
+    // Only a whole row equal to a stored one pairs with it first; a row that leaves keys
+    // out pairs by its key.
+    let equal = |s: &Map<String, Value>, item: &Value| item.as_object() == Some(s);
     let same =
         |s: &Map<String, Value>, item: &Value| item.get(key).is_some_and(|k| s.get(key) == Some(k));
     let slots = pairs(stored, &items, equal, same);
@@ -364,7 +364,10 @@ impl ApplyLogic {
             Some(v) => object(v, "/plan", &PLAN_KEYS)?,
             None => &empty,
         };
-        let mut next = scalar_settings(plan, sent, "/plan")?;
+        let mut next = stored_settings(plan);
+        for (key, value) in sent {
+            scalar_setting(&mut next, plan, key, value, "/plan")?;
+        }
         let key_of = |a: &Section, b: &Section| a.key == b.key;
         for (part, stored, slot) in [
             ("lanes", &plan.lanes, &mut next.lanes),
