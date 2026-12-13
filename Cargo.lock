@@ -294,6 +294,7 @@ dependencies = [
  "hmac",
  "http-body-util",
  "jsonwebtoken",
+ "rsa",
  "serde_json",
  "sha2",
  "sqlx",

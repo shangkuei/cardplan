@@ -12,7 +12,7 @@ use crate::store::StoreError;
 use askama::Template;
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
@@ -46,6 +46,7 @@ pub fn router<S: Store>(app: Shared<S>, access: Option<Arc<Access>>) -> Router {
         .route("/cards/{project}/{code}", get(not_yet))
         .route("/inbox", get(not_yet))
         .route("/events", get(not_yet))
+        .method_not_allowed_fallback(|| async { Refused::Method.into_response() })
         .layer(middleware::from_fn_with_state(access, guard))
         .with_state(WebState { app })
 }
@@ -56,17 +57,29 @@ async fn guard(
     request: Request,
     next: Next,
 ) -> Response {
-    let refusal = match &access {
-        None => Some(Refused::NotSetUp),
-        Some(access) => access.check(request.headers()).err().map(|r| match r {
-            Refusal::Unauthenticated => Refused::SignIn,
-            Refusal::Forbidden => Refused::NotOwner,
-        }),
-    };
-    match refusal {
+    match refusal(access.as_deref(), request.headers()) {
         None => next.run(request).await,
         Some(why) => why.into_response(),
     }
+}
+
+/// Why `access` refuses a request with `headers`, if it does.
+fn refusal(access: Option<&Access>, headers: &HeaderMap) -> Option<Refused> {
+    match access {
+        None => Some(Refused::NotSetUp),
+        Some(access) => access.check(headers).err().map(|r| match r {
+            Refusal::Unauthenticated => Refused::SignIn,
+            Refusal::Forbidden => Refused::NotOwner,
+        }),
+    }
+}
+
+/// The answer to a path outside the API that no route serves: a 404 page, behind Access
+/// like every web page.
+pub fn not_found(access: Option<&Access>, headers: &HeaderMap) -> Response {
+    refusal(access, headers)
+        .unwrap_or(Refused::NotFound)
+        .into_response()
 }
 
 /// Why a page is not shown, as the refusal page says it.
@@ -76,6 +89,8 @@ enum Refused {
     SignIn,
     NotOwner,
     NotYet,
+    NotFound,
+    Method,
     Busy,
     Failed,
 }
@@ -109,6 +124,12 @@ impl IntoResponse for Refused {
                 StatusCode::NOT_FOUND,
                 "這一頁還沒做好",
                 "這個畫面會在之後的版本加入。",
+            ),
+            Self::NotFound => (StatusCode::NOT_FOUND, "找不到這一頁", "請從總覽重新進入。"),
+            Self::Method => (
+                StatusCode::METHOD_NOT_ALLOWED,
+                "不能這樣操作",
+                "這個網頁不接受這種請求。",
             ),
             Self::Busy => (
                 StatusCode::SERVICE_UNAVAILABLE,

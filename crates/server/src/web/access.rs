@@ -134,7 +134,13 @@ fn cookies(headers: &HeaderMap) -> impl Iterator<Item = &str> {
         .filter_map(|pair| {
             let at = pair.iter().position(|b| *b == b'=')?;
             let (name, value) = (pair[..at].trim_ascii(), &pair[at + 1..]);
-            (name == COOKIE.as_bytes()).then_some(value.trim_ascii())
+            let value = value.trim_ascii();
+            // A cookie value may come in double quotes.
+            let value = value
+                .strip_prefix(b"\"")
+                .and_then(|v| v.strip_suffix(b"\""))
+                .unwrap_or(value);
+            (name == COOKIE.as_bytes()).then_some(value)
         })
         .filter_map(|value| std::str::from_utf8(value).ok())
         .filter(|value| !value.is_empty())

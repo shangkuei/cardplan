@@ -6,8 +6,8 @@ mod common;
 
 use axum::http::StatusCode;
 use common::web::{
-    AUD, KID, OTHER_KEY, OWNER_EMAIL, TEAM, TEST_KEY, access, claims, fetch, jwt, now, owner_get,
-    sign, web_server,
+    AUD, KID, OWNER_EMAIL, TEAM, access, claims, fetch, jwt, now, other_key, owner_get, sign,
+    test_key, web_server,
 };
 use serde_json::{Value, json};
 
@@ -62,6 +62,70 @@ async fn the_owner_s_token_opens_every_route() {
 }
 
 #[tokio::test]
+async fn unknown_web_paths_and_methods_answer_pages_behind_access() {
+    let s = web_server(Some(access())).await;
+    for path in ["/plans/demo", "/inbox/", "/nothing"] {
+        assert_eq!(
+            fetch(&s.router, path, &[]).await.status,
+            StatusCode::UNAUTHORIZED,
+            "{path}"
+        );
+        let page = owner_get(&s.router, path).await;
+        assert_eq!(page.status, StatusCode::NOT_FOUND, "{path}");
+        assert!(page.content_type.starts_with("text/html"), "{path}");
+    }
+    // The API keeps its own error shape, without Access.
+    let (code, body) = s.get("/api/v1/nothing", &s.owner.clone()).await;
+    assert_eq!(
+        (code, body["code"].as_str()),
+        (StatusCode::NOT_FOUND, Some("not_found"))
+    );
+    let (code, body) = s
+        .send(
+            "DELETE",
+            "/api/v1/projects",
+            Some(&s.owner.clone()),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(
+        (code, body["code"].as_str()),
+        (StatusCode::METHOD_NOT_ALLOWED, Some("method_not_allowed"))
+    );
+    // A web route asked with another method.
+    let token = jwt(&claims());
+    let response = tower::ServiceExt::oneshot(
+        s.router.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("cf-access-jwt-assertion", &token)
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert!(
+        response.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html")
+    );
+}
+
+#[tokio::test]
+async fn a_quoted_access_cookie_is_read() {
+    let s = web_server(Some(access())).await;
+    let cookie = format!("CF_Authorization=\"{}\"", jwt(&claims()));
+    assert_eq!(
+        fetch(&s.router, "/", &[("cookie", &cookie)]).await.status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
 async fn refusal_pages_link_no_stylesheet_they_could_not_load() {
     let s = web_server(Some(access())).await;
     let page = fetch(&s.router, "/", &[]).await;
@@ -80,7 +144,7 @@ async fn the_token_may_come_in_the_access_cookie() {
 async fn one_good_access_cookie_among_others_lets_the_owner_in() {
     let s = web_server(Some(access())).await;
     let good = jwt(&claims());
-    let other = sign(OTHER_KEY, Some(KID), &claims());
+    let other = sign(other_key(), Some(KID), &claims());
     let cookie = format!("CF_Authorization={other}; CF_Authorization={good}");
     let page = fetch(&s.router, "/", &[("cookie", &cookie)]).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
@@ -151,15 +215,15 @@ async fn an_unconfigured_web_refuses_every_route() {
 #[tokio::test]
 async fn a_token_from_another_key_or_kid_is_refused() {
     assert_eq!(
-        status_with(&sign(OTHER_KEY, Some(KID), &claims())).await,
+        status_with(&sign(other_key(), Some(KID), &claims())).await,
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
-        status_with(&sign(TEST_KEY, Some("other"), &claims())).await,
+        status_with(&sign(test_key(), Some("other"), &claims())).await,
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
-        status_with(&sign(TEST_KEY, None, &claims())).await,
+        status_with(&sign(test_key(), None, &claims())).await,
         StatusCode::UNAUTHORIZED
     );
 }
