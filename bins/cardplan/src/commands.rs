@@ -114,6 +114,8 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 let text = self::plan::export(client()?, &plan)?;
                 if cli.json {
                     output::json(&json!({ "plan": plan.full(), "yaml": text }));
+                } else if std::io::stdout().is_terminal() {
+                    print!("{}", session::printable(&text));
                 } else {
                     print!("{text}");
                 }

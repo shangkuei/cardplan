@@ -3,7 +3,9 @@
 
 use super::card::{bad_card, card_json, reach, readable, targets};
 use super::token::Caller;
+use crate::store::index::card_ref;
 use crate::store::{CardHead, CardRow, PlanDecision, ReadStore, Rejection, Section, StoreError};
+use cardplan_core::module::builtin_schema;
 use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -11,9 +13,6 @@ use std::collections::HashMap;
 /// Built-in schemas an export leaves out of a card's fields: the server writes them, and
 /// state and history are not content.
 const NOT_CONTENT: [&str; 2] = ["workflow", "audit"];
-
-/// The nullable fields of a card's `plan`, written as null when the card has none.
-const PLACEMENT: [&str; 3] = ["lane", "phase", "order"];
 
 /// A YAML node whose mappings keep the order they are built in, so the file reads top
 /// down; plain values keep the key order of their maps.
@@ -258,6 +257,27 @@ fn content_of(
     others: &HashMap<i64, CardHead>,
     readable: Option<&[i64]>,
 ) -> Result<Value, String> {
+    // A link or merge to no card of the project cannot be written as a code: null would
+    // read as no merge, or as a link a file cannot carry. Stored data like that fails the
+    // export rather than vanish from it.
+    let items = head
+        .fields
+        .pointer("/links/items")
+        .and_then(Value::as_array);
+    let merge = head
+        .fields
+        .pointer("/lifecycle/merged_into")
+        .filter(|v| !v.is_null());
+    let names = items
+        .into_iter()
+        .flatten()
+        .map(|item| item.get("to").unwrap_or(&Value::Null))
+        .chain(merge);
+    for target in names {
+        if card_ref(target).is_none_or(|id| !others.contains_key(&id)) {
+            return Err(format!("{target} is no card of the project"));
+        }
+    }
     let (_, card) = card_json(head, others, readable, false)?;
     let mut fields = card
         .get("fields")
@@ -267,10 +287,13 @@ fn content_of(
         for name in NOT_CONTENT {
             m.remove(name);
         }
-        // A cleared placement reads as null, the way a file clears it.
-        if let Some(Value::Object(plan)) = m.get_mut("plan") {
-            for key in PLACEMENT {
-                plan.entry(key).or_insert(Value::Null);
+        // A cleared built-in field reads as null, the way a file clears it.
+        for (name, value) in m.iter_mut() {
+            let (Some(schema), Value::Object(fields)) = (builtin_schema(name), value) else {
+                continue;
+            };
+            for field in schema.fields.iter().filter(|f| f.nullable) {
+                fields.entry(field.name).or_insert(Value::Null);
             }
         }
     }

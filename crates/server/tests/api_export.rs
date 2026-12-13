@@ -122,15 +122,15 @@ async fn an_export_holds_the_plans_whole_content() {
             {"ord": 2, "item": "Logout", "result": "pass", "said": null, "card": null},
         ])
     );
-    // Cards by id: content without versions, workflow or audit, a placement the card
-    // has not as null, link and merge targets as codes, live numbers only.
+    // Cards by id: content without versions, workflow or audit, a nullable built-in
+    // field the card has not as null, link and merge targets as codes, live numbers only.
     assert_eq!(
         doc["cards"],
         json!([
             {"code": "A1", "title": "A1", "fields": {
                 "plan": {"project_id": 1, "plan_id": 1, "lane": null, "phase": null, "order": null},
                 "type": {"name": "code"},
-                "lifecycle": {},
+                "lifecycle": {"archived_at": null, "merged_into": null},
                 "links": {"items": []},
                 "extra": {"model": "m1"},
             }},
@@ -227,34 +227,97 @@ async fn an_export_follows_the_read_scope() {
 }
 
 #[tokio::test]
-async fn an_exported_string_keeps_its_type_and_text() {
+async fn exported_texts_and_values_read_back_as_stored() {
     let s = server().await;
-    // Texts YAML would read as another type, or that need quoting, come back as written.
-    let titles = [
-        "1", "true", "null", "007", "- x", "a: b", "# x", " lead", "~", "yes",
+    let texts = [
+        "1",
+        "true",
+        "null",
+        "007",
+        "- x",
+        "a: b",
+        "# x",
+        " lead",
+        "~",
+        "yes",
+        "on",
+        "2026-12-12",
+        "0x1F",
+        ".inf",
+        "",
+        // Long lines with runs of spaces, which a folding writer could rewrap.
+        &format!("{}  two  spaces {}", "word ".repeat(20), "end ".repeat(20)),
+        // Multi-line text with indented first lines and blank lines at either end.
+        "  indented first\nsecond\n",
+        "\n\nafter blanks\n\n\n",
+        "tab\tand trailing space \nline",
+        "crlf\r\nline",
     ];
-    for (i, title) in titles.iter().enumerate() {
+    sqlx::query("UPDATE plan SET kicker = ?, lede = ? WHERE id = 3")
+        .bind(texts[9])
+        .bind(texts[16])
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    for (i, text) in texts.iter().enumerate() {
         let fields = json!({
-            "plan": {"_v": 1, "project_id": 2, "plan_id": 3},
+            "plan": {"_v": 1, "project_id": 2, "plan_id": 3, "order": 1.5},
             "type": {"_v": 1, "name": "code"}, "workflow": {"_v": 1, "state": "todo"},
             "lifecycle": {"_v": 1}, "links": {"_v": 1, "items": []},
+            "extra": {"_v": 1, "model": text, "n": 1, "f": 1.0, "b": false, "s": "1",
+                      "list": ["2", 2, null], "big": u64::MAX},
             "audit": {"updated_at": "2026-12-10T08:00:00.000Z"},
         });
         sqlx::query("INSERT INTO card (id, code, title, fields) VALUES (?, ?, ?, ?)")
-            .bind(100 + i as i64)
-            .bind(format!("T{i}"))
-            .bind(*title)
+            .bind(200 + i as i64)
+            .bind(format!("V{i}"))
+            .bind(*text)
             .bind(fields.to_string())
             .execute(s.store.pool())
             .await
             .unwrap();
     }
     let (doc, _) = export(&s, "/api/v1/plans/other/x/export", &s.owner).await;
-    let got: Vec<&str> = doc["cards"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|c| c["title"].as_str().unwrap())
-        .collect();
-    assert_eq!(got, titles);
+    assert_eq!(doc["plan"]["kicker"], texts[9]);
+    assert_eq!(doc["plan"]["lede"], texts[16]);
+    let cards = doc["cards"].as_array().unwrap();
+    assert_eq!(cards.len(), texts.len());
+    for (card, text) in cards.iter().zip(texts) {
+        assert_eq!(card["title"], text);
+        assert_eq!(
+            card["fields"]["extra"],
+            json!({"model": text, "n": 1, "f": 1.0, "b": false, "s": "1",
+                   "list": ["2", 2, null], "big": u64::MAX})
+        );
+        assert!(card["fields"]["extra"]["f"].is_f64());
+        assert_eq!(card["fields"]["plan"]["order"], 1.5);
+    }
+}
+
+#[tokio::test]
+async fn a_link_or_merge_to_no_card_fails_the_export() {
+    for broken in [
+        r#""links": {"_v": 1, "items": [{"to": 99, "kind": "start"}]}, "lifecycle": {"_v": 1}"#,
+        r#""links": {"_v": 1, "items": []}, "lifecycle": {"_v": 1, "merged_into": 99}"#,
+    ] {
+        let s = server().await;
+        let fields = format!(
+            r#"{{"plan": {{"_v": 1, "project_id": 2, "plan_id": 3}},
+                "type": {{"_v": 1, "name": "code"}}, "workflow": {{"_v": 1, "state": "todo"}},
+                {broken}, "audit": {{"updated_at": "2026-12-10T08:00:00.000Z"}}}}"#
+        );
+        sqlx::query("INSERT INTO card (id, code, title, fields) VALUES (5, 'X1', 'X1', ?)")
+            .bind(fields)
+            .execute(s.store.pool())
+            .await
+            .unwrap();
+        // A file without the link or the merge would read as complete.
+        let (status, body) = s.get("/api/v1/plans/other/x/export", &s.owner).await;
+        assert_eq!(
+            status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{broken}: {body}"
+        );
+        assert_eq!(body["code"], "internal");
+    }
 }

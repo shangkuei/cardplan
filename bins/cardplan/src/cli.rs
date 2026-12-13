@@ -130,7 +130,7 @@ pub enum Command {
     /// whitespace, case or width differences.
     Reserve(ReserveArgs),
     /// Print a plan's content as YAML, for a backup or a batch edit: its settings,
-    /// lanes, phases, links, schemas (the project's read-only), milestones, decisions,
+    /// lanes, phases, links, schemas (the project layer read-only), milestones, decisions,
     /// findings, and its cards with their live reserved numbers. Card states, claims,
     /// notes, the inbox and events are not content and stay out.
     Export {
