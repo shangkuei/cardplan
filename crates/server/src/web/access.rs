@@ -12,6 +12,10 @@ pub const ASSERTION_HEADER: &str = "cf-access-jwt-assertion";
 /// The cookie Access sets in the browser.
 pub const COOKIE: &str = "CF_Authorization";
 
+/// How many Access cookies of one request are tried, so that a request cannot make the
+/// server check signatures without bound.
+pub const MAX_COOKIES: usize = 4;
+
 /// How far a token's times may be off the server's clock, in seconds.
 pub const LEEWAY_SECONDS: u64 = 30;
 
@@ -69,7 +73,7 @@ impl Access {
     pub fn check(&self, headers: &HeaderMap) -> Result<(), Refusal> {
         let header = assertion(headers).into_iter();
         let mut refusal = Refusal::Unauthenticated;
-        for token in header.chain(cookies(headers).map(Some)) {
+        for token in header.chain(cookies(headers).take(MAX_COOKIES).map(Some)) {
             let outcome = token.map_or(Err(Refusal::Unauthenticated), |t| self.verify(t));
             match outcome {
                 Ok(()) => return Ok(()),

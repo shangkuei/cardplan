@@ -167,6 +167,13 @@ async fn one_good_access_cookie_among_others_lets_the_owner_in() {
     .await
     .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    // Only the first few cookies are tried.
+    let many = format!(
+        "{}CF_Authorization={good}",
+        "CF_Authorization=x; ".repeat(4)
+    );
+    let page = fetch(&s.router, "/", &[("cookie", &many)]).await;
+    assert_eq!(page.status, StatusCode::UNAUTHORIZED);
     // A valid token for someone else is forbidden; only bad ones is unauthenticated.
     let stranger = jwt(&with(json!({"email": "someone@example.com"})));
     let cookie = format!("CF_Authorization={other}; CF_Authorization={stranger}");
