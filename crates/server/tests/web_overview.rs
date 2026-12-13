@@ -264,6 +264,8 @@ async fn an_empty_database_shows_an_empty_overview() {
     assert_eq!(all(&page.body, "data-inbox-count"), ["0"]);
     assert!(all(&page.body, "data-event").is_empty());
     assert!(all(&page.body, "data-card").is_empty());
+    // Plans without cards show no progress bar.
+    assert!(!page.body.contains("progressbar"), "{}", page.body);
 }
 
 #[tokio::test]

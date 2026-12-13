@@ -63,9 +63,21 @@ impl Access {
     }
 
     /// Whether the request's token lets the owner in: the Access header when the request
-    /// carries it, else the Access cookie.
+    /// carries it, else the Access cookies, of which the owner needs one to verify (a
+    /// browser may send another app's cookie of the same name).
     pub fn check(&self, headers: &HeaderMap) -> Result<(), Refusal> {
-        self.verify(token(headers)?)
+        if let Some(token) = assertion(headers)? {
+            return self.verify(token);
+        }
+        let mut refusal = Refusal::Unauthenticated;
+        for token in cookies(headers) {
+            match self.verify(token) {
+                Ok(()) => return Ok(()),
+                Err(Refusal::Forbidden) => refusal = Refusal::Forbidden,
+                Err(Refusal::Unauthenticated) => {}
+            }
+        }
+        Err(refusal)
     }
 
     /// Whether `token` lets the owner in.
@@ -94,30 +106,36 @@ impl Access {
     }
 }
 
-/// The one token the request carries: the Access header's when there is one, else the
-/// Access cookie's. Two of either is no token.
-fn token(headers: &HeaderMap) -> Result<&str, Refusal> {
+/// The token in the Access header, when the request has one; two headers, or one that
+/// is empty or not text, is no token.
+fn assertion(headers: &HeaderMap) -> Result<Option<&str>, Refusal> {
     let mut sent = headers.get_all(ASSERTION_HEADER).iter();
-    if let Some(first) = sent.next() {
-        if sent.next().is_some() {
-            return Err(Refusal::Unauthenticated);
-        }
-        return first
-            .to_str()
-            .ok()
-            .filter(|t| !t.is_empty())
-            .ok_or(Refusal::Unauthenticated);
+    let Some(first) = sent.next() else {
+        return Ok(None);
+    };
+    if sent.next().is_some() {
+        return Err(Refusal::Unauthenticated);
     }
-    let mut found = headers
+    first
+        .to_str()
+        .ok()
+        .filter(|t| !t.is_empty())
+        .map(Some)
+        .ok_or(Refusal::Unauthenticated)
+}
+
+/// The values of the Access cookies, read as bytes so that another cookie's bytes that
+/// are not text do not hide them.
+fn cookies(headers: &HeaderMap) -> impl Iterator<Item = &str> {
+    headers
         .get_all(header::COOKIE)
         .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(';'))
-        .filter_map(|pair| pair.trim().split_once('='))
-        .filter(|(name, _)| *name == COOKIE)
-        .map(|(_, value)| value);
-    match (found.next(), found.next()) {
-        (Some(value), None) if !value.is_empty() => Ok(value),
-        _ => Err(Refusal::Unauthenticated),
-    }
+        .flat_map(|v| v.as_bytes().split(|b| *b == b';'))
+        .filter_map(|pair| {
+            let at = pair.iter().position(|b| *b == b'=')?;
+            let (name, value) = (pair[..at].trim_ascii(), &pair[at + 1..]);
+            (name == COOKIE.as_bytes()).then_some(value.trim_ascii())
+        })
+        .filter_map(|value| std::str::from_utf8(value).ok())
+        .filter(|value| !value.is_empty())
 }

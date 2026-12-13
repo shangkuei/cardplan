@@ -1,5 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ heading }}{% endblock %}
+{# The stylesheet is behind Access too: a refused browser could not load it. #}
+{% block head %}{% endblock %}
 {% block body %}
 <section class="box refused">
 <h1>{{ heading }}</h1>

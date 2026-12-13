@@ -40,6 +40,12 @@ pub fn router<S: Store>(app: Shared<S>, access: Option<Arc<Access>>) -> Router {
     Router::new()
         .route("/", get(overview_page::<S>))
         .route("/static/app.css", get(stylesheet))
+        // Pages the overview links to that later work adds; until then they say so.
+        .route("/plans/{project}/{plan}", get(not_yet))
+        .route("/plans/{project}/{plan}/flow", get(not_yet))
+        .route("/cards/{project}/{code}", get(not_yet))
+        .route("/inbox", get(not_yet))
+        .route("/events", get(not_yet))
         .layer(middleware::from_fn_with_state(access, guard))
         .with_state(WebState { app })
 }
@@ -69,6 +75,7 @@ enum Refused {
     NotSetUp,
     SignIn,
     NotOwner,
+    NotYet,
     Busy,
     Failed,
 }
@@ -97,6 +104,11 @@ impl IntoResponse for Refused {
                 StatusCode::FORBIDDEN,
                 "沒有權限",
                 "只有計畫的擁有者可以開啟這個網頁。",
+            ),
+            Self::NotYet => (
+                StatusCode::NOT_FOUND,
+                "這一頁還沒做好",
+                "這個畫面會在之後的版本加入。",
             ),
             Self::Busy => (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -169,6 +181,11 @@ async fn overview_page<S: Store>(State(state): State<WebState<S>>) -> Response {
         Ok(view) => page(StatusCode::OK, &view),
         Err(e) => Refused::from(e).into_response(),
     }
+}
+
+/// A page that later work adds.
+async fn not_yet() -> Response {
+    Refused::NotYet.into_response()
 }
 
 /// `GET /static/app.css`: the embedded stylesheet.

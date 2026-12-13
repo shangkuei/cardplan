@@ -12,7 +12,15 @@ use common::web::{
 use serde_json::{Value, json};
 
 /// The web routes this module serves.
-const ROUTES: [&str; 2] = ["/", "/static/app.css"];
+const ROUTES: [&str; 7] = [
+    "/",
+    "/static/app.css",
+    "/plans/demo/p1",
+    "/plans/demo/p1/flow",
+    "/cards/demo/A1",
+    "/inbox",
+    "/events",
+];
 
 async fn status_with(token: &str) -> StatusCode {
     let s = web_server(Some(access())).await;
@@ -38,8 +46,26 @@ async fn the_owner_s_token_opens_every_route() {
     let s = web_server(Some(access())).await;
     for route in ROUTES {
         let page = owner_get(&s.router, route).await;
-        assert_eq!(page.status, StatusCode::OK, "{route}: {}", page.body);
+        // The pages later work adds say so for now.
+        let expected = if route.starts_with("/plans")
+            || route.starts_with("/cards")
+            || route == "/inbox"
+            || route == "/events"
+        {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::OK
+        };
+        assert_eq!(page.status, expected, "{route}: {}", page.body);
+        assert!(page.content_type.starts_with("text/"), "{route}");
     }
+}
+
+#[tokio::test]
+async fn refusal_pages_link_no_stylesheet_they_could_not_load() {
+    let s = web_server(Some(access())).await;
+    let page = fetch(&s.router, "/", &[]).await;
+    assert!(!page.body.contains("/static/app.css"), "{}", page.body);
 }
 
 #[tokio::test]
@@ -48,6 +74,40 @@ async fn the_token_may_come_in_the_access_cookie() {
     let cookie = format!("theme=dark; CF_Authorization={}", jwt(&claims()));
     let page = fetch(&s.router, "/", &[("cookie", &cookie)]).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+}
+
+#[tokio::test]
+async fn one_good_access_cookie_among_others_lets_the_owner_in() {
+    let s = web_server(Some(access())).await;
+    let good = jwt(&claims());
+    let other = sign(OTHER_KEY, Some(KID), &claims());
+    let cookie = format!("CF_Authorization={other}; CF_Authorization={good}");
+    let page = fetch(&s.router, "/", &[("cookie", &cookie)]).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    // Another cookie's bytes that are not text do not hide it.
+    let mut request = axum::http::Request::builder().uri("/");
+    request = request.header(
+        "cookie",
+        axum::http::HeaderValue::from_bytes(
+            format!("pref=\u{e9}; CF_Authorization={good}").as_bytes(),
+        )
+        .unwrap(),
+    );
+    let response = tower::ServiceExt::oneshot(
+        s.router.clone(),
+        request.body(axum::body::Body::empty()).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    // A valid token for someone else is forbidden; only bad ones is unauthenticated.
+    let stranger = jwt(&with(json!({"email": "someone@example.com"})));
+    let cookie = format!("CF_Authorization={other}; CF_Authorization={stranger}");
+    let page = fetch(&s.router, "/", &[("cookie", &cookie)]).await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN);
+    let cookie = format!("CF_Authorization={other}; CF_Authorization=");
+    let page = fetch(&s.router, "/", &[("cookie", &cookie)]).await;
+    assert_eq!(page.status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

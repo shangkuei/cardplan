@@ -6,12 +6,11 @@ use super::{Server, seeded};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use cardplan_server::api;
 use cardplan_server::app::plugins;
 use cardplan_server::app::secret::Secret;
 use cardplan_server::app::write::App;
 use cardplan_server::store::Reads;
-use cardplan_server::web::{self, Access};
+use cardplan_server::web::Access;
 use http_body_util::BodyExt;
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header};
 use serde_json::{Value, json};
@@ -152,7 +151,7 @@ pub async fn web_server(access: Option<Access>) -> Server {
         .unwrap();
     let secret = Secret::new("s".repeat(32)).unwrap();
     let app = Arc::new(App::with_registry(store.clone(), secret, registry));
-    let router = api::router(app.clone()).merge(web::router(app, access.map(Arc::new)));
+    let router = cardplan_server::router(app, access.map(Arc::new));
     Server {
         router,
         store,
