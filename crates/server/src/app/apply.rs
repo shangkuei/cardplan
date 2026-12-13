@@ -6,6 +6,8 @@
 //! edit reorders them). `?check=1` runs the same write and rolls it back, answering what
 //! would change and the version it read.
 
+mod cards;
+
 use super::milestone;
 use super::plan::{
     MAX_LINKS, MAX_SECTIONS, changed_settings, check_version, links_of, reject, same_text,
@@ -307,6 +309,8 @@ struct Diff {
     decisions_superseded: Vec<i64>,
     findings_added: Vec<i64>,
     findings_changed: Vec<i64>,
+    cards_added: Vec<String>,
+    cards_changed: Vec<String>,
 }
 
 impl Diff {
@@ -317,10 +321,12 @@ impl Diff {
             "milestones": {"added": self.milestones_added, "changed": self.milestones_changed},
             "decisions": {"added": self.decisions_added, "superseded": self.decisions_superseded},
             "findings": {"added": self.findings_added, "changed": self.findings_changed},
+            "cards": {"added": self.cards_added, "changed": self.cards_changed},
         })
     }
 
-    /// The parts of the plan that change, sorted.
+    /// The parts of the plan that change, sorted; cards are not plan parts (each changed
+    /// card has its own event).
     fn parts(&self) -> Vec<&'static str> {
         let mut parts = self.plan.clone();
         for (part, changed) in [
@@ -507,6 +513,9 @@ impl ApplyLogic<'_> {
         }
         if let Some(lanes) = &next.lanes {
             work.lanes = lanes.iter().map(|s| s.key.clone()).collect();
+        }
+        if let Some(phases) = &next.phases {
+            work.phases = phases.iter().map(|s| s.key.clone()).collect();
         }
         if !changed.is_empty() {
             out.changes.push(Change::EditPlan {
@@ -900,6 +909,10 @@ impl WriteLogic for ApplyLogic<'_> {
                 plan_decisions: true,
                 project_cards: true,
                 project_plans: true,
+                next_card_id: true,
+                workflow: true,
+                decisions: true,
+                plan_history: true,
                 ..ReadPlan::default()
             },
         )
@@ -915,13 +928,9 @@ impl WriteLogic for ApplyLogic<'_> {
         if let Some(v) = f.get("project_schemas") {
             check_project_schemas(snapshot, v)?;
         }
-        if f.get("cards")
-            .is_some_and(|v| !matches!(v, Value::Array(a) if a.is_empty()))
-        {
-            return Err(invalid("/cards", "applying cards is not supported yet"));
-        }
         let mut work = snapshot.clone();
         work.lanes = plan.lanes.iter().map(|s| s.key.clone()).collect();
+        work.phases = plan.phases.iter().map(|s| s.key.clone()).collect();
         let mut out = Out {
             changes: Vec::new(),
             bumps: 0,
@@ -939,6 +948,10 @@ impl WriteLogic for ApplyLogic<'_> {
         }
         if let Some(v) = f.get("findings") {
             self.findings(&work, plan, v, &mut out)?;
+        }
+        if let Some(v) = f.get("cards") {
+            let project = request.route.project.as_deref().unwrap_or_default();
+            cards::cards(self.registry, &work, plan, project, v, &mut out)?;
         }
         let parts = out.diff.parts();
         let changes = out.diff.json();

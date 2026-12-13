@@ -35,13 +35,11 @@ async fn rows() -> common::Server {
     s
 }
 
-/// The plan's export as text, without the cards, which are not applied yet.
+/// The plan's export as text.
 async fn exported(s: &common::Server) -> String {
     let (status, _, body) = s.get_raw("/api/v1/plans/demo/p1/export", &s.owner).await;
     assert_eq!(status, StatusCode::OK);
-    let mut doc: Value = serde_saphyr::from_slice(&body).unwrap();
-    doc["cards"] = Value::Null;
-    serde_saphyr::to_string(&doc).unwrap()
+    String::from_utf8(body.to_vec()).unwrap()
 }
 
 async fn version(s: &common::Server) -> i64 {
@@ -57,6 +55,7 @@ fn nothing() -> Value {
         "milestones": {"added": [], "changed": []},
         "decisions": {"added": [], "superseded": []},
         "findings": {"added": [], "changed": []},
+        "cards": {"added": [], "changed": []},
     })
 }
 
@@ -111,6 +110,7 @@ async fn a_file_upserts_the_plans_rows_by_their_keys() {
         "milestones": {"added": ["M2"], "changed": ["M1"]},
         "decisions": {"added": [], "superseded": []},
         "findings": {"added": [4], "changed": [1]},
+        "cards": {"added": [], "changed": []},
     });
     let (status, body) = s.post_text(CHECK, &s.owner, None, CHANGES).await;
     assert_eq!(
@@ -220,7 +220,7 @@ async fn a_file_is_refused_before_anything_is_written() {
             "/findings/0/result",
         ),
         ("findings: [{ord: 1}, {ord: 1}]", "/findings/1/ord"),
-        ("cards: [{code: A1}]", "/cards"),
+        ("cards: [{code: a1}]", "/cards/0/code"),
         ("decisions: [{ord: 1}, {ord: 1}]", "/decisions/1/ord"),
         (
             "decisions: [{ord: 1000000001, title: t, body: b}]",
