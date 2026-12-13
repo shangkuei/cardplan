@@ -118,7 +118,7 @@ fn card_or_none(snapshot: &Snapshot, value: Option<&Value>) -> Result<Option<i64
 }
 
 /// The finding's fields as `b` leaves them, from `stored` where it leaves them out.
-fn fields(
+pub(super) fn fields(
     snapshot: &Snapshot,
     b: &Map<String, Value>,
     stored: Option<&PlanFinding>,

@@ -1,0 +1,356 @@
+//! Applying a plan file: `POST /api/v1/plans/{project}/{plan}/apply`, and `?check=1`.
+
+mod common;
+
+use axum::http::StatusCode;
+use common::{SESSION, server};
+use serde_json::{Value, json};
+
+const APPLY: &str = "/api/v1/plans/demo/p1/apply";
+const CHECK: &str = "/api/v1/plans/demo/p1/apply?check=1";
+
+/// p1 gains a lane, a link, a plan-layer schema extension, a milestone waiting on A1, a
+/// free decision, one A1 recorded, and a finding; its version is 4.
+async fn rows() -> common::Server {
+    let s = server().await;
+    for sql in [
+        "UPDATE plan SET kicker = 'K', version = 4 WHERE id = 1",
+        "INSERT INTO lane (plan_id, key, title, note, ord) VALUES (1, 'a', 'First', 'n', 1)",
+        "INSERT INTO plan_link (plan_id, ord, label, url) VALUES (1, 1, 'One', 'https://example.com/1')",
+        r#"INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at) VALUES
+             (1, 1, 'extra', '{"properties": {"model": {"type": "string", "x-indexed": true}}}', 2, 't')"#,
+        "INSERT INTO milestone (id, plan_id, code, title, body, lane_key) VALUES (1, 1, 'M1', 'Device test', NULL, 'a')",
+        "INSERT INTO milestone_dep (milestone_id, card_id) VALUES (1, 1)",
+        "INSERT INTO decision (id, plan_id, ord, title, body, decided_at, ref, card_id, reopened_at,
+           superseded_by) VALUES
+           (1, 1, 1, 'Old', 'b1', '2026-12-01T00:00:00.000Z', 'd-1', NULL, NULL, NULL),
+           (2, 1, 2, 'From A1', 'b2', '2026-12-02T00:00:00.000Z', NULL, 1, NULL, NULL)",
+        "INSERT INTO finding (id, plan_id, ord, item, result, said, card_id) VALUES
+           (1, 1, 1, 'Login', 'fail', 'slow', 1)",
+    ] {
+        sqlx::query(sql).execute(s.store.pool()).await.unwrap();
+    }
+    s
+}
+
+/// The plan's export as text, without the parts not applied yet.
+async fn exported(s: &common::Server) -> String {
+    let (status, _, body) = s.get_raw("/api/v1/plans/demo/p1/export", &s.owner).await;
+    assert_eq!(status, StatusCode::OK);
+    let mut doc: Value = serde_saphyr::from_slice(&body).unwrap();
+    for part in ["schemas", "project_schemas", "decisions", "cards"] {
+        doc[part] = Value::Null;
+    }
+    serde_saphyr::to_string(&doc).unwrap()
+}
+
+async fn version(s: &common::Server) -> i64 {
+    sqlx::query_scalar("SELECT version FROM plan WHERE id = 1")
+        .fetch_one(s.store.pool())
+        .await
+        .unwrap()
+}
+
+fn nothing() -> Value {
+    json!({
+        "plan": [], "schemas": [],
+        "milestones": {"added": [], "changed": []},
+        "decisions": {"added": [], "superseded": []},
+        "findings": {"added": [], "changed": []},
+    })
+}
+
+#[tokio::test]
+async fn an_exported_plan_applies_with_no_change() {
+    let s = rows().await;
+    let text = exported(&s).await;
+    let events = s.events().await.len();
+    let (status, body) = s.post_text(CHECK, &s.owner, None, &text).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"version": 4, "changes": nothing()}));
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w1"), &text).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"version": 4, "changes": nothing()}));
+    // No event, only the receipt: the same write answers the same.
+    assert_eq!(s.events().await.len(), events);
+    assert_eq!(version(&s).await, 4);
+    let again = s.post_text(APPLY, &s.owner, Some("w1"), &text).await;
+    assert_eq!(again, (StatusCode::OK, body));
+}
+
+/// A file that changes a setting, upserts a lane and a link, adds a phase, edits the
+/// milestone and adds one in the new lane, edits the finding and adds one.
+const CHANGES: &str = r#"
+plan:
+  project: demo
+  slug: p1
+  title: P1 renamed
+lanes:
+  - {key: b, title: Second, note: null}
+  - {key: a, title: First again, note: "n"}
+phases:
+  - {key: read, title: Read, note: null}
+links:
+  - {label: One renamed, url: "https://example.com/1"}
+  - {label: Two, url: "https://example.com/2"}
+milestones:
+  - {code: M2, title: Field test, lane: b, deps: [A1, B1]}
+  - {code: M1, title: Device test, body: "On the phone"}
+findings:
+  - {ord: 1, result: pass}
+  - {ord: 4, item: Logout, result: new, said: null, card: B1}
+"#;
+
+#[tokio::test]
+async fn a_file_upserts_the_plans_rows_by_their_keys() {
+    let s = rows().await;
+    let events = s.events().await.len();
+    let diff = json!({
+        "plan": ["lanes", "links", "phases", "title"],
+        "schemas": [],
+        "milestones": {"added": ["M2"], "changed": ["M1"]},
+        "decisions": {"added": [], "superseded": []},
+        "findings": {"added": [4], "changed": [1]},
+    });
+    let (status, body) = s.post_text(CHECK, &s.owner, None, CHANGES).await;
+    assert_eq!(
+        (status, body),
+        (StatusCode::OK, json!({"version": 4, "changes": diff}))
+    );
+    // The check kept nothing.
+    assert_eq!(s.events().await.len(), events);
+    assert_eq!(version(&s).await, 4);
+
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w1"), CHANGES).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Plan edit, 2 milestones, 2 findings.
+    assert_eq!(body, json!({"version": 9, "changes": diff}));
+    assert_eq!(version(&s).await, 9);
+    let payloads = s.payloads().await;
+    assert_eq!(payloads.len(), events + 1, "one plan event");
+    assert_eq!(
+        payloads.last().unwrap(),
+        &json!({"op": "apply", "changed": ["findings", "lanes", "links", "milestones", "phases", "title"]})
+    );
+
+    let (_, _, text) = s.get_raw("/api/v1/plans/demo/p1/export", &s.owner).await;
+    let doc: Value = serde_saphyr::from_slice(&text).unwrap();
+    assert_eq!(doc["plan"]["title"], "P1 renamed");
+    assert_eq!(
+        doc["plan"]["kicker"], "K",
+        "a setting the file leaves out is kept"
+    );
+    assert_eq!(
+        doc["lanes"],
+        json!([
+            {"key": "a", "title": "First again", "note": "n"},
+            {"key": "b", "title": "Second", "note": null},
+        ])
+    );
+    assert_eq!(
+        doc["links"],
+        json!([
+            {"label": "One renamed", "url": "https://example.com/1"},
+            {"label": "Two", "url": "https://example.com/2"},
+        ])
+    );
+    assert_eq!(
+        doc["milestones"],
+        json!([
+            {"code": "M1", "title": "Device test", "body": "On the phone", "lane": "a", "deps": ["A1"]},
+            {"code": "M2", "title": "Field test", "body": null, "lane": "b", "deps": ["A1", "B1"]},
+        ])
+    );
+    assert_eq!(
+        doc["findings"],
+        json!([
+            {"ord": 1, "item": "Login", "result": "pass", "said": "slow", "card": "A1"},
+            {"ord": 4, "item": "Logout", "result": "new", "said": null, "card": "B1"},
+        ])
+    );
+
+    // Applying the result again changes nothing.
+    let (status, body) = s
+        .post_text(APPLY, &s.owner, Some("w2"), &exported(&s).await)
+        .await;
+    assert_eq!(
+        (status, body),
+        (StatusCode::OK, json!({"version": 9, "changes": nothing()}))
+    );
+}
+
+#[tokio::test]
+async fn a_file_is_refused_before_anything_is_written() {
+    let s = rows().await;
+    for (file, path) in [
+        ("", ""),
+        ("- a list", ""),
+        ("a: 1\na: 2", ""),
+        ("plan: {}\n---\nplan: {}", ""),
+        ("other: 1", "/other"),
+        ("plan: {slug: p2}", "/plan/slug"),
+        (
+            "plan: {slug: p2}\nproject_schemas: {risk: {version: 1, body: {}}}",
+            "/plan/slug",
+        ),
+        ("milestones: [{title: t}, {title: t}]", "/milestones/0/code"),
+        ("plan: {project: other}", "/plan/project"),
+        ("plan: {title: ''}", "/plan/title"),
+        ("plan: {status: archived}", "/plan/status"),
+        ("lanes: [{key: '', title: t}]", "/lanes/0/key"),
+        ("milestones: [{code: m1, title: t}]", "/milestones/0/code"),
+        (
+            "milestones: [{code: M2, title: t, lane: zz}]",
+            "/milestones/0/lane",
+        ),
+        (
+            "milestones: [{code: M2, title: t, deps: [X9]}]",
+            "/milestones/0/deps/0",
+        ),
+        (
+            "milestones: [{code: M2, title: t}, {code: M2, title: t}]",
+            "/milestones/1/code",
+        ),
+        (
+            "findings: [{ord: 2, item: i, result: maybe}]",
+            "/findings/0/result",
+        ),
+        ("findings: [{ord: 1}, {ord: 1}]", "/findings/1/ord"),
+        ("cards: [{code: A1}]", "/cards"),
+        ("decisions: [{ord: 1}]", "/decisions"),
+        ("schemas: {extra: {}}", "/schemas"),
+        (
+            "project_schemas: {extra: {version: 1, body: {}}}",
+            "/project_schemas",
+        ),
+    ] {
+        let (status, body) = s.post_text(APPLY, &s.owner, Some("w"), file).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{file}: {body}");
+        assert_eq!(body["code"], "field_invalid", "{file}: {body}");
+        assert_eq!(body["detail"]["path"], path, "{file}: {body}");
+    }
+    let (status, body) = s
+        .post_text(APPLY, &s.owner, Some("w"), "plan: {workflow: deferrable}")
+        .await;
+    assert_eq!(
+        (status, &body["code"]),
+        (StatusCode::UNPROCESSABLE_ENTITY, &json!("workflow_locked"))
+    );
+    let (status, body) = s.post_text(APPLY, SESSION, Some("w"), "plan: {}").await;
+    assert_eq!(
+        (status, &body["code"]),
+        (StatusCode::FORBIDDEN, &json!("out_of_scope"))
+    );
+    let (status, body) = s.post_text(APPLY, &s.owner, None, "plan: {}").await;
+    assert_eq!(
+        (status, &body["code"]),
+        (StatusCode::BAD_REQUEST, &json!("write_id_missing"))
+    );
+    let (status, body) = s
+        .post_text(
+            "/api/v1/plans/demo/p1/apply?check=yes",
+            &s.owner,
+            None,
+            "plan: {}",
+        )
+        .await;
+    assert_eq!(
+        (status, &body["detail"]["path"]),
+        (StatusCode::UNPROCESSABLE_ENTITY, &json!("?check"))
+    );
+    let (status, _) = s
+        .post_text(
+            "/api/v1/plans/demo/nope/apply",
+            &s.owner,
+            Some("w"),
+            "plan: {}",
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    sqlx::query("UPDATE plan SET status = 'archived' WHERE id = 1")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let (status, body) = s.post_text(CHECK, &s.owner, None, "plan: {}").await;
+    assert_eq!(
+        (status, &body["code"]),
+        (StatusCode::UNPROCESSABLE_ENTITY, &json!("plan_archived"))
+    );
+    assert_eq!(version(&s).await, 4);
+}
+
+#[tokio::test]
+async fn cards_that_left_the_project_apply_as_exported() {
+    let s = rows().await;
+    // B1 leaves the project, but finding 1 and milestone M1 still name it.
+    for sql in [
+        "INSERT INTO milestone_dep (milestone_id, card_id) VALUES (1, 2)",
+        "UPDATE finding SET card_id = 2 WHERE id = 1",
+        "UPDATE card SET fields = json_set(fields, '$.plan.project_id', 2, '$.plan.plan_id', 3) WHERE id = 2",
+    ] {
+        sqlx::query(sql).execute(s.store.pool()).await.unwrap();
+    }
+    let text = exported(&s).await;
+    assert!(text.contains("- null"), "{text}");
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w1"), &text).await;
+    assert_eq!(
+        (status, body),
+        (StatusCode::OK, json!({"version": 4, "changes": nothing()}))
+    );
+}
+
+#[tokio::test]
+async fn an_apply_may_name_the_version_it_was_checked_against() {
+    let s = rows().await;
+    let file = "plan: {title: Renamed}";
+    let uri = format!("{APPLY}?ifVersion=4");
+    let (status, body) = s
+        .post_text(&format!("{CHECK}&ifVersion=4"), &s.owner, None, file)
+        .await;
+    assert_eq!((status, &body["version"]), (StatusCode::OK, &json!(4)));
+    sqlx::query("UPDATE plan SET version = 5 WHERE id = 1")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let (status, body) = s.post_text(&uri, &s.owner, Some("w1"), file).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "version_conflict");
+    assert_eq!(body["detail"]["versions"], json!({"plan": 5}));
+    let (status, body) = s
+        .post_text(&format!("{APPLY}?ifVersion=5"), &s.owner, Some("w2"), file)
+        .await;
+    assert_eq!((status, &body["version"]), (StatusCode::OK, &json!(6)));
+    let (status, body) = s
+        .post_text(&format!("{APPLY}?ifVersion=-1"), &s.owner, Some("w3"), file)
+        .await;
+    assert_eq!(
+        (status, &body["detail"]["path"]),
+        (StatusCode::UNPROCESSABLE_ENTITY, &json!("?ifVersion"))
+    );
+}
+
+#[tokio::test]
+async fn a_check_keeps_nothing_it_wrote() {
+    let s = rows().await;
+    let file = "milestones: [{code: M2, title: Field test}]\nplan: {title: Renamed}\n";
+    // A check sent with a write id keeps no receipt under it.
+    let (status, body) = s.post_text(CHECK, &s.owner, Some("w1"), file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"]["milestones"]["added"], json!(["M2"]));
+    let milestones: i64 = sqlx::query_scalar("SELECT count(*) FROM milestone")
+        .fetch_one(s.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(milestones, 1, "the check rolled back");
+    let (status, body) = s
+        .post_text(APPLY, &s.owner, Some("w1"), "plan: {title: Other}")
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"]["plan"], json!(["title"]));
+    // A session check is refused as an apply is.
+    let (status, body) = s.post_text(CHECK, SESSION, None, file).await;
+    assert_eq!(
+        (status, &body["code"]),
+        (StatusCode::FORBIDDEN, &json!("out_of_scope"))
+    );
+}

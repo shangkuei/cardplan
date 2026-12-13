@@ -98,7 +98,7 @@ fn reads(base: &Base, request: &WriteRequest) -> ReadPlan {
     )
 }
 
-fn code_of(value: Option<&Value>) -> Result<String, Reject> {
+pub(super) fn code_of(value: Option<&Value>) -> Result<String, Reject> {
     match value.and_then(Value::as_str) {
         Some(code) if valid_code(code) => Ok(code.to_owned()),
         _ => Err(invalid(
@@ -152,7 +152,7 @@ fn deps_of(snapshot: &Snapshot, value: Option<&Value>) -> Result<Vec<i64>, Rejec
 }
 
 /// The milestone's fields as `b` leaves them, from `stored` where it leaves them out.
-fn fields(
+pub(super) fn fields(
     snapshot: &Snapshot,
     b: &Map<String, Value>,
     stored: Option<&PlanMilestone>,
@@ -221,7 +221,7 @@ fn fields(
 }
 
 /// The change for `m`; `deps` replaces the stored cards only when set.
-fn put(insert: bool, plan_id: i64, m: PlanMilestone, deps: bool) -> Change {
+pub(super) fn put(insert: bool, plan_id: i64, m: PlanMilestone, deps: bool) -> Change {
     Change::PutMilestone {
         insert,
         id: m.id,

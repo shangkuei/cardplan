@@ -73,30 +73,45 @@ impl WriteStore for SqliteStore {
         request: &WriteRequest,
         logic: &dyn WriteLogic,
     ) -> Result<Outcome, StoreError> {
-        match run(self, request, logic).await {
-            Ok(outcome) => Ok(outcome),
-            Err(Failure::Conflict(c)) => Ok(Outcome::Rejected(Rejection::Conflict(c))),
-            Err(Failure::Store(e)) => Err(e),
-        }
+        answered(run(self, request, logic, false).await)
+    }
+
+    async fn check(
+        &self,
+        request: &WriteRequest,
+        logic: &dyn WriteLogic,
+    ) -> Result<Outcome, StoreError> {
+        answered(run(self, request, logic, true).await)
+    }
+}
+
+fn answered(run: Result<Outcome, Failure>) -> Result<Outcome, StoreError> {
+    match run {
+        Ok(outcome) => Ok(outcome),
+        Err(Failure::Conflict(c)) => Ok(Outcome::Rejected(Rejection::Conflict(c))),
+        Err(Failure::Store(e)) => Err(e),
     }
 }
 
 /// One write in one `BEGIN IMMEDIATE` transaction. Any early return drops the
-/// transaction, which rolls it back.
+/// transaction, which rolls it back. A `check` skips the receipt and rolls back after
+/// writing, so unique keys answer as they would.
 async fn run(
     store: &SqliteStore,
     request: &WriteRequest,
     logic: &dyn WriteLogic,
+    check: bool,
 ) -> Result<Outcome, Failure> {
     let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await?;
     let (auth, card_id, route_plan, inbox, reservation) = match authorize(&mut tx, request).await? {
         Ok(found) => found,
         Err(rejection) => return Ok(Outcome::Rejected(rejection)),
     };
-    if let Some(row) = q!("receipt")
-        .bind(&request.write_id)
-        .fetch_optional(&mut *tx)
-        .await?
+    if !check
+        && let Some(row) = q!("receipt")
+            .bind(&request.write_id)
+            .fetch_optional(&mut *tx)
+            .await?
     {
         return replay(&row, request);
     }
@@ -491,7 +506,16 @@ async fn run(
     if !(200..=299).contains(&decision.status) {
         return Err(internal("decision status is not 2xx"));
     }
-    let events = write(&mut tx, request, &snapshot.base.auth, &decision).await?;
+    let events = write(&mut tx, request, &snapshot.base.auth, &decision, !check).await?;
+    if check {
+        tx.rollback().await?;
+        return Ok(Outcome::Applied {
+            status: decision.status,
+            response: decision.response,
+            claim_hash: None,
+            events: Vec::new(),
+        });
+    }
     tx.commit().await?;
     Ok(Outcome::Applied {
         status: decision.status,
@@ -903,13 +927,14 @@ fn json(v: &Option<Value>) -> Option<String> {
     v.as_ref().map(Value::to_string)
 }
 
-/// Writes the decided changes and the receipt, and returns the ids of the events. A write
-/// that changes anything must append at least one event.
+/// Writes the decided changes and, with `receipt`, the receipt, and returns the ids of
+/// the events. A write that changes anything must append at least one event.
 async fn write(
     tx: &mut SqliteConnection,
     request: &WriteRequest,
     auth: &Auth,
     decision: &Decision,
+    receipt: bool,
 ) -> Result<Vec<i64>, Failure> {
     if !decision.changes.is_empty()
         && !decision
@@ -1535,6 +1560,9 @@ async fn write(
                     .await?;
             }
         }
+    }
+    if !receipt {
+        return Ok(events);
     }
     q!("insert_receipt")
         .bind(&request.write_id)
