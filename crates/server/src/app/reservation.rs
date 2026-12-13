@@ -4,7 +4,9 @@
 
 use super::create::valid_code;
 use super::inbox::parse as empty_body;
-use super::project::{body, ignorable, invalid, valid_slug};
+use super::project::{
+    BLANK, ZWJ, ZWNJ, body, ignorable, invalid, tag, valid_slug, variation_selector,
+};
 use super::status::{bug, plan_archived};
 use super::token::{Caller, ReadScope};
 use super::write::App;
@@ -32,20 +34,25 @@ pub fn valid_namespace(namespace: &str) -> bool {
 
 /// A number as written, trimmed, with its comparison key: 1 to [`MAX_VALUE_CHARS`]
 /// characters after trimming, none of them control, format or other characters that
-/// show nothing ([`ignorable`], joiners, variation selectors, tags), and a key that is not
-/// empty. `None` when it is refused.
+/// show nothing on their own ([`ignorable`], joiners, variation selectors, tags), at
+/// least one that shows (not whitespace or the blank Braille pattern), and a key that is
+/// not empty, `.` or `..` (a release names the number in its path, where clients drop
+/// those). `None` when it is refused.
 pub fn number(value: &str) -> Option<(String, String)> {
     let value = value.trim();
-    let shows_nothing = |c: char| {
-        c.is_control()
-            || ignorable(c)
-            || matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}')
-            || matches!(c, '\u{e0000}'..='\u{e0fff}')
+    let hidden = |c: char| {
+        c.is_control() || ignorable(c) || variation_selector(c) || tag(c) || matches!(c, ZWJ | ZWNJ)
     };
-    if value.chars().count() > MAX_VALUE_CHARS || value.chars().any(shows_nothing) {
+    let shows = |c: char| !c.is_whitespace() && !hidden(c) && c != BLANK;
+    if value.chars().count() > MAX_VALUE_CHARS
+        || value.chars().any(hidden)
+        || !value.chars().any(shows)
+    {
         return None;
     }
-    normalize_key(value).map(|key| (value.to_owned(), key))
+    normalize_key(value)
+        .filter(|key| key != "." && key != "..")
+        .map(|key| (value.to_owned(), key))
 }
 
 /// The project slug and card code a reservation body names in `card`
@@ -61,9 +68,9 @@ fn card_ref(text: &str) -> Option<(String, String)> {
 }
 
 /// The numbers on the cards of plans the caller reads, released ones included, by
-/// namespace and then in the order they were reserved: `{items: [{namespace, value, card,
-/// reserved_at, released_at}]}`, where `card` is `PROJECT/CODE`. `namespace` and `card`
-/// keep only the numbers of that namespace or card.
+/// namespace, then by when they were reserved and by number: `{items: [{namespace,
+/// value, card, reserved_at, released_at}]}`, where `card` is `PROJECT/CODE`.
+/// `namespace` and `card` keep only the numbers of that namespace or card.
 pub async fn list<S: ReadStore>(
     store: &S,
     caller: &Caller,
@@ -154,18 +161,21 @@ impl WriteLogic for ReserveLogic {
     fn decide(&self, snapshot: &Snapshot, request: &WriteRequest) -> Result<Decision, Reject> {
         let base = &snapshot.base;
         owners_only(base)?;
-        let obj = body(request, &["namespace", "value", "card"])?;
-        let text = |key: &str| obj.get(key).and_then(Value::as_str);
-        let Some((project, _)) = text("card").and_then(card_ref) else {
+        const KEYS: [&str; 3] = ["namespace", "value", "card"];
+        let Some((project, _)) = card_route(&request.body) else {
+            body(request, &KEYS)?;
             return Err(invalid("/card", "expected PROJECT/CODE"));
         };
         // The route came from the same body, so the store found this card.
         let Some(card) = base.card.as_ref() else {
             return Err(bug("a reservation without its card"));
         };
+        // The card's plan is checked before the rest of the body is read.
         if base.plan_archived {
             return Err(plan_archived());
         }
+        let obj = body(request, &KEYS)?;
+        let text = |key: &str| obj.get(key).and_then(Value::as_str);
         let Some(namespace) = text("namespace").filter(|n| valid_namespace(n)) else {
             return Err(invalid(
                 "/namespace",
@@ -264,7 +274,7 @@ mod tests {
 
     #[test]
     fn namespaces_are_lowercase_ascii_words() {
-        for ok in ["test", "backlog", "device", "a", "p2-plan", &"n".repeat(32)] {
+        for ok in ["test", "backlog", "device", "a", "hw-2", &"n".repeat(32)] {
             assert!(valid_namespace(ok), "{ok:?}");
         }
         for bad in [
@@ -284,13 +294,14 @@ mod tests {
     #[test]
     fn numbers_are_kept_as_written_and_trimmed() {
         assert_eq!(
-            number(" S3c-57\t"),
-            Some(("S3c-57".into(), "S3C-57".into()))
+            number(" Rx9-57\t"),
+            Some(("Rx9-57".into(), "RX9-57".into()))
         );
         assert_eq!(
-            number("P2 PLAN 46"),
-            Some(("P2 PLAN 46".into(), "P2PLAN46".into()))
+            number("Q1 TASK 46"),
+            Some(("Q1 TASK 46".into(), "Q1TASK46".into()))
         );
+        assert!(number("...").is_some());
         let longest = "編".repeat(MAX_VALUE_CHARS);
         assert!(number(&longest).is_some());
         for bad in [
@@ -301,6 +312,12 @@ mod tests {
             "T\u{200d}1",
             "T\u{fe0f}1",
             "T\u{e0041}1",
+            "T\u{180b}1",
+            "\u{2800}",
+            "\u{2800}\u{3000}",
+            // Dot segments, which clients drop from a release path.
+            ".",
+            " .. ",
             &"x".repeat(MAX_VALUE_CHARS + 1),
         ] {
             assert_eq!(number(bad), None, "{bad:?}");

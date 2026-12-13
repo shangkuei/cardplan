@@ -114,10 +114,11 @@ pub enum Command {
         #[command(flatten)]
         write: WriteOpts,
     },
-    /// Reserved numbers (such as S3c-57 or DEV-18): `reserve NAMESPACE VALUE --card
+    /// Reserved numbers (such as Rx9-57 or HW-18): `reserve NAMESPACE VALUE --card
     /// REF` gives a number to a card (owner). A namespace is shared by every project, and
     /// a number taken once, released or not, is refused; numbers compare without
-    /// whitespace, case or width differences.
+    /// whitespace, case or width differences. A namespace named `ls` or `release`
+    /// reads as the subcommand here.
     Reserve(ReserveArgs),
     /// The CLI's local state.
     #[command(subcommand)]

@@ -46,6 +46,11 @@ pub async fn reserve<S: Store>(
 ) -> Response {
     let run = async {
         let caller = writer(&app, &headers).await?;
+        // Only owners reserve: a session is refused whatever the card, before the card
+        // is looked up, as for releases and inbox items.
+        if caller.scope == Scope::Session {
+            return Err(ApiError::new(403, "out_of_scope"));
+        }
         query(params, &[])?;
         let raw = body(raw)?;
         // A body naming no card routes nowhere; the logic still answers in order (scope,

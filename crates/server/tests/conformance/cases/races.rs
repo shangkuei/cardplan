@@ -154,8 +154,7 @@ pub async fn a_revocation_races_a_session_write<B: Backend>() {
 }
 
 /// Two write ids take the same project slug, plan slug, card code or reserved number at
-/// once: one applies,
-/// the other is `conflict` naming the taken key.
+/// once: one applies, the other is `conflict` naming the taken key.
 pub async fn two_write_ids_take_one_slug_at_once<B: Backend>() {
     let w = Arc::new(World::<B>::demo().await);
     let cases = [

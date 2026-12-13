@@ -108,18 +108,18 @@ async fn rows(s: &Server) -> Vec<(String, String, String, i64, bool)> {
 #[tokio::test]
 async fn reserving_gives_a_number_to_a_card_as_written() {
     let s = setup().await;
-    let (code, body) = reserve(&s, &s.owner, "k1", number("test", "S3c-57", "demo/A1")).await;
+    let (code, body) = reserve(&s, &s.owner, "k1", number("test", "Rx9-57", "demo/A1")).await;
     assert_eq!(code, StatusCode::CREATED, "{body}");
     let at = body["reserved_at"].as_str().unwrap().to_owned();
     assert!(at.ends_with('Z'), "{body}");
     assert_eq!(
         body,
-        json!({"namespace": "test", "value": "S3c-57", "card": "demo/A1",
+        json!({"namespace": "test", "value": "Rx9-57", "card": "demo/A1",
                "reserved_at": at, "released_at": null})
     );
     assert_eq!(
         rows(&s).await,
-        [("test".into(), "S3c-57".into(), "S3C-57".into(), 1, false)]
+        [("test".into(), "Rx9-57".into(), "RX9-57".into(), 1, false)]
     );
     assert_eq!(
         reservation_events(&s).await,
@@ -127,7 +127,7 @@ async fn reserving_gives_a_number_to_a_card_as_written() {
             Some(1),
             Some(1),
             Some(1),
-            json!({"reserved": {"namespace": "test", "value": "S3c-57"}})
+            json!({"reserved": {"namespace": "test", "value": "Rx9-57"}})
         )]
     );
     let receipt: Option<i64> =
@@ -137,25 +137,25 @@ async fn reserving_gives_a_number_to_a_card_as_written() {
             .unwrap();
     assert_eq!(receipt, Some(1));
     // Leading and trailing whitespace is not part of the number as written.
-    let (code, body) = reserve(&s, &s.owner, "k2", number("device", " DEV-18\t", "demo/B1")).await;
+    let (code, body) = reserve(&s, &s.owner, "k2", number("device", " HW-18\t", "demo/B1")).await;
     assert_eq!(code, StatusCode::CREATED, "{body}");
-    assert_eq!(body["value"], "DEV-18");
+    assert_eq!(body["value"], "HW-18");
     // prime lists the card's live numbers.
     let (_, prime) = s.get("/api/v1/cards/demo/A1/prime", &s.owner).await;
-    assert_eq!(prime["reserved"], json!({"test": ["S3c-57"]}), "{prime}");
+    assert_eq!(prime["reserved"], json!({"test": ["Rx9-57"]}), "{prime}");
 }
 
 #[tokio::test]
 async fn a_number_is_unique_in_its_namespace_across_projects() {
     let s = setup().await;
-    let (code, _) = reserve(&s, &s.owner, "k1", number("test", "S3c-57", "demo/A1")).await;
+    let (code, _) = reserve(&s, &s.owner, "k1", number("test", "Rx9-57", "demo/A1")).await;
     assert_eq!(code, StatusCode::CREATED);
     for (n, (value, card)) in [
-        ("s3c-57", "demo/A1"),
-        ("S3C - 57", "demo/B1"),
-        ("Ｓ３ｃ－５７", "demo/B1"),
+        ("rx9-57", "demo/A1"),
+        ("RX9 - 57", "demo/B1"),
+        ("Ｒｘ９－５７", "demo/B1"),
         // Another project shares the namespace.
-        ("S3c-57", "other/X1"),
+        ("Rx9-57", "other/X1"),
     ]
     .into_iter()
     .enumerate()
@@ -167,7 +167,7 @@ async fn a_number_is_unique_in_its_namespace_across_projects() {
         assert_eq!(body["detail"]["constraint"], "reservation_taken");
     }
     // The same number in another namespace is another number.
-    let (code, body) = reserve(&s, &s.owner, "k2", number("backlog", "S3c-57", "other/X1")).await;
+    let (code, body) = reserve(&s, &s.owner, "k2", number("backlog", "Rx9-57", "other/X1")).await;
     assert_eq!(code, StatusCode::CREATED, "{body}");
     assert_eq!(reservation_events(&s).await.len(), 2);
 }
@@ -175,12 +175,12 @@ async fn a_number_is_unique_in_its_namespace_across_projects() {
 #[tokio::test]
 async fn releasing_finds_any_spelling_and_the_number_is_never_reissued() {
     let s = setup().await;
-    reserve(&s, &s.owner, "k1", number("test", "S3c-57", "demo/A1")).await;
-    reserve(&s, &s.owner, "k2", number("test", "S3c-58", "demo/A1")).await;
-    let (code, body) = release(&s, &s.owner, "r1", "test/s3c%20-%2057").await;
+    reserve(&s, &s.owner, "k1", number("test", "Rx9-57", "demo/A1")).await;
+    reserve(&s, &s.owner, "k2", number("test", "Rx9-58", "demo/A1")).await;
+    let (code, body) = release(&s, &s.owner, "r1", "test/rx9%20-%2057").await;
     assert_eq!(code, StatusCode::OK, "{body}");
     let at = body["released_at"].as_str().unwrap().to_owned();
-    assert_eq!(body["value"], "S3c-57", "{body}");
+    assert_eq!(body["value"], "Rx9-57", "{body}");
     assert_eq!(body["card"], "demo/A1");
     assert_eq!(
         reservation_events(&s).await[2],
@@ -188,20 +188,20 @@ async fn releasing_finds_any_spelling_and_the_number_is_never_reissued() {
             Some(1),
             Some(1),
             Some(1),
-            json!({"released": {"namespace": "test", "value": "S3c-57"}})
+            json!({"released": {"namespace": "test", "value": "Rx9-57"}})
         )
     );
     // Released again under a new write id: the stored time, and no event.
-    let (code, again) = release(&s, &s.owner, "r2", "test/S3C-57").await;
+    let (code, again) = release(&s, &s.owner, "r2", "test/RX9-57").await;
     assert_eq!(code, StatusCode::OK, "{again}");
     assert_eq!(again["released_at"], at.as_str());
     assert_eq!(reservation_events(&s).await.len(), 3);
     // prime lists only live numbers; the row stays.
     let (_, prime) = s.get("/api/v1/cards/demo/A1/prime", &s.owner).await;
-    assert_eq!(prime["reserved"], json!({"test": ["S3c-58"]}), "{prime}");
+    assert_eq!(prime["reserved"], json!({"test": ["Rx9-58"]}), "{prime}");
     assert_eq!(rows(&s).await.len(), 2);
     // A released number is not issued again, to any card.
-    let (code, body) = reserve(&s, &s.owner, "k3", number("test", "s3c-57", "demo/B1")).await;
+    let (code, body) = reserve(&s, &s.owner, "k3", number("test", "rx9-57", "demo/B1")).await;
     assert_eq!(code, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["detail"]["constraint"], "reservation_taken");
 }
@@ -209,16 +209,22 @@ async fn releasing_finds_any_spelling_and_the_number_is_never_reissued() {
 #[tokio::test]
 async fn only_the_owner_reserves_and_releases() {
     let s = setup().await;
-    reserve(&s, &s.owner, "k1", number("test", "S3c-57", "demo/A1")).await;
+    reserve(&s, &s.owner, "k1", number("test", "Rx9-57", "demo/A1")).await;
     s.whole_project_session().await;
     for token in [SESSION, WHOLE] {
-        let (code, body) = reserve(&s, token, "s1", number("test", "S3c-60", "demo/A1")).await;
+        let (code, body) = reserve(&s, token, "s1", number("test", "Rx9-60", "demo/A1")).await;
         assert_eq!(code, StatusCode::FORBIDDEN, "{body}");
         assert_eq!(body["code"], "out_of_scope");
         // Refused whatever the body or the number.
         let (code, _) = reserve(&s, token, "s2", json!("x")).await;
         assert_eq!(code, StatusCode::FORBIDDEN);
-        for path in ["test/S3c-57", "test/nope"] {
+        // Whatever the card, even one that does not exist.
+        for (n, card) in ["demo/Z9", "nope/A1", "other/X1"].into_iter().enumerate() {
+            let (code, body) =
+                reserve(&s, token, &format!("s{n}z"), number("test", "T-9", card)).await;
+            assert_eq!(code, StatusCode::FORBIDDEN, "{card}: {body}");
+        }
+        for path in ["test/Rx9-57", "test/nope"] {
             let (code, body) = release(&s, token, "s3", path).await;
             assert_eq!(code, StatusCode::FORBIDDEN, "{path}: {body}");
         }
@@ -372,6 +378,16 @@ async fn an_archived_plan_refuses_reserving_and_releasing() {
     let (code, body) = release(&s, &s.owner, "r1", "test/T-1").await;
     assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(body["code"], "plan_archived");
+    // Before the rest of the body is read.
+    let (code, body) = reserve(
+        &s,
+        &s.owner,
+        "k3",
+        json!({"namespace": "Bad", "value": "", "card": "demo/A1", "note": 1}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "plan_archived");
     let (code, replay) = reserve(&s, &s.owner, "k1", number("test", "T-1", "demo/A1")).await;
     assert_eq!((code, replay), (StatusCode::CREATED, before));
     assert_eq!(reservation_events(&s).await.len(), 1);
@@ -402,20 +418,20 @@ async fn the_listing_shows_the_numbers_of_cards_the_caller_reads() {
         &s,
         &s.owner,
         "k3",
-        number("backlog", "P2-PLAN-46", "other/X1"),
+        number("backlog", "Q1-TASK-46", "other/X1"),
     )
     .await;
-    reserve(&s, &s.owner, "k4", number("device", "DEV-18", "demo/A1")).await;
-    let (_, released) = release(&s, &s.owner, "r1", "device/dev-18").await;
+    reserve(&s, &s.owner, "k4", number("device", "HW-18", "demo/A1")).await;
+    let (_, released) = release(&s, &s.owner, "r1", "device/hw-18").await;
 
     let (code, list) = s.get("/api/v1/reservations", &s.owner).await;
     assert_eq!(code, StatusCode::OK, "{list}");
-    // By namespace, then in the order they were reserved.
+    // By namespace, then by when they were reserved.
     assert_eq!(
         listed(&list),
         [
-            triple("backlog", "P2-PLAN-46", "other/X1"),
-            triple("device", "DEV-18", "demo/A1"),
+            triple("backlog", "Q1-TASK-46", "other/X1"),
+            triple("device", "HW-18", "demo/A1"),
             triple("test", "T-1", "demo/A1"),
             triple("test", "T-2", "demo/B1"),
         ]
@@ -430,7 +446,7 @@ async fn the_listing_shows_the_numbers_of_cards_the_caller_reads() {
     assert_eq!(
         listed(&list),
         [
-            triple("device", "DEV-18", "demo/A1"),
+            triple("device", "HW-18", "demo/A1"),
             triple("test", "T-1", "demo/A1"),
         ]
     );

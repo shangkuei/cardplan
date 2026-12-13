@@ -832,12 +832,12 @@ fn reserve_gives_numbers_lists_them_and_releases_one() {
     ]);
 
     assert_eq!(
-        s.ok(&["reserve", "test", "S3c-57", "--card", "C1"]),
-        "Reserved test S3c-57 for demo/C1\n"
+        s.ok(&["reserve", "test", "Rx9-57", "--card", "C1"]),
+        "Reserved test Rx9-57 for demo/C1\n"
     );
-    s.ok(&["reserve", "device", "DEV-18", "--card", "demo/C2"]);
+    s.ok(&["reserve", "device", "HW-18", "--card", "demo/C2"]);
     // Another spelling of a taken number is refused.
-    let out = s.cli(&["reserve", "test", "s3c - 57", "--card", "C2"]);
+    let out = s.cli(&["reserve", "test", "rx9 - 57", "--card", "C2"]);
     assert!(!out.status.success(), "{out:?}");
     let err = String::from_utf8(out.stderr).unwrap();
     assert!(err.contains("reservation_taken"), "{err}");
@@ -845,13 +845,13 @@ fn reserve_gives_numbers_lists_them_and_releases_one() {
     let listed = s.ok(&["reserve", "ls", "--namespace", "test"]);
     assert!(listed.starts_with("NAMESPACE"), "{listed}");
     assert!(
-        listed.contains("S3c-57") && !listed.contains("DEV-18"),
+        listed.contains("Rx9-57") && !listed.contains("HW-18"),
         "{listed}"
     );
 
-    let released = s.ok(&["reserve", "release", "test", "s3c-57"]);
+    let released = s.ok(&["reserve", "release", "test", "rx9-57"]);
     assert!(
-        released.starts_with("Released test S3c-57 of demo/C1 at "),
+        released.starts_with("Released test Rx9-57 of demo/C1 at "),
         "{released}"
     );
     let listed: Value =
@@ -861,6 +861,6 @@ fn reserve_gives_numbers_lists_them_and_releases_one() {
     let prime: Value = serde_json::from_str(&s.ok(&["--json", "prime", "C1"])).unwrap();
     assert_eq!(prime["reserved"], json!({}), "{prime}");
     // Still taken after its release.
-    let out = s.cli(&["reserve", "test", "S3c-57", "--card", "C2"]);
+    let out = s.cli(&["reserve", "test", "Rx9-57", "--card", "C2"]);
     assert!(!out.status.success(), "{out:?}");
 }

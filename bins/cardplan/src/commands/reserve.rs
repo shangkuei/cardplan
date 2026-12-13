@@ -170,17 +170,17 @@ mod tests {
 
     #[test]
     fn reserve_sends_the_number_for_the_card() {
-        let p = prepared(&["cardplan", "reserve", "test", "S3c-57", "--card", "A1"]);
+        let p = prepared(&["cardplan", "reserve", "test", "Rx9-57", "--card", "A1"]);
         assert_eq!(p.write.path, "/api/v1/reservations");
         assert_eq!(p.write.method, Method::Post);
         let body: Value = serde_json::from_slice(&p.write.body).unwrap();
         assert_eq!(
             body,
-            json!({"namespace": "test", "value": "S3c-57", "card": "demo/A1"})
+            json!({"namespace": "test", "value": "Rx9-57", "card": "demo/A1"})
         );
         assert_eq!(
             p.write.rerun,
-            ["reserve", "test", "S3c-57", "--card=demo/A1"]
+            ["reserve", "test", "Rx9-57", "--card=demo/A1"]
         );
         // A number may start with a hyphen.
         let p = prepared(&["cardplan", "reserve", "test", "-1", "--card", "other/B2"]);
@@ -207,13 +207,13 @@ mod tests {
 
     #[test]
     fn release_names_the_number_in_the_path() {
-        let p = prepared(&["cardplan", "reserve", "release", "test", "s3c 57/a"]);
+        let p = prepared(&["cardplan", "reserve", "release", "test", "rx9 57/a"]);
         assert_eq!(
             p.write.path,
-            "/api/v1/reservations/test/s3c%2057%2Fa/release"
+            "/api/v1/reservations/test/rx9%2057%2Fa/release"
         );
         assert_eq!(p.write.body, b"{}");
-        assert_eq!(p.write.rerun, ["reserve", "release", "test", "s3c 57/a"]);
+        assert_eq!(p.write.rerun, ["reserve", "release", "test", "rx9 57/a"]);
     }
 
     #[test]
@@ -226,7 +226,7 @@ mod tests {
         let mut asked = Vec::new();
         let cli = Cli::parse_args(["cardplan", "reserve", "ls", "--namespace", "test"]).unwrap();
         let listed = json!({"items": [
-            {"namespace": "test", "value": "S3c-57", "card": "demo/A1",
+            {"namespace": "test", "value": "Rx9-57", "card": "demo/A1",
              "reserved_at": "2026-12-13T01:00:00.000Z", "released_at": null},
         ]});
         let view = view(&cli.command, None, &mut |path: &str| {
@@ -236,25 +236,25 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(asked, ["/api/v1/reservations?namespace=test"]);
-        assert!(view.text.contains("S3c-57"), "{}", view.text);
+        assert!(view.text.contains("Rx9-57"), "{}", view.text);
         assert!(view.text.starts_with("NAMESPACE"), "{}", view.text);
         assert_eq!(table(&[]), "No reserved numbers\n");
     }
 
     #[test]
     fn done_lines_name_the_number_and_card() {
-        let response = json!({"namespace": "test", "value": "S3c-57", "card": "demo/A1",
+        let response = json!({"namespace": "test", "value": "Rx9-57", "card": "demo/A1",
                               "reserved_at": "t1", "released_at": "t2"});
         let cli =
-            Cli::parse_args(["cardplan", "reserve", "test", "S3c-57", "--card", "A1"]).unwrap();
+            Cli::parse_args(["cardplan", "reserve", "test", "Rx9-57", "--card", "A1"]).unwrap();
         assert_eq!(
             done_line(&cli.command, &response).unwrap(),
-            "Reserved test S3c-57 for demo/A1"
+            "Reserved test Rx9-57 for demo/A1"
         );
-        let cli = Cli::parse_args(["cardplan", "reserve", "release", "test", "s3c-57"]).unwrap();
+        let cli = Cli::parse_args(["cardplan", "reserve", "release", "test", "rx9-57"]).unwrap();
         assert_eq!(
             done_line(&cli.command, &response).unwrap(),
-            "Released test S3c-57 of demo/A1 at t2"
+            "Released test Rx9-57 of demo/A1 at t2"
         );
     }
 }
