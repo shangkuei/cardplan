@@ -119,13 +119,12 @@ impl StatusOnly<'_> {
         }
 
         // Only untouched cards take a source status: in the initial state with no note,
-        // no claim, no status event and no recorded decision. Listed in id order, which
-        // follows the plan's card order.
+        // no claim, no status event and no recorded decision. Listed in id order.
         let workflow = workflow_of(snapshot)?;
         let set = |h: &CardHead, key: &str| {
             h.fields
                 .pointer(&format!("/workflow/{key}"))
-                .is_some_and(|v| !v.is_null())
+                .is_some_and(|v| !v.is_null() && v != "")
         };
         let touched: Vec<&str> = snapshot
             .cards
@@ -155,18 +154,14 @@ impl StatusOnly<'_> {
             for item in items.into_iter().flatten() {
                 let to = item.get("to").and_then(Value::as_i64);
                 let kind = item.get("kind").and_then(Value::as_str);
-                // A link with neither end in the plan is not this import's to read.
-                if !ids.contains(&c.id) && !to.is_some_and(|to| ids.contains(&to)) {
+                // Items that do not parse are left out, as a card's own links read them.
+                let (Some(to), Some(kind)) = (to, kind.and_then(LinkKind::parse)) else {
                     continue;
-                }
-                let (Some(to), Some(kind)) = (to, kind) else {
-                    return Err(format!("card {}: a malformed link", c.code));
                 };
                 if ids.contains(&c.id) {
                     linked.insert(to);
                 }
                 if ids.contains(&to) {
-                    let kind = LinkKind::parse(kind).ok_or_else(|| format!("link kind {kind}"))?;
                     incoming.push(Edge {
                         from: c.id,
                         to,
@@ -176,6 +171,8 @@ impl StatusOnly<'_> {
                 }
             }
         }
+        incoming.sort();
+        incoming.dedup();
         let ends = snapshot
             .cards
             .iter()
@@ -277,12 +274,15 @@ impl StatusOnly<'_> {
             indexed.extend(decided.index_rows.iter().map(|r| r.path.clone()));
             indexed.sort();
             indexed.dedup();
-            changes.push(Change::UpdateCard {
-                id: head.id,
-                title: None,
-                fields: Value::Object(fields),
-                indexed,
-            });
+            // Effects alone leave the card and its audit as they are.
+            if decided.card != stored {
+                changes.push(Change::UpdateCard {
+                    id: head.id,
+                    title: None,
+                    fields: Value::Object(fields),
+                    indexed,
+                });
+            }
             let versions: Map<String, Value> = decided
                 .card
                 .versions()
@@ -391,8 +391,7 @@ fn detail(error: &StatusError, snapshot: &Snapshot) -> Value {
                 .iter()
                 .map(|c| json!({"ref": code(c.card), "state": c.state, "kind": c.kind.as_str()}))
                 .collect();
-            let path: Vec<String> = r.path.iter().map(|id| code(*id)).collect();
-            json!({"code": r.code, "message": r.detail, "cards": cards, "path": path})
+            json!({"code": r.code, "message": r.detail, "cards": cards})
         }
         _ => Value::Null,
     }

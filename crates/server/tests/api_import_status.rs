@@ -420,3 +420,33 @@ async fn recorded_decisions_are_numbered_in_the_order_they_were_decided() {
         ]
     );
 }
+
+#[tokio::test]
+async fn links_from_other_plans_are_read_and_bad_link_items_are_left_out() {
+    let s = with_untouched_plan().await;
+    for sql in [
+        "INSERT INTO plan (id, project_id, slug, title, workflow_id, created_at, updated_at)
+         SELECT 90, 3, 'side', 'Side', workflow_id, 't', 't' FROM plan WHERE slug = 'main'",
+        // X in another plan starts after S1, and holds items that do not parse.
+        "INSERT INTO card (id, code, title, fields)
+         SELECT 900, 'X1', 'X1', json_object(
+           'plan', json_object('_v', 1, 'project_id', 3, 'plan_id', 90),
+           'type', json_object('_v', 1, 'name', 'code'),
+           'workflow', json_object('_v', 1, 'state', 'todo'),
+           'lifecycle', json_object('_v', 1),
+           'links', json_object('_v', 1, 'items', json_array(
+             json_object('to', id, 'kind', 'start'),
+             json_object('to', id, 'kind', 'sideways'),
+             json_object('kind', 'start'))),
+           'audit', json_object('updated_at', '2026-12-01T00:00:00.000Z'))
+         FROM card WHERE code = 'S1'",
+    ] {
+        sqlx::query(sql).execute(s.store.pool()).await.unwrap();
+    }
+    let (status, answer) = status_only(&s, "l1", snapshot()).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["cards"], 7, "{answer}");
+    // X1 is not the import's to write.
+    let (_, x1) = s.get("/api/v1/cards/seed/X1", &s.owner).await;
+    assert_eq!(x1["fields"]["workflow"]["state"], "todo", "{x1}");
+}
