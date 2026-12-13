@@ -307,8 +307,8 @@ pub fn written(outcome: Result<Outcome, StoreError>) -> Response {
     }
 }
 
-/// The write id of a check, which keeps no receipt: no client can send it, since write
-/// ids hold no spaces.
+/// The write id of a check, which neither reads nor keeps a receipt. No client write
+/// carries it: [`write_request`] takes only ids without spaces.
 const CHECK_ID: &str = "check only";
 
 /// A write to run as a check (see `App::check`) from the request parts: it needs no
@@ -329,7 +329,7 @@ pub fn check_request(
         path_and_query,
         body: body.to_vec(),
     })
-    .map_err(|_| ApiError::new(400, "write_id_missing"))
+    .map_err(|_| ApiError::from(StoreError::Internal("a check without its write id".into())))
 }
 
 /// `value` as a JSON response with `status`.

@@ -354,3 +354,74 @@ async fn a_check_keeps_nothing_it_wrote() {
         (StatusCode::FORBIDDEN, &json!("out_of_scope"))
     );
 }
+
+#[tokio::test]
+async fn rows_keep_what_they_leave_out() {
+    let s = rows().await;
+    for sql in [
+        "INSERT INTO phase (plan_id, key, title, note, ord) VALUES (1, 'read', 'Read', 'r', 1)",
+        "INSERT INTO plan_link (plan_id, ord, label, url) VALUES (1, 2, 'Again', 'https://example.com/1')",
+    ] {
+        sqlx::query(sql).execute(s.store.pool()).await.unwrap();
+    }
+    // An export with two links on one url applies back unchanged.
+    let text = exported(&s).await;
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w1"), &text).await;
+    assert_eq!(
+        (status, body),
+        (StatusCode::OK, json!({"version": 4, "changes": nothing()}))
+    );
+    let file = r#"
+lanes: [{key: a}]
+phases: [{key: read, title: Reading}]
+links:
+  - {url: "https://example.com/1"}
+  - {label: Second, url: "https://example.com/1"}
+  - {label: Third, url: "https://example.com/1"}
+"#;
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w2"), file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"]["plan"], json!(["links", "phases"]));
+    let (_, _, text) = s.get_raw("/api/v1/plans/demo/p1/export", &s.owner).await;
+    let doc: Value = serde_saphyr::from_slice(&text).unwrap();
+    assert_eq!(
+        doc["lanes"],
+        json!([{"key": "a", "title": "First", "note": "n"}])
+    );
+    assert_eq!(
+        doc["phases"],
+        json!([{"key": "read", "title": "Reading", "note": "r"}])
+    );
+    assert_eq!(
+        doc["links"],
+        json!([
+            {"label": "One", "url": "https://example.com/1"},
+            {"label": "Second", "url": "https://example.com/1"},
+            {"label": "Third", "url": "https://example.com/1"},
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_check_answers_as_the_apply_would() {
+    let s = rows().await;
+    let stale = format!("{CHECK}&ifVersion=3");
+    let (status, body) = s.post_text(&stale, &s.owner, None, "plan: {}").await;
+    assert_eq!(
+        (status, &body["code"]),
+        (StatusCode::CONFLICT, &json!("version_conflict"))
+    );
+    // A new finding's number past the limit is refused, so adding the next stays safe.
+    let (status, body) = s
+        .post_text(
+            CHECK,
+            &s.owner,
+            None,
+            "findings: [{ord: 1000000001, item: i, result: new}]",
+        )
+        .await;
+    assert_eq!(
+        (status, &body["detail"]["path"]),
+        (StatusCode::UNPROCESSABLE_ENTITY, &json!("/findings/0/ord"))
+    );
+}

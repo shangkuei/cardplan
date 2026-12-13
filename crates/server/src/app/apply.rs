@@ -57,6 +57,9 @@ const PLAN_KEYS: [&str; 10] = [
 const MAX_SECTIONS: usize = 200;
 /// The most header links a plan may hold, as a plan edit allows.
 const MAX_LINKS: usize = 50;
+/// The highest row number a file may give a new row, far below where adding the next
+/// one could overflow.
+const MAX_ORD: i64 = 1_000_000_000;
 
 /// Applies the plan file in the body to the route's plan (owner); see [`ApplyLogic`].
 /// Answers 200 with the plan's version and what changed.
@@ -101,8 +104,9 @@ pub async fn check<S: WriteStore>(
 /// and links, the milestones and the findings. A part the file leaves out is kept;
 /// within a part, each row is upserted by its key (lanes and phases by `key`, links by
 /// `url`, milestones by `code`, findings by `ord`), and rows the file does not hold are
-/// kept. A key a row leaves out keeps its stored value. Nothing changes: no event, only
-/// the receipt.
+/// kept. A key a row leaves out keeps its stored value; links sharing a url pair up in
+/// order. `card_decisions` is what the plan's cards recorded, which only the cards
+/// change: a file's copy is not read. Nothing changes: no event, only the receipt.
 pub struct ApplyLogic<'a> {
     /// The plugins registered at start, for schema names.
     pub registry: &'a Registry,
@@ -167,8 +171,13 @@ fn list<'v>(value: &'v Value, path: &str) -> Result<&'v [Value], Reject> {
 fn ord_of(value: Option<&Value>, path: &str) -> Result<i64, Reject> {
     value
         .and_then(Value::as_i64)
-        .filter(|n| *n >= 1)
-        .ok_or_else(|| invalid(path, "expected a whole number from 1"))
+        .filter(|n| (1..=MAX_ORD).contains(n))
+        .ok_or_else(|| {
+            invalid(
+                path,
+                &format!("expected a whole number from 1 to {MAX_ORD}"),
+            )
+        })
 }
 
 /// Cards as an export writes them for the owner: each card's code, or null for one that
@@ -183,21 +192,69 @@ fn shown(cards: &[CardRow]) -> Value {
         .collect()
 }
 
-/// `stored` with each of `sent` put in place of the stored item with its key, or added
-/// at the end; `None` when nothing changes.
+/// The stored item each sent item stands for: the first stored item with its key that
+/// no earlier sent item took, so a key held twice (links may share a url) pairs up in
+/// order.
+fn pairs<S, T>(stored: &[S], sent: &[T], same: impl Fn(&S, &T) -> bool) -> Vec<Option<usize>> {
+    let mut taken = vec![false; stored.len()];
+    sent.iter()
+        .map(|item| {
+            let slot = (0..stored.len()).find(|&i| !taken[i] && same(&stored[i], item))?;
+            taken[slot] = true;
+            Some(slot)
+        })
+        .collect()
+}
+
+/// The list at `path` with each row's left-out keys taken from the stored row it stands
+/// for (see [`pairs`]), named by `key`.
+fn filled(
+    value: &Value,
+    path: &str,
+    key: &str,
+    stored: &[Map<String, Value>],
+) -> Result<Value, Reject> {
+    let mut items = list(value, path)?.to_vec();
+    let slots = pairs(stored, &items, |s, item| {
+        item.get(key).is_some_and(|k| s.get(key) == Some(k))
+    });
+    for (item, slot) in items.iter_mut().zip(slots) {
+        if let (Value::Object(m), Some(slot)) = (item, slot) {
+            for (k, v) in &stored[slot] {
+                m.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+        }
+    }
+    Ok(Value::Array(items))
+}
+
+/// `stored` with each of `sent` put in place of the stored item it stands for (see
+/// [`pairs`]), or added at the end; `None` when nothing changes.
 fn upserted<T: Clone + PartialEq>(
     stored: &[T],
     sent: Vec<T>,
     same: impl Fn(&T, &T) -> bool,
 ) -> Option<Vec<T>> {
     let mut out = stored.to_vec();
-    for item in sent {
-        match out.iter_mut().find(|o| same(o, &item)) {
-            Some(slot) => *slot = item,
-            None => out.push(item),
+    for (item, slot) in sent.iter().zip(pairs(stored, &sent, same)) {
+        match slot {
+            Some(slot) => out[slot] = item.clone(),
+            None => out.push(item.clone()),
         }
     }
     (out != stored).then_some(out)
+}
+
+/// A lane or phase as a file row.
+fn section_row(s: &Section) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("key".into(), Value::from(s.key.as_str()));
+    m.insert("title".into(), Value::from(s.title.as_str()));
+    m.insert(
+        "note".into(),
+        s.note.as_deref().map_or(Value::Null, Value::from),
+    );
+    m
 }
 
 /// The file's plan, when it names one, must be `plan`: a file names its plan by
@@ -293,18 +350,30 @@ impl ApplyLogic<'_> {
         };
         let mut next = scalar_settings(plan, sent, "/plan")?;
         let key_of = |a: &Section, b: &Section| a.key == b.key;
-        if let Some(v) = f.get("lanes") {
-            next.lanes = upserted(&plan.lanes, sections_of(v, "/lanes", &plan.lanes)?, key_of);
-        }
-        if let Some(v) = f.get("phases") {
-            next.phases = upserted(
-                &plan.phases,
-                sections_of(v, "/phases", &plan.phases)?,
-                key_of,
-            );
+        for (part, stored, slot) in [
+            ("lanes", &plan.lanes, &mut next.lanes),
+            ("phases", &plan.phases, &mut next.phases),
+        ] {
+            if let Some(v) = f.get(part) {
+                let path = format!("/{part}");
+                let rows: Vec<_> = stored.iter().map(section_row).collect();
+                let v = filled(v, &path, "key", &rows)?;
+                *slot = upserted(stored, sections_of(&v, &path, stored)?, key_of);
+            }
         }
         if let Some(v) = f.get("links") {
-            next.links = upserted(&plan.links, links_of(v, "/links", &plan.links)?, |a, b| {
+            let rows: Vec<_> = plan
+                .links
+                .iter()
+                .map(|(label, url)| {
+                    Map::from_iter([
+                        ("label".to_owned(), Value::from(label.as_str())),
+                        ("url".to_owned(), Value::from(url.as_str())),
+                    ])
+                })
+                .collect();
+            let v = filled(v, "/links", "url", &rows)?;
+            next.links = upserted(&plan.links, links_of(&v, "/links", &plan.links)?, |a, b| {
                 a.1 == b.1
             });
         }
@@ -473,10 +542,8 @@ impl WriteLogic for ApplyLogic<'_> {
             base,
             ReadPlan {
                 plan_edit: true,
-                plan_decisions: true,
                 plan_milestones: true,
                 plan_findings: true,
-                project_plans: true,
                 project_cards: true,
                 ..ReadPlan::default()
             },
