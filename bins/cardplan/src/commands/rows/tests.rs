@@ -359,6 +359,8 @@ fn from_file_sends_the_saved_request() {
         vec!["decision", "supersede", "1", "--plan=p"],
         vec!["milestone", "add", "--plan=p", "--title=T"],
         vec!["finding", "add", "I", "--plan=p"],
+        vec!["finding", "add", "I", "--plan=p", "--result=passed"],
+        vec!["finding", "edit", "1", "--plan=p", "--result=PASS"],
         vec!["decision", "ls"],
     ] {
         let mut all = vec!["cardplan"];

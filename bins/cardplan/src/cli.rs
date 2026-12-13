@@ -652,7 +652,7 @@ pub enum FindingCommand {
         #[command(flatten)]
         plan: PlanArg,
         /// pass, fail or new.
-        #[arg(long, required_unless_present = "from_file")]
+        #[arg(long, required_unless_present = "from_file", value_parser = ["pass", "fail", "new"])]
         result: Option<String>,
         /// What was seen.
         #[arg(long)]
@@ -686,7 +686,7 @@ pub enum FindingCommand {
         #[arg(long)]
         item: Option<String>,
         /// pass, fail or new.
-        #[arg(long)]
+        #[arg(long, value_parser = ["pass", "fail", "new"])]
         result: Option<String>,
         #[arg(long)]
         said: Option<String>,
