@@ -703,3 +703,34 @@ fn source_must_be_an_object_and_null_required_keys_are_missing() {
         "required"
     ));
 }
+
+#[test]
+fn issue_paths_count_plans_that_do_not_map() {
+    let mut snapshot = database();
+    let mut broken = snapshot["plans"][0].clone();
+    broken.as_object_mut().unwrap().remove("slug");
+    broken["collections"]["cards"] = json!([
+        {"id": "B1", "data": {"title": "t", "kind": "code"}}
+    ]);
+    broken["collections"]["status"] = json!([]);
+    let plans = snapshot["plans"].as_array_mut().unwrap();
+    plans.insert(0, broken);
+    plans[1]["collections"]["cards"][1]["data"]["deps"] = json!(["S1", "B1", "X9"]);
+    let found = issues(&snapshot);
+    assert!(has_issue(&found, "/plans/0/slug", "required"), "{found:#?}");
+    let unknown: Vec<_> = found
+        .iter()
+        .filter(|i| i.reason == "unknown_card")
+        .collect();
+    assert_eq!(unknown.len(), 1, "{found:#?}");
+    assert_eq!(unknown[0].path, "/plans/1/collections/cards/1/data/deps");
+    assert!(unknown[0].detail.as_deref().unwrap().contains("X9"));
+}
+
+#[test]
+fn a_card_merged_into_itself_is_reported_once() {
+    let mut snapshot = database();
+    snapshot["plans"][0]["collections"]["cards"][2]["data"]["mergedInto"] = json!("S3");
+    let found = issues(&snapshot);
+    assert_eq!(found.len(), 1, "{found:#?}");
+}

@@ -85,15 +85,6 @@ pub(super) fn plan(cx: &mut Cx, obj: &Map<String, Value>, at: &str, plan: &mut P
         .into_iter()
         .map(|(_, at, doc)| (doc.id.clone(), (at, doc)))
         .collect();
-    // Every card document's id, also of those that do not map: links to them and
-    // their statuses are not reported again.
-    let ids: BTreeSet<String> = collections
-        .get("cards")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|d| d.get("id")?.as_str().map(str::to_owned))
-        .collect();
     let cards = cx.docs(collections.get("cards"), &format!("{path}/cards"));
     for (i, at, doc) in cards {
         let status = statuses.remove(&doc.id);
@@ -107,7 +98,11 @@ pub(super) fn plan(cx: &mut Cx, obj: &Map<String, Value>, at: &str, plan: &mut P
     for (n, card) in (1..).zip(plan.cards.iter_mut()) {
         card.order = n;
     }
-    for (code, (at, _)) in statuses.into_iter().filter(|(code, _)| !ids.contains(code)) {
+    let leftover: Vec<_> = statuses
+        .into_iter()
+        .filter(|(code, _)| !cx.card_ids.contains(code))
+        .collect();
+    for (code, (at, _)) in leftover {
         cx.issue(
             &format!("{at}/id"),
             "unknown_card",
@@ -115,7 +110,6 @@ pub(super) fn plan(cx: &mut Cx, obj: &Map<String, Value>, at: &str, plan: &mut P
         );
     }
     let slug = plan.slug.clone();
-    cx.card_ids.extend(ids);
     cx.near_duplicates(
         plan.cards.iter().map(|c| c.type_name.as_str()),
         &format!("{path}/cards"),
@@ -161,7 +155,7 @@ fn meta(cx: &mut Cx, at: &str, doc: &Doc<'_>, plan: &mut PlanImport) {
     cx.keys(doc.data, &data, &["text", "opText", "schema", "updatedAt"]);
     plan.preamble = cx.string(doc.data, &data, "text");
     plan.op_preamble = cx.string(doc.data, &data, "opText");
-    cx.string(doc.data, &data, "updatedAt");
+    // The page's own `updatedAt` on its opening texts is not imported; any value.
     if let Some(text) = cx.string(doc.data, &data, "schema") {
         let slug = plan.slug.clone();
         cx.review(

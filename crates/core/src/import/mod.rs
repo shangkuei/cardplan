@@ -49,8 +49,8 @@ pub struct Import {
     pub definition: Value,
     /// The plans, in snapshot order.
     pub plans: Vec<PlanImport>,
-    /// What a person should check: per plan, the cards' items in the order the
-    /// snapshot lists them, then the plan's lane, phase and near-duplicate items.
+    /// What a person should check, grouped by plan; within a plan, items come in the
+    /// order the mapping finds them, not strictly in snapshot order.
     pub review: Vec<Review>,
 }
 
@@ -227,7 +227,7 @@ pub fn map(snapshot: &Value, plugins: &[&str]) -> Result<Import, Vec<Issue>> {
     for (i, plan) in plans.iter().enumerate() {
         let at = format!("/plans/{i}");
         if let Some(p) = cx.plan(plan, &at) {
-            mapped.push(p);
+            mapped.push((i, p));
         }
     }
     cx.check_unique(&mapped);
@@ -235,6 +235,7 @@ pub fn map(snapshot: &Value, plugins: &[&str]) -> Result<Import, Vec<Issue>> {
     if !cx.issues.is_empty() {
         return Err(cx.issues);
     }
+    let mapped: Vec<PlanImport> = mapped.into_iter().map(|(_, p)| p).collect();
     let (types, definition) = database::settings(&schema, &mapped);
     // The data schema's field names must not be the server's plugins' names either.
     if let Err(e) = SchemaDef::parse(&definition, Layer::Project, plugins) {
@@ -527,6 +528,16 @@ impl Cx {
             "collections",
         ];
         self.keys(obj, at, &known);
+        // Every card document's id, also of those (or of a plan) that do not map:
+        // links to them and their statuses are not reported again.
+        let ids = obj
+            .get("collections")
+            .and_then(|c| c.get("cards"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|d| d.get("id")?.as_str().map(str::to_owned));
+        self.card_ids.extend(ids);
         let slug = self.required_string(obj, at, "slug");
         let title = self.required_string(obj, at, "title");
         let revision = self.string(obj, at, "revision");
@@ -643,8 +654,8 @@ impl Cx {
         }
     }
 
-    /// The card's time: the status's own `updatedAt`, else its document's, else (with
-    /// no status) the card document's.
+    /// The first readable time of `candidates`; a later one or none is listed for
+    /// review.
     fn time(
         &mut self,
         candidates: &[(String, Option<&Value>)],
@@ -782,10 +793,10 @@ impl Cx {
     }
 
     /// Plan slugs and card codes are given once across the snapshot.
-    fn check_unique(&mut self, plans: &[PlanImport]) {
+    fn check_unique(&mut self, plans: &[(usize, PlanImport)]) {
         let mut slugs = BTreeSet::new();
         let mut codes: BTreeMap<&str, &str> = BTreeMap::new();
-        for (i, plan) in plans.iter().enumerate() {
+        for (i, plan) in plans {
             if !slugs.insert(plan.slug.as_str()) {
                 self.issue(
                     &format!("/plans/{i}/slug"),
@@ -811,11 +822,10 @@ impl Cx {
     /// Links and merges name other cards of the snapshot, start links form no cycle,
     /// and merges form no loop. A reference to a card document that did not map is
     /// left alone: that card already has its own issue.
-    fn check_references(&mut self, plans: &[PlanImport]) {
+    fn check_references(&mut self, plans: &[(usize, PlanImport)]) {
         let cards: BTreeMap<&str, (usize, &CardImport)> = plans
             .iter()
-            .enumerate()
-            .flat_map(|(i, p)| p.cards.iter().map(move |c| (c.code.as_str(), (i, c))))
+            .flat_map(|(i, p)| p.cards.iter().map(move |c| (c.code.as_str(), (*i, c))))
             .collect();
         let at = |i: usize, card: &CardImport, key: &str| {
             format!("/plans/{i}/collections/cards/{}/data/{key}", card.index)
@@ -836,8 +846,12 @@ impl Cx {
                 }
             }
         }
-        // A merge loop: following merges from a card comes back to it.
+        // A merge loop: following merges from a card comes back to it. A card merged
+        // into itself was reported above.
         for (code, (i, card)) in &cards {
+            if card.merged_into.as_deref() == Some(*code) {
+                continue;
+            }
             let mut seen = BTreeSet::from([*code]);
             let mut next = card.merged_into.as_deref();
             while let Some(to) = next {
