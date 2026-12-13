@@ -54,6 +54,11 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 - A path names a decision by its database `id`; the listing shows it next to the decision's number in the plan (`ord`).
 - Adding or superseding a decision raises the plan's version. Superseding requires `ifVersion: {plan: n}`; adding checks it only when it is sent.
 
+## Plan milestones
+
+- Only the owner adds or edits a plan's milestones; a session token reads them where it reads the plan, and any write answers 403 `out_of_scope`. A milestone is never deleted.
+- `PATCH /api/v1/plans/{project}/{plan}/milestones/{id}` edits the milestone in place, names it by its database `id`, and requires `ifVersion: {plan: n}`; adding one checks `ifVersion` only when it is sent. Every add, and every edit that changes a field, raises the plan's version; an edit that changes nothing writes nothing.
+
 ## Reserved numbers
 
 - A reserved number is kept as written, trimmed of leading and trailing whitespace: 1 to 64 characters, none of them control characters or characters that show nothing on their own (format characters, joiners, variation selectors, tag characters, the Hangul fillers and the blank Braille pattern), and at least one that shows; a number whose key (below) is `.` or `..` cannot sit in a URL path segment and is refused too. Anything else answers 422 `field_invalid` at `/value`.

@@ -2,7 +2,8 @@
 
 use super::index::index_rows;
 use super::sqlite::{
-    Tokens, db, head, plan_decisions, plan_detail, reachable, token_rows, write_index,
+    Tokens, db, head, plan_decisions, plan_detail, plan_milestones, reachable, token_rows,
+    write_index,
 };
 use super::{
     Auth, Base, CardHead, CardRef, Change, Constraint, Decision, Edge, Identity, InboxItem,
@@ -375,7 +376,10 @@ async fn run(
         false => None,
     };
     let (mut plan_row, mut plan_use) = (None, PlanUse::default());
-    if let (Some(id), true) = (base.plan, plan.plan_edit || plan.plan_decisions) {
+    if let (Some(id), true) = (
+        base.plan,
+        plan.plan_edit || plan.plan_decisions || plan.plan_milestones,
+    ) {
         plan_row = plan_detail(&mut tx, id).await?;
     }
     if let (Some(id), true) = (base.plan, plan.plan_edit) {
@@ -406,6 +410,18 @@ async fn run(
         ),
         _ => (Vec::new(), None),
     };
+    let (plan_milestones, next_milestone_id) = match (base.plan, plan.plan_milestones) {
+        (Some(id), true) => (
+            plan_milestones(&mut tx, id).await.map_err(Failure::Store)?,
+            Some(
+                q!("next_milestone_id")
+                    .fetch_one(&mut *tx)
+                    .await?
+                    .try_get(0)?,
+            ),
+        ),
+        _ => (Vec::new(), None),
+    };
     let snapshot = Snapshot {
         base,
         cards,
@@ -429,6 +445,8 @@ async fn run(
         plan_use,
         plan_decisions,
         next_decision_id,
+        plan_milestones,
+        next_milestone_id,
     };
     let decision = match logic.decide(&snapshot, request) {
         Ok(decision) => decision,
@@ -1277,6 +1295,53 @@ async fn write(
                         .await?;
                     if done.rows_affected() != 1 {
                         return Err(internal(format!("decision {old} not supersedable")));
+                    }
+                }
+                bump_plans(tx, vec![*plan_id], &auth.now).await?;
+            }
+            Change::PutMilestone {
+                insert,
+                id,
+                plan_id,
+                code,
+                title,
+                body,
+                lane,
+                deps,
+            } => {
+                admin("write milestones")?;
+                in_project(
+                    plan_project(tx, *plan_id).await?,
+                    &format!("plan {plan_id}"),
+                )?;
+                let query = match insert {
+                    true => q!("insert_milestone"),
+                    false => q!("update_milestone"),
+                };
+                let done = query
+                    .bind(id)
+                    .bind(plan_id)
+                    .bind(code)
+                    .bind(title)
+                    .bind(body)
+                    .bind(lane)
+                    .execute(&mut *tx)
+                    .await?;
+                if done.rows_affected() != 1 {
+                    return Err(internal(format!("milestone {id} not in plan {plan_id}")));
+                }
+                if let Some(deps) = deps {
+                    q!("clear_milestone_deps")
+                        .bind(id)
+                        .execute(&mut *tx)
+                        .await?;
+                    for card in deps {
+                        in_project(card_project(tx, *card).await?, &format!("card {card}"))?;
+                        q!("insert_milestone_dep")
+                            .bind(id)
+                            .bind(card)
+                            .execute(&mut *tx)
+                            .await?;
                     }
                 }
                 bump_plans(tx, vec![*plan_id], &auth.now).await?;

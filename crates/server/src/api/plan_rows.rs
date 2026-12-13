@@ -1,9 +1,10 @@
-//! `/api/v1/plans/{project}/{plan}/decisions`.
+//! A plan's rows: `/api/v1/plans/{project}/{plan}/decisions` and `/milestones`, each
+//! with `GET` and `POST`, and `PATCH` on `/{id}`.
 
 use super::{
     ApiError, Shared, Store, body, json_response, query, reader, write_request, writer, written,
 };
-use crate::app::decision;
+use crate::app::{decision, milestone};
 use crate::store::Route;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
@@ -11,9 +12,14 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::{IntoResponse, Response};
 
-/// `GET /api/v1/plans/{project}/{plan}/decisions`: every decision of the plan,
-/// superseded ones included.
-pub async fn list<S: Store>(
+/// The rows a route serves, as its handlers' `ROWS` parameter: `/decisions` (`PATCH`
+/// supersedes).
+pub const DECISIONS: u8 = 0;
+/// `/milestones`.
+pub const MILESTONES: u8 = 1;
+
+/// `GET …/{rows}`: every row of the plan.
+pub async fn list<S: Store, const ROWS: u8>(
     State(app): State<Shared<S>>,
     Path((project, slug)): Path<(String, String)>,
     raw: Result<Query<Vec<(String, String)>>, QueryRejection>,
@@ -22,9 +28,12 @@ pub async fn list<S: Store>(
     let run = async {
         let (read, caller) = reader(&app, &headers).await?;
         query(raw, &[])?;
-        let found = decision::list(&read, &caller, &project, &slug)
-            .await?
-            .map_err(ApiError::from)?;
+        let found = match ROWS {
+            DECISIONS => decision::list(&read, &caller, &project, &slug).await?,
+            MILESTONES => milestone::list(&read, &caller, &project, &slug).await?,
+            _ => unreachable!("no rows {ROWS}"),
+        }
+        .map_err(ApiError::from)?;
         Ok::<_, ApiError>(json_response(200, &found))
     };
     run.await.unwrap_or_else(IntoResponse::into_response)
@@ -38,8 +47,8 @@ fn plan_route(project: String, plan: String) -> Route {
     }
 }
 
-/// `POST /api/v1/plans/{project}/{plan}/decisions`: adds a decision (owner).
-pub async fn add<S: Store>(
+/// `POST …/{rows}`: adds a row (owner).
+pub async fn add<S: Store, const ROWS: u8>(
     State(app): State<Shared<S>>,
     Path((project, slug)): Path<(String, String)>,
     method: Method,
@@ -54,12 +63,17 @@ pub async fn add<S: Store>(
         let raw = body(raw)?;
         let route = plan_route(project, slug);
         let request = write_request(&caller, route, &method, &uri, &headers, &raw)?;
-        Ok::<_, ApiError>(written(decision::add(&app, &request).await))
+        let outcome = match ROWS {
+            DECISIONS => decision::add(&app, &request).await,
+            MILESTONES => milestone::add(&app, &request).await,
+            _ => unreachable!("no rows {ROWS}"),
+        };
+        Ok::<_, ApiError>(written(outcome))
     };
     run.await.unwrap_or_else(IntoResponse::into_response)
 }
 
-/// A decision id as the path writes it: a positive number without leading zeros.
+/// A row id as the path writes it: a positive number without leading zeros.
 fn id_of(segment: &str) -> Option<i64> {
     let digits = segment.bytes().all(|b| b.is_ascii_digit());
     match segment.parse::<i64>() {
@@ -68,9 +82,9 @@ fn id_of(segment: &str) -> Option<i64> {
     }
 }
 
-/// `PATCH /api/v1/plans/{project}/{plan}/decisions/{id}`: supersedes a decision with an
+/// `PATCH …/{rows}/{id}`: edits a milestone, or supersedes a decision with an
 /// edited copy (owner).
-pub async fn supersede<S: Store>(
+pub async fn edit<S: Store, const ROWS: u8>(
     State(app): State<Shared<S>>,
     Path((project, slug, id)): Path<(String, String, String)>,
     method: Method,
@@ -85,9 +99,13 @@ pub async fn supersede<S: Store>(
         let raw = body(raw)?;
         let route = plan_route(project, slug);
         let request = write_request(&caller, route, &method, &uri, &headers, &raw)?;
-        Ok::<_, ApiError>(written(
-            decision::supersede(&app, &request, id_of(&id)).await,
-        ))
+        let id = id_of(&id);
+        let outcome = match ROWS {
+            DECISIONS => decision::supersede(&app, &request, id).await,
+            MILESTONES => milestone::edit(&app, &request, id).await,
+            _ => unreachable!("no rows {ROWS}"),
+        };
+        Ok::<_, ApiError>(written(outcome))
     };
     run.await.unwrap_or_else(IntoResponse::into_response)
 }

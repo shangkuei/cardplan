@@ -2,8 +2,8 @@
 
 use super::{
     AdminStore, CardHead, DecisionRow, Edge, InboxRow, IndexRow, MilestoneRow, PlanDecision,
-    PlanDetail, PlanRow, ProjectRow, ProjectSchemas, ReadStore, Reads, ReservationRow, SchemaRow,
-    Section, StoreError, Target, TokenRow, WorkflowRows, index_rows,
+    PlanDetail, PlanMilestone, PlanRow, ProjectRow, ProjectSchemas, ReadStore, Reads,
+    ReservationRow, SchemaRow, Section, StoreError, Target, TokenRow, WorkflowRows, index_rows,
 };
 use serde_json::Value;
 use sqlx::sqlite::{
@@ -241,6 +241,58 @@ fn plan_row(row: &SqliteRow) -> Result<PlanRow, sqlx::Error> {
         created_at: row.try_get(7)?,
         updated_at: row.try_get(8)?,
     })
+}
+
+/// The card at columns `id`, `id + 1` (code) and `id + 2` (plan) of `r`.
+fn card_row(r: &SqliteRow, id: usize) -> Result<Option<super::CardRow>, sqlx::Error> {
+    let Some(card) = r.try_get::<Option<i64>, _>(id)? else {
+        return Ok(None);
+    };
+    let head = match r.try_get::<Option<String>, _>(id + 1)? {
+        Some(code) => Some((code, r.try_get(id + 2)?)),
+        None => None,
+    };
+    Ok(Some((card, head)))
+}
+
+/// Every milestone of the plan `plan`, in the order they were added, read on `conn`.
+pub(super) async fn plan_milestones(
+    conn: &mut SqliteConnection,
+    plan: i64,
+) -> Result<Vec<PlanMilestone>, StoreError> {
+    let mut list = q!("plan_milestones")
+        .bind(plan)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db)?
+        .iter()
+        .map(|r| {
+            Ok(PlanMilestone {
+                id: r.try_get(0)?,
+                code: r.try_get(1)?,
+                title: r.try_get(2)?,
+                body: r.try_get(3)?,
+                lane: r.try_get(4)?,
+                deps: Vec::new(),
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()
+        .map_err(db)?;
+    for r in q!("plan_milestone_deps")
+        .bind(plan)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db)?
+    {
+        let milestone: i64 = r.try_get(0).map_err(db)?;
+        let dep = card_row(&r, 1)
+            .map_err(db)?
+            .ok_or_else(|| StoreError::Internal("a milestone dep without a card".into()))?;
+        if let Some(m) = list.iter_mut().find(|m| m.id == milestone) {
+            m.deps.push(dep);
+        }
+    }
+    Ok(list)
 }
 
 /// Every decision of the plan `plan`, by number, read on `conn`.
@@ -561,6 +613,10 @@ impl ReadStore for SqliteRead {
 
     async fn plan_decisions(&self, plan: i64) -> Result<Vec<PlanDecision>, StoreError> {
         plan_decisions(&mut **self.tx.lock().await, plan).await
+    }
+
+    async fn plan_milestones(&self, plan: i64) -> Result<Vec<PlanMilestone>, StoreError> {
+        plan_milestones(&mut **self.tx.lock().await, plan).await
     }
 
     async fn lanes(&self, plan: i64) -> Result<Vec<String>, StoreError> {
