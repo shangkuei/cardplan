@@ -13,7 +13,7 @@ use super::plan::{
 };
 use super::plan_rows::{self, plan_of};
 use super::project::{bug, invalid};
-use super::schema::{TYPE, plan_layer};
+use super::schema::{TYPE, plan_layer, refused};
 use super::status::segment;
 use super::write::App;
 use super::{decision, finding};
@@ -417,7 +417,8 @@ fn check_project_schemas(snapshot: &Snapshot, value: &Value) -> Result<(), Rejec
             continue;
         };
         if let Err(e) = check_project_change(name, Some(&sent), &held, &[]) {
-            mismatches.push(json!({"name": name, "reason": e.to_string()}));
+            let issues = refused(e, &snapshot.plans).detail["issues"].take();
+            mismatches.push(json!({"name": name, "reason": "incompatible", "issues": issues}));
         }
     }
     if mismatches.is_empty() {
@@ -661,12 +662,28 @@ impl ApplyLogic<'_> {
             match stored.iter().find(|d| d.ord == ord) {
                 Some(d) if d.card.is_some() => {
                     // A decision a card recorded is locked, as for a supersede.
-                    return Err(reject(422, "decision_locked", json!({ "path": at })));
+                    return Err(reject(
+                        422,
+                        "decision_locked",
+                        json!({ "card": true, "path": at }),
+                    ));
                 }
                 Some(d) => {
+                    // Text is compared as an add would store it (trimmed), so a file
+                    // applies twice alike.
                     let same = |key: &str, held: Option<&str>| match b.get(key) {
                         None => true,
-                        Some(v) => same_text(Some(v), held),
+                        Some(v) => {
+                            same_text(Some(v), held)
+                                || match key {
+                                    "title" => decision::title_of(Some(v)).ok().as_deref() == held,
+                                    "body" => decision::body_of(Some(v)).ok().as_deref() == held,
+                                    _ => {
+                                        decision::reference_of(Some(v)).ok().flatten().as_deref()
+                                            == held
+                                    }
+                                }
+                        }
                     };
                     let held_by = chain.get(&ord).and_then(|(_, by)| *by);
                     let locked = !same("title", Some(&d.title))

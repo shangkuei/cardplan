@@ -789,3 +789,26 @@ async fn a_check_of_schemas_and_decisions_answers_as_the_apply() {
         json!({"added": [5], "superseded": [1]})
     );
 }
+
+#[tokio::test]
+async fn a_file_with_new_decisions_applies_twice_alike() {
+    let s = rows().await;
+    let file = "decisions: [{ord: 5, title: \" New \", body: b, ref: \" r \"}]";
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w1"), file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w2"), file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["changes"]["decisions"],
+        json!({"added": [], "superseded": []})
+    );
+}
+
+#[tokio::test]
+async fn plan_data_layers_are_written_before_the_plan_type_layer() {
+    let s = rows().await;
+    let file = "schemas:\n  type: {types: {local: {schemas: [extra]}}}\n  extra:\n    properties:\n      size: {type: integer}\n";
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w"), file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"]["schemas"], json!(["extra", "type"]));
+}
