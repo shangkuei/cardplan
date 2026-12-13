@@ -199,7 +199,7 @@ fn edit_body(
     }
     if b.is_empty() {
         return Err(Failure::Local(
-            "name a change with flags such as --title or --unset; nothing was sent".into(),
+            "name a change with a field flag or --unset; nothing was sent".into(),
         ));
     }
     b.insert(
