@@ -135,7 +135,8 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                         &mapped,
                         &resolved.project,
                         resolved.plan.as_ref().map(|p| p.plan.as_str()),
-                        &mut |path: &str| api.get(path),
+                        // Reads keep the usual timeout.
+                        &mut |path: &str| client()?.get(path),
                     )
                     .map(Some),
                     None => Ok(None),

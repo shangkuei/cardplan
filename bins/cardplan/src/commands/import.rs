@@ -187,7 +187,11 @@ pub fn check_plan(
     status_only: bool,
     cards: &[Value],
 ) -> Vec<Check> {
-    let find = |code: &str| cards.iter().find(|c| c["code"] == code);
+    let by_code: std::collections::HashMap<&str, &Value> = cards
+        .iter()
+        .filter_map(|c| Some((c["code"].as_str()?, c)))
+        .collect();
+    let find = |code: &str| by_code.get(code).copied();
     let mut checks: Vec<Check> = plan
         .cards
         .iter()
@@ -421,12 +425,17 @@ pub fn text(answer: &Value, checks: Option<&[Check]>, unread: bool) -> String {
                     ));
                 }
             }
+            // The plan's other cards a status-only import leaves alone are not compared.
+            let compared = checks.iter().filter(|c| c.counts).count();
             match failed(checks) {
-                0 => out.push_str(&format!("All {} card(s) match the snapshot\n", checks.len())),
+                0 => out.push_str(&format!("All {compared} card(s) match the snapshot")),
                 n => out.push_str(&format!(
-                    "{n} of {} card(s) do not match the snapshot\n",
-                    checks.len()
+                    "{n} of {compared} card(s) do not match the snapshot"
                 )),
+            }
+            match checks.len() - compared {
+                0 => out.push('\n'),
+                others => out.push_str(&format!("; {others} other card(s) left as they were\n")),
             }
         }
     }
@@ -670,6 +679,13 @@ mod tests {
         let found = checks(true, &[a1(), a2(), extra.clone()]);
         assert_eq!(found[2].absent, Some("not in the snapshot, left as it was"));
         assert_eq!(failed(&found), 0, "{found:?}");
+        let answer = json!({"project": "demo", "plan": "main", "cards": 1, "decisions": 0});
+        let report = text(&answer, Some(&found), false);
+        assert!(
+            report
+                .contains("All 2 card(s) match the snapshot; 1 other card(s) left as they were\n"),
+            "{report}"
+        );
         // A whole import starts from an empty project, so an extra card is wrong there.
         assert_eq!(failed(&checks(false, &[a1(), a2(), extra])), 1);
     }
