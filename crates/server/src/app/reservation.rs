@@ -356,6 +356,8 @@ mod tests {
             "\u{2800}\u{3000}",
             // A blank inside a number would make a look-alike of another.
             "Rx9\u{2800}57",
+            "T\u{3164}1",
+            "\u{3164}",
             // Dot segments, which clients drop from a release path.
             ".",
             " .. ",
