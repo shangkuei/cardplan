@@ -192,7 +192,8 @@ pub struct ReadPlan {
     pub plan_milestones: bool,
     /// Whether to load the route's plan with its settings into [`Snapshot::plan`], and
     /// what its cards and milestones use into [`Snapshot::plan_use`]. Only this flag
-    /// fills [`Snapshot::plan_use`]; [`ReadPlan::plan_decisions`] fills the plan alone.
+    /// fills [`Snapshot::plan_use`]; [`ReadPlan::plan_decisions`] and
+    /// [`ReadPlan::plan_milestones`] fill the plan alone.
     pub plan_edit: bool,
     /// Tokens to load, in any project; unknown ids are left out.
     pub tokens: Vec<i64>,
@@ -528,7 +529,7 @@ pub enum Change {
         body: Option<String>,
         /// Lane key of the plan.
         lane: Option<String>,
-        /// Cards of the project it waits on, in order, each once.
+        /// Cards of the project it waits on, each once.
         deps: Vec<i64>,
     },
     /// Mark a card's current decision as reopened and, when there was one, bump the

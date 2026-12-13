@@ -30,7 +30,8 @@ pub async fn list<S: Store, const ROWS: u8>(
         query(raw, &[])?;
         let found = match ROWS {
             DECISIONS => decision::list(&read, &caller, &project, &slug).await?,
-            _ => milestone::list(&read, &caller, &project, &slug).await?,
+            MILESTONES => milestone::list(&read, &caller, &project, &slug).await?,
+            _ => unreachable!("no rows {ROWS}"),
         }
         .map_err(ApiError::from)?;
         Ok::<_, ApiError>(json_response(200, &found))
@@ -64,7 +65,8 @@ pub async fn add<S: Store, const ROWS: u8>(
         let request = write_request(&caller, route, &method, &uri, &headers, &raw)?;
         let outcome = match ROWS {
             DECISIONS => decision::add(&app, &request).await,
-            _ => milestone::add(&app, &request).await,
+            MILESTONES => milestone::add(&app, &request).await,
+            _ => unreachable!("no rows {ROWS}"),
         };
         Ok::<_, ApiError>(written(outcome))
     };
@@ -100,7 +102,8 @@ pub async fn edit<S: Store, const ROWS: u8>(
         let id = id_of(&id);
         let outcome = match ROWS {
             DECISIONS => decision::supersede(&app, &request, id).await,
-            _ => milestone::edit(&app, &request, id).await,
+            MILESTONES => milestone::edit(&app, &request, id).await,
+            _ => unreachable!("no rows {ROWS}"),
         };
         Ok::<_, ApiError>(written(outcome))
     };

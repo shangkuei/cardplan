@@ -92,7 +92,7 @@ fn reads(base: &Base, request: &WriteRequest) -> ReadPlan {
         ReadPlan {
             plan_milestones: true,
             plan_settings: true,
-            codes: codes_in(request, &["deps"]),
+            codes: codes_in(request, &["deps"], MAX_DEPS),
             ..ReadPlan::default()
         },
     )
@@ -125,7 +125,8 @@ fn lane_of(snapshot: &Snapshot, value: Option<&Value>) -> Result<Option<String>,
     }
 }
 
-/// Codes of cards of the project, each once.
+/// Codes of cards of the project, each once; a set, kept by card id as the plan read
+/// shows it.
 fn deps_of(snapshot: &Snapshot, value: Option<&Value>) -> Result<Vec<i64>, Reject> {
     let items = match value {
         None | Some(Value::Null) => return Ok(Vec::new()),
@@ -133,7 +134,7 @@ fn deps_of(snapshot: &Snapshot, value: Option<&Value>) -> Result<Vec<i64>, Rejec
         _ => {
             return Err(invalid(
                 "/deps",
-                "expected a list of at most 200 card codes",
+                &format!("expected a list of at most {MAX_DEPS} card codes"),
             ));
         }
     };
@@ -146,6 +147,7 @@ fn deps_of(snapshot: &Snapshot, value: Option<&Value>) -> Result<Vec<i64>, Rejec
         }
         deps.push(id);
     }
+    deps.sort_unstable();
     Ok(deps)
 }
 
@@ -169,6 +171,18 @@ fn fields(
         });
     };
     let deps: Vec<i64> = stored.deps.iter().map(|(id, _)| *id).collect();
+    // The stored set sent back as listed is no change, as long as every card in it is
+    // still a card of the project (one that is not lists as null and cannot be sent).
+    let stored_codes: Option<Vec<Value>> = stored
+        .deps
+        .iter()
+        .map(|(_, head)| head.as_ref().map(|(code, _)| Value::from(code.clone())))
+        .collect();
+    let same_deps = |v: &Value| {
+        stored_codes
+            .as_ref()
+            .is_some_and(|c| v.as_array() == Some(c))
+    };
     Ok(PlanMilestone {
         id: stored.id,
         code: edited(
@@ -199,7 +213,7 @@ fn fields(
             same_as(stored.lane.as_deref()),
             |v| lane_of(snapshot, v),
         )?,
-        deps: edited(b, "deps", &deps, |_| false, |v| deps_of(snapshot, v))?
+        deps: edited(b, "deps", &deps, same_deps, |v| deps_of(snapshot, v))?
             .into_iter()
             .map(|id| (id, None))
             .collect(),

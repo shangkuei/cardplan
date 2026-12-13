@@ -44,8 +44,7 @@ async fn event_count(s: &Server) -> i64 {
         .unwrap()
 }
 
-/// Lanes `a` and `b` in plan p1, and milestone 21 (`M1`, lane `a`) waiting on B1 then
-/// A1.
+/// Lanes `a` and `b` in plan p1, and milestone 21 (`M1`, lane `a`) waiting on B1 and A1.
 async fn seeded() -> Server {
     let s = server().await;
     exec(
@@ -74,13 +73,13 @@ async fn the_listing_shows_each_milestone_with_its_cards() {
     assert_eq!(
         list(&s).await,
         json!([{"id": 21, "code": "M1", "title": "First", "body": "round one", "lane": "a",
-                "deps": ["B1", "A1"]}])
+                "deps": ["A1", "B1"]}])
     );
     let (status, out) = s.get(LIST, SESSION).await;
     assert_eq!(status, StatusCode::OK, "{out}");
     assert_eq!(
         out["milestones"][0]["deps"],
-        json!([{"hidden": true}, "A1"])
+        json!(["A1", {"hidden": true}])
     );
     let (status, err) = s.get("/api/v1/plans/demo/p2/milestones", SESSION).await;
     assert_eq!(
@@ -218,6 +217,26 @@ async fn an_edit_rewrites_the_milestone() {
     )
     .await;
     assert_eq!((status, out), (StatusCode::OK, json!({"version": 2})));
+    assert_eq!(event_count(&s).await, 1);
+    assert_eq!(version(&s).await, 2);
+    // The cards are a set: the same cards in another order are no change, and the
+    // listing shows them by card id, as the plan read does.
+    exec(
+        &s,
+        "INSERT INTO milestone_dep (milestone_id, card_id) VALUES (21, 2)",
+    )
+    .await;
+    let (status, out) = patch(
+        &s,
+        "21",
+        "w2b",
+        json!({"deps": ["B1", "A1"], "ifVersion": {"plan": 2}}),
+    )
+    .await;
+    assert_eq!((status, out), (StatusCode::OK, json!({"version": 2})));
+    assert_eq!(list(&s).await[0]["deps"], json!(["A1", "B1"]));
+    let (_, plan) = s.get("/api/v1/plans/demo/p1", &s.owner).await;
+    assert_eq!(plan["milestones"][0]["deps"], json!(["A1", "B1"]));
     assert_eq!(event_count(&s).await, 1);
     // An empty list clears the cards.
     let (status, _) = patch(

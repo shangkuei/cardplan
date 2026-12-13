@@ -88,9 +88,10 @@ pub(super) fn same_as(stored: Option<&str>) -> impl Fn(&Value) -> bool + '_ {
     move |v| same_text(Some(v), stored)
 }
 
-/// The card codes the body names at `keys`, as a string or a list of strings, so the
-/// store loads those cards; anything else is left to the logic to refuse.
-pub(super) fn codes_in(request: &WriteRequest, keys: &[&str]) -> Vec<String> {
+/// The card codes the body names at `keys`, as a string or a list of at most `max`
+/// strings, so the store loads those cards; anything else, a longer list included, is
+/// left to the logic to refuse.
+pub(super) fn codes_in(request: &WriteRequest, keys: &[&str], max: usize) -> Vec<String> {
     let Ok(Value::Object(b)) = serde_json::from_slice::<Value>(&request.body) else {
         return Vec::new();
     };
@@ -98,7 +99,7 @@ pub(super) fn codes_in(request: &WriteRequest, keys: &[&str]) -> Vec<String> {
     for key in keys {
         match b.get(*key) {
             Some(Value::String(code)) => codes.push(code.clone()),
-            Some(Value::Array(items)) => {
+            Some(Value::Array(items)) if items.len() <= max => {
                 codes.extend(items.iter().filter_map(Value::as_str).map(str::to_owned))
             }
             _ => {}
@@ -117,7 +118,7 @@ pub(super) fn card_of(snapshot: &Snapshot, value: &Value, path: &str) -> Result<
         .ok_or_else(|| invalid(path, "expected the code of a card of the project"))
 }
 
-/// A write of the plan's rows: `changes`, then its plan event with `payload`.
+/// A write of the plan's rows: `change`, then its plan event with `payload`.
 pub(super) fn written(
     snapshot: &Snapshot,
     plan: &PlanDetail,

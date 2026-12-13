@@ -219,7 +219,7 @@ pub struct PlanMilestone {
     pub body: Option<String>,
     /// Lane key.
     pub lane: Option<String>,
-    /// The cards it waits on, in the order they were given.
+    /// The cards it waits on, by card id.
     pub deps: Vec<CardRow>,
 }
 
