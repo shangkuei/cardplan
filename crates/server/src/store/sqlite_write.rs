@@ -372,8 +372,10 @@ async fn run(
         false => None,
     };
     let (mut plan_row, mut plan_use) = (None, PlanUse::default());
-    if let (Some(id), true) = (base.plan, plan.plan_edit) {
+    if let (Some(id), true) = (base.plan, plan.plan_edit || plan.plan_decisions) {
         plan_row = plan_detail(&mut tx, id).await?;
+    }
+    if let (Some(id), true) = (base.plan, plan.plan_edit) {
         for row in q!("plan_use").bind(id).fetch_all(&mut *tx).await? {
             let kind: String = row.try_get(0)?;
             let key: Option<String> = row.try_get(1)?;

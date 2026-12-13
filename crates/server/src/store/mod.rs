@@ -198,6 +198,8 @@ pub struct PlanDecision {
     pub reopened: bool,
     /// The id of the decision that supersedes it.
     pub superseded_by: Option<i64>,
+    /// The source card's code and plan, when the card is in the plan's project.
+    pub card_head: Option<(String, i64)>,
 }
 
 /// An inbox item not handled yet, with its card and the event it came with.

@@ -265,6 +265,10 @@ pub(super) async fn plan_decisions(
                 card: r.try_get(6)?,
                 reopened: r.try_get(7)?,
                 superseded_by: r.try_get(8)?,
+                card_head: match r.try_get::<Option<String>, _>(9)? {
+                    Some(code) => Some((code, r.try_get(10)?)),
+                    None => None,
+                },
             })
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()

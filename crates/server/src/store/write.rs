@@ -185,7 +185,8 @@ pub struct ReadPlan {
     /// Whether to check which loaded cards hold a valid decision.
     pub decisions: bool,
     /// Whether to load every decision of the route's plan into
-    /// [`Snapshot::plan_decisions`], and the id the next inserted decision gets.
+    /// [`Snapshot::plan_decisions`], the id the next inserted decision gets, and the
+    /// route's plan with its settings into [`Snapshot::plan`].
     pub plan_decisions: bool,
     /// Whether to load the route's plan with its settings into [`Snapshot::plan`], and
     /// what its cards and milestones use into [`Snapshot::plan_use`].

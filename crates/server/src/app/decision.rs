@@ -9,12 +9,10 @@ use super::status::plan_archived;
 use super::token::Caller;
 use super::write::App;
 use crate::store::{
-    Base, CardHead, Change, Decision, EventRow, Outcome, PlanDecision, PlanDetail, ReadPlan,
-    ReadStore, Reject, Rejection, Scope, Snapshot, StoreError, WriteLogic, WriteRequest,
-    WriteStore,
+    Base, Change, Decision, EventRow, Outcome, PlanDecision, PlanDetail, ReadPlan, ReadStore,
+    Reject, Rejection, Scope, Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
 };
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeSet, HashMap};
 
 /// Every decision of the plan `plan` of `project`, superseded ones included, by number,
 /// when `caller` may read the plan. Scope and missing plans answer as the plan read does.
@@ -32,37 +30,12 @@ pub async fn list<S: ReadStore>(
     };
     let plan_id = plan_id.ok_or_else(|| StoreError::Internal("a plan without an id".into()))?;
     let rows = store.plan_decisions(plan_id).await?;
-    let wanted: Vec<i64> = rows
-        .iter()
-        .filter_map(|d| d.card)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let project_id = match wanted.is_empty() {
-        true => None,
-        false => Some(
-            store
-                .plan_detail(plan_id)
-                .await?
-                .ok_or_else(|| StoreError::Internal(format!("no plan {plan_id}")))?
-                .project_id,
-        ),
-    };
-    let found: HashMap<i64, CardHead> = match project_id {
-        Some(p) => store
-            .cards_by_ids(p, &wanted)
-            .await?
-            .into_iter()
-            .map(|h| (h.id, h))
-            .collect(),
-        None => HashMap::new(),
-    };
     let readable = readable(caller, project, &set);
-    let code = |id: i64| match found.get(&id) {
-        Some(t) if readable.as_ref().is_some_and(|p| !p.contains(&t.plan_id)) => {
+    let code = |d: &PlanDecision| match &d.card_head {
+        Some((_, plan)) if readable.as_ref().is_some_and(|p| !p.contains(plan)) => {
             json!({"hidden": true})
         }
-        Some(t) => Value::from(t.code.clone()),
+        Some((code, _)) => Value::from(code.clone()),
         None => Value::Null,
     };
     let decisions: Value = rows
@@ -75,7 +48,7 @@ pub async fn list<S: ReadStore>(
                 "body": d.body,
                 "decided_at": d.decided_at,
                 "ref": d.reference,
-                "card": d.card.map(code),
+                "card": d.card.map(|_| code(d)),
                 "reopened": d.reopened,
                 "superseded_by": d.superseded_by,
             })
@@ -125,7 +98,6 @@ fn reads(base: &Base) -> ReadPlan {
         return ReadPlan::default();
     }
     ReadPlan {
-        plan_edit: true,
         plan_decisions: true,
         ..ReadPlan::default()
     }
