@@ -1,7 +1,9 @@
 //! SQLite write path.
 
 use super::index::index_rows;
-use super::sqlite::{Tokens, db, head, plan_detail, reachable, token_rows, write_index};
+use super::sqlite::{
+    Tokens, db, head, plan_decisions, plan_detail, reachable, token_rows, write_index,
+};
 use super::{
     Auth, Base, CardHead, CardRef, Change, Constraint, Decision, Edge, Identity, InboxItem,
     Outcome, PlanUse, Receipt, Rejection, Resolved, SchemaRow, Scope, Snapshot, SqliteStore,
@@ -387,6 +389,18 @@ async fn run(
         plan_use.phases.sort();
         plan_use.phases.dedup();
     }
+    let (plan_decisions, next_decision_id) = match (base.plan, plan.plan_decisions) {
+        (Some(id), true) => (
+            plan_decisions(&mut tx, id).await.map_err(Failure::Store)?,
+            Some(
+                q!("next_decision_id")
+                    .fetch_one(&mut *tx)
+                    .await?
+                    .try_get(0)?,
+            ),
+        ),
+        _ => (Vec::new(), None),
+    };
     let snapshot = Snapshot {
         base,
         cards,
@@ -408,6 +422,8 @@ async fn run(
         next_plan_id,
         plan: plan_row,
         plan_use,
+        plan_decisions,
+        next_decision_id,
     };
     let decision = match logic.decide(&snapshot, request) {
         Ok(decision) => decision,
@@ -760,6 +776,11 @@ fn stamp(
 
 async fn card_project(tx: &mut SqliteConnection, id: i64) -> Result<Option<i64>, Failure> {
     let row = q!("card_project").bind(id).fetch_optional(&mut *tx).await?;
+    Ok(row.map(|r| r.try_get(0)).transpose()?)
+}
+
+async fn plan_project(tx: &mut SqliteConnection, id: i64) -> Result<Option<i64>, Failure> {
+    let row = q!("plan_project").bind(id).fetch_optional(&mut *tx).await?;
     Ok(row.map(|r| r.try_get(0)).transpose()?)
 }
 
@@ -1176,6 +1197,43 @@ async fn write(
                     .await?;
                 plans.extend(plan_ids(&superseded)?);
                 bump_plans(tx, plans, &auth.now).await?;
+            }
+            Change::AddDecision {
+                id,
+                plan_id,
+                ord,
+                title,
+                body,
+                reference,
+                supersedes,
+            } => {
+                admin("add decisions")?;
+                in_project(
+                    plan_project(tx, *plan_id).await?,
+                    &format!("plan {plan_id}"),
+                )?;
+                q!("add_decision")
+                    .bind(id)
+                    .bind(plan_id)
+                    .bind(ord)
+                    .bind(title)
+                    .bind(body)
+                    .bind(&auth.now)
+                    .bind(reference)
+                    .execute(&mut *tx)
+                    .await?;
+                if let Some(old) = supersedes {
+                    let done = q!("supersede_decision")
+                        .bind(old)
+                        .bind(plan_id)
+                        .bind(id)
+                        .execute(&mut *tx)
+                        .await?;
+                    if done.rows_affected() != 1 {
+                        return Err(internal(format!("decision {old} not supersedable")));
+                    }
+                }
+                bump_plans(tx, vec![*plan_id], &auth.now).await?;
             }
             Change::ReopenDecisions { card } => {
                 in_project(card_project(tx, *card).await?, &format!("card {card}"))?;

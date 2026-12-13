@@ -123,7 +123,7 @@ fn detail_json(detail: &PlanDetail, cards: Value, code: impl Fn(i64) -> Value) -
 }
 
 /// The most characters a lede or a preamble may hold.
-const MAX_LONG_TEXT: usize = 100_000;
+pub(super) const MAX_LONG_TEXT: usize = 100_000;
 /// The most characters a lane or phase key may hold.
 const MAX_KEY: usize = 64;
 /// The most characters a lane or phase note may hold.
@@ -163,7 +163,7 @@ pub async fn edit<S: WriteStore>(
 /// plan), version, then locked workflow and lanes and phases still in use.
 pub struct PlanLogic;
 
-fn reject(status: u16, code: &str, detail: Value) -> Reject {
+pub(super) fn reject(status: u16, code: &str, detail: Value) -> Reject {
     Reject {
         status,
         code: code.into(),
@@ -172,7 +172,11 @@ fn reject(status: u16, code: &str, detail: Value) -> Reject {
 }
 
 /// Text that shows (the title rule), trimmed: `Ok(None)` for null when `nullable`.
-fn short_text(value: &Value, path: &str, nullable: bool) -> Result<Option<String>, Reject> {
+pub(super) fn short_text(
+    value: &Value,
+    path: &str,
+    nullable: bool,
+) -> Result<Option<String>, Reject> {
     match value {
         Value::Null if nullable => Ok(None),
         Value::String(s) if valid_title(s) => Ok(Some(s.trim().to_owned())),
@@ -188,7 +192,7 @@ fn short_text(value: &Value, path: &str, nullable: bool) -> Result<Option<String
 }
 
 /// Any text of at most `max` characters, or null.
-fn long_text(value: &Value, path: &str, max: usize) -> Result<Option<String>, Reject> {
+pub(super) fn long_text(value: &Value, path: &str, max: usize) -> Result<Option<String>, Reject> {
     match value {
         Value::Null => Ok(None),
         Value::String(s) if s.chars().count() <= max => Ok(Some(s.clone())),
@@ -215,7 +219,7 @@ fn valid_key(key: &str) -> bool {
 }
 
 /// Whether the optional text `value` (absent or null for `None`) is `stored`.
-fn same_text(value: Option<&Value>, stored: Option<&str>) -> bool {
+pub(super) fn same_text(value: Option<&Value>, stored: Option<&str>) -> bool {
     match (value, stored) {
         (None | Some(Value::Null), None) => true,
         (Some(Value::String(v)), Some(s)) => v == s,
@@ -380,6 +384,39 @@ fn links_of(
     Ok(out)
 }
 
+/// Checks the body's `ifVersion` against the plan's version `current`, as card writes
+/// do: each version first (422 `field_invalid` at its path), then unknown keys (400
+/// `if_version_unknown`), then, when `required`, the missing `plan` (400
+/// `if_version_missing`), then the value (409 `version_conflict`).
+pub(super) fn check_version(
+    if_version: Option<&Value>,
+    current: i64,
+    required: bool,
+) -> Result<(), Reject> {
+    let versions = if_version_of(if_version.cloned())?;
+    let unknown: Vec<&String> = versions.keys().filter(|k| *k != "plan").collect();
+    if !unknown.is_empty() {
+        return Err(reject(400, "if_version_unknown", json!({"keys": unknown})));
+    }
+    let Some(&if_version) = versions.get("plan") else {
+        if required {
+            return Err(reject(400, "if_version_missing", json!({"keys": ["plan"]})));
+        }
+        return Ok(());
+    };
+    if i64::try_from(if_version) != Ok(current) {
+        return Err(reject(
+            409,
+            "version_conflict",
+            json!({
+                "mismatches": [{"key": "plan", "expected": if_version, "actual": current}],
+                "versions": {"plan": current},
+            }),
+        ));
+    }
+    Ok(())
+}
+
 /// The keys of `stored` that `edited` drops and `used` still needs, sorted.
 fn still_used(stored: &[Section], edited: &[Section], used: &[String]) -> Vec<String> {
     stored
@@ -475,28 +512,8 @@ impl WriteLogic for PlanLogic {
                 _ => {}
             }
         }
-        // As card writes answer: each version is checked first (422 `field_invalid` at
-        // its path), then unknown keys (400 `if_version_unknown`), then the missing one
-        // (400 `if_version_missing`).
-        let versions = if_version_of(b.get("ifVersion").cloned())?;
-        let unknown: Vec<&String> = versions.keys().filter(|k| *k != "plan").collect();
-        if !unknown.is_empty() {
-            return Err(reject(400, "if_version_unknown", json!({"keys": unknown})));
-        }
-        let Some(&if_version) = versions.get("plan") else {
-            return Err(reject(400, "if_version_missing", json!({"keys": ["plan"]})));
-        };
         let current = stored.row.version;
-        if i64::try_from(if_version) != Ok(current) {
-            return Err(reject(
-                409,
-                "version_conflict",
-                json!({
-                    "mismatches": [{"key": "plan", "expected": if_version, "actual": current}],
-                    "versions": {"plan": current},
-                }),
-            ));
-        }
+        check_version(b.get("ifVersion"), current, true)?;
         // A list equal to the stored one is no change.
         if next.lanes.as_deref() == Some(&stored.lanes[..]) {
             next.lanes = None;

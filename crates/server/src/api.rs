@@ -2,6 +2,7 @@
 
 mod board;
 mod cards;
+mod decisions;
 mod error;
 mod inbox;
 mod projects;
@@ -18,7 +19,7 @@ use axum::extract::Query;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{get, patch, post, put};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -71,6 +72,14 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
         .route(
             "/api/v1/plans/{project}/{plan}",
             get(projects::one::<S>).patch(projects::edit::<S>),
+        )
+        .route(
+            "/api/v1/plans/{project}/{plan}/decisions",
+            get(decisions::list::<S>).post(decisions::add::<S>),
+        )
+        .route(
+            "/api/v1/plans/{project}/{plan}/decisions/{id}",
+            patch(decisions::supersede::<S>),
         )
         .route(
             "/api/v1/plans/{project}/{plan}/cards",

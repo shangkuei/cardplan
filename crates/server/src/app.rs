@@ -2,6 +2,7 @@ pub mod archive;
 pub mod board;
 pub mod card;
 pub mod create;
+pub mod decision;
 pub mod edit;
 pub mod inbox;
 pub mod plan;
