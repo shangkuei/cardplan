@@ -150,6 +150,10 @@ async fn bad_bodies_are_refused() {
             "/body",
         ),
         (json!({"code": "M2", "title": "T", "lane": "z"}), "/lane"),
+        (
+            json!({"code": "M2", "title": "T", "deps": vec!["A1"; 201]}),
+            "/deps",
+        ),
         (json!({"code": "M2", "title": "T", "deps": "A1"}), "/deps"),
         (
             json!({"code": "M2", "title": "T", "deps": ["ZZ"]}),
@@ -279,6 +283,23 @@ async fn an_edit_rewrites_the_milestone() {
             "{id}"
         );
     }
+    // Another plan's milestone is not found through this plan.
+    exec(
+        &s,
+        "INSERT INTO milestone (id, plan_id, code, title) VALUES (23, 2, 'M1', 'P2')",
+    )
+    .await;
+    let (status, err) = patch(
+        &s,
+        "23",
+        "n23",
+        json!({"title": "X", "ifVersion": {"plan": 3}}),
+    )
+    .await;
+    assert_eq!(
+        (status, err["code"].clone()),
+        (StatusCode::NOT_FOUND, json!("not_found"))
+    );
     // Taking another milestone's code is a conflict.
     exec(
         &s,

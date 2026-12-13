@@ -7,7 +7,7 @@ use super::plan::{MAX_NOTE, check_version, long_text, short_text};
 use super::plan_rows::{
     self, card_of, codes_in, edited, not_found, plan_of, reached, same_as, unchanged, written,
 };
-use super::project::{body, invalid};
+use super::project::{body, bug, invalid};
 use super::token::Caller;
 use super::write::App;
 use crate::store::{
@@ -245,7 +245,7 @@ impl WriteLogic for AddLogic {
         check_version(b.get("ifVersion"), plan.row.version, false)?;
         m.id = snapshot
             .next_milestone_id
-            .ok_or_else(|| super::project::bug("no next milestone id"))?;
+            .ok_or_else(|| bug("no next milestone id"))?;
         let payload = json!({"op": "milestone_add", "id": m.id, "code": m.code});
         let response = json!({"id": m.id, "version": plan.row.version + 1});
         Ok(written(
