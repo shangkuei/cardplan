@@ -13,7 +13,7 @@ use crate::store::{
     Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
 };
 use cardplan_core::import::{self, Import, PlanImport};
-use cardplan_core::module::{Effect, LinkGraph, Registry};
+use cardplan_core::module::{Effect, InboxKind, LinkGraph, Registry};
 use cardplan_core::schema::DataSchema;
 use cardplan_core::status::{
     self, Auth, Caller, ClaimKeys, ImportedStatus, StatusError, StatusInput,
@@ -170,7 +170,8 @@ impl StatusOnly<'_> {
         };
         let mut changes = Vec::new();
         let mut refusals = Vec::new();
-        let (mut written, mut decisions) = (0, 0);
+        let (mut written, mut events) = (0, 0_usize);
+        let mut recorded = Vec::new();
         // The merged data schemas of each type, read once.
         let mut type_schemas: BTreeMap<&str, Result<Vec<DataSchema>, Reject>> = BTreeMap::new();
         for card in &plan.cards {
@@ -257,7 +258,10 @@ impl StatusOnly<'_> {
                 .iter()
                 .map(|(k, v)| (k.clone(), Value::from(*v)))
                 .collect();
+            let event_index = events;
+            events += 1;
             changes.push(Change::Event(EventRow {
+                seq: i64::try_from(event_index).map_err(|e| e.to_string())?,
                 kind: "status".into(),
                 project_id: Some(project_id),
                 plan_id: Some(plan_id),
@@ -271,18 +275,37 @@ impl StatusOnly<'_> {
                 at: card.at.clone(),
                 ..EventRow::default()
             }));
+            let mut inbox_seq = 0;
             for effect in decided.effects {
                 match effect {
                     Effect::RecordDecision { title, body } => {
-                        changes.push(Change::RecordDecision {
+                        recorded.push(Change::RecordDecision {
                             card: head.id,
                             title,
                             body,
                             at: card.at.clone(),
                         });
-                        decisions += 1;
                     }
-                    other => return Err(format!("card {}: effect {other:?}", card.code)),
+                    // A module's inbox items, as on a status write.
+                    Effect::AddInbox { kind, text } => {
+                        changes.push(Change::Inbox {
+                            event: event_index,
+                            card: CardRef::Id(head.id),
+                            seq: inbox_seq,
+                            kind: match kind {
+                                InboxKind::Todo => "todo",
+                                InboxKind::Ask => "ask",
+                            }
+                            .into(),
+                            text,
+                        });
+                        inbox_seq += 1;
+                    }
+                    // A clean card has recorded no decision to reopen.
+                    Effect::ReopenDecisions => {}
+                    Effect::SetOwnFields(_) => {
+                        return Err(format!("card {}: an unapplied field effect", card.code));
+                    }
                 }
             }
             written += 1;
@@ -290,14 +313,15 @@ impl StatusOnly<'_> {
         if !refusals.is_empty() {
             return Ok(Err(refused(refusals)));
         }
-        // One write: its events are numbered in order.
-        let mut seq = 0;
-        for change in &mut changes {
-            if let Change::Event(e) = change {
-                e.seq = seq;
-                seq += 1;
-            }
-        }
+        // Decisions are numbered in the plan's log as they are recorded: in the order they
+        // were decided in the source (a card without a time was decided now), then by code.
+        let now = base.auth.now.as_str();
+        recorded.sort_by_key(|c| match c {
+            Change::RecordDecision { at, .. } => at.clone().unwrap_or_else(|| now.to_owned()),
+            _ => String::new(),
+        });
+        let decisions = recorded.len();
+        changes.extend(recorded);
         Ok(Ok(Decision {
             changes,
             status: 200,

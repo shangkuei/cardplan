@@ -323,3 +323,61 @@ async fn a_type_that_applies_an_undefined_schema_refuses_its_cards() {
     );
     assert_ne!(answer["code"], "internal", "{answer}");
 }
+
+#[tokio::test]
+async fn a_status_event_alone_or_a_moved_state_alone_is_not_clean() {
+    for (key, sql) in [
+        (
+            "h1",
+            "INSERT INTO event (write_id, seq, kind, project_id, card_id, actor, via, created_at)
+             SELECT 'old', 0, 'status', 3, id, 'owner', 'cli', 't' FROM card WHERE code = 'S6'",
+        ),
+        (
+            "h2",
+            "UPDATE card SET fields = json_set(fields, '$.workflow.state', 'deferred')
+              WHERE code = 'S6'",
+        ),
+    ] {
+        let s = with_untouched_plan().await;
+        sqlx::query(sql).execute(s.store.pool()).await.unwrap();
+        let (status, answer) = status_only(&s, key, snapshot()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{key}: {answer}");
+        assert_eq!(answer["detail"]["cards"], json!(["S6"]), "{key}: {answer}");
+    }
+}
+
+#[tokio::test]
+async fn a_card_without_a_source_time_takes_the_write_time_for_its_event_and_decision() {
+    let s = with_untouched_plan().await;
+    sqlx::query(
+        "UPDATE schema_def SET body = json_set(body, '$.types.decision.behaviours',
+           json('[\"decision_on_done\"]')) WHERE project_id = 3 AND name = 'type'",
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let mut snap = snapshot();
+    // S7's status and card documents carry no time at all.
+    for collection in ["status", "cards"] {
+        let doc = snap["plans"][0]["collections"][collection][6]
+            .as_object_mut()
+            .unwrap();
+        doc.remove("updatedAt");
+        doc["data"].as_object_mut().unwrap().remove("updatedAt");
+    }
+    let (status, answer) = status_only(&s, "t1", snap).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (event_at, decided_at): (String, String) = sqlx::query_as(
+        "SELECT e.created_at, d.decided_at FROM event e
+           JOIN card c ON c.id = e.card_id JOIN decision d ON d.card_id = c.id
+          WHERE c.code = 'S7' AND e.kind = 'status'",
+    )
+    .fetch_one(s.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(event_at, decided_at);
+    assert!(
+        event_at.starts_with("20") && !event_at.starts_with("2026-01-07"),
+        "{event_at}"
+    );
+}

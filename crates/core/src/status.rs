@@ -468,8 +468,8 @@ pub fn import(
         ])));
     }
     let mut draft = card.clone();
-    // An empty source note writes none: the merge write keeps the stored note, and a
-    // clean card has none.
+    // An empty source note writes none: the merge write keeps the stored note. The
+    // server imports only into clean cards, which hold none.
     let mut value = serde_json::json!({
         "state": status.to,
         "claim_hash": null,
