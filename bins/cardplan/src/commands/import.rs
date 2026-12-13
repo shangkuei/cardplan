@@ -59,7 +59,15 @@ pub fn resolve(command: &Command, default: Option<&str>) -> Result<Option<Resolv
     crate::write::write_id(write.write_id.as_deref())?;
     let cannot = |e: std::io::Error| format!("cannot read {}: {e}", file.display());
     // Refused here rather than after an upload the server cuts off.
-    if std::fs::metadata(file).map_err(cannot)?.len() > MAX_SNAPSHOT {
+    let meta = std::fs::metadata(file).map_err(cannot)?;
+    // A rerun reads the file again, which a pipe cannot give.
+    if !meta.is_file() {
+        return Err(Failure::Local(format!(
+            "{} is not a regular file; save the snapshot to a file first",
+            file.display()
+        )));
+    }
+    if meta.len() > MAX_SNAPSHOT {
         return Err(Failure::Local(format!(
             "{} is larger than the 32 MiB a server takes",
             file.display()
@@ -478,7 +486,10 @@ pub fn text(answer: &Value, checks: Option<&[Check]>) -> String {
             let differ = read.iter().filter(|c| !c.differences.is_empty()).count();
             match (read.len(), differ) {
                 (0, _) => out.push_str("No card was compared"),
-                (n, 0) => out.push_str(&format!("All {n} card(s) read match the snapshot")),
+                (n, 0) if read.len() == checks.iter().filter(|c| c.counts).count() => {
+                    out.push_str(&format!("All {n} card(s) read match the snapshot"))
+                }
+                (n, 0) => out.push_str(&format!("{n} card(s) read match the snapshot")),
                 (n, d) => out.push_str(&format!("{d} of {n} card(s) read do not match the snapshot")),
             }
             for (why, label) in [
@@ -671,7 +682,7 @@ mod tests {
         let report = text(&answer, Some(&found));
         assert!(
             report.contains(
-                "All 1 card(s) read match the snapshot; 1 card(s) missing from the plan; 1 card(s) in the plan but not in the snapshot\n"
+                "1 card(s) read match the snapshot; 1 card(s) missing from the plan; 1 card(s) in the plan but not in the snapshot\n"
             ),
             "{report}"
         );
@@ -864,7 +875,7 @@ mod tests {
         let answer = json!({"project": "demo", "cards": 4, "review": []});
         let report = text(&answer, Some(&checks));
         assert!(
-            report.contains("All 2 card(s) read match the snapshot; 2 card(s) not read back\n"),
+            report.contains("2 card(s) read match the snapshot; 2 card(s) not read back\n"),
             "{report}"
         );
         assert!(
@@ -894,5 +905,23 @@ mod tests {
             "{refused:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_snapshot_that_is_not_a_regular_file_is_refused() {
+        let cli = crate::cli::Cli::parse_args([
+            "cardplan",
+            "import",
+            "artifact",
+            "/dev/null",
+            "--project=demo",
+        ])
+        .unwrap();
+        let refused = resolve(&cli.command, None).err().unwrap();
+        assert!(
+            matches!(&refused, Failure::Local(m) if m.contains("not a regular file")),
+            "{refused:?}"
+        );
     }
 }

@@ -127,7 +127,14 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 }
                 // A snapshot may be large, and the server writes it all at once.
                 let api = &Client::new(&settings)?.with_timeout(crate::client::UPLOAD_TIMEOUT);
-                let answer = resolved.prepared.send(api, &BodyFiles::default())?;
+                let answer = match resolved.prepared.send(api, &BodyFiles::default()) {
+                    Err(Failure::Unknown) => {
+                        // The rerun sends the file again, so it must hold the same bytes.
+                        eprintln!("Keep the snapshot file unchanged until that rerun has answered");
+                        return Err(Failure::Unknown);
+                    }
+                    answer => answer?,
+                };
                 // Read back after the write, against the same mapping the server made.
                 // A failed read still shows what the server answered.
                 let verified = import::mapped(&resolved.prepared.write.body).map(|mapped| {
