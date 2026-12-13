@@ -7,7 +7,8 @@
 use super::finding;
 use super::milestone;
 use super::plan::{
-    changed_settings, check_version, links_of, reject, scalar_setting, sections_of, stored_settings,
+    MAX_LINKS, MAX_SECTIONS, changed_settings, check_version, links_of, reject, scalar_setting,
+    sections_of, stored_settings,
 };
 use super::plan_rows::{self, plan_of};
 use super::project::{bug, invalid};
@@ -52,10 +53,6 @@ const PLAN_KEYS: [&str; 10] = [
     "op_preamble",
 ];
 
-/// The most lanes or phases a plan may hold, as a plan edit allows.
-const MAX_SECTIONS: usize = 200;
-/// The most header links a plan may hold, as a plan edit allows.
-const MAX_LINKS: usize = 50;
 /// The highest row number a file may give a new row, far below where adding the next
 /// one could overflow.
 const MAX_ORD: i64 = 1_000_000_000;
@@ -611,12 +608,13 @@ impl WriteLogic for ApplyLogic {
             self.findings(&work, plan, v, &mut out)?;
         }
         let parts = out.diff.parts();
+        let changes = out.diff.json();
         if !parts.is_empty() {
             out.changes.push(Change::Event(EventRow {
                 kind: "plan".into(),
                 project_id: snapshot.base.auth.project_id,
                 plan_id: Some(plan.row.id),
-                payload: Some(json!({"op": "apply", "changed": parts})),
+                payload: Some(json!({"op": "apply", "changed": parts, "rows": changes})),
                 ..EventRow::default()
             }));
         }
@@ -628,7 +626,6 @@ impl WriteLogic for ApplyLogic {
         for (seq, event) in (0..).zip(events) {
             event.seq = seq;
         }
-        let changes = out.diff.json();
         // A check answers the version it read, for an apply to send as `ifVersion`.
         let response = match self.check {
             true => json!({"version": plan.row.version, "changes": changes}),

@@ -131,9 +131,9 @@ pub(super) const MAX_NOTE: usize = 2_000;
 /// The most characters a link URL may hold.
 const MAX_URL: usize = 2_000;
 /// The most lanes or phases a plan may hold.
-const MAX_SECTIONS: usize = 200;
+pub(super) const MAX_SECTIONS: usize = 200;
 /// The most header links a plan may hold.
-const MAX_LINKS: usize = 50;
+pub(super) const MAX_LINKS: usize = 50;
 
 /// The keys a plan edit takes besides `ifVersion`.
 const SETTINGS: [&str; 11] = [

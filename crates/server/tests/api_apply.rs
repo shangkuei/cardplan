@@ -130,7 +130,11 @@ async fn a_file_upserts_the_plans_rows_by_their_keys() {
     assert_eq!(payloads.len(), events + 1, "one plan event");
     assert_eq!(
         payloads.last().unwrap(),
-        &json!({"op": "apply", "changed": ["findings", "lanes", "links", "milestones", "phases", "title"]})
+        &json!({
+            "op": "apply",
+            "changed": ["findings", "lanes", "links", "milestones", "phases", "title"],
+            "rows": diff,
+        })
     );
 
     let (_, _, text) = s.get_raw("/api/v1/plans/demo/p1/export", &s.owner).await;
@@ -536,8 +540,38 @@ async fn a_plan_with_no_cards_takes_another_workflow() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["changes"]["plan"], json!(["workflow"]));
+    let payload = s.payloads().await.pop().unwrap();
     assert_eq!(
-        s.payloads().await.last().unwrap(),
-        &json!({"op": "apply", "changed": ["workflow"]})
+        (&payload["op"], &payload["changed"]),
+        (&json!("apply"), &json!(["workflow"]))
     );
+}
+
+#[tokio::test]
+async fn existing_rows_change_their_cards_and_parts_may_be_null() {
+    let s = rows().await;
+    let file =
+        "milestones: [{code: M1, deps: [B1, A1]}]\nfindings: [{ord: 1, card: null}]\nlanes: null\n";
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w1"), file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"]["milestones"]["changed"], json!(["M1"]));
+    assert_eq!(body["changes"]["findings"]["changed"], json!([1]));
+    let (_, _, text) = s.get_raw("/api/v1/plans/demo/p1/export", &s.owner).await;
+    let doc: Value = serde_saphyr::from_slice(&text).unwrap();
+    assert_eq!(doc["milestones"][0]["deps"], json!(["A1", "B1"]));
+    assert_eq!(doc["findings"][0]["card"], Value::Null);
+    // The same set in another order is no change.
+    let file = "milestones: [{code: M1, deps: [A1, B1]}]\nfindings: [{ord: 1, card: B1}]\n";
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w2"), file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"]["milestones"]["changed"], json!([]));
+    assert_eq!(body["changes"]["findings"]["changed"], json!([1]));
+    for (file, path) in [
+        ("milestones: [{code: M1, id: 1}]", "/milestones/0/id"),
+        ("findings: [{ord: 1, x: 1}]", "/findings/0/x"),
+    ] {
+        let (status, body) = s.post_text(APPLY, &s.owner, Some("w3"), file).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{file}: {body}");
+        assert_eq!(body["detail"]["path"], path, "{file}: {body}");
+    }
 }
