@@ -98,7 +98,7 @@ fn reads(base: &Base) -> ReadPlan {
     )
 }
 
-fn title_of(value: Option<&Value>) -> Result<String, Reject> {
+pub(super) fn title_of(value: Option<&Value>) -> Result<String, Reject> {
     Ok(short_text(value.unwrap_or(&Value::Null), "/title", false)?.unwrap_or_default())
 }
 
@@ -116,7 +116,7 @@ pub(super) fn body_of(value: Option<&Value>) -> Result<String, Reject> {
     }
 }
 
-fn reference_of(value: Option<&Value>) -> Result<Option<String>, Reject> {
+pub(super) fn reference_of(value: Option<&Value>) -> Result<Option<String>, Reject> {
     short_text(value.unwrap_or(&Value::Null), "/ref", true)
 }
 

@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 
 const APPLY: &str = "/api/v1/plans/demo/p1/apply";
 const CHECK: &str = "/api/v1/plans/demo/p1/apply?check=1";
+/// An apply against the fixture plan's version, as setting a successor needs.
+const APPLY_AT: &str = "/api/v1/plans/demo/p1/apply?ifVersion=4";
 
 /// p1 gains a lane, a link, a plan-layer schema extension, a milestone waiting on A1, a
 /// free decision, one A1 recorded, and a finding; its version is 4.
@@ -33,14 +35,12 @@ async fn rows() -> common::Server {
     s
 }
 
-/// The plan's export as text, without the parts not applied yet.
+/// The plan's export as text, without the cards, which are not applied yet.
 async fn exported(s: &common::Server) -> String {
     let (status, _, body) = s.get_raw("/api/v1/plans/demo/p1/export", &s.owner).await;
     assert_eq!(status, StatusCode::OK);
     let mut doc: Value = serde_saphyr::from_slice(&body).unwrap();
-    for part in ["schemas", "project_schemas", "decisions", "cards"] {
-        doc[part] = Value::Null;
-    }
+    doc["cards"] = Value::Null;
     serde_saphyr::to_string(&doc).unwrap()
 }
 
@@ -221,11 +221,15 @@ async fn a_file_is_refused_before_anything_is_written() {
         ),
         ("findings: [{ord: 1}, {ord: 1}]", "/findings/1/ord"),
         ("cards: [{code: A1}]", "/cards"),
-        ("decisions: [{ord: 1}]", "/decisions"),
-        ("schemas: {extra: {}}", "/schemas"),
+        ("decisions: [{ord: 1}, {ord: 1}]", "/decisions/1/ord"),
         (
-            "project_schemas: {extra: {version: 1, body: {}}}",
-            "/project_schemas",
+            "decisions: [{ord: 1000000001, title: t, body: b}]",
+            "/decisions/0/ord",
+        ),
+        ("schemas: [extra]", "/schemas"),
+        (
+            "project_schemas: {extra: {version: 1}}",
+            "/project_schemas/extra/body",
         ),
     ] {
         let (status, body) = s.post_text(APPLY, &s.owner, Some("w"), file).await;
@@ -574,4 +578,340 @@ async fn existing_rows_change_their_cards_and_parts_may_be_null() {
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{file}: {body}");
         assert_eq!(body["detail"]["path"], path, "{file}: {body}");
     }
+}
+
+#[tokio::test]
+async fn plan_layer_schemas_follow_the_schema_write_rules() {
+    let s = rows().await;
+    let file = "schemas:\n  extra:\n    version: 2\n    body:\n      properties:\n        model: {type: string}\n        size: {type: integer}\n";
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w1"), file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"]["schemas"], json!(["extra"]));
+    assert_eq!(
+        body["version"], 4,
+        "a schema write leaves the plan's version"
+    );
+    let stored: (String, i64) =
+        sqlx::query_as("SELECT body, version FROM schema_def WHERE plan_id = 1 AND name = 'extra'")
+            .fetch_one(s.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(stored.1, 3);
+    let payloads = s.payloads().await;
+    assert_eq!(
+        payloads[payloads.len() - 2..],
+        [
+            json!({"name": "extra", "version": 3, "plan": "p1"}),
+            json!({"op": "apply", "changed": ["schemas"], "rows": body["changes"]}),
+        ]
+    );
+    // A file read before the layer changed is not written over it.
+    let stale = "schemas:\n  extra:\n    version: 2\n    body:\n      properties:\n        model: {type: string}\n";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, stale).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        body["detail"],
+        json!({"schema": "extra", "versions": {"schema": 3}}),
+        "{body}"
+    );
+    for (file, path) in [
+        (
+            "schemas: {extra: {version: x, body: {}}}",
+            "/schemas/extra/version",
+        ),
+        ("schemas: {extra: {version: 3}}", "/schemas/extra/body"),
+        (
+            "schemas: {extra: {version: 3, body: {}, x: 1}}",
+            "/schemas/extra/x",
+        ),
+    ] {
+        let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{file}: {body}");
+        assert_eq!(body["detail"]["path"], path, "{file}: {body}");
+    }
+    // A version for a layer the plan does not hold is stale too.
+    let (status, body) = s
+        .post_text(
+            CHECK,
+            &s.owner,
+            None,
+            "schemas: {risk: {version: 1, body: {}}}",
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["detail"]["versions"], json!({"schema": 0}));
+    // A layer given as stored is no change, whatever version the file names.
+    let same = "schemas:\n  extra:\n    version: 1\n    body:\n      properties:\n        model: {type: string}\n        size: {type: integer}\n";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, same).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"]["schemas"], json!([]));
+    // An incompatible change answers as a schema write does.
+    let file = "schemas:\n  extra:\n    version: 3\n    body:\n      properties:\n        model: {type: integer}\n";
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w2"), file).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "schema_incompatible");
+}
+
+#[tokio::test]
+async fn project_schemas_are_checked_not_written() {
+    let s = rows().await;
+    let same =
+        "project_schemas:\n  extra: {version: 9, body: {properties: {model: {type: string}}}}\n";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, same).await;
+    assert_eq!(status, StatusCode::OK, "versions are not compared: {body}");
+    // The project holds a superset of what the file was written against.
+    let subset = "project_schemas:\n  extra: {version: 1, body: {properties: {}}}\n  type:\n    version: 1\n    body: {types: {code: {schemas: [extra], preamble: preamble}}}\n";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, subset).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let other = "project_schemas:\n  extra: {version: 1, body: {properties: {model: {type: integer}}}}\n  risk: {version: 1, body: {properties: {}}}\n  type:\n    version: 1\n    body: {types: {code: {schemas: []}, ops: {schemas: []}}}\n";
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w1"), other).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "schema_mismatch");
+    let mismatches = body["detail"]["mismatches"].as_array().unwrap();
+    assert_eq!(mismatches.len(), 4, "{body}");
+    assert!(mismatches.contains(&json!({"name": "risk", "reason": "missing"})));
+    assert!(
+        mismatches.iter().any(|m| m["name"] == "extra"
+            && m["reason"] == "incompatible"
+            && m["issues"].as_array().is_some_and(|i| !i.is_empty())),
+        "{body}"
+    );
+    assert!(mismatches.contains(&json!({"name": "type", "type": "code", "reason": "differs"})));
+    assert!(mismatches.contains(&json!({"name": "type", "type": "ops", "reason": "missing"})));
+}
+
+#[tokio::test]
+async fn stored_decisions_never_change() {
+    let s = rows().await;
+    for (file, status, code) in [
+        (
+            "decisions: [{ord: 1, title: Changed}]",
+            422,
+            "decision_locked",
+        ),
+        ("decisions: [{ord: 1, ref: null}]", 422, "decision_locked"),
+        (
+            "decisions: [{ord: 2, title: From A1}]",
+            422,
+            "decision_locked",
+        ),
+    ] {
+        let (got, body) = s.post_text(APPLY, &s.owner, Some("w"), file).await;
+        assert_eq!(
+            (got.as_u16(), &body["code"]),
+            (status, &json!(code)),
+            "{file}: {body}"
+        );
+    }
+    // A successor once set stays; pointing it elsewhere is a change.
+    sqlx::query("UPDATE decision SET superseded_by = 2 WHERE id = 1")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let (status, body) = s
+        .post_text(
+            APPLY,
+            &s.owner,
+            Some("w2"),
+            "decisions: [{ord: 1, superseded_by: 3}, {ord: 3, title: t, body: b}]",
+        )
+        .await;
+    assert_eq!(
+        (status, &body["code"]),
+        (StatusCode::UNPROCESSABLE_ENTITY, &json!("decision_locked"))
+    );
+    let (status, body) = s
+        .post_text(
+            APPLY,
+            &s.owner,
+            Some("w3"),
+            "decisions: [{ord: 1, superseded_by: null}]",
+        )
+        .await;
+    assert_eq!(
+        (status, &body["code"]),
+        (StatusCode::UNPROCESSABLE_ENTITY, &json!("decision_locked"))
+    );
+}
+
+#[tokio::test]
+async fn successors_name_another_decision_and_never_loop() {
+    let s = rows().await;
+    for (file, path) in [
+        (
+            "decisions: [{ord: 1, superseded_by: 1}]",
+            "/decisions/0/superseded_by",
+        ),
+        (
+            "decisions: [{ord: 1, superseded_by: 8}]",
+            "/decisions/0/superseded_by",
+        ),
+        (
+            "decisions: [{ord: 3, title: t, body: b, superseded_by: 1}, {ord: 1, superseded_by: 3}]",
+            "/decisions/0/superseded_by",
+        ),
+    ] {
+        let (status, body) = s.post_text(APPLY_AT, &s.owner, Some("w"), file).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{file}: {body}");
+        assert_eq!(body["detail"]["path"], path, "{file}: {body}");
+    }
+    // Setting a successor needs the version it was read at.
+    let file = "decisions: [{ord: 1, superseded_by: 2}]";
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w1"), file).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["detail"]["path"], "?ifVersion", "{body}");
+    // A card's decision may be the successor.
+    let (status, body) = s
+        .post_text(
+            APPLY_AT,
+            &s.owner,
+            Some("w2"),
+            "decisions: [{ord: 1, superseded_by: 2}]",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"]["decisions"]["superseded"], json!([1]));
+}
+
+#[tokio::test]
+async fn a_refused_plan_layer_names_its_schema() {
+    let s = rows().await;
+    let file = "schemas:\n  extra:\n    version: 2\n    body:\n      properties:\n        model: {type: integer}\n";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["detail"]["schema"], "extra", "{body}");
+    let file = "project_schemas:\n  extra: {version: 1, body: {properties: 5}}\n";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["detail"]["path"], "/project_schemas/extra/body");
+}
+
+#[tokio::test]
+async fn a_new_decision_takes_the_writes_time() {
+    let s = rows().await;
+    let file = "decisions: [{ord: 5, title: New, body: b, decided_at: \"2001-01-01T00:00:00Z\"}]";
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w"), file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"]["decisions"]["added"], json!([5]));
+    let decided_at: String =
+        sqlx::query_scalar("SELECT decided_at FROM decision WHERE plan_id = 1 AND ord = 5")
+            .fetch_one(s.store.pool())
+            .await
+            .unwrap();
+    assert!(!decided_at.starts_with("2001"), "{decided_at}");
+}
+
+#[tokio::test]
+async fn project_schemas_compare_sets_and_report_what_does_not_parse() {
+    let s = rows().await;
+    sqlx::query(
+        "UPDATE schema_def SET body = '{\"types\": {\"code\": {\"schemas\": [\"extra\", \"risk\"]}}}' \
+         WHERE plan_id IS NULL AND name = 'type'",
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let file = "project_schemas:\n  type:\n    version: 1\n    body: {types: {code: {schemas: [risk, extra]}}}\n";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    sqlx::query("UPDATE schema_def SET body = '{\"properties\": 5}' WHERE plan_id IS NULL AND name = 'extra'")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let file = "project_schemas:\n  extra: {version: 1, body: {properties: {}}}\n";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["detail"]["mismatches"],
+        json!([{"name": "extra", "reason": "stored layer does not parse"}])
+    );
+}
+
+#[tokio::test]
+async fn a_check_of_schemas_and_decisions_answers_as_the_apply() {
+    let s = rows().await;
+    let file = "schemas:\n  extra:\n    version: 2\n    body:\n      properties:\n        size: {type: integer}\ndecisions: [{ord: 5, title: New, body: b}, {ord: 1, superseded_by: 5}]\n";
+    let (status, checked) = s
+        .post_text(&format!("{CHECK}&ifVersion=4"), &s.owner, None, file)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{checked}");
+    let (status, applied) = s.post_text(APPLY_AT, &s.owner, Some("w"), file).await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    assert_eq!(checked["changes"], applied["changes"]);
+    assert_eq!(applied["changes"]["schemas"], json!(["extra"]));
+    assert_eq!(
+        applied["changes"]["decisions"],
+        json!({"added": [5], "superseded": [1]})
+    );
+}
+
+#[tokio::test]
+async fn a_file_with_new_decisions_applies_twice_alike() {
+    let s = rows().await;
+    let file = "decisions: [{ord: 5, title: \" New \", body: b, ref: \" r \"}]";
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w1"), file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w2"), file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["changes"]["decisions"],
+        json!({"added": [], "superseded": []})
+    );
+}
+
+#[tokio::test]
+async fn plan_data_layers_are_written_before_the_plan_type_layer() {
+    let s = rows().await;
+    let file = "schemas:\n  type: {body: {types: {local: {schemas: [extra]}}}}\n  extra:\n    version: 2\n    body:\n      properties:\n        size: {type: integer}\n";
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w"), file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"]["schemas"], json!(["extra", "type"]));
+}
+
+#[tokio::test]
+async fn a_stored_decision_refuses_invalid_text_and_names_a_card() {
+    let s = rows().await;
+    let (status, body) = s
+        .post_text(
+            APPLY,
+            &s.owner,
+            Some("w1"),
+            "decisions: [{ord: 1, ref: \"  \"}]",
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "field_invalid", "{body}");
+    assert_eq!(body["detail"]["path"], "/decisions/0/ref", "{body}");
+    let (status, body) = s
+        .post_text(
+            APPLY,
+            &s.owner,
+            Some("w2"),
+            "decisions: [{ord: 2, title: From A1}]",
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["detail"],
+        json!({"card": true, "path": "/decisions/0"})
+    );
+    let file = "project_schemas: {extra: {version: abc, body: {}}}";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["detail"]["path"], "/project_schemas/extra/version");
+}
+
+#[tokio::test]
+async fn an_exported_plan_with_a_successor_applies_with_no_change() {
+    let s = rows().await;
+    sqlx::query("UPDATE decision SET superseded_by = 2 WHERE id = 1")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let file = exported(&s).await;
+    let before = version(&s).await;
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w"), &file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"], nothing(), "{body}");
+    assert_eq!(version(&s).await, before);
 }
