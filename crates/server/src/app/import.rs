@@ -3,18 +3,20 @@
 use super::plan::{MAX_LONG_TEXT, long_text, sections_of, short_text};
 use super::project::{valid_slug, valid_title};
 use super::schema::TYPE;
-use super::status::{bug, data_schemas, indexed_paths, types_of};
+use super::status::{bug, data_schemas, error_detail, indexed_paths, types_of};
 use super::write::App;
 use crate::store::{
     Base, CardRef, Change, Decision, EventRow, Outcome, PlanSettings, ReadPlan, Reject, SchemaRow,
     Scope, Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
 };
-use cardplan_core::content::{self, CreateInput, CreateRequest, Imported};
+use cardplan_core::content::{self, ContentError, CreateInput, CreateRequest, Imported};
 use cardplan_core::import::{self, CardImport, Import, PlanImport};
 use cardplan_core::module::{self, LinkEnd, LinkGraph, Registry, TypeConfig};
+use cardplan_core::schema::DataSchema;
 use cardplan_core::workflow::Workflow;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 /// Who an import's events and audit name.
 pub const ACTOR: &str = "artifact";
@@ -81,17 +83,13 @@ fn check_texts(import: &Import) -> Vec<Value> {
             ));
         }
         let texts = [
-            ("revision", plan.revision.as_ref(), None),
-            ("preamble", plan.preamble.as_ref(), Some(MAX_LONG_TEXT)),
-            (
-                "op_preamble",
-                plan.op_preamble.as_ref(),
-                Some(MAX_LONG_TEXT),
-            ),
+            ("revision", given(&plan.revision), None),
+            ("preamble", given(&plan.preamble), Some(MAX_LONG_TEXT)),
+            ("op_preamble", given(&plan.op_preamble), Some(MAX_LONG_TEXT)),
         ];
         for (key, text, max) in texts {
             let Some(text) = text else { continue };
-            let value = Value::from(text.as_str());
+            let value = Value::from(text);
             let checked = match max {
                 None => short_text(&value, key, true).map(|_| ()),
                 Some(max) => long_text(&value, key, max).map(|_| ()),
@@ -119,7 +117,7 @@ fn check_texts(import: &Import) -> Vec<Value> {
                 issues.push(issue(
                     &format!("{at}/title"),
                     "invalid",
-                    "1 to 200 characters",
+                    "1 to 200 characters that show and hide nothing",
                 ));
             }
             if d.body.trim().is_empty() || d.body.chars().count() > MAX_LONG_TEXT {
@@ -141,6 +139,11 @@ fn check_texts(import: &Import) -> Vec<Value> {
         }
     }
     issues
+}
+
+/// An optional text that is given and not blank: a blank one means none.
+fn given(text: &Option<String>) -> Option<&str> {
+    text.as_deref().filter(|t| !t.trim().is_empty())
 }
 
 fn sections_json(list: &[import::Section]) -> Value {
@@ -236,7 +239,7 @@ impl ImportLogic<'_> {
                 }),
             )));
         }
-        self.changes(snapshot, project_id, &import).map(Ok)
+        self.changes(snapshot, project_id, &import)
     }
 
     fn changes(
@@ -244,7 +247,7 @@ impl ImportLogic<'_> {
         snapshot: &Snapshot,
         project_id: i64,
         import: &Import,
-    ) -> Result<Decision, String> {
+    ) -> Result<Result<Decision, Reject>, String> {
         let next_plan = snapshot.next_plan_id.ok_or("no plan id read")?;
         let next_card = snapshot.next_card_id.ok_or("no card id read")?;
         let next_decision = snapshot.next_decision_id.ok_or("no decision id read")?;
@@ -289,7 +292,8 @@ impl ImportLogic<'_> {
             }));
         }
 
-        // Card ids by (plan, code), so links and merges can name cards of the import.
+        // Card ids in (plan, code) order, by code: codes are unique in the project (the
+        // mapping refuses a repeat), so links and merges can name cards of the import.
         let mut order: Vec<(usize, &CardImport)> = import
             .plans
             .iter()
@@ -322,16 +326,28 @@ impl ImportLogic<'_> {
         }
 
         let mut written = 0;
+        let mut refusals = Vec::new();
+        // The settings and schemas a card sees depend only on its plan and type.
+        let plan_types: Vec<TypeConfig> = plan_ids
+            .iter()
+            .map(|id| types_of(&refs, Some(*id)))
+            .collect::<Result<_, _>>()?;
+        let mut type_schemas: BTreeMap<(i64, String), Vec<DataSchema>> = BTreeMap::new();
         for (n, (i, card)) in order.iter().enumerate() {
             let plan_id = plan_ids[*i];
             let plan = &import.plans[*i];
             let id = ids[card.code.as_str()];
-            let types = types_of(&refs, Some(plan_id))?;
-            let applied = types
-                .get(&card.type_name)
-                .map(|d| d.schemas.clone())
-                .unwrap_or_default();
-            let schemas = data_schemas(&refs, Some(plan_id), &applied)?;
+            let types = &plan_types[*i];
+            let schemas = match type_schemas.entry((plan_id, card.type_name.clone())) {
+                Entry::Occupied(e) => e.into_mut(),
+                Entry::Vacant(e) => {
+                    let applied = types
+                        .get(&card.type_name)
+                        .map(|d| d.schemas.clone())
+                        .unwrap_or_default();
+                    e.insert(data_schemas(&refs, Some(plan_id), &applied)?)
+                }
+            };
             let settings = module::PlanSettings {
                 lanes: plan.lanes.iter().map(|s| s.key.clone()).collect(),
                 phases: plan.phases.iter().map(|s| s.key.clone()).collect(),
@@ -341,10 +357,10 @@ impl ImportLogic<'_> {
                 project_id,
                 plan_id,
                 workflow: &workflow,
-                types: &types,
+                types,
                 plan: &settings,
                 links: &graph,
-                schemas: &schemas,
+                schemas,
             };
             let request = CreateRequest {
                 code: card.code.clone(),
@@ -357,9 +373,26 @@ impl ImportLogic<'_> {
                 note: card.note.clone(),
                 merged_into: card.merged_into.as_deref().map(|m| ids[m]),
             };
-            let decided = content::import(self.registry, &input, &request, &imported)
-                .map_err(|e| format!("card {}: {e:?}", card.code))?;
-            let mut indexed = indexed_paths(&schemas);
+            let decided = match content::import(self.registry, &input, &request, &imported) {
+                Ok(decided) => decided,
+                Err(ContentError::Bug(m)) => return Err(format!("card {}: {m}", card.code)),
+                Err(e) => {
+                    // A rule of the core the mapping does not mirror: the card's document
+                    // is named, with the core's own detail.
+                    let detail = match &e {
+                        ContentError::Invalid(inner) => error_detail(inner, &BTreeMap::new()),
+                        ContentError::Rejected(r) => json!({"code": r.code, "message": r.detail}),
+                        _ => Value::Null,
+                    };
+                    refusals.push(issue(
+                        &format!("/plans/{i}/collections/cards/{}", card.index),
+                        e.code(),
+                        detail,
+                    ));
+                    continue;
+                }
+            };
+            let mut indexed = indexed_paths(schemas);
             indexed.extend(decided.index_rows.iter().map(|r| r.path.clone()));
             indexed.sort();
             indexed.dedup();
@@ -401,6 +434,9 @@ impl ImportLogic<'_> {
             written += 1;
         }
 
+        if !refusals.is_empty() {
+            return Ok(Err(refused(refusals)));
+        }
         // Every event of the write shares its write id; `seq` tells them apart.
         let mut seq = 0;
         for change in &mut changes {
@@ -430,7 +466,7 @@ impl ImportLogic<'_> {
                 })
             })
             .collect();
-        Ok(Decision {
+        Ok(Ok(Decision {
             changes,
             status: 201,
             response: json!({
@@ -441,7 +477,7 @@ impl ImportLogic<'_> {
                 "review": review,
             }),
             claim_hash: None,
-        })
+        }))
     }
 }
 
@@ -465,11 +501,11 @@ fn plan_changes(
                 title: plan.title.trim().to_owned(),
                 kicker: None,
                 lede: None,
-                revision: plan.revision.as_deref().map(|r| r.trim().to_owned()),
+                revision: given(&plan.revision).map(|r| r.trim().to_owned()),
                 workflow: plan.workflow.to_owned(),
                 lane_label: LANE_LABEL.into(),
-                preamble: plan.preamble.clone(),
-                op_preamble: plan.op_preamble.clone(),
+                preamble: given(&plan.preamble).map(str::to_owned),
+                op_preamble: given(&plan.op_preamble).map(str::to_owned),
                 lanes: Some(sections(&plan.lanes)),
                 phases: Some(sections(&plan.phases)),
                 links: None,

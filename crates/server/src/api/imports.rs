@@ -9,6 +9,9 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::{IntoResponse, Response};
 
+/// The largest snapshot body: whole plans with their opening texts and every card.
+pub const MAX_BODY: usize = 32 * 1024 * 1024;
+
 /// The channel recorded on an import's writes.
 pub const VIA: &str = "import";
 
