@@ -222,6 +222,40 @@ pub async fn put<S: WriteStore>(
     app.write(request, &logic).await
 }
 
+/// What writing `definition` as the plan `plan`'s layer `name`, over its stored version,
+/// decides: the changes and schema event of `PUT /api/v1/schemas/{project}/plans/{plan}/{name}`
+/// for `request`'s caller, as part of a larger write.
+pub(super) fn plan_layer(
+    registry: &Registry,
+    snapshot: &Snapshot,
+    request: &WriteRequest,
+    plan: &str,
+    name: &str,
+    definition: &Value,
+) -> Result<Decision, Reject> {
+    let current = snapshot
+        .plans
+        .iter()
+        .find(|(_, slug)| slug == plan)
+        .and_then(|(id, _)| {
+            snapshot
+                .schemas
+                .iter()
+                .find(|r| r.name == name && r.plan_id == Some(*id))
+        })
+        .map_or(0, |r| r.version);
+    let mut put = request.clone();
+    put.body = json!({"definition": definition, "ifVersion": current})
+        .to_string()
+        .into_bytes();
+    let logic = PutLogic {
+        registry,
+        plan: Some(plan.to_owned()),
+        name: name.to_owned(),
+    };
+    logic.decide(snapshot, &put)
+}
+
 struct PutLogic<'a> {
     registry: &'a Registry,
     plan: Option<String>,

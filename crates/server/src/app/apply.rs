@@ -1,26 +1,31 @@
 //! Applying a plan file: the YAML a plan export writes, sent back to upsert the plan's
-//! content in one write. The plan's settings, lanes, phases, links, milestones and
-//! findings are upserted by their natural keys and never deleted; schemas, decisions and
+//! content in one write. The plan's settings, lanes, phases, links, plan-layer schemas,
+//! milestones, decisions with no card and findings are upserted by their natural keys
+//! and never deleted; the project layer of the schemas is checked, not written, and
 //! cards are not applied yet. Lanes, phases and links keep their stored order (a plan
 //! edit reorders them). `?check=1` runs the same write and rolls it back, answering what
 //! would change and the version it read.
 
-use super::finding;
 use super::milestone;
 use super::plan::{
-    MAX_LINKS, MAX_SECTIONS, changed_settings, check_version, links_of, reject, scalar_setting,
-    sections_of, stored_settings,
+    MAX_LINKS, MAX_SECTIONS, changed_settings, check_version, links_of, reject, same_text,
+    scalar_setting, sections_of, stored_settings,
 };
 use super::plan_rows::{self, plan_of};
 use super::project::{bug, invalid};
+use super::schema::{TYPE, plan_layer};
 use super::status::segment;
 use super::write::App;
+use super::{decision, finding};
 use crate::store::{
     Base, CardRow, Change, Decision, EventRow, Outcome, PlanDetail, PlanFinding, PlanMilestone,
-    ReadPlan, Reject, Section, Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
+    ReadPlan, Reject, SchemaRow, Section, Snapshot, StoreError, WriteLogic, WriteRequest,
+    WriteStore,
 };
+use cardplan_core::module::{Registry, TypeConfig};
+use cardplan_core::schema::{Layer, SchemaDef, check_project_change};
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The top-level keys a plan file may hold.
 const KEYS: [&str; 11] = [
@@ -36,9 +41,6 @@ const KEYS: [&str; 11] = [
     "findings",
     "cards",
 ];
-
-/// The parts of a plan file not applied yet: a file may hold them only empty.
-const LATER: [&str; 4] = ["schemas", "project_schemas", "decisions", "cards"];
 
 /// The keys of the file's `plan`.
 const PLAN_KEYS: [&str; 10] = [
@@ -68,6 +70,7 @@ pub async fn apply<S: WriteStore>(
     app.write(
         request,
         &ApplyLogic {
+            registry: app.registry(),
             check: false,
             if_version,
         },
@@ -86,6 +89,7 @@ pub async fn check<S: WriteStore>(
     app.check(
         request,
         &ApplyLogic {
+            registry: app.registry(),
             check: true,
             if_version,
         },
@@ -94,15 +98,18 @@ pub async fn check<S: WriteStore>(
 }
 
 /// Applying a plan file. Order: scope, archived plan, the file (YAML holding one
-/// mapping of [`KEYS`]), its plan naming the route's, `ifVersion` when sent, the parts
-/// not applied yet ([`LATER`], refused unless empty), then the settings, lanes, phases
-/// and links, the milestones and the findings. A part the file leaves out is kept;
-/// within a part, each row is upserted by its key (lanes and phases by `key`, links by
-/// `url`, milestones by `code`, findings by `ord`), and rows the file does not hold are
-/// kept. A key a row leaves out keeps its stored value; a row equal to a stored one
+/// mapping of [`KEYS`]), its plan naming the route's, `ifVersion` when sent, the project
+/// schemas it was written against, cards (refused unless empty), then the settings,
+/// lanes, phases and links, the plan's schema layers, the milestones, the decisions with
+/// no card and the findings. A part the file leaves out is kept; within a part, each row
+/// is upserted by its key (lanes and phases by `key`, links by `url`, schemas by name,
+/// milestones by `code`, decisions and findings by `ord`), and rows the file does not
+/// hold are kept. A key a row leaves out keeps its stored value; a row equal to a stored one
 /// pairs with it, and other links sharing a url pair up in order (see [`pairs`]). `card_decisions` is what the plan's cards recorded, which only the cards
 /// change: a file's copy is not read. Nothing changes: no event, only the receipt.
-pub struct ApplyLogic {
+pub struct ApplyLogic<'a> {
+    /// The plugins registered at start, for schema names.
+    pub registry: &'a Registry,
     /// Whether this is a check: the answer then holds the version read, not the one
     /// written.
     pub check: bool,
@@ -347,7 +354,76 @@ struct Out {
     diff: Diff,
 }
 
-impl ApplyLogic {
+/// The project's own schema layers must hold what the file's `project_schemas` holds:
+/// the same definition or a compatible superset of it, and for the type settings, every
+/// type of the file with the same schemas, behaviours and finish targets. Versions and
+/// preambles are not compared. Anything else is 422 `schema_mismatch`, listing each
+/// difference.
+fn check_project_schemas(snapshot: &Snapshot, value: &Value) -> Result<(), Reject> {
+    let Value::Object(sent) = value else {
+        return Err(invalid("/project_schemas", "expected a mapping"));
+    };
+    let mut mismatches = Vec::new();
+    for (name, entry) in sent {
+        let path = format!("/project_schemas/{}", segment(name));
+        let entry = object(entry, &path, &["version", "body"])?;
+        let body = entry
+            .get("body")
+            .ok_or_else(|| invalid(&format!("{path}/body"), "required"))?;
+        let Some(stored) = snapshot
+            .schemas
+            .iter()
+            .find(|r| r.plan_id.is_none() && &r.name == name)
+        else {
+            mismatches.push(json!({"name": name, "reason": "missing"}));
+            continue;
+        };
+        if stored.body == *body {
+            continue;
+        }
+        if name == TYPE {
+            let sent = TypeConfig::parse(body, &[])
+                .map_err(|e| invalid(&format!("{path}/body"), &e.to_string()))?;
+            let held = TypeConfig::parse(&stored.body, &[])
+                .map_err(|e| bug(&format!("stored type settings: {e}")))?;
+            for (ty, def) in sent.iter() {
+                let differs = match held.get(ty) {
+                    None => Some("missing"),
+                    Some(h)
+                        if h.schemas != def.schemas
+                            || h.behaviours != def.behaviours
+                            || h.finish_targets != def.finish_targets =>
+                    {
+                        Some("differs")
+                    }
+                    Some(_) => None,
+                };
+                if let Some(reason) = differs {
+                    mismatches.push(json!({"name": name, "type": ty, "reason": reason}));
+                }
+            }
+            continue;
+        }
+        let sent = SchemaDef::parse(body, Layer::Project, &[])
+            .map_err(|e| invalid(&format!("{path}/body"), &e.to_string()))?;
+        let held = SchemaDef::parse(&stored.body, Layer::Project, &[])
+            .map_err(|e| bug(&format!("stored schema {name}: {e}")))?;
+        if let Err(e) = check_project_change(name, Some(&sent), &held, &[]) {
+            mismatches.push(json!({"name": name, "reason": e.to_string()}));
+        }
+    }
+    if mismatches.is_empty() {
+        Ok(())
+    } else {
+        Err(reject(
+            422,
+            "schema_mismatch",
+            json!({ "mismatches": mismatches }),
+        ))
+    }
+}
+
+impl ApplyLogic<'_> {
     /// The plan's settings, lanes, phases and links. Lanes the file adds are known to the
     /// milestones that follow, through `work`.
     fn settings(
@@ -424,6 +500,56 @@ impl ApplyLogic {
         Ok(())
     }
 
+    /// The plan's own schema layers: the data schemas by name, then the type settings,
+    /// each checked as a schema write against the layers written before it.
+    fn schemas(
+        &self,
+        work: &mut Snapshot,
+        request: &WriteRequest,
+        plan: &PlanDetail,
+        value: &Value,
+        out: &mut Out,
+    ) -> Result<(), Reject> {
+        let Value::Object(sent) = value else {
+            return Err(invalid("/schemas", "expected a mapping"));
+        };
+        let mut names: Vec<&String> = sent.keys().collect();
+        names.sort_by_key(|n| (n.as_str() == TYPE, n.as_str()));
+        for name in names {
+            let body = &sent[name];
+            let stored = work
+                .schemas
+                .iter()
+                .find(|r| r.plan_id == Some(plan.row.id) && &r.name == name);
+            if stored.is_some_and(|r| r.body == *body) {
+                continue;
+            }
+            let version = stored.map_or(0, |r| r.version) + 1;
+            let put = plan_layer(self.registry, work, request, &plan.row.slug, name, body)
+                .map_err(|mut r| {
+                    // Name the layer: the schema write's own paths are inside it.
+                    match &mut r.detail {
+                        Value::Object(detail) => {
+                            detail.insert("schema".into(), Value::from(name.as_str()));
+                        }
+                        detail => *detail = json!({ "schema": name }),
+                    }
+                    r
+                })?;
+            out.changes.extend(put.changes);
+            work.schemas
+                .retain(|r| !(r.plan_id == Some(plan.row.id) && &r.name == name));
+            work.schemas.push(SchemaRow {
+                name: name.clone(),
+                plan_id: Some(plan.row.id),
+                body: body.clone(),
+                version,
+            });
+            out.diff.schemas.push(name.clone());
+        }
+        Ok(())
+    }
+
     /// The milestones, by code.
     fn milestones(
         &self,
@@ -476,6 +602,147 @@ impl ApplyLogic {
                 .push(milestone::put(false, plan.row.id, m, deps));
             out.bumps += 1;
         }
+        Ok(())
+    }
+
+    /// The decisions with no card, by number. A stored one never changes; a file may
+    /// only point one that is not superseded yet at its successor.
+    fn decisions(
+        &self,
+        work: &Snapshot,
+        plan: &PlanDetail,
+        value: &Value,
+        out: &mut Out,
+    ) -> Result<(), Reject> {
+        let stored = &work.plan_decisions;
+        let mut next_id = work
+            .next_decision_id
+            .ok_or_else(|| bug("no next decision id"))?;
+        // Every decision of the plan as the write leaves it: number to (id, successor's
+        // number).
+        let ord_of_id: HashMap<i64, i64> = stored.iter().map(|d| (d.id, d.ord)).collect();
+        let mut chain: BTreeMap<i64, (i64, Option<i64>)> = stored
+            .iter()
+            .map(|d| {
+                let by = d.superseded_by.and_then(|id| ord_of_id.get(&id).copied());
+                (d.ord, (d.id, by))
+            })
+            .collect();
+        let mut adds = Vec::new();
+        // (path, number, successor's number) of each successor the file sets.
+        let mut links: Vec<(String, i64, i64)> = Vec::new();
+        let mut seen = HashSet::new();
+        for (i, item) in list(value, "/decisions")?.iter().enumerate() {
+            let at = format!("/decisions/{i}");
+            let b = object(
+                item,
+                &at,
+                &["ord", "title", "body", "ref", "decided_at", "superseded_by"],
+            )?;
+            let ord = ord_of(b.get("ord"), &format!("{at}/ord"))?;
+            if !seen.insert(ord) {
+                return Err(invalid(&format!("{at}/ord"), "given twice"));
+            }
+            let by_path = format!("{at}/superseded_by");
+            let by = match b.get("superseded_by") {
+                None => None,
+                Some(Value::Null) => Some(None),
+                Some(v) => Some(Some(ord_of(Some(v), &by_path)?)),
+            };
+            match stored.iter().find(|d| d.ord == ord) {
+                Some(d) if d.card.is_some() => {
+                    return Err(reject(
+                        409,
+                        "conflict",
+                        json!({"constraint": "decision_ord_taken", "path": format!("{at}/ord")}),
+                    ));
+                }
+                Some(d) => {
+                    let same = |key: &str, held: Option<&str>| match b.get(key) {
+                        None => true,
+                        Some(v) => same_text(Some(v), held),
+                    };
+                    let held_by = chain.get(&ord).and_then(|(_, by)| *by);
+                    let locked = !same("title", Some(&d.title))
+                        || !same("body", Some(&d.body))
+                        || !same("ref", d.reference.as_deref())
+                        || matches!(by, Some(new) if held_by.is_some() && new != held_by);
+                    if locked {
+                        return Err(reject(422, "decision_locked", json!({ "path": at })));
+                    }
+                    if let (Some(Some(new)), None) = (by, held_by) {
+                        links.push((by_path, ord, new));
+                    }
+                }
+                None if ord > MAX_ORD => {
+                    return Err(invalid(
+                        &format!("{at}/ord"),
+                        &format!("expected at most {MAX_ORD} for a new decision"),
+                    ));
+                }
+                None => {
+                    let title = decision::title_of(b.get("title")).map_err(|r| under(&at, r))?;
+                    let body = decision::body_of(b.get("body")).map_err(|r| under(&at, r))?;
+                    let reference =
+                        decision::reference_of(b.get("ref")).map_err(|r| under(&at, r))?;
+                    chain.insert(ord, (next_id, None));
+                    adds.push(Change::AddDecision {
+                        id: next_id,
+                        plan_id: plan.row.id,
+                        ord,
+                        title,
+                        body,
+                        reference,
+                        supersedes: None,
+                    });
+                    next_id += 1;
+                    out.diff.decisions_added.push(ord);
+                    if let Some(Some(new)) = by {
+                        links.push((by_path, ord, new));
+                    }
+                }
+            }
+        }
+        let mut linked = Vec::new();
+        for (path, ord, by) in &links {
+            if *by == *ord || !chain.contains_key(by) {
+                return Err(invalid(
+                    path,
+                    "expected the number of another decision of the plan",
+                ));
+            }
+            if let Some(entry) = chain.get_mut(ord) {
+                entry.1 = Some(*by);
+            }
+        }
+        for (path, ord, by) in &links {
+            // Each step moves to a decision of the plan, so a chain longer than the
+            // plan's decisions has a loop of its own; stop there.
+            let mut next = Some(*by);
+            for _ in 0..chain.len() {
+                match next {
+                    Some(n) if n == *ord => {
+                        return Err(invalid(
+                            path,
+                            "that decision is superseded, through its successors, by this one",
+                        ));
+                    }
+                    Some(n) => next = chain.get(&n).and_then(|(_, by)| *by),
+                    None => break,
+                }
+            }
+            let id = chain[ord].0;
+            let by = chain[by].0;
+            linked.push(Change::LinkDecision {
+                id,
+                plan_id: plan.row.id,
+                by,
+            });
+            out.diff.decisions_superseded.push(*ord);
+        }
+        out.bumps += i64::try_from(adds.len() + linked.len()).unwrap_or(i64::MAX);
+        out.changes.extend(adds);
+        out.changes.extend(linked);
         Ok(())
     }
 
@@ -559,7 +826,7 @@ impl ApplyLogic {
     }
 }
 
-impl WriteLogic for ApplyLogic {
+impl WriteLogic for ApplyLogic<'_> {
     fn plan_reads(&self, base: &Base, _: &WriteRequest) -> ReadPlan {
         plan_rows::reads(
             base,
@@ -567,7 +834,9 @@ impl WriteLogic for ApplyLogic {
                 plan_edit: true,
                 plan_milestones: true,
                 plan_findings: true,
+                plan_decisions: true,
                 project_cards: true,
+                project_plans: true,
                 ..ReadPlan::default()
             },
         )
@@ -580,19 +849,13 @@ impl WriteLogic for ApplyLogic {
         if let Some(n) = self.if_version {
             check_version(Some(&json!({ "plan": n })), plan.row.version, false)?;
         }
-        for key in LATER {
-            let empty = match f.get(key) {
-                None | Some(Value::Null) => true,
-                Some(Value::Array(a)) => a.is_empty(),
-                Some(Value::Object(m)) => m.is_empty(),
-                Some(_) => false,
-            };
-            if !empty {
-                return Err(invalid(
-                    &format!("/{key}"),
-                    "applying this part is not supported yet",
-                ));
-            }
+        if let Some(v) = f.get("project_schemas") {
+            check_project_schemas(snapshot, v)?;
+        }
+        if f.get("cards")
+            .is_some_and(|v| !matches!(v, Value::Array(a) if a.is_empty()))
+        {
+            return Err(invalid("/cards", "applying cards is not supported yet"));
         }
         let mut work = snapshot.clone();
         work.lanes = plan.lanes.iter().map(|s| s.key.clone()).collect();
@@ -602,8 +865,14 @@ impl WriteLogic for ApplyLogic {
             diff: Diff::default(),
         };
         self.settings(&mut work, plan, &f, &mut out)?;
+        if let Some(v) = f.get("schemas") {
+            self.schemas(&mut work, request, plan, v, &mut out)?;
+        }
         if let Some(v) = f.get("milestones") {
             self.milestones(&work, plan, v, &mut out)?;
+        }
+        if let Some(v) = f.get("decisions") {
+            self.decisions(&work, plan, v, &mut out)?;
         }
         if let Some(v) = f.get("findings") {
             self.findings(&work, plan, v, &mut out)?;
