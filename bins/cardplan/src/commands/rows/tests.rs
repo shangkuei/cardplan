@@ -445,6 +445,33 @@ fn done_lines_name_the_row_and_the_version() {
         ),
         (
             vec![
+                "decision",
+                "supersede",
+                "11",
+                "--plan",
+                "round1",
+                "--from-file",
+                "saved.json",
+                "--write-id",
+                "w1",
+            ],
+            json!({"id": 11, "ord": 1, "version": 4}),
+            "Decision 11 is unchanged; plan demo/round1 is at version 4",
+        ),
+        (
+            vec!["milestone", "add", "M1", "--plan", "round1", "--title", "T"],
+            json!({"id": 22, "version": 5}),
+            "Added milestone 22; plan demo/round1 is at version 5",
+        ),
+        (
+            vec![
+                "finding", "edit", "32", "--plan", "round1", "--result", "pass",
+            ],
+            json!({"version": 6}),
+            "Finding 32 is as given; plan demo/round1 is at version 6",
+        ),
+        (
+            vec![
                 "milestone",
                 "edit",
                 "21",

@@ -20,9 +20,8 @@ fn rows_path(plan: &PlanRef, rows: &str) -> String {
     format!("/api/v1/plans/{}/{}/{rows}", plan.project, plan.plan)
 }
 
-/// A card a milestone waits on, as its listing gives it: a code, a card the caller
-/// cannot read, or one that is no longer a card of the project. (A decision's or
-/// finding's card is null both when it has none and when it is gone.)
+/// The array a listing gives under `key`, or an error when the answer is not
+/// cardplan's.
 fn items<'a>(listed: &'a Value, key: &str) -> Result<&'a [Value], Failure> {
     listed[key]
         .as_array()
@@ -63,6 +62,9 @@ pub fn view(
 
 fn row(key: &str, item: &Value) -> Vec<String> {
     let cell = |k: &str| output::cell(&item[k]);
+    // A decision's or finding's card: null both when it has none and when it is
+    // gone. A milestone's deps use `reference` alone: a code, a card the caller
+    // cannot read, or one that is no longer a card of the project.
     let card = |v: &Value| {
         if v.is_null() {
             "-".into()
@@ -408,6 +410,12 @@ pub fn done_line(command: &Command, response: &Value, default: Option<&str>) -> 
                 output::cell(&response["ord"])
             ),
         ),
+        // A saved body that changes nothing answers with the decision's own id.
+        Command::Decision(DecisionCommand::Supersede { id, plan, .. })
+            if response["id"].as_u64() == Some(*id) =>
+        {
+            (plan, format!("Decision {id} is unchanged"))
+        }
         Command::Decision(DecisionCommand::Supersede { id, plan, .. }) => (
             plan,
             format!(
