@@ -539,8 +539,9 @@ pub enum DecisionCommand {
         #[command(flatten)]
         plan: PlanArg,
     },
-    /// Mark decision ID as superseded by decision BY, a newer decision of the plan that
-    /// is in force (owner). A decision a card recorded is managed only by that card.
+    /// Mark decision ID as superseded by the decision `--by` names, any other decision
+    /// of the plan whose successors do not lead back to ID (owner). A decision a card
+    /// recorded is managed only by that card.
     Supersede {
         /// The decision's id, as `decision ls` shows it.
         id: u64,
