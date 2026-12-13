@@ -96,3 +96,7 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 - When a status or note write kept from an earlier run is sent first and the server refuses it with 403 or 409 `claim_lost`, the command ends like any other resend: exit 3, and `--json` prints the `replayed` object with that answer (`executed: false`); the explanation goes to stderr.
 - The rerun line printed after a status or note write's unknown outcome carries the claim id that was sent (`--claim=…`), so it sends the same bytes under the same write id on a machine whose state is gone.
 - A status or note write refused with 401 or 429 the first time it is sent is not kept (the server did not apply it): the command fails and is run again by hand. A kept write sent again and answered 401 or 429 stays kept.
+
+## Web
+
+- The web pages' labels are Traditional Chinese, except the word `session`, which stays in English as the CLI and token names use it: the overview's group of cards a session can take is headed 「可以交給 session」.
