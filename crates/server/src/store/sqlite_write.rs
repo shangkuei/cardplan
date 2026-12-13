@@ -2,8 +2,8 @@
 
 use super::index::index_rows;
 use super::sqlite::{
-    Tokens, db, head, plan_decisions, plan_detail, plan_milestones, reachable, token_rows,
-    write_index,
+    Tokens, db, head, plan_decisions, plan_detail, plan_findings, plan_milestones, reachable,
+    token_rows, write_index,
 };
 use super::{
     Auth, Base, CardHead, CardRef, Change, Constraint, Decision, Edge, Identity, InboxItem,
@@ -378,7 +378,7 @@ async fn run(
     let (mut plan_row, mut plan_use) = (None, PlanUse::default());
     if let (Some(id), true) = (
         base.plan,
-        plan.plan_edit || plan.plan_decisions || plan.plan_milestones,
+        plan.plan_edit || plan.plan_decisions || plan.plan_milestones || plan.plan_findings,
     ) {
         plan_row = plan_detail(&mut tx, id).await?;
     }
@@ -422,6 +422,18 @@ async fn run(
         ),
         _ => (Vec::new(), None),
     };
+    let (plan_findings, next_finding_id) = match (base.plan, plan.plan_findings) {
+        (Some(id), true) => (
+            plan_findings(&mut tx, id).await.map_err(Failure::Store)?,
+            Some(
+                q!("next_finding_id")
+                    .fetch_one(&mut *tx)
+                    .await?
+                    .try_get(0)?,
+            ),
+        ),
+        _ => (Vec::new(), None),
+    };
     let snapshot = Snapshot {
         base,
         cards,
@@ -447,6 +459,8 @@ async fn run(
         next_decision_id,
         plan_milestones,
         next_milestone_id,
+        plan_findings,
+        next_finding_id,
     };
     let decision = match logic.decide(&snapshot, request) {
         Ok(decision) => decision,
@@ -1343,6 +1357,49 @@ async fn write(
                             .execute(&mut *tx)
                             .await?;
                     }
+                }
+                bump_plans(tx, vec![*plan_id], &auth.now).await?;
+            }
+            Change::PutFinding {
+                insert,
+                id,
+                plan_id,
+                ord,
+                item,
+                result,
+                said,
+                card,
+            } => {
+                admin("write findings")?;
+                in_project(
+                    plan_project(tx, *plan_id).await?,
+                    &format!("plan {plan_id}"),
+                )?;
+                if let Some(Some(card)) = card {
+                    in_project(card_project(tx, *card).await?, &format!("card {card}"))?;
+                }
+                let done = match insert {
+                    true => q!("insert_finding")
+                        .bind(id)
+                        .bind(plan_id)
+                        .bind(ord)
+                        .bind(item)
+                        .bind(result)
+                        .bind(said)
+                        .bind(card.flatten()),
+                    false => q!("update_finding")
+                        .bind(id)
+                        .bind(plan_id)
+                        .bind(item)
+                        .bind(result)
+                        .bind(said)
+                        .bind(card.flatten())
+                        .bind(card.is_some()),
+                }
+                .execute(&mut *tx)
+                .await?;
+                if done.rows_affected() != 1 {
+                    return Err(internal(format!("finding {id} not in plan {plan_id}")));
                 }
                 bump_plans(tx, vec![*plan_id], &auth.now).await?;
             }

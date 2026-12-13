@@ -1,6 +1,8 @@
 //! Write path types and the write store trait.
 
-use super::{CardHead, Edge, PlanDecision, PlanDetail, PlanMilestone, Section, StoreError};
+use super::{
+    CardHead, Edge, PlanDecision, PlanDetail, PlanFinding, PlanMilestone, Section, StoreError,
+};
 use serde_json::Value;
 use std::future::Future;
 
@@ -227,10 +229,12 @@ pub struct ReadPlan {
     pub plan_decisions: bool,
     /// As [`ReadPlan::plan_decisions`], for the plan's milestones.
     pub plan_milestones: bool,
+    /// As [`ReadPlan::plan_decisions`], for the plan's findings.
+    pub plan_findings: bool,
     /// Whether to load the route's plan with its settings into [`Snapshot::plan`], and
     /// what its cards and milestones use into [`Snapshot::plan_use`]. Only this flag
-    /// fills [`Snapshot::plan_use`]; [`ReadPlan::plan_decisions`] and
-    /// [`ReadPlan::plan_milestones`] fill the plan alone.
+    /// fills [`Snapshot::plan_use`]; [`ReadPlan::plan_decisions`],
+    /// [`ReadPlan::plan_milestones`] and [`ReadPlan::plan_findings`] fill the plan alone.
     pub plan_edit: bool,
     /// Tokens to load, in any project; unknown ids are left out.
     pub tokens: Vec<i64>,
@@ -361,6 +365,10 @@ pub struct Snapshot {
     pub plan_milestones: Vec<PlanMilestone>,
     /// The id the next inserted milestone gets, when the milestones were asked for.
     pub next_milestone_id: Option<i64>,
+    /// Every finding of the route's plan, when asked for.
+    pub plan_findings: Vec<PlanFinding>,
+    /// The id the next inserted finding gets, when the findings were asked for.
+    pub next_finding_id: Option<i64>,
 }
 
 /// What a plan's cards (archived and merged included) and milestones use.
@@ -569,6 +577,27 @@ pub enum Change {
         lane: Option<String>,
         /// Cards of the project it waits on, each once; `None` keeps the stored ones.
         deps: Option<Vec<i64>>,
+    },
+    /// Insert (with `insert`) or rewrite the finding `id` of the route's plan and bump the
+    /// plan's version. Owners only.
+    PutFinding {
+        /// Whether the finding is new.
+        insert: bool,
+        /// Id; a new one from [`Snapshot::next_finding_id`].
+        id: i64,
+        /// Plan id.
+        plan_id: i64,
+        /// Number in the plan, unique; kept on a rewrite.
+        ord: i64,
+        /// What was tested.
+        item: String,
+        /// `pass`, `fail` or `new`.
+        result: String,
+        /// What the owner wrote.
+        said: Option<String>,
+        /// A card of the project, or none. An insert always sets it; on a rewrite, `None`
+        /// keeps the stored one untouched.
+        card: Option<Option<i64>>,
     },
     /// Mark a card's current decision as reopened and, when there was one, bump the
     /// plan's version.

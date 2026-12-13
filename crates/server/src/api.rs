@@ -101,6 +101,15 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
             patch(plan_rows::edit::<S, { plan_rows::MILESTONES }>),
         )
         .route(
+            "/api/v1/plans/{project}/{plan}/findings",
+            get(plan_rows::list::<S, { plan_rows::FINDINGS }>)
+                .post(plan_rows::add::<S, { plan_rows::FINDINGS }>),
+        )
+        .route(
+            "/api/v1/plans/{project}/{plan}/findings/{id}",
+            patch(plan_rows::edit::<S, { plan_rows::FINDINGS }>),
+        )
+        .route(
             "/api/v1/plans/{project}/{plan}/cards",
             get(cards::list::<S>).post(cards::add::<S>),
         )

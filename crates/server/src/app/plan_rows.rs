@@ -1,5 +1,5 @@
-//! What the writes and listings of a plan's rows (decisions and milestones)
-//! share.
+//! What the writes and listings of a plan's rows (decisions, milestones and
+//! findings) share.
 
 use super::card::{reach, readable};
 use super::plan::{reject, same_text};

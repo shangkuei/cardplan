@@ -2,7 +2,7 @@
 
 use super::{
     AdminStore, CardHead, DecisionRow, Edge, InboxRow, IndexRow, MilestoneRow, PlanDecision,
-    PlanDetail, PlanMilestone, PlanRow, ProjectRow, ProjectSchemas, ReadStore, Reads,
+    PlanDetail, PlanFinding, PlanMilestone, PlanRow, ProjectRow, ProjectSchemas, ReadStore, Reads,
     ReservationRow, SchemaRow, Section, StoreError, Target, TokenRow, WorkflowRows, index_rows,
 };
 use serde_json::Value;
@@ -293,6 +293,31 @@ pub(super) async fn plan_milestones(
         }
     }
     Ok(list)
+}
+
+/// Every finding of the plan `plan`, by number, read on `conn`.
+pub(super) async fn plan_findings(
+    conn: &mut SqliteConnection,
+    plan: i64,
+) -> Result<Vec<PlanFinding>, StoreError> {
+    q!("plan_findings")
+        .bind(plan)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db)?
+        .iter()
+        .map(|r| {
+            Ok(PlanFinding {
+                id: r.try_get(0)?,
+                ord: r.try_get(1)?,
+                item: r.try_get(2)?,
+                result: r.try_get(3)?,
+                said: r.try_get(4)?,
+                card: card_row(r, 5)?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()
+        .map_err(db)
 }
 
 /// Every decision of the plan `plan`, by number, read on `conn`.
@@ -617,6 +642,10 @@ impl ReadStore for SqliteRead {
 
     async fn plan_milestones(&self, plan: i64) -> Result<Vec<PlanMilestone>, StoreError> {
         plan_milestones(&mut **self.tx.lock().await, plan).await
+    }
+
+    async fn plan_findings(&self, plan: i64) -> Result<Vec<PlanFinding>, StoreError> {
+        plan_findings(&mut **self.tx.lock().await, plan).await
     }
 
     async fn lanes(&self, plan: i64) -> Result<Vec<String>, StoreError> {

@@ -1,10 +1,10 @@
-//! A plan's rows: `/api/v1/plans/{project}/{plan}/decisions` and `/milestones`, each
-//! with `GET` and `POST`, and `PATCH` on `/{id}`.
+//! A plan's rows: `/api/v1/plans/{project}/{plan}/decisions`, `/milestones` and
+//! `/findings`, each with `GET` and `POST`, and `PATCH` on `/{id}`.
 
 use super::{
     ApiError, Shared, Store, body, json_response, query, reader, write_request, writer, written,
 };
-use crate::app::{decision, milestone};
+use crate::app::{decision, finding, milestone};
 use crate::store::Route;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
@@ -17,6 +17,8 @@ use axum::response::{IntoResponse, Response};
 pub const DECISIONS: u8 = 0;
 /// `/milestones`.
 pub const MILESTONES: u8 = 1;
+/// `/findings`.
+pub const FINDINGS: u8 = 2;
 
 /// `GET …/{rows}`: every row of the plan.
 pub async fn list<S: Store, const ROWS: u8>(
@@ -31,6 +33,7 @@ pub async fn list<S: Store, const ROWS: u8>(
         let found = match ROWS {
             DECISIONS => decision::list(&read, &caller, &project, &slug).await?,
             MILESTONES => milestone::list(&read, &caller, &project, &slug).await?,
+            FINDINGS => finding::list(&read, &caller, &project, &slug).await?,
             _ => unreachable!("no rows {ROWS}"),
         }
         .map_err(ApiError::from)?;
@@ -66,6 +69,7 @@ pub async fn add<S: Store, const ROWS: u8>(
         let outcome = match ROWS {
             DECISIONS => decision::add(&app, &request).await,
             MILESTONES => milestone::add(&app, &request).await,
+            FINDINGS => finding::add(&app, &request).await,
             _ => unreachable!("no rows {ROWS}"),
         };
         Ok::<_, ApiError>(written(outcome))
@@ -82,8 +86,8 @@ fn id_of(segment: &str) -> Option<i64> {
     }
 }
 
-/// `PATCH …/{rows}/{id}`: edits a milestone, or supersedes a decision with an
-/// edited copy (owner).
+/// `PATCH …/{rows}/{id}`: edits a milestone or a finding, or supersedes a decision
+/// with an edited copy (owner).
 pub async fn edit<S: Store, const ROWS: u8>(
     State(app): State<Shared<S>>,
     Path((project, slug, id)): Path<(String, String, String)>,
@@ -103,6 +107,7 @@ pub async fn edit<S: Store, const ROWS: u8>(
         let outcome = match ROWS {
             DECISIONS => decision::supersede(&app, &request, id).await,
             MILESTONES => milestone::edit(&app, &request, id).await,
+            FINDINGS => finding::edit(&app, &request, id).await,
             _ => unreachable!("no rows {ROWS}"),
         };
         Ok::<_, ApiError>(written(outcome))
