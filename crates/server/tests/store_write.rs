@@ -984,13 +984,14 @@ async fn writes_outside_the_route_project_are_internal_errors() {
 }
 
 #[tokio::test]
-async fn a_decision_links_only_to_a_newer_decision_of_its_plan_in_force() {
+async fn a_decision_links_only_to_another_decision_of_its_plan_without_a_loop() {
     let store = seeded().await;
+    // 4 is superseded by 5, which is superseded by 1: linking 1 to 4 or 5 would loop.
     sqlx::query(
         "INSERT INTO decision (id, plan_id, ord, title, body, superseded_by, reopened_at)
-           VALUES (1, 1, 2, 'D', 'd', NULL, NULL), (2, 1, 1, 'Older', 'o', NULL, NULL),
-                  (3, 2, 3, 'Other plan', 'o', NULL, NULL), (4, 1, 4, 'Gone', 'g', 6, NULL),
-                  (5, 1, 5, 'Reopened', 'r', NULL, 't'), (6, 1, 6, 'Now', 'n', NULL, NULL)",
+           VALUES (1, 1, 3, 'D', 'd', NULL, NULL), (2, 1, 1, 'Older', 'o', 6, 't'),
+                  (3, 2, 4, 'Other plan', 'o', NULL, NULL), (4, 1, 5, 'A', 'a', 5, NULL),
+                  (5, 1, 6, 'B', 'b', 1, NULL), (6, 1, 2, 'C', 'c', NULL, NULL)",
     )
     .execute(store.pool())
     .await
@@ -1010,7 +1011,7 @@ async fn a_decision_links_only_to_a_newer_decision_of_its_plan_in_force() {
             }),
         ]
     };
-    for by in [2, 3, 4, 5, 99] {
+    for by in [1, 3, 4, 5, 99] {
         let changes = link(by);
         let logic = Logic::new(move |_| ok(changes.clone()));
         let out = store
@@ -1018,10 +1019,11 @@ async fn a_decision_links_only_to_a_newer_decision_of_its_plan_in_force() {
             .await;
         assert!(matches!(out, Err(StoreError::Internal(_))), "{by}: {out:?}");
     }
-    let changes = link(6);
+    // An older, superseded and reopened decision may supersede it.
+    let changes = link(2);
     let logic = Logic::new(move |_| ok(changes.clone()));
     store
-        .execute(&request("w6", Some(1), None), &logic)
+        .execute(&request("w2", Some(1), None), &logic)
         .await
         .unwrap();
     let by: Option<i64> = sqlx::query("SELECT superseded_by FROM decision WHERE id = 1")
@@ -1029,7 +1031,7 @@ async fn a_decision_links_only_to_a_newer_decision_of_its_plan_in_force() {
         .await
         .unwrap()
         .get(0);
-    assert_eq!(by, Some(6));
+    assert_eq!(by, Some(2));
 }
 
 #[tokio::test]

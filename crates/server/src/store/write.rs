@@ -558,8 +558,8 @@ pub enum Change {
         supersedes: Option<i64>,
     },
     /// Point the decision `id` of the route's plan, with no source card and not
-    /// superseded yet, at the decision `by` of the same plan, with a higher number and in
-    /// force, and bump the plan's version. Owners only.
+    /// superseded yet, at another decision `by` of the same plan whose successors do not
+    /// lead back to `id`, and bump the plan's version. Owners only.
     LinkDecision {
         /// Id of the superseded decision.
         id: i64,

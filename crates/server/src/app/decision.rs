@@ -78,8 +78,8 @@ pub struct AddLogic;
 /// Superseding a decision: a stored decision never changes, so an edit adds a new
 /// decision (the old one's title, body and reference where the body leaves them out)
 /// and points the old one at it. With `superseded_by`, the old one points at that
-/// decision instead: a decision of the plan with a higher number, in force (neither
-/// superseded nor reopened); a card's decision may be one. Order: scope, archived plan,
+/// decision instead: any other decision of the plan whose successors do not lead back
+/// to it. Order: scope, archived plan,
 /// the decision (404 `not_found` when it is not the plan's), body, version (required),
 /// then a decision with a source card, or one already superseded, is `decision_locked`.
 /// A body that changes nothing adds nothing.
@@ -266,21 +266,38 @@ fn locked(stored: &PlanDecision) -> Result<(), Reject> {
     Ok(())
 }
 
-/// The decision `value` names to supersede `stored`: the id of a decision of the plan
-/// with a higher number that is in force (neither superseded nor reopened).
+/// The decision `value` names to supersede `stored`: the id of another decision of the
+/// plan whose own chain of successors does not lead back to `stored`.
 fn successor<'a>(
     snapshot: &'a Snapshot,
     stored: &PlanDecision,
     value: &Value,
 ) -> Result<&'a PlanDecision, Reject> {
-    value
+    let find = |id: i64| snapshot.plan_decisions.iter().find(|d| d.id == id);
+    let by = value
         .as_i64()
-        .and_then(|id| snapshot.plan_decisions.iter().find(|d| d.id == id))
-        .filter(|d| d.ord > stored.ord && d.superseded_by.is_none() && !d.reopened)
+        .and_then(find)
+        .filter(|d| d.id != stored.id)
         .ok_or_else(|| {
             invalid(
                 "/superseded_by",
-                "expected the id of a newer decision of the plan that is in force",
+                "expected the id of another decision of the plan",
             )
-        })
+        })?;
+    // Each step moves to a decision of the plan, so a chain longer than the plan's
+    // decisions has a loop of its own; stop there.
+    let mut next = by.superseded_by;
+    for _ in 0..snapshot.plan_decisions.len() {
+        match next {
+            Some(id) if id == stored.id => {
+                return Err(invalid(
+                    "/superseded_by",
+                    "that decision is superseded, through its successors, by this one",
+                ));
+            }
+            Some(id) => next = find(id).and_then(|d| d.superseded_by),
+            None => break,
+        }
+    }
+    Ok(by)
 }
