@@ -42,7 +42,9 @@ fn serve() -> Served {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let db = dir.0.join("plan.db");
     let (url, token, store) = runtime.block_on(async {
-        let store = SqliteStore::open(&db, Duration::from_secs(5))
+        // Every test opens its own store while the others run CLI processes, so on a
+        // loaded CI runner opening the pool can take longer than a server's usual wait.
+        let store = SqliteStore::open(&db, Duration::from_secs(60))
             .await
             .unwrap();
         store.migrate().await.unwrap();
