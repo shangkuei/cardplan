@@ -177,6 +177,31 @@ pub struct DecisionRow {
     pub reopened: bool,
 }
 
+/// A decision of a plan as its decision listing shows it, superseded ones included.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanDecision {
+    /// Row id.
+    pub id: i64,
+    /// Number in the plan, from 1.
+    pub ord: i64,
+    /// Title.
+    pub title: String,
+    /// Body.
+    pub body: String,
+    /// When it was decided.
+    pub decided_at: Option<String>,
+    /// Free text reference.
+    pub reference: Option<String>,
+    /// Id of the card it came from; `None` for a decision added on its own.
+    pub card: Option<i64>,
+    /// Whether its source card was reopened.
+    pub reopened: bool,
+    /// The id of the decision that supersedes it.
+    pub superseded_by: Option<i64>,
+    /// The source card's code and plan, when the card is in the plan's project.
+    pub card_head: Option<(String, i64)>,
+}
+
 /// An inbox item not handled yet, with its card and the event it came with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InboxRow {
@@ -317,6 +342,11 @@ pub trait ReadStore: Send + Sync {
         &self,
         plan: i64,
     ) -> impl Future<Output = Result<Option<PlanDetail>, StoreError>> + Send;
+    /// Every decision of the plan `plan`, superseded ones included, by number.
+    fn plan_decisions(
+        &self,
+        plan: i64,
+    ) -> impl Future<Output = Result<Vec<PlanDecision>, StoreError>> + Send;
     /// The lane keys of the plan `plan`, in board order.
     fn lanes(&self, plan: i64) -> impl Future<Output = Result<Vec<String>, StoreError>> + Send;
     /// Every inbox item not handled yet in an active plan: newest write first, and the

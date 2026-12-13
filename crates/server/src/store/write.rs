@@ -1,6 +1,6 @@
 //! Write path types and the write store trait.
 
-use super::{CardHead, Edge, PlanDetail, Section, StoreError};
+use super::{CardHead, Edge, PlanDecision, PlanDetail, Section, StoreError};
 use serde_json::Value;
 use std::future::Future;
 
@@ -184,8 +184,13 @@ pub struct ReadPlan {
     pub plan_settings: bool,
     /// Whether to check which loaded cards hold a valid decision.
     pub decisions: bool,
+    /// Whether to load every decision of the route's plan into
+    /// [`Snapshot::plan_decisions`], the id the next inserted decision gets, and the
+    /// route's plan with its settings into [`Snapshot::plan`].
+    pub plan_decisions: bool,
     /// Whether to load the route's plan with its settings into [`Snapshot::plan`], and
-    /// what its cards and milestones use into [`Snapshot::plan_use`].
+    /// what its cards and milestones use into [`Snapshot::plan_use`]. Only this flag
+    /// fills [`Snapshot::plan_use`]; [`ReadPlan::plan_decisions`] fills the plan alone.
     pub plan_edit: bool,
     /// Tokens to load, in any project; unknown ids are left out.
     pub tokens: Vec<i64>,
@@ -307,6 +312,11 @@ pub struct Snapshot {
     pub plan: Option<PlanDetail>,
     /// What the route plan's cards and milestones use, when asked for.
     pub plan_use: PlanUse,
+    /// Every decision of the route's plan, superseded ones included, by number, when
+    /// asked for.
+    pub plan_decisions: Vec<PlanDecision>,
+    /// The id the next inserted decision gets, when the plan's decisions were asked for.
+    pub next_decision_id: Option<i64>,
 }
 
 /// What a plan's cards (archived and merged included) and milestones use.
@@ -475,6 +485,25 @@ pub enum Change {
         title: String,
         /// Body.
         body: String,
+    },
+    /// Add a decision with no source card to the route's plan, decided at the write's
+    /// time, and bump the plan's version. Owners only.
+    AddDecision {
+        /// Id, from [`Snapshot::next_decision_id`].
+        id: i64,
+        /// Plan id.
+        plan_id: i64,
+        /// Number in the plan, unique.
+        ord: i64,
+        /// Title.
+        title: String,
+        /// Body.
+        body: String,
+        /// Free text reference.
+        reference: Option<String>,
+        /// Id of a decision of the plan with no source card, not superseded yet, that the
+        /// new one supersedes.
+        supersedes: Option<i64>,
     },
     /// Mark a card's current decision as reopened and, when there was one, bump the
     /// plan's version.
