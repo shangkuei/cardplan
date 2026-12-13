@@ -774,6 +774,14 @@ impl ApplyLogic<'_> {
             });
             out.diff.decisions_superseded.push(*ord);
         }
+        // Checked once the successors are known to be valid.
+        // A supersede is never undone, so it is made only against the version read.
+        if !links.is_empty() && self.if_version.is_none() {
+            return Err(invalid(
+                "?ifVersion",
+                "required when the file sets a decision's successor",
+            ));
+        }
         out.bumps += i64::try_from(adds.len() + linked.len()).unwrap_or(i64::MAX);
         out.changes.extend(adds);
         out.changes.extend(linked);

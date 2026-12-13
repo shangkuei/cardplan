@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 
 const APPLY: &str = "/api/v1/plans/demo/p1/apply";
 const CHECK: &str = "/api/v1/plans/demo/p1/apply?check=1";
+/// An apply against the fixture plan's version, as setting a successor needs.
+const APPLY_AT: &str = "/api/v1/plans/demo/p1/apply?ifVersion=4";
 
 /// p1 gains a lane, a link, a plan-layer schema extension, a milestone waiting on A1, a
 /// free decision, one A1 recorded, and a finding; its version is 4.
@@ -709,14 +711,19 @@ async fn successors_name_another_decision_and_never_loop() {
             "/decisions/0/superseded_by",
         ),
     ] {
-        let (status, body) = s.post_text(APPLY, &s.owner, Some("w"), file).await;
+        let (status, body) = s.post_text(APPLY_AT, &s.owner, Some("w"), file).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{file}: {body}");
         assert_eq!(body["detail"]["path"], path, "{file}: {body}");
     }
+    // Setting a successor needs the version it was read at.
+    let file = "decisions: [{ord: 1, superseded_by: 2}]";
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w1"), file).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["detail"]["path"], "?ifVersion", "{body}");
     // A card's decision may be the successor.
     let (status, body) = s
         .post_text(
-            APPLY,
+            APPLY_AT,
             &s.owner,
             Some("w2"),
             "decisions: [{ord: 1, superseded_by: 2}]",
@@ -784,9 +791,11 @@ async fn project_schemas_compare_sets_and_report_what_does_not_parse() {
 async fn a_check_of_schemas_and_decisions_answers_as_the_apply() {
     let s = rows().await;
     let file = "schemas:\n  extra:\n    properties:\n      size: {type: integer}\ndecisions: [{ord: 5, title: New, body: b}, {ord: 1, superseded_by: 5}]\n";
-    let (status, checked) = s.post_text(CHECK, &s.owner, None, file).await;
+    let (status, checked) = s
+        .post_text(&format!("{CHECK}&ifVersion=4"), &s.owner, None, file)
+        .await;
     assert_eq!(status, StatusCode::OK, "{checked}");
-    let (status, applied) = s.post_text(APPLY, &s.owner, Some("w"), file).await;
+    let (status, applied) = s.post_text(APPLY_AT, &s.owner, Some("w"), file).await;
     assert_eq!(status, StatusCode::OK, "{applied}");
     assert_eq!(checked["changes"], applied["changes"]);
     assert_eq!(applied["changes"]["schemas"], json!(["extra"]));

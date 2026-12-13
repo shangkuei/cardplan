@@ -84,8 +84,9 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 
 ## Plan files
 
-- `POST /api/v1/plans/{project}/{plan}/apply` upserts a plan's rows by their keys and never deletes one. A decision the file gives with the number of a stored decision with no card must match it: a different `title`, `body` or `ref`, a different `superseded_by`, or `superseded_by: null` for one already superseded answers 422 `decision_locked`, as does a number held by a decision a card recorded. A file may set `superseded_by` on a decision that has none.
+- `POST /api/v1/plans/{project}/{plan}/apply` upserts a plan's rows by their keys and never deletes one. A decision the file gives with the number of a stored decision with no card must match it: a different `title`, `body` or `ref`, a different `superseded_by`, or `superseded_by: null` for one already superseded answers 422 `decision_locked`, as does a number held by a decision a card recorded. A file may set `superseded_by` on a decision that has none. Setting one needs `?ifVersion` (422 `field_invalid` at `?ifVersion` without it), as a supersede does.
 - A decision an apply adds takes the write's time; the file's `decided_at` is not read.
+- `?ifVersion` on apply compares the plan's version only. Plan-layer schemas in a file are written over the stored layer through the schema write rules; a schema write does not raise the plan's version, so `?ifVersion` does not guard them.
 - `?ifVersion=N` is optional on apply and on `?check=1`: when sent, a plan whose version is not N answers 409 `version_conflict` (`versions: {plan: …}`). Without it, the apply writes over whatever the plan holds; `?check=1` answers the version it read so an apply can send it.
 - The order of lanes, phases and links in a file is not applied: stored rows keep their place and new ones go at the end. A plan edit (`PATCH …/plans/{project}/{plan}`) reorders them.
 
