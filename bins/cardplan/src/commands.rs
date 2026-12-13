@@ -158,8 +158,15 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                     ));
                 };
                 if let Some(failure) = failure {
+                    // The same write id replays the server's answer and checks again.
                     eprintln!(
-                        "The import was written, but some of its cards could not be read back to check them:"
+                        "The import was written, but some of its cards could not be read back to check them. To check again (the server answers from its receipt and writes nothing more):\n  {}",
+                        write::rerun_line(
+                            api.server().as_str(),
+                            &resolved.prepared.write,
+                            &resolved.prepared.write_id,
+                            None
+                        )
                     );
                     return Err(failure);
                 }
