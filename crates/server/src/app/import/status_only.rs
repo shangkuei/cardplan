@@ -155,6 +155,10 @@ impl StatusOnly<'_> {
             for item in items.into_iter().flatten() {
                 let to = item.get("to").and_then(Value::as_i64);
                 let kind = item.get("kind").and_then(Value::as_str);
+                // A link with neither end in the plan is not this import's to read.
+                if !ids.contains(&c.id) && !to.is_some_and(|to| ids.contains(&to)) {
+                    continue;
+                }
                 let (Some(to), Some(kind)) = (to, kind) else {
                     return Err(format!("card {}: a malformed link", c.code));
                 };
@@ -176,7 +180,7 @@ impl StatusOnly<'_> {
             .cards
             .iter()
             .filter(|c| linked.contains(&c.id))
-            .map(|c| end_of(c, &rows, &[]))
+            .map(|c| end_of(c, &rows, &snapshot.decided))
             .collect::<Result<_, _>>()?;
         let links = LinkGraph {
             ends,
@@ -419,6 +423,7 @@ impl WriteLogic for StatusOnly<'_> {
             project_cards: true,
             card_plans: true,
             workflow: true,
+            decisions: true,
             plan_history: true,
             ..ReadPlan::default()
         }
