@@ -132,7 +132,8 @@ pub enum Command {
     /// Print a plan's content as YAML, for a backup or a batch edit: its settings,
     /// lanes, phases, links, schemas (the project layer read-only), milestones, decisions,
     /// findings, and its cards with their live reserved numbers. Card states, claims,
-    /// notes, the inbox and events are not content and stay out.
+    /// notes, the inbox and events are not content and stay out. On a terminal, hidden
+    /// characters show as `?`: redirect to a file for an exact copy.
     Export {
         /// PROJECT/PLAN, or PLAN in the default project.
         plan: String,

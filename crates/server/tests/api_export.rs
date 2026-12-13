@@ -295,29 +295,54 @@ async fn exported_texts_and_values_read_back_as_stored() {
 }
 
 #[tokio::test]
-async fn a_link_or_merge_to_no_card_fails_the_export() {
-    for broken in [
-        r#""links": {"_v": 1, "items": [{"to": 99, "kind": "start"}]}, "lifecycle": {"_v": 1}"#,
-        r#""links": {"_v": 1, "items": []}, "lifecycle": {"_v": 1, "merged_into": 99}"#,
-    ] {
-        let s = server().await;
-        let fields = format!(
+async fn bad_stored_cards_export_as_card_reads_show_them() {
+    let s = server().await;
+    let card = |links: &str, lifecycle: &str| {
+        format!(
             r#"{{"plan": {{"_v": 1, "project_id": 2, "plan_id": 3}},
                 "type": {{"_v": 1, "name": "code"}}, "workflow": {{"_v": 1, "state": "todo"}},
-                {broken}, "audit": {{"updated_at": "2026-12-10T08:00:00.000Z"}}}}"#
-        );
-        sqlx::query("INSERT INTO card (id, code, title, fields) VALUES (5, 'X1', 'X1', ?)")
+                "links": {links}, "lifecycle": {lifecycle},
+                "audit": {{"updated_at": "2026-12-10T08:00:00.000Z"}}}}"#
+        )
+    };
+    for (id, code, fields) in [
+        (
+            5,
+            "X1",
+            card(
+                r#"{"_v": 1, "items": [{"to": 99, "kind": "start"}]}"#,
+                r#"{"_v": 1}"#,
+            ),
+        ),
+        (
+            6,
+            "X2",
+            card(
+                r#"{"_v": 1, "items": []}"#,
+                r#"{"_v": 1, "merged_into": 99}"#,
+            ),
+        ),
+    ] {
+        sqlx::query("INSERT INTO card (id, code, title, fields) VALUES (?, ?, ?, ?)")
+            .bind(id)
+            .bind(code)
+            .bind(code)
             .bind(fields)
             .execute(s.store.pool())
             .await
             .unwrap();
-        // A file without the link or the merge would read as complete.
-        let (status, body) = s.get("/api/v1/plans/other/x/export", &s.owner).await;
-        assert_eq!(
-            status,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "{broken}: {body}"
-        );
-        assert_eq!(body["code"], "internal");
     }
+    let (doc, _) = export(&s, "/api/v1/plans/other/x/export", &s.owner).await;
+    // A link or merge to no card of the project shows as null, as in card reads.
+    let (_, listed) = s.get("/api/v1/plans/other/x/cards", &s.owner).await;
+    let cards = doc["cards"].as_array().unwrap();
+    assert_eq!(cards.len(), 2);
+    for (exported, read) in cards.iter().zip(listed["cards"].as_array().unwrap()) {
+        assert_eq!(exported["fields"]["links"], read["fields"]["links"]);
+    }
+    assert_eq!(
+        cards[0]["fields"]["links"]["items"],
+        json!([{"to": null, "kind": "start"}])
+    );
+    assert_eq!(cards[1]["fields"]["lifecycle"]["merged_into"], Value::Null);
 }

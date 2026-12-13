@@ -1,9 +1,8 @@
 //! A plan's content as YAML: settings, lanes, phases, links, schemas, milestones,
 //! decisions, findings and cards, for a backup or a batch edit applied back later.
 
-use super::card::{bad_card, card_json, reach, readable, targets};
+use super::card::{card_json, reach, readable, targets};
 use super::token::Caller;
-use crate::store::index::card_ref;
 use crate::store::{CardHead, CardRow, PlanDecision, ReadStore, Rejection, Section, StoreError};
 use cardplan_core::module::builtin_schema;
 use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
@@ -197,15 +196,16 @@ pub async fn export<S: ReadStore>(
     }
     let mut cards = Vec::new();
     for head in &heads {
+        // As in card reads, one card's bad stored data leaves that card out, logged,
+        // and a link or merge to no card of the project shows as null.
         let fields = match content_of(head, &others, readable.as_deref()) {
             Ok(fields) => fields,
             Err(m) => {
-                // An export that left a card out would read as complete: refuse instead.
-                bad_card(head, &m);
-                return Err(StoreError::Internal(format!(
-                    "card {} cannot be exported: {m}",
-                    head.code
-                )));
+                eprintln!(
+                    "cardplan-server: card {} left out of the export of plan {plan_id}: {m}",
+                    head.id
+                );
+                continue;
             }
         };
         let mut card = vec![
@@ -257,27 +257,6 @@ fn content_of(
     others: &HashMap<i64, CardHead>,
     readable: Option<&[i64]>,
 ) -> Result<Value, String> {
-    // A link or merge to no card of the project cannot be written as a code: null would
-    // read as no merge, or as a link a file cannot carry. Stored data like that fails the
-    // export rather than vanish from it.
-    let items = head
-        .fields
-        .pointer("/links/items")
-        .and_then(Value::as_array);
-    let merge = head
-        .fields
-        .pointer("/lifecycle/merged_into")
-        .filter(|v| !v.is_null());
-    let names = items
-        .into_iter()
-        .flatten()
-        .map(|item| item.get("to").unwrap_or(&Value::Null))
-        .chain(merge);
-    for target in names {
-        if card_ref(target).is_none_or(|id| !others.contains_key(&id)) {
-            return Err(format!("{target} is no card of the project"));
-        }
-    }
     let (_, card) = card_json(head, others, readable, false)?;
     let mut fields = card
         .get("fields")
