@@ -860,3 +860,18 @@ async fn a_stored_decision_refuses_invalid_text_and_names_a_card() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(body["detail"]["path"], "/project_schemas/extra/version");
 }
+
+#[tokio::test]
+async fn an_exported_plan_with_a_successor_applies_with_no_change() {
+    let s = rows().await;
+    sqlx::query("UPDATE decision SET superseded_by = 2 WHERE id = 1")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let file = exported(&s).await;
+    let before = version(&s).await;
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w"), &file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"], nothing(), "{body}");
+    assert_eq!(version(&s).await, before);
+}
