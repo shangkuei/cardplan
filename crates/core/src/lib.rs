@@ -3,6 +3,7 @@
 pub mod card;
 pub mod content;
 pub mod error;
+pub mod import;
 pub mod module;
 pub mod prompt;
 pub mod readiness;
