@@ -1313,6 +1313,23 @@ async fn write(
                 }
                 bump_plans(tx, vec![*plan_id], &auth.now).await?;
             }
+            Change::LinkDecision { id, plan_id, by } => {
+                admin("supersede decisions")?;
+                in_project(
+                    plan_project(tx, *plan_id).await?,
+                    &format!("plan {plan_id}"),
+                )?;
+                let done = q!("supersede_decision")
+                    .bind(id)
+                    .bind(plan_id)
+                    .bind(by)
+                    .execute(&mut *tx)
+                    .await?;
+                if done.rows_affected() != 1 {
+                    return Err(internal(format!("decision {id} not supersedable")));
+                }
+                bump_plans(tx, vec![*plan_id], &auth.now).await?;
+            }
             Change::PutMilestone {
                 insert,
                 id,

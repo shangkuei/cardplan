@@ -449,3 +449,96 @@ async fn only_the_owner_writes_and_an_archived_plan_takes_no_decisions() {
     assert_eq!(list(&s).await.as_array().unwrap().len(), 4);
     assert_eq!(event_count(&s).await, 0);
 }
+
+#[tokio::test]
+async fn a_decision_can_be_superseded_by_a_newer_one() {
+    let s = seeded().await;
+    exec(
+        &s,
+        "INSERT INTO decision (id, plan_id, ord, title, body, superseded_by) VALUES
+           (16, 1, 5, 'Gone', 'gone body', 17), (17, 1, 6, 'Now', 'now body', NULL)",
+    )
+    .await;
+    for (i, (body, path)) in [
+        (json!({"superseded_by": 12}), "/superseded_by"),
+        (json!({"superseded_by": 13}), "/superseded_by"),
+        (json!({"superseded_by": 15}), "/superseded_by"),
+        (json!({"superseded_by": 16}), "/superseded_by"),
+        (json!({"superseded_by": 99}), "/superseded_by"),
+        (json!({"superseded_by": "14"}), "/superseded_by"),
+        (json!({"superseded_by": null}), "/superseded_by"),
+        (json!({"superseded_by": 14, "title": "T"}), "/title"),
+        (json!({"superseded_by": 14, "ref": null}), "/ref"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut body = body;
+        body["ifVersion"] = json!({"plan": 1});
+        let (status, err) = patch(&s, "13", &format!("b{i}"), body.clone()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {err}");
+        assert_eq!(err["code"], "field_invalid", "{body}");
+        assert_eq!(err["detail"]["path"], path, "{body}");
+    }
+    let (status, err) = patch(&s, "13", "v", json!({"superseded_by": 14})).await;
+    assert_eq!(
+        (status, err["code"].clone()),
+        (StatusCode::BAD_REQUEST, json!("if_version_missing"))
+    );
+    // A card's decision may supersede one with no source card.
+    let (status, out) = patch(
+        &s,
+        "13",
+        "w1",
+        json!({"superseded_by": 14, "ifVersion": {"plan": 1}}),
+    )
+    .await;
+    assert_eq!(
+        (status, out),
+        (StatusCode::OK, json!({"id": 14, "ord": 4, "version": 2}))
+    );
+    assert_eq!(list(&s).await[2]["superseded_by"], json!(14));
+    assert_eq!(
+        s.payloads().await.last().unwrap(),
+        &json!({"op": "decision_supersede", "id": 13, "by": 14})
+    );
+    // Naming the decision that already supersedes it changes nothing.
+    let (status, out) = patch(
+        &s,
+        "13",
+        "w2",
+        json!({"superseded_by": 14, "ifVersion": {"plan": 2}}),
+    )
+    .await;
+    assert_eq!(
+        (status, out),
+        (StatusCode::OK, json!({"id": 14, "ord": 4, "version": 2}))
+    );
+    assert_eq!(event_count(&s).await, 1);
+    // Another one, or a card's decision, is locked.
+    let (status, err) = patch(
+        &s,
+        "13",
+        "w3",
+        json!({"superseded_by": 17, "ifVersion": {"plan": 2}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    assert_eq!(
+        (err["code"].clone(), err["detail"].clone()),
+        (json!("decision_locked"), json!({"superseded_by": 14}))
+    );
+    let (status, err) = patch(
+        &s,
+        "12",
+        "w4",
+        json!({"superseded_by": 17, "ifVersion": {"plan": 2}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    assert_eq!(
+        (err["code"].clone(), err["detail"].clone()),
+        (json!("decision_locked"), json!({"card": true}))
+    );
+    assert_eq!(version(&s).await, 2);
+}
