@@ -625,3 +625,81 @@ fn a_cycle_is_found_alongside_other_issues() {
             .is_some_and(|d| d.contains("form a cycle"))
     }));
 }
+
+#[test]
+fn mixed_code_forms_sort_without_panicking() {
+    let mut snapshot = database();
+    let cards = snapshot["plans"][0]["collections"]["cards"]
+        .as_array_mut()
+        .unwrap();
+    let template = cards[0].clone();
+    for n in 0..60 {
+        for code in [format!("Q{n}"), format!("Q{n}X")] {
+            let mut card = template.clone();
+            card["id"] = json!(code);
+            cards.push(card);
+        }
+    }
+    let import = ok(&snapshot);
+    let codes: Vec<&str> = import.plans[0]
+        .cards
+        .iter()
+        .map(|c| c.code.as_str())
+        .filter(|c| ["Q2", "Q10", "Q1X"].contains(c))
+        .collect();
+    assert_eq!(codes, ["Q2", "Q10", "Q1X"]);
+}
+
+#[test]
+fn lane_review_paths_point_at_the_card_document() {
+    let mut snapshot = database();
+    snapshot["plans"][0]["collections"]["cards"]
+        .as_array_mut()
+        .unwrap()
+        .rotate_left(1);
+    let import = ok(&snapshot);
+    let after = import
+        .review
+        .iter()
+        .find(|r| r.reason == "phase_untitled" && r.detail.contains("\"after\""))
+        .expect("phase after");
+    // S5 was cards/4; after the rotation it is cards/3.
+    assert_eq!(after.path, "/plans/0/collections/cards/3/data/phase");
+}
+
+#[test]
+fn a_time_that_is_not_text_is_listed_not_refused() {
+    let mut snapshot = database();
+    let status = &mut snapshot["plans"][0]["collections"]["status"][0];
+    status["data"]["updatedAt"] = json!(1_767_600_000_000_i64);
+    let import = ok(&snapshot);
+    assert_eq!(reasons(&import, Some("S1")), ["time_fallback"]);
+}
+
+#[test]
+fn a_status_of_a_card_that_does_not_map_is_not_reported_again() {
+    let mut snapshot = database();
+    snapshot["plans"][0]["collections"]["cards"][0]["data"] = json!(5);
+    let found = issues(&snapshot);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(has_issue(
+        &found,
+        "/plans/0/collections/cards/0/data",
+        "invalid"
+    ));
+}
+
+#[test]
+fn source_must_be_an_object_and_null_required_keys_are_missing() {
+    let mut snapshot = database();
+    snapshot["source"] = json!("x");
+    assert!(has_issue(&issues(&snapshot), "/source", "invalid"));
+
+    let mut snapshot = database();
+    snapshot["plans"][0]["collections"] = Value::Null;
+    assert!(has_issue(
+        &issues(&snapshot),
+        "/plans/0/collections",
+        "required"
+    ));
+}

@@ -73,8 +73,8 @@ pub(super) fn plan(cx: &mut Cx, obj: &Map<String, Value>, at: &str, plan: &mut P
     let path = format!("{at}/collections");
     let collections = match obj.get("collections") {
         Some(Value::Object(c)) => c,
+        None | Some(Value::Null) => return cx.issue(&path, "required", None),
         Some(_) => return cx.issue(&path, "invalid", Some("an object".into())),
-        None => return cx.issue(&path, "required", None),
     };
     cx.keys(collections, &path, &["cards", "status", "meta"]);
     for (_, at, doc) in cx.docs(collections.get("meta"), &format!("{path}/meta")) {
@@ -85,9 +85,16 @@ pub(super) fn plan(cx: &mut Cx, obj: &Map<String, Value>, at: &str, plan: &mut P
         .into_iter()
         .map(|(_, at, doc)| (doc.id.clone(), (at, doc)))
         .collect();
+    // Every card document's id, also of those that do not map: links to them and
+    // their statuses are not reported again.
+    let ids: BTreeSet<String> = collections
+        .get("cards")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d.get("id")?.as_str().map(str::to_owned))
+        .collect();
     let cards = cx.docs(collections.get("cards"), &format!("{path}/cards"));
-    cx.card_ids
-        .extend(cards.iter().map(|(_, _, doc)| doc.id.clone()));
     for (i, at, doc) in cards {
         let status = statuses.remove(&doc.id);
         if let Some(card) = card(cx, i, &at, &doc, status, &plan.slug) {
@@ -95,11 +102,12 @@ pub(super) fn plan(cx: &mut Cx, obj: &Map<String, Value>, at: &str, plan: &mut P
         }
     }
     // The page shows its cards by code; that order is the source order.
-    plan.cards.sort_by(|a, b| code_order(&a.code, &b.code));
+    plan.cards
+        .sort_by(|a, b| code_order(&a.code).cmp(&code_order(&b.code)));
     for (n, card) in (1..).zip(plan.cards.iter_mut()) {
         card.order = n;
     }
-    for (code, (at, _)) in statuses {
+    for (code, (at, _)) in statuses.into_iter().filter(|(code, _)| !ids.contains(code)) {
         cx.issue(
             &format!("{at}/id"),
             "unknown_card",
@@ -107,6 +115,7 @@ pub(super) fn plan(cx: &mut Cx, obj: &Map<String, Value>, at: &str, plan: &mut P
         );
     }
     let slug = plan.slug.clone();
+    cx.card_ids.extend(ids);
     cx.near_duplicates(
         plan.cards.iter().map(|c| c.type_name.as_str()),
         &format!("{path}/cards"),
@@ -245,21 +254,16 @@ fn card(
     })
 }
 
-/// The order the page shows cards in: codes that are letters then digits sort by the
-/// letters, then by the number (`S2` before `S10`); any other pair sorts as text.
-fn code_order(a: &str, b: &str) -> std::cmp::Ordering {
-    fn split(code: &str) -> Option<(&str, u64)> {
-        let at = code.find(|c: char| c.is_ascii_digit())?;
-        let (letters, digits) = code.split_at(at);
-        let all_letters = !letters.is_empty() && letters.bytes().all(|b| b.is_ascii_uppercase());
-        let number = digits
-            .parse()
-            .ok()
-            .filter(|_| digits.bytes().all(|b| b.is_ascii_digit()));
-        all_letters.then_some(()).and(number).map(|n| (letters, n))
-    }
-    match (split(a), split(b)) {
-        (Some((la, na)), Some((lb, nb))) => la.cmp(lb).then(na.cmp(&nb)).then(a.cmp(b)),
-        _ => a.cmp(b),
-    }
+/// The order the page shows cards in, as a sort key: by the leading letters, then
+/// codes whose rest is a number by that number (`S2` before `S10`), then the rest as
+/// text after them.
+fn code_order(code: &str) -> (&str, bool, u64, &str) {
+    let at = code
+        .find(|c: char| !c.is_ascii_uppercase())
+        .unwrap_or(code.len());
+    let (letters, rest) = code.split_at(at);
+    let number = (!rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| rest.parse().ok())
+        .flatten();
+    (letters, number.is_none(), number.unwrap_or(0), code)
 }

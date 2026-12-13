@@ -49,7 +49,8 @@ pub struct Import {
     pub definition: Value,
     /// The plans, in snapshot order.
     pub plans: Vec<PlanImport>,
-    /// What a person should check, in snapshot order.
+    /// What a person should check: per plan, the cards' items in the order the
+    /// snapshot lists them, then the plan's lane, phase and near-duplicate items.
     pub review: Vec<Review>,
 }
 
@@ -184,8 +185,8 @@ pub fn map(snapshot: &Value, plugins: &[&str]) -> Result<Import, Vec<Issue>> {
     );
     match root.get("format") {
         Some(Value::String(f)) if f == FORMAT => {}
+        None | Some(Value::Null) => cx.issue("/format", "required", None),
         Some(_) => cx.issue("/format", "unknown", Some(format!("expected {FORMAT}"))),
-        None => cx.issue("/format", "required", None),
     }
     let project = cx.required_string(root, "", "project").unwrap_or_default();
     let schema = cx.required_string(root, "", "schema").unwrap_or_default();
@@ -204,13 +205,17 @@ pub fn map(snapshot: &Value, plugins: &[&str]) -> Result<Import, Vec<Issue>> {
         }
         None => false,
     };
+    match root.get("source") {
+        None | Some(Value::Null | Value::Object(_)) => {}
+        Some(_) => cx.issue("/source", "invalid", Some("an object".into())),
+    }
     let plans = match root.get("plans") {
         Some(Value::Array(p)) if !p.is_empty() => p.as_slice(),
-        Some(_) => {
+        Some(v) if !v.is_null() => {
             cx.issue("/plans", "invalid", Some("a non-empty array".into()));
             &[]
         }
-        None => {
+        _ => {
             cx.issue("/plans", "required", None);
             &[]
         }
@@ -318,7 +323,9 @@ pub fn valid_code(code: &str) -> bool {
 struct Doc<'a> {
     id: String,
     data: &'a Map<String, Value>,
-    updated_at: Option<&'a str>,
+    /// The document's `updatedAt`, any non-null value: one that is not a readable
+    /// time is listed for review, not refused.
+    updated_at: Option<&'a Value>,
 }
 
 /// The mapping's working state: issues and review items found so far.
@@ -476,18 +483,16 @@ impl Cx {
             let id = self.required_string(obj, &at, "id");
             let data = match obj.get("data") {
                 Some(Value::Object(m)) => Some(m),
-                Some(_) => {
+                Some(v) if !v.is_null() => {
                     self.issue(&format!("{at}/data"), "invalid", Some("an object".into()));
                     None
                 }
-                None => {
+                _ => {
                     self.issue(&format!("{at}/data"), "required", None);
                     None
                 }
             };
-            let updated_at = self
-                .typed(obj, &at, "updatedAt", Kind::Text)
-                .and_then(Value::as_str);
+            let updated_at = obj.get("updatedAt").filter(|v| !v.is_null());
             self.typed(obj, &at, "version", Kind::Integer);
             let (Some(id), Some(data)) = (id, data) else {
                 continue;
@@ -583,11 +588,15 @@ impl Cx {
     /// Adds the lanes and phases cards use that the plan does not list:
     /// titled by their key, for review.
     fn complete_sections(&mut self, plan: &mut PlanImport, at: &str, given: (bool, bool)) {
-        let used = |key: fn(&CardImport) -> Option<&String>| -> Vec<(i64, String)> {
-            plan.cards
+        let used = |key: fn(&CardImport) -> Option<&String>| -> Vec<(usize, String)> {
+            let mut used: Vec<(usize, String)> = plan
+                .cards
                 .iter()
-                .filter_map(|c| Some((c.order - 1, key(c)?.clone())))
-                .collect()
+                .filter_map(|c| Some((c.index, key(c)?.clone())))
+                .collect();
+            // The first card using a key, as the snapshot lists them.
+            used.sort_by_key(|(index, _)| *index);
+            used
         };
         let lanes = used(|c| c.lane.as_ref());
         let phases = used(|c| c.phase.as_ref());
@@ -638,17 +647,17 @@ impl Cx {
     /// no status) the card document's.
     fn time(
         &mut self,
-        candidates: &[(String, Option<&str>)],
+        candidates: &[(String, Option<&Value>)],
         plan: &str,
         card: &str,
     ) -> Option<String> {
         let mut tried = Vec::new();
         for (i, (path, text)) in candidates.iter().enumerate() {
-            let Some(text) = text else { continue };
-            if let Some(t) = time::normalize(text) {
+            let Some(value) = text else { continue };
+            if let Some(t) = value.as_str().and_then(time::normalize) {
                 if !tried.is_empty() || i > 0 {
                     let detail = format!(
-                        "used {path} ({text}); {}",
+                        "used {path} ({value}); {}",
                         if tried.is_empty() {
                             "the earlier times are missing".to_owned()
                         } else {
@@ -659,7 +668,7 @@ impl Cx {
                 }
                 return Some(t);
             }
-            tried.push(format!("{path} = {text:?}"));
+            tried.push(format!("{path} = {value}"));
         }
         let path = candidates.first().map_or("", |(p, _)| p.as_str());
         let detail = if tried.is_empty() {
@@ -700,7 +709,7 @@ impl Cx {
         &mut self,
         status: Option<(String, Doc<'_>)>,
         card_at: &str,
-        fallback: (String, Option<&str>),
+        fallback: (String, Option<&Value>),
         plan: &str,
         code: &str,
     ) -> (Option<String>, String, Option<String>) {
@@ -712,7 +721,7 @@ impl Cx {
                 "status_missing",
                 "no status document; the card starts in the initial state".into(),
             );
-            let time = self.time(&[(fallback.0, fallback.1)], plan, code);
+            let time = self.time(&[fallback], plan, code);
             return (None, String::new(), time);
         };
         let data = format!("{at}/data");
@@ -736,10 +745,10 @@ impl Cx {
                 Some(format!("{st:?} is no state of the deferrable workflow")),
             );
         }
-        let own = self.string(s.data, &data, "updatedAt");
+        let own = s.data.get("updatedAt").filter(|v| !v.is_null());
         let time = self.time(
             &[
-                (format!("{data}/updatedAt"), own.as_deref()),
+                (format!("{data}/updatedAt"), own),
                 (format!("{at}/updatedAt"), s.updated_at),
                 fallback,
             ],
