@@ -115,6 +115,20 @@ async fn adding_a_finding_takes_the_next_number() {
         (StatusCode::CONFLICT, json!("version_conflict"))
     );
     assert_eq!(version(&s).await, 2);
+    // A current version is taken.
+    let (status, out) = post(
+        &s,
+        "w3",
+        json!({"item": "T", "result": "pass", "ifVersion": {"plan": 2}}),
+    )
+    .await;
+    assert_eq!(
+        (status, out),
+        (
+            StatusCode::CREATED,
+            json!({"id": 34, "ord": 4, "version": 3})
+        )
+    );
 }
 
 #[tokio::test]
@@ -218,6 +232,19 @@ async fn only_the_owner_writes_and_an_archived_plan_takes_no_findings() {
             Some(SESSION),
             Some("w1"),
             Some(json!({"item": "T", "result": "pass"})),
+        )
+        .await;
+    assert_eq!(
+        (status, err["code"].clone()),
+        (StatusCode::FORBIDDEN, json!("out_of_scope"))
+    );
+    let (status, err) = s
+        .send(
+            "PATCH",
+            &format!("{LIST}/31"),
+            Some(SESSION),
+            Some("w1b"),
+            Some(json!({"item": "T", "ifVersion": {"plan": 1}})),
         )
         .await;
     assert_eq!(

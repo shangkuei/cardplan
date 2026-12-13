@@ -558,7 +558,8 @@ pub enum Change {
         result: String,
         /// What the owner wrote.
         said: Option<String>,
-        /// A card of the project, or none; `None` keeps the stored one.
+        /// A card of the project, or none. An insert always sets it; on a rewrite, `None`
+        /// keeps the stored one untouched.
         card: Option<Option<i64>>,
     },
     /// Mark a card's current decision as reopened and, when there was one, bump the
