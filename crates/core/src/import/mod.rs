@@ -186,7 +186,10 @@ pub fn map(snapshot: &Value, plugins: &[&str]) -> Result<Import, Vec<Issue>> {
     match root.get("format") {
         Some(Value::String(f)) if f == FORMAT => {}
         None | Some(Value::Null) => cx.issue("/format", "required", None),
-        Some(_) => cx.issue("/format", "unknown", Some(format!("expected {FORMAT}"))),
+        Some(Value::String(_)) => {
+            cx.issue("/format", "unknown", Some(format!("expected {FORMAT}")));
+        }
+        Some(_) => cx.issue("/format", "invalid", Some("a string".into())),
     }
     let project = cx.required_string(root, "", "project").unwrap_or_default();
     let schema = cx.required_string(root, "", "schema").unwrap_or_default();

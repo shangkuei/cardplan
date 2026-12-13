@@ -754,3 +754,18 @@ fn a_status_in_another_plan_than_its_card_refuses() {
         "{found:#?}"
     );
 }
+
+#[test]
+fn statuses_beside_a_broken_card_list_are_not_reported_again() {
+    let mut snapshot = database();
+    snapshot["plans"][0]["collections"]["cards"] = json!({});
+    let found = issues(&snapshot);
+    assert!(
+        !found.iter().any(|i| i.reason == "unknown_card"),
+        "{found:#?}"
+    );
+
+    let mut snapshot = database();
+    snapshot["format"] = json!(1);
+    assert!(has_issue(&issues(&snapshot), "/format", "invalid"));
+}

@@ -100,23 +100,28 @@ pub(super) fn plan(cx: &mut Cx, obj: &Map<String, Value>, at: &str, plan: &mut P
     }
     // A status whose card document is in this plan but did not map is not reported
     // again; a status for a card of another plan is.
-    let here: BTreeSet<&str> = collections
-        .get("cards")
-        .and_then(Value::as_array)
+    // When `cards` is given but is not a list, that is the issue; its statuses are
+    // not reported again.
+    let raw = match collections.get("cards") {
+        None | Some(Value::Null) => Some(&[][..]),
+        Some(v) => v.as_array().map(Vec::as_slice),
+    };
+    let here: BTreeSet<&str> = raw
         .into_iter()
         .flatten()
         .filter_map(|d| d.get("id")?.as_str())
         .collect();
     let leftover: Vec<_> = statuses
         .into_iter()
-        .filter(|(code, _)| !here.contains(code.as_str()))
+        .filter(|(code, _)| raw.is_some() && !here.contains(code.as_str()))
         .collect();
     for (code, (at, _)) in leftover {
-        cx.issue(
-            &format!("{at}/id"),
-            "unknown_card",
-            Some(format!("a status for {code}, which has no card")),
-        );
+        let detail = if cx.card_ids.contains(&code) {
+            format!("a status for {code}, whose card is in another plan")
+        } else {
+            format!("a status for {code}, which has no card")
+        };
+        cx.issue(&format!("{at}/id"), "unknown_card", Some(detail));
     }
     let slug = plan.slug.clone();
     cx.near_duplicates(
