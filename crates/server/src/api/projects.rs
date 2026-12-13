@@ -109,6 +109,7 @@ pub async fn edit<S: Store>(
             card: None,
             plan: Some(slug),
             inbox: None,
+            reservation: None,
         };
         let request = write_request(&caller, route, &method, &uri, &headers, &raw)?;
         Ok::<_, ApiError>(written(plan::edit(&app, &request).await))
@@ -134,6 +135,7 @@ pub async fn add_plan<S: Store>(
             card: None,
             plan: None,
             inbox: None,
+            reservation: None,
         };
         // A body naming no project routes nowhere; the logic still answers in order
         // (scope, then body).

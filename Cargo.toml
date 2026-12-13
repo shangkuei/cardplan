@@ -25,6 +25,7 @@ sqlx = { version = "0.9.1", default-features = false, features = ["sqlite-bundle
 tokio = { version = "1.54", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
+unicode-normalization = { version = "0.1.26", default-features = false }
 uuid = { version = "1.29.3", features = ["v7"] }
 
 [workspace.lints.rust]

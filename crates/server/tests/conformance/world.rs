@@ -335,6 +335,7 @@ impl<B: Backend> World<B> {
                 card: Some(code.into()),
                 plan: None,
                 inbox: None,
+                reservation: None,
             },
             method: "POST",
             path_and_query: &path,

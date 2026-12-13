@@ -59,6 +59,13 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 - Only the owner adds or edits a plan's milestones and findings; a session token reads them where it reads the plan, and any write answers 403 `out_of_scope`. Neither is ever deleted.
 - `PATCH /api/v1/plans/{project}/{plan}/milestones/{id}` and `…/findings/{id}` edit the row in place, name it by its database `id`, and require `ifVersion: {plan: n}`; adding one checks `ifVersion` only when it is sent. Every add, and every edit that changes a field, raises the plan's version; an edit that changes nothing writes nothing. A finding keeps its number in the plan.
 
+## Reserved numbers
+
+- A reserved number is kept as written, trimmed of leading and trailing whitespace: 1 to 64 characters, none of them control characters or characters that show nothing on their own (format characters, joiners, variation selectors, tag characters, the Hangul fillers and the blank Braille pattern), and at least one that shows; a number whose key (below) is `.` or `..` cannot sit in a URL path segment and is refused too. Anything else answers 422 `field_invalid` at `/value`.
+- A namespace is a lowercase ASCII letter followed by up to 31 lowercase ASCII letters, digits or `-`, and is not `ls`, `release` or `help` (the CLI's `reserve` subcommands); anything else answers 422 `field_invalid` at `/namespace`. One namespace is shared by every project.
+- Numbers compare by `cardplan_core::reservation::normalize_key()`: NFKC, every whitespace character removed, each character lower-cased and then upper-cased, then NFKC again. Case variants that upper-case differently (`ẞ` and `ß`) name one number.
+- An archived card answers a new reservation with 422 `card_archived`, a merged card with 422 `card_merged`, after the archived-plan check and before the body's other fields. Their numbers can still be released. An archived card that is also merged answers `card_archived`.
+
 ## Data schemas
 
 - `enum` applies to scalar fields only, and `maxLength` to string fields only.

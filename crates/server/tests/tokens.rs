@@ -667,6 +667,7 @@ async fn revoke_is_immediate_and_idempotent() {
             card: Some(card.into()),
             plan: None,
             inbox: None,
+            reservation: None,
         };
         assert_eq!(
             store.execute(&write, &Never).await.unwrap(),
