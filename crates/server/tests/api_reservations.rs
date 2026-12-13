@@ -526,6 +526,26 @@ async fn the_listing_shows_the_numbers_of_cards_the_caller_reads() {
 }
 
 #[tokio::test]
+async fn numbers_reserved_at_once_are_listed_by_number() {
+    let s = setup().await;
+    reserve(&s, &s.owner, "k1", number("test", "a-1", "demo/A1")).await;
+    reserve(&s, &s.owner, "k2", number("test", "B-2", "demo/A1")).await;
+    sqlx::query("UPDATE reservation SET reserved_at = '2026-12-11T00:00:00.000Z'")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let (_, list) = s.get("/api/v1/reservations", &s.owner).await;
+    // By key, whatever the case as written.
+    assert_eq!(
+        listed(&list),
+        [
+            triple("test", "a-1", "demo/A1"),
+            triple("test", "B-2", "demo/A1"),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_number_with_a_slash_is_released_through_an_encoded_segment() {
     let s = setup().await;
     let (code, body) = reserve(&s, &s.owner, "k1", number("test", "A/B 1", "demo/A1")).await;

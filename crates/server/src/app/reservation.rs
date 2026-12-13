@@ -41,16 +41,20 @@ pub fn valid_namespace(namespace: &str) -> bool {
 
 /// A number as written, trimmed, with its comparison key: 1 to [`MAX_VALUE_CHARS`]
 /// characters after trimming, none of them control, format or other characters that
-/// show nothing on their own ([`ignorable`], joiners, variation selectors, tags), at
-/// least one that shows (not whitespace or the blank Braille pattern), and a key that is
+/// show nothing on their own ([`ignorable`], joiners, variation selectors, tags, the
+/// blank Braille pattern), at least one that is not whitespace, and a key that is
 /// not empty, `.` or `..` (a release names the number in its path, where clients drop
 /// those). `None` when it is refused.
 pub fn number(value: &str) -> Option<(String, String)> {
     let value = value.trim();
     let hidden = |c: char| {
-        c.is_control() || ignorable(c) || variation_selector(c) || tag(c) || matches!(c, ZWJ | ZWNJ)
+        c.is_control()
+            || ignorable(c)
+            || variation_selector(c)
+            || tag(c)
+            || matches!(c, ZWJ | ZWNJ | BLANK)
     };
-    let shows = |c: char| !c.is_whitespace() && !hidden(c) && c != BLANK;
+    let shows = |c: char| !c.is_whitespace() && !hidden(c);
     if value.chars().count() > MAX_VALUE_CHARS
         || value.chars().any(hidden)
         || !value.chars().any(shows)
@@ -350,6 +354,8 @@ mod tests {
             "T\u{180b}1",
             "\u{2800}",
             "\u{2800}\u{3000}",
+            // A blank inside a number would make a look-alike of another.
+            "Rx9\u{2800}57",
             // Dot segments, which clients drop from a release path.
             ".",
             " .. ",

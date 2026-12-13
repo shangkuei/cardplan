@@ -81,8 +81,8 @@ pub async fn release<S: Store>(
 ) -> Response {
     let run = async {
         let caller = writer(&app, &headers).await?;
-        // Only owners release: a session is refused whatever the number, before the
-        // query, the body or the number is read.
+        // Only owners release: a session is refused before the query, the body or the
+        // number is read (a path that does not decode is refused before this runs).
         if caller.scope == Scope::Session {
             return Err(ApiError::new(403, "out_of_scope"));
         }
