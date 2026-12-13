@@ -1319,14 +1319,14 @@ async fn write(
                     plan_project(tx, *plan_id).await?,
                     &format!("plan {plan_id}"),
                 )?;
-                let done = q!("supersede_decision")
+                let done = q!("link_decision")
                     .bind(id)
                     .bind(plan_id)
                     .bind(by)
                     .execute(&mut *tx)
                     .await?;
                 if done.rows_affected() != 1 {
-                    return Err(internal(format!("decision {id} not supersedable")));
+                    return Err(internal(format!("decision {id} not supersedable by {by}")));
                 }
                 bump_plans(tx, vec![*plan_id], &auth.now).await?;
             }

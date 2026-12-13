@@ -59,8 +59,9 @@ pub async fn add<S: WriteStore>(
 }
 
 /// Supersedes the decision `id` of the route's plan (owner): body `{title?, body?, ref?,
-/// ifVersion}` or `{superseded_by, ifVersion}`; see [`SupersedeLogic`]. `None` names no decision. Answers 200 with the id
-/// and number of the decision now in force and the plan's version.
+/// ifVersion}` or `{superseded_by, ifVersion}`; see [`SupersedeLogic`]. `None` names no
+/// decision. Answers 200 with the id and number of the decision that supersedes it (or,
+/// for a no-change edit, of the decision itself) and the plan's version.
 pub async fn supersede<S: WriteStore>(
     app: &App<S>,
     request: &WriteRequest,
@@ -76,10 +77,11 @@ pub struct AddLogic;
 /// decision (the old one's title, body and reference where the body leaves them out)
 /// and points the old one at it. With `superseded_by`, the old one points at that
 /// decision instead: a decision of the plan with a higher number, in force (neither
-/// superseded nor reopened); a card's decision may be one. Order: scope, archived plan, the decision (404
-/// `not_found` when it is not the plan's), body, version (required), then a decision
-/// with a source card, or one already superseded, is `decision_locked`. A body that
-/// changes nothing adds nothing.
+/// superseded nor reopened); a card's decision may be one. Order: scope, archived plan,
+/// the decision (404 `not_found` when it is not the plan's), body, version (required),
+/// then a decision with a source card, or one already superseded, is `decision_locked`.
+/// A body that changes nothing adds nothing; naming the decision that already
+/// supersedes one with no source card is such a body.
 pub struct SupersedeLogic {
     /// The decision's id, from the route.
     pub id: Option<i64>,

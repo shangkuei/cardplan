@@ -453,12 +453,13 @@ async fn only_the_owner_writes_and_an_archived_plan_takes_no_decisions() {
 #[tokio::test]
 async fn a_decision_can_be_superseded_by_a_newer_one() {
     let s = seeded().await;
-    // 16 (number 5) superseded by 17 (6); 18 (7) from B1, in force.
+    // 16 (number 5) superseded by 17 (6); 18 (7), A1's decision now, superseding 12.
     exec(
         &s,
         "INSERT INTO decision (id, plan_id, ord, title, body, card_id, superseded_by) VALUES
            (16, 1, 5, 'Gone', 'gone body', NULL, 17), (17, 1, 6, 'Now', 'now body', NULL, NULL),
-           (18, 1, 7, 'Again', 'again body', 2, NULL)",
+           (18, 1, 7, 'Again', 'again body', 1, NULL);
+         UPDATE decision SET superseded_by = 18 WHERE id = 12",
     )
     .await;
     for (i, (body, path)) in [
