@@ -20,10 +20,12 @@ name = "cardplan-server"
 path = "src/main.rs"
 
 [dependencies]
+askama.workspace = true
 axum.workspace = true
 cardplan-core.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
+jsonwebtoken.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true
@@ -37,3 +39,8 @@ tower.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
+# The tests make RSA keys when they run, and sign and check tokens with them as PEM;
+# the server reads no PEM.
+getrandom = { workspace = true, features = ["sys_rng"] }
+jsonwebtoken = { workspace = true, features = ["use_pem"] }
+rsa.workspace = true

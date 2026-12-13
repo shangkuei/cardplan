@@ -240,6 +240,35 @@ pub struct PlanFinding {
     pub card: Option<CardRow>,
 }
 
+/// An event as the overview lists it, with the slugs and card it belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentEvent {
+    /// Event id; ids grow in commit order.
+    pub id: i64,
+    /// Event kind, such as `status`.
+    pub kind: String,
+    /// When it was written.
+    pub created_at: String,
+    /// Who wrote it.
+    pub actor: String,
+    /// The channel it came through, such as `api`.
+    pub via: String,
+    /// Project slug, when the event belongs to a project.
+    pub project: Option<String>,
+    /// Plan slug, when the event belongs to a plan.
+    pub plan: Option<String>,
+    /// Card code, when the event belongs to a card.
+    pub code: Option<String>,
+    /// Card title.
+    pub title: Option<String>,
+    /// State before a status change.
+    pub from_state: Option<String>,
+    /// State after a status change.
+    pub to_state: Option<String>,
+    /// The write's note.
+    pub note: Option<String>,
+}
+
 /// An inbox item not handled yet, with its card and the event it came with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InboxRow {
@@ -419,6 +448,11 @@ pub trait ReadStore: Send + Sync {
     /// Every inbox item not handled yet in an active plan: newest write first, and the
     /// items of one write in their order.
     fn inbox(&self) -> impl Future<Output = Result<Vec<InboxRow>, StoreError>> + Send;
+    /// The latest `limit` events of every project, newest first.
+    fn recent_events(
+        &self,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<RecentEvent>, StoreError>> + Send;
     /// The card's reservations that are not released, as `(namespace, value)`, by
     /// namespace and then in the order they were reserved.
     fn reserved(
