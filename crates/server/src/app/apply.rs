@@ -1,8 +1,8 @@
 //! Applying a plan file: the YAML a plan export writes, sent back to upsert the plan's
 //! content in one write. The plan's settings, lanes, phases, links, plan-layer schemas,
-//! milestones, decisions with no card and findings are upserted by their natural keys
-//! and never deleted; the project layer of the schemas is checked, not written, and
-//! cards are not applied yet. Lanes, phases and links keep their stored order (a plan
+//! cards, milestones, decisions with no card and findings are upserted by their natural
+//! keys and never deleted; the project layer of the schemas is checked, not written.
+//! Lanes, phases and links keep their stored order (a plan
 //! edit reorders them). `?check=1` runs the same write and rolls it back, answering what
 //! would change and the version it read.
 
@@ -101,11 +101,12 @@ pub async fn check<S: WriteStore>(
 
 /// Applying a plan file. Order: scope, archived plan, the file (YAML holding one
 /// mapping of [`KEYS`]), its plan naming the route's, `ifVersion` when sent, the project
-/// schemas it was written against, cards (refused unless empty), then the settings,
-/// lanes, phases and links, the plan's schema layers, the milestones, the decisions with
-/// no card and the findings. A part the file leaves out is kept; within a part, each row
+/// schemas it was written against, then the settings, lanes, phases and links, the
+/// plan's schema layers, the cards (see [`cards`]; before the rows that name cards, so
+/// those may name a card the file adds), the milestones, the decisions with no card and
+/// the findings. A part the file leaves out is kept; within a part, each row
 /// is upserted by its key (lanes and phases by `key`, links by `url`, schemas by name,
-/// milestones by `code`, decisions and findings by `ord`), and rows the file does not
+/// cards and milestones by `code`, decisions and findings by `ord`), and rows the file does not
 /// hold are kept. A key a row leaves out keeps its stored value; a row equal to a stored one
 /// pairs with it, and other links sharing a url pair up in order (see [`pairs`]). `card_decisions` is what the plan's cards recorded, which only the cards
 /// change: a file's copy is not read. Nothing changes: no event, only the receipt.
@@ -508,7 +509,12 @@ impl ApplyLogic<'_> {
             }
         }
         let changed = changed_settings(&next, plan);
-        if changed.contains(&"workflow") && work.plan_use.has_cards {
+        // Cards the same file adds count: they would be created in the old workflow.
+        let adds_cards = f
+            .get("cards")
+            .and_then(Value::as_array)
+            .is_some_and(|c| !c.is_empty());
+        if changed.contains(&"workflow") && (work.plan_use.has_cards || adds_cards) {
             return Err(reject(422, "workflow_locked", Value::Null));
         }
         if let Some(lanes) = &next.lanes {
@@ -912,7 +918,7 @@ impl WriteLogic for ApplyLogic<'_> {
                 next_card_id: true,
                 workflow: true,
                 decisions: true,
-                plan_history: true,
+                plan_reserved: true,
                 ..ReadPlan::default()
             },
         )
@@ -940,6 +946,11 @@ impl WriteLogic for ApplyLogic<'_> {
         if let Some(v) = f.get("schemas") {
             self.schemas(&mut work, request, plan, v, &mut out)?;
         }
+        if let Some(v) = f.get("cards") {
+            let project = request.route.project.as_deref().unwrap_or_default();
+            let added = cards::cards(self.registry, &work, plan, project, v, &mut out)?;
+            work.cards.extend(added);
+        }
         if let Some(v) = f.get("milestones") {
             self.milestones(&work, plan, v, &mut out)?;
         }
@@ -948,10 +959,6 @@ impl WriteLogic for ApplyLogic<'_> {
         }
         if let Some(v) = f.get("findings") {
             self.findings(&work, plan, v, &mut out)?;
-        }
-        if let Some(v) = f.get("cards") {
-            let project = request.route.project.as_deref().unwrap_or_default();
-            cards::cards(self.registry, &work, plan, project, v, &mut out)?;
         }
         let parts = out.diff.parts();
         let changes = out.diff.json();

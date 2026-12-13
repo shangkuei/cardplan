@@ -293,12 +293,21 @@ pub(super) fn end_of(
     rows: &[&SchemaRow],
     decided: &[i64],
 ) -> Result<LinkEnd, String> {
+    let types = types_of(rows, Some(head.plan_id))?;
+    end_with(head, &types, decided)
+}
+
+/// [`end_of`] with the type settings of the card's plan already read.
+pub(super) fn end_with(
+    head: &CardHead,
+    types: &TypeConfig,
+    decided: &[i64],
+) -> Result<LinkEnd, String> {
     let class = head
         .class
         .as_deref()
         .and_then(StateClass::parse)
         .ok_or_else(|| format!("card {} has no state class", head.id))?;
-    let types = types_of(rows, Some(head.plan_id))?;
     let def = types.get(&head.type_name);
     let records = def.is_some_and(|d| d.behaviours.iter().any(|b| b == DECISION_ON_DONE));
     let merged = head

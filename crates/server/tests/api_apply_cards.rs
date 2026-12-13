@@ -150,3 +150,229 @@ async fn a_batch_is_refused_whole() {
     let (status, _) = s.get("/api/v1/cards/demo/N1", &s.owner).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+/// Runs `sql` on the server's store.
+async fn sql(s: &common::Server, sql: &str) {
+    sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+}
+
+/// A stored card of plan `plan` with `extra` fields, written as raw SQL.
+fn stored(id: i64, code: &str, plan: i64, extra: &str) -> String {
+    format!(
+        r#"INSERT INTO card (id, code, title, fields) VALUES ({id}, '{code}', '{code}',
+             '{{"plan": {{"_v": 1, "project_id": 1, "plan_id": {plan}}},
+               "type": {{"_v": 1, "name": "code"}}, "workflow": {{"_v": 1, "state": "todo"}},
+               "audit": {{"updated_at": "2026-12-10T08:00:00.000Z"}}{extra}}}')"#
+    )
+}
+
+#[tokio::test]
+async fn an_export_with_links_merges_archives_and_numbers_applies_back_unchanged() {
+    let s = server().await;
+    // A link into another plan and one to a card that is gone; a merged card; an
+    // archived card; a live and a released number.
+    sql(
+        &s,
+        &stored(
+            3,
+            "A2",
+            1,
+            r#", "lifecycle": {"_v": 1},
+        "links": {"_v": 1, "items": [{"to": 2, "kind": "start"}, {"to": 99, "kind": "finish"}]}"#,
+        ),
+    )
+    .await;
+    sql(
+        &s,
+        &stored(
+            4,
+            "A3",
+            1,
+            r#", "lifecycle": {"_v": 1, "merged_into": 1},
+        "links": {"_v": 1, "items": []}"#,
+        ),
+    )
+    .await;
+    sql(
+        &s,
+        &stored(
+            5,
+            "A4",
+            1,
+            r#", "lifecycle": {"_v": 1, "archived_at": "2026-12-10T09:00:00.000Z"},
+        "links": {"_v": 1, "items": [{"to": 1, "kind": "start"}]}"#,
+        ),
+    )
+    .await;
+    sql(
+        &s,
+        "INSERT INTO reservation (namespace, value, value_key, card_id, reserved_at, released_at)
+             VALUES ('adr', '7', '7', 1, 't1', NULL), ('adr', '8', '8', 1, 't2', 't3')",
+    )
+    .await;
+    let (_, _, text) = s.get_raw("/api/v1/plans/demo/p1/export", &s.owner).await;
+    let text = std::str::from_utf8(&text).unwrap();
+    assert!(text.contains("merged_into: A1"), "{text}");
+    let events = s.events().await.len();
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w"), text).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["changes"]["cards"],
+        json!({"added": [], "changed": []})
+    );
+    assert_eq!(s.events().await.len(), events);
+    // Changing the numbers through a file is not supported yet.
+    let file = "cards: [{code: A1, reserved: []}]";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["detail"]["path"], "/cards/0/reserved", "{body}");
+    // A changed list may not keep the link to the card that is gone.
+    let file = "cards: [{code: A2, fields: {links: {items: [{to: null, kind: finish}]}}}]";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["detail"]["path"], "/cards/0/fields/links/items/0/to",
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn bad_stored_data_on_an_unrelated_card_does_not_refuse_the_batch() {
+    let s = server().await;
+    // A card in a state its workflow does not have, linked to nothing in the file.
+    sql(
+        &s,
+        &stored(
+            3,
+            "Z9",
+            2,
+            r#", "lifecycle": {"_v": 1}, "links": {"_v": 1, "items": []}"#,
+        ),
+    )
+    .await;
+    sql(
+        &s,
+        r#"UPDATE card SET fields = json_set(fields, '$.workflow.state', 'gone') WHERE id = 3"#,
+    )
+    .await;
+    let file = "cards:
+  - {code: A1, title: Renamed}
+  - {code: N1, title: t, fields: {type: {name: code}, links: {items: [{to: A1, kind: start}]}}}
+";
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w"), file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["changes"]["cards"],
+        json!({"added": ["N1"], "changed": ["A1"]})
+    );
+}
+
+#[tokio::test]
+async fn a_cycle_through_a_stored_card_outside_the_file_is_refused() {
+    let s = server().await;
+    // Stored A2 → A1; the file links A1 → N1 → A2.
+    sql(
+        &s,
+        &stored(
+            3,
+            "A2",
+            1,
+            r#", "lifecycle": {"_v": 1},
+        "links": {"_v": 1, "items": [{"to": 1, "kind": "start"}]}"#,
+        ),
+    )
+    .await;
+    let file = "cards:
+  - {code: A1, fields: {links: {items: [{to: N1, kind: start}]}}}
+  - {code: N1, title: t, fields: {type: {name: code}, links: {items: [{to: A2, kind: start}]}}}
+";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "link_cycle", "{body}");
+}
+
+#[tokio::test]
+async fn rows_after_the_cards_may_name_a_card_the_file_adds() {
+    let s = server().await;
+    let file = "cards: [{code: N1, title: t, fields: {type: {name: code}}}]
+milestones: [{code: M1, title: Gate, deps: [N1]}]
+";
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w"), file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["changes"]["milestones"]["added"],
+        json!(["M1"]),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn a_links_group_must_hold_a_list_and_cards_lock_the_workflow() {
+    let s = server().await;
+    for file in [
+        "cards: [{code: A1, fields: {links: null}}]",
+        "cards: [{code: A1, fields: {links: {}}}]",
+    ] {
+        let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{file}: {body}");
+        assert_eq!(body["code"], "field_invalid", "{file}: {body}");
+    }
+    // A plan with no cards may change its workflow, but not while the file adds cards
+    // that would start in the old one.
+    sql(
+        &s,
+        "INSERT INTO plan (id, project_id, slug, title, workflow_id, created_at, updated_at)
+             VALUES (4, 1, 'p3', 'P3', 1, 't', 't')",
+    )
+    .await;
+    let uri = "/api/v1/plans/demo/p3/apply?check=1";
+    let file = "plan: {workflow: deferrable}
+cards: [{code: N1, title: t, fields: {type: {name: code}}}]
+";
+    let (status, body) = s.post_text(uri, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "workflow_locked", "{body}");
+    let (status, body) = s
+        .post_text(uri, &s.owner, None, "plan: {workflow: deferrable}")
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn only_a_recorded_decision_locks_a_cards_type() {
+    let s = server().await;
+    sql(
+        &s,
+        &stored(
+            3,
+            "A2",
+            1,
+            r#", "lifecycle": {"_v": 1}, "links": {"_v": 1, "items": []}"#,
+        ),
+    )
+    .await;
+    // A status event alone (a card moved back to the start) leaves the type open.
+    sql(
+        &s,
+        "INSERT INTO event (write_id, kind, project_id, plan_id, card_id, from_state,
+               to_state, actor, via, created_at)
+             VALUES ('x', 'status', 1, 1, 3, 'doing', 'todo', 'owner', 'api', 't')",
+    )
+    .await;
+    let file = "cards: [{code: A2, fields: {type: {name: op}}}]";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"]["cards"]["changed"], json!(["A2"]));
+    sql(
+        &s,
+        "INSERT INTO decision (plan_id, ord, title, body, card_id)
+             VALUES (1, 1, 't', 'b', 3)",
+    )
+    .await;
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["detail"]["card"], "A2", "{body}");
+}
