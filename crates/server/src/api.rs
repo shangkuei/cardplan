@@ -42,9 +42,7 @@ pub type Shared<S> = Arc<App<S>>;
 /// The API routes over `app`, answering unknown paths and methods with the API's error
 /// shape.
 pub fn router<S: Store>(app: Shared<S>) -> Router {
-    routes(app)
-        .fallback(not_found)
-        .method_not_allowed_fallback(|| async { ApiError::new(405, "method_not_allowed") })
+    routes(app).fallback(not_found)
 }
 
 /// The answer to a path no route serves.
@@ -52,7 +50,8 @@ pub async fn not_found() -> ApiError {
     ApiError::new(404, "not_found")
 }
 
-/// The API routes over `app`, without fallbacks; the server's router adds its own.
+/// The API routes over `app`, answering a method a route does not serve with the API's
+/// 405, and without a fallback for unknown paths: the server's router adds its own.
 pub fn routes<S: Store>(app: Shared<S>) -> Router {
     Router::new()
         .route(
