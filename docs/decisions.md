@@ -47,6 +47,12 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 - A session holds an active card in `prime` only when it sends the claim id whose hash the card stores, in the `claim-id` request header; without it, or with another id, a session is offered no move on an active card. The owner needs no claim id.
 - An endpoint that reads or writes fields a plugin defines is routed only when that plugin is registered in the server; without it the route answers 404. Endpoints that use only built-in data are always routed.
 
+## Reserved numbers
+
+- A reserved number is kept as written, trimmed of leading and trailing whitespace: 1 to 64 characters, none of them control characters or characters that show nothing on their own (format characters, joiners, variation selectors, tag characters), and at least one that shows. Anything else answers 422 `field_invalid` at `/value`.
+- Numbers compare by `cardplan_core::reservation::normalize_key()`: NFKC, every whitespace character removed, each character lower-cased and then upper-cased, then NFKC again. Case variants that upper-case differently (`ẞ` and `ß`) name one number.
+- An archived card answers a new reservation with 422 `card_archived`, a merged card with 422 `card_merged`, after the archived-plan check and before the body's other fields. Their numbers can still be released.
+
 ## Data schemas
 
 - `enum` applies to scalar fields only, and `maxLength` to string fields only.

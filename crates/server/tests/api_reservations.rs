@@ -409,29 +409,39 @@ async fn an_archived_plan_refuses_reserving_and_releasing() {
 }
 
 #[tokio::test]
-async fn an_archived_or_merged_card_still_takes_numbers() {
+async fn an_archived_or_merged_card_takes_no_numbers_but_releases_them() {
     let s = setup().await;
-    sqlx::query(
+    reserve(&s, &s.owner, "k0", number("test", "T-1", "demo/A1")).await;
+    reserve(&s, &s.owner, "k1", number("test", "T-2", "demo/B1")).await;
+    for sql in [
         r#"UPDATE card SET fields = json_set(fields, '$.lifecycle.archived_at',
              '2026-12-11T00:00:00.000Z') WHERE id = 1"#,
-    )
-    .execute(s.store.pool())
-    .await
-    .unwrap();
-    let (code, body) = reserve(&s, &s.owner, "k1", number("test", "T-1", "demo/A1")).await;
-    assert_eq!(code, StatusCode::CREATED, "{body}");
-    let (code, body) = release(&s, &s.owner, "r1", "test/T-1").await;
-    assert_eq!(code, StatusCode::OK, "{body}");
-    sqlx::query(
         r#"UPDATE card SET fields = json_set(fields, '$.lifecycle.merged_into', 1) WHERE id = 2"#,
-    )
-    .execute(s.store.pool())
-    .await
-    .unwrap();
-    let (code, body) = reserve(&s, &s.owner, "k2", number("test", "T-2", "demo/B1")).await;
-    assert_eq!(code, StatusCode::CREATED, "{body}");
-    let (code, body) = release(&s, &s.owner, "r2", "test/T-2").await;
-    assert_eq!(code, StatusCode::OK, "{body}");
+    ] {
+        sqlx::query(sql).execute(s.store.pool()).await.unwrap();
+    }
+    for (key, card, refused) in [
+        ("k2", "demo/A1", "card_archived"),
+        ("k3", "demo/B1", "card_merged"),
+    ] {
+        // Before the rest of the body is read.
+        let body = json!({"namespace": "Bad", "value": "T-9", "card": card});
+        let (code, reply) = reserve(&s, &s.owner, key, body).await;
+        assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{card}: {reply}");
+        assert_eq!(reply["code"], refused, "{card}: {reply}");
+    }
+    // Their numbers are still released.
+    for (key, path) in [("r1", "test/T-1"), ("r2", "test/T-2")] {
+        let (code, body) = release(&s, &s.owner, key, path).await;
+        assert_eq!(code, StatusCode::OK, "{path}: {body}");
+    }
+    // The archived plan comes first.
+    sqlx::query("UPDATE plan SET status = 'archived' WHERE id = 1")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let (_, reply) = reserve(&s, &s.owner, "k4", number("test", "T-9", "demo/A1")).await;
+    assert_eq!(reply["code"], "plan_archived", "{reply}");
 }
 
 #[tokio::test]

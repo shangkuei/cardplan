@@ -123,7 +123,8 @@ fn row_json(row: &ReservationRow) -> Value {
 /// released_at}` with the number as written (trimmed) and one `reservation` event. A
 /// number its namespace holds already under the same key, live or released and on any
 /// card of any project, is 409 `conflict` (`reservation_taken`). A card of an archived
-/// plan answers 422 `plan_archived`; an archived or merged card still takes numbers.
+/// plan answers 422 `plan_archived`, an archived card 422 `card_archived` and a merged
+/// card 422 `card_merged`, in that order; their numbers can still be released.
 pub async fn reserve<S: WriteStore>(
     app: &App<S>,
     request: &WriteRequest,
@@ -185,9 +186,27 @@ impl WriteLogic for ReserveLogic {
         let Some(card) = base.card.as_ref() else {
             return Err(bug("a reservation without its card"));
         };
-        // The card's plan is checked before the rest of the body is read.
+        // The card's plan and its own marks are checked before the rest of the body is
+        // read.
         if base.plan_archived {
             return Err(plan_archived());
+        }
+        let marked = |field: &str| {
+            card.fields
+                .pointer(&format!("/lifecycle/{field}"))
+                .is_some_and(|v| !v.is_null())
+        };
+        for (field, code) in [
+            ("archived_at", "card_archived"),
+            ("merged_into", "card_merged"),
+        ] {
+            if marked(field) {
+                return Err(Reject {
+                    status: 422,
+                    code: code.into(),
+                    detail: Value::Null,
+                });
+            }
         }
         let obj = body(request, &KEYS)?;
         let text = |key: &str| obj.get(key).and_then(Value::as_str);
