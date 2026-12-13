@@ -259,7 +259,7 @@ pub struct RecentEvent {
     pub plan: Option<String>,
     /// Card code, when the event belongs to a card.
     pub code: Option<String>,
-    /// Card title, with the code.
+    /// Card title.
     pub title: Option<String>,
     /// State before a status change.
     pub from_state: Option<String>,

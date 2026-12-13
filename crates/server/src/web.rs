@@ -145,34 +145,34 @@ impl From<StoreError> for Refused {
     }
 }
 
-/// What every page allows the browser: its own stylesheet (and the inline widths of
-/// progress bars), no scripts yet, and no framing by other sites.
-const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'self'; \
-    style-src-attr 'unsafe-inline'; img-src 'self'; form-action 'self'; base-uri 'none'; \
-    frame-ancestors 'none'";
+/// What every page allows the browser: its own stylesheet and inline styles (the
+/// widths of progress bars; `style-src-attr` alone is unknown to Safari before 15.4),
+/// no scripts yet, and no framing by other sites.
+const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'self' 'unsafe-inline'; \
+    img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
 /// `template` rendered as an HTML response with `status`; never cached, since every
 /// page shows the store as it is now.
 fn page(status: StatusCode, template: &impl Template) -> Response {
-    match template.render() {
-        Ok(html) => {
-            let mut response = (status, Html(html)).into_response();
-            let headers = response.headers_mut();
-            for (name, value) in [
-                (header::CACHE_CONTROL, "no-store"),
-                (header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY),
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-                (header::REFERRER_POLICY, "same-origin"),
-            ] {
-                headers.insert(name, HeaderValue::from_static(value));
-            }
-            response
-        }
+    let mut response = match template.render() {
+        Ok(html) => (status, Html(html)).into_response(),
         Err(e) => {
             eprintln!("cardplan-server: template failed: {e}");
-            (StatusCode::INTERNAL_SERVER_ERROR, "template failed").into_response()
+            let html = "<!DOCTYPE html><html lang=\"zh-Hant\"><meta charset=\"utf-8\">\
+                        <title>無法顯示這一頁</title><p>無法顯示這一頁。</p></html>";
+            (StatusCode::INTERNAL_SERVER_ERROR, Html(html)).into_response()
         }
+    };
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (header::CACHE_CONTROL, "no-store"),
+        (header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::REFERRER_POLICY, "same-origin"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
     }
+    response
 }
 
 /// `GET /`: the overview.

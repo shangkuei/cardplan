@@ -25,7 +25,25 @@ pub struct Overview {
     /// Cards that can start and can go to a session: types with `pr_on_review`.
     agent: Vec<NextCard>,
     inbox: usize,
-    events: Vec<RecentEvent>,
+    events: Vec<EventLine>,
+}
+
+/// An event with its time as people read it.
+struct EventLine {
+    event: RecentEvent,
+    /// `YYYY-MM-DD HH:MM UTC`.
+    when: String,
+}
+
+/// A stored time (`2026-12-11T06:06:04.123Z`) to the minute, marked UTC; anything else
+/// as stored.
+fn shown_time(at: &str) -> String {
+    match (at.get(..10), at.get(10..11), at.get(11..16)) {
+        (Some(day), Some("T"), Some(minute)) if at.ends_with('Z') => {
+            format!("{day} {minute} UTC")
+        }
+        _ => at.to_owned(),
+    }
 }
 
 /// One active plan.
@@ -130,7 +148,15 @@ pub async fn overview<S: Store>(app: &App<S>) -> Result<Overview, StoreError> {
     let inbox = inbox::list(&read, &owner).await?["items"]
         .as_array()
         .map_or(0, Vec::len);
-    let events = read.recent_events(RECENT_EVENTS).await?;
+    let events = read
+        .recent_events(RECENT_EVENTS)
+        .await?
+        .into_iter()
+        .map(|event| EventLine {
+            when: shown_time(&event.created_at),
+            event,
+        })
+        .collect();
     Ok(Overview {
         plans,
         you,
@@ -138,4 +164,19 @@ pub async fn overview<S: Store>(app: &App<S>) -> Result<Overview, StoreError> {
         inbox,
         events,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shown_time;
+
+    #[test]
+    fn times_show_to_the_minute_in_utc() {
+        assert_eq!(
+            shown_time("2026-12-11T06:06:04.123Z"),
+            "2026-12-11 06:06 UTC"
+        );
+        assert_eq!(shown_time("t"), "t");
+        assert_eq!(shown_time("2026-12-11 06:06"), "2026-12-11 06:06");
+    }
 }

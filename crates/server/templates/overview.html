@@ -72,7 +72,7 @@
 <h2 id="events-h">最近的事件</h2>
 {% if events.is_empty() %}<p class="empty">還沒有事件。</p>{% else %}
 <ol class="list box">
-{% for e in events %}
+{% for line in events %}{% let e = line.event %}
 <li class="event" data-event="{{ e.id }}">
 <span>
 {% match e.project %}{% when Some with (project) %}{% match e.code %}{% when Some with (code) %}<a href="/cards/{{ project }}/{{ code }}">{{ project }}/{{ code }}</a>{% match e.title %}{% when Some with (title) %} {{ title }}{% when None %}{% endmatch %}{% when None %}{% match e.plan %}{% when Some with (plan) %}<a href="/plans/{{ project }}/{{ plan }}">{{ project }}/{{ plan }}</a>{% when None %}{{ project }}{% endmatch %}{% endmatch %}{% when None %}{% endmatch %}
@@ -80,7 +80,7 @@
 {% match e.to_state %}{% when Some with (to) %}{% match e.from_state %}{% when Some with (from) %}{{ from }} → {% when None %}{% endmatch %}{{ to }}{% when None %}{% endmatch %}
 </span>
 {% match e.note %}{% when Some with (note) %}<span class="note">{{ note }}</span>{% when None %}{% endmatch %}
-<time datetime="{{ e.created_at }}">{{ e.created_at }} · {{ e.actor }} · {{ e.via }}</time>
+<span class="meta"><time datetime="{{ e.created_at }}">{{ line.when }}</time> · {{ e.actor }} · {{ e.via }}</span>
 </li>
 {% endfor %}
 </ol>
