@@ -5,7 +5,7 @@
 //! request. Edits send the plan's version, read from the server when not given.
 
 use super::card::View;
-use super::plan::{read_plan, version_of};
+use super::plan::{read_plan, reference, version_of};
 use super::{Get, Prepared, args, body, read_body_file};
 use crate::cli::{Command, DecisionCommand, FindingCommand, MilestoneCommand, PlanArg};
 use crate::client::{Failure, Method};
@@ -23,16 +23,6 @@ fn rows_path(plan: &PlanRef, rows: &str) -> String {
 /// A card a milestone waits on, as its listing gives it: a code, a card the caller
 /// cannot read, or one that is no longer a card of the project. (A decision's or
 /// finding's card is null both when it has none and when it is gone.)
-fn card_cell(value: &Value) -> String {
-    if value["hidden"] == true {
-        "(hidden)".into()
-    } else if value.is_null() {
-        "(gone)".into()
-    } else {
-        output::cell(value)
-    }
-}
-
 fn items<'a>(listed: &'a Value, key: &str) -> Result<&'a [Value], Failure> {
     listed[key]
         .as_array()
@@ -77,7 +67,7 @@ fn row(key: &str, item: &Value) -> Vec<String> {
         if v.is_null() {
             "-".into()
         } else {
-            card_cell(v)
+            reference(v)
         }
     };
     match key {
@@ -99,7 +89,7 @@ fn row(key: &str, item: &Value) -> Vec<String> {
         "milestones" => {
             let deps = item["deps"]
                 .as_array()
-                .map(|deps| deps.iter().map(card_cell).collect::<Vec<_>>().join(", "))
+                .map(|deps| deps.iter().map(reference).collect::<Vec<_>>().join(", "))
                 .unwrap_or_default();
             vec![
                 cell("id"),

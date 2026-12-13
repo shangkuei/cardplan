@@ -383,12 +383,17 @@ fn listings_print_ids_and_card_references() {
         v.text
     );
     assert!(
-        lines[3].contains("(hidden)") && lines[3].contains("reopened"),
+        lines[3].contains("(a card you cannot read)") && lines[3].contains("reopened"),
         "{}",
         v.text
     );
     let v = shown(&server, &["milestone", "ls", "--plan", "round1"]);
-    assert!(v.text.contains("A1, (hidden), (gone)"), "{}", v.text);
+    assert!(
+        v.text
+            .contains("A1, (a card you cannot read), (no card of the project)"),
+        "{}",
+        v.text
+    );
     let v = shown(&server, &["finding", "ls", "--plan", "demo/round1"]);
     assert!(
         v.text.lines().nth(1).unwrap().contains("fail"),

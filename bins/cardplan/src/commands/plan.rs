@@ -64,7 +64,7 @@ pub fn view(
 }
 
 /// A card reference as the plan read gives it: a code, a hidden card or none.
-fn reference(value: &Value) -> String {
+pub(super) fn reference(value: &Value) -> String {
     if value["hidden"] == true {
         "(a card you cannot read)".into()
     } else if value.is_null() {
