@@ -45,6 +45,16 @@ pub enum Command {
     /// Data schemas and type settings.
     #[command(subcommand)]
     Schema(SchemaCommand),
+    /// A plan's decisions. Those no card recorded are added and superseded here;
+    /// decisions are never deleted, only superseded.
+    #[command(subcommand)]
+    Decision(DecisionCommand),
+    /// A plan's milestones.
+    #[command(subcommand)]
+    Milestone(MilestoneCommand),
+    /// A plan's findings (test results).
+    #[command(subcommand)]
+    Finding(FindingCommand),
     /// Cards.
     #[command(subcommand)]
     Card(CardCommand),
@@ -485,6 +495,218 @@ pub enum SchemaCommand {
         /// out.
         #[arg(long, value_name = "V")]
         if_version: Option<u64>,
+        #[command(flatten)]
+        write: WriteOpts,
+    },
+}
+
+/// The plan of a decision, milestone or finding command.
+#[derive(Debug, Args)]
+pub struct PlanArg {
+    /// PROJECT/PLAN, or PLAN in the default project.
+    #[arg(long)]
+    pub plan: String,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DecisionCommand {
+    /// Add a decision that no card recorded (owner). A rerun sends a saved request:
+    /// `--plan` and `--from-file` only.
+    Add {
+        #[command(flatten)]
+        plan: PlanArg,
+        #[arg(long, required_unless_present = "from_file")]
+        title: Option<String>,
+        /// The decision's text.
+        #[arg(long, required_unless_present = "from_file")]
+        body: Option<String>,
+        /// A short reference, such as where it was decided.
+        #[arg(long = "ref", value_name = "REF")]
+        reference: Option<String>,
+        /// Send this request body as it is (what a rerun line names).
+        #[arg(
+            long,
+            value_name = "FILE",
+            requires = "write_id",
+            conflicts_with_all = ["title", "body", "reference"]
+        )]
+        from_file: Option<PathBuf>,
+        #[command(flatten)]
+        write: WriteOpts,
+    },
+    /// List the plan's decisions, superseded ones included.
+    Ls {
+        #[command(flatten)]
+        plan: PlanArg,
+    },
+    /// Mark decision ID as superseded by the decision `--by` names, any other decision
+    /// of the plan whose successors do not lead back to ID (owner). A decision a card
+    /// recorded is managed only by that card.
+    Supersede {
+        /// The decision's id, as `decision ls` shows it.
+        id: u64,
+        #[command(flatten)]
+        plan: PlanArg,
+        /// The id of the decision that supersedes it.
+        #[arg(long, value_name = "ID", required_unless_present = "from_file")]
+        by: Option<u64>,
+        /// The plan's version; read from the server when left out.
+        #[arg(long, value_name = "V")]
+        if_version: Option<u64>,
+        /// Send this request body as it is (what a rerun line names).
+        #[arg(
+            long,
+            value_name = "FILE",
+            requires = "write_id",
+            conflicts_with_all = ["by", "if_version"]
+        )]
+        from_file: Option<PathBuf>,
+        #[command(flatten)]
+        write: WriteOpts,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MilestoneCommand {
+    /// Add a milestone (owner). A rerun sends a saved request: `--plan` and
+    /// `--from-file` only.
+    Add {
+        /// The milestone's code, unique in the plan.
+        #[arg(required_unless_present = "from_file")]
+        code: Option<String>,
+        #[command(flatten)]
+        plan: PlanArg,
+        #[arg(long, required_unless_present = "from_file")]
+        title: Option<String>,
+        /// What the milestone is about.
+        #[arg(long)]
+        body: Option<String>,
+        /// The lane key it belongs to.
+        #[arg(long)]
+        lane: Option<String>,
+        /// A card of the project it waits on. Repeat it for each card.
+        #[arg(long = "dep", value_name = "CODE")]
+        deps: Vec<String>,
+        /// Send this request body as it is (what a rerun line names).
+        #[arg(
+            long,
+            value_name = "FILE",
+            requires = "write_id",
+            conflicts_with_all = ["code", "title", "body", "lane", "deps"]
+        )]
+        from_file: Option<PathBuf>,
+        #[command(flatten)]
+        write: WriteOpts,
+    },
+    /// List the plan's milestones.
+    Ls {
+        #[command(flatten)]
+        plan: PlanArg,
+    },
+    /// Edit milestone ID (owner): the fields given change, the rest stay. A rerun sends
+    /// a saved request: the id, `--plan` and `--from-file` only.
+    Edit {
+        /// The milestone's id, as `milestone ls` shows it.
+        id: u64,
+        #[command(flatten)]
+        plan: PlanArg,
+        /// A new code.
+        #[arg(long)]
+        code: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        body: Option<String>,
+        #[arg(long)]
+        lane: Option<String>,
+        /// A card it waits on. Repeat it for each card: the cards given replace its
+        /// cards.
+        #[arg(long = "dep", value_name = "CODE")]
+        deps: Vec<String>,
+        /// Clear body or lane, or empty deps. Repeat it for each.
+        #[arg(long, value_name = "KEY")]
+        unset: Vec<String>,
+        /// The plan's version; read from the server when left out.
+        #[arg(long, value_name = "V")]
+        if_version: Option<u64>,
+        /// Send this request body as it is (what a rerun line names).
+        #[arg(
+            long,
+            value_name = "FILE",
+            requires = "write_id",
+            conflicts_with_all = ["code", "title", "body", "lane", "deps", "unset", "if_version"]
+        )]
+        from_file: Option<PathBuf>,
+        #[command(flatten)]
+        write: WriteOpts,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum FindingCommand {
+    /// Add a finding (owner). A rerun sends a saved request: `--plan` and `--from-file`
+    /// only.
+    Add {
+        /// What was tested.
+        #[arg(required_unless_present = "from_file")]
+        item: Option<String>,
+        #[command(flatten)]
+        plan: PlanArg,
+        /// pass, fail or new.
+        #[arg(long, required_unless_present = "from_file", value_parser = ["pass", "fail", "new"])]
+        result: Option<String>,
+        /// What was seen.
+        #[arg(long)]
+        said: Option<String>,
+        /// The card of the project it belongs to.
+        #[arg(long, value_name = "CODE")]
+        card: Option<String>,
+        /// Send this request body as it is (what a rerun line names).
+        #[arg(
+            long,
+            value_name = "FILE",
+            requires = "write_id",
+            conflicts_with_all = ["item", "result", "said", "card"]
+        )]
+        from_file: Option<PathBuf>,
+        #[command(flatten)]
+        write: WriteOpts,
+    },
+    /// List the plan's findings.
+    Ls {
+        #[command(flatten)]
+        plan: PlanArg,
+    },
+    /// Edit finding ID (owner); it keeps its number. A rerun sends a saved request: the
+    /// id, `--plan` and `--from-file` only.
+    Edit {
+        /// The finding's id, as `finding ls` shows it.
+        id: u64,
+        #[command(flatten)]
+        plan: PlanArg,
+        #[arg(long)]
+        item: Option<String>,
+        /// pass, fail or new.
+        #[arg(long, value_parser = ["pass", "fail", "new"])]
+        result: Option<String>,
+        #[arg(long)]
+        said: Option<String>,
+        #[arg(long, value_name = "CODE")]
+        card: Option<String>,
+        /// Clear said or card. Repeat it for each.
+        #[arg(long, value_name = "KEY")]
+        unset: Vec<String>,
+        /// The plan's version; read from the server when left out.
+        #[arg(long, value_name = "V")]
+        if_version: Option<u64>,
+        /// Send this request body as it is (what a rerun line names).
+        #[arg(
+            long,
+            value_name = "FILE",
+            requires = "write_id",
+            conflicts_with_all = ["item", "result", "said", "card", "unset", "if_version"]
+        )]
+        from_file: Option<PathBuf>,
         #[command(flatten)]
         write: WriteOpts,
     },
