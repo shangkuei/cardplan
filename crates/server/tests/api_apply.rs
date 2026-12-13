@@ -812,3 +812,36 @@ async fn plan_data_layers_are_written_before_the_plan_type_layer() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["changes"]["schemas"], json!(["extra", "type"]));
 }
+
+#[tokio::test]
+async fn a_stored_decision_refuses_invalid_text_and_names_a_card() {
+    let s = rows().await;
+    let (status, body) = s
+        .post_text(
+            APPLY,
+            &s.owner,
+            Some("w1"),
+            "decisions: [{ord: 1, ref: \"  \"}]",
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "field_invalid", "{body}");
+    assert_eq!(body["detail"]["path"], "/decisions/0/ref", "{body}");
+    let (status, body) = s
+        .post_text(
+            APPLY,
+            &s.owner,
+            Some("w2"),
+            "decisions: [{ord: 2, title: From A1}]",
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["detail"],
+        json!({"card": true, "path": "/decisions/0"})
+    );
+    let file = "project_schemas: {extra: {version: abc, body: {}}}";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["detail"]["path"], "/project_schemas/extra/version");
+}

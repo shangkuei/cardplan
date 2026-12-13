@@ -367,6 +367,9 @@ fn check_project_schemas(snapshot: &Snapshot, value: &Value) -> Result<(), Rejec
     for (name, entry) in sent {
         let path = format!("/project_schemas/{}", segment(name));
         let entry = object(entry, &path, &["version", "body"])?;
+        if entry.get("version").is_some_and(|v| !v.is_i64()) {
+            return Err(invalid(&format!("{path}/version"), "expected a version"));
+        }
         let body = entry
             .get("body")
             .ok_or_else(|| invalid(&format!("{path}/body"), "required"))?;
@@ -417,7 +420,11 @@ fn check_project_schemas(snapshot: &Snapshot, value: &Value) -> Result<(), Rejec
             continue;
         };
         if let Err(e) = check_project_change(name, Some(&sent), &held, &[]) {
-            let issues = refused(e, &snapshot.plans).detail["issues"].take();
+            let r = refused(e, &snapshot.plans);
+            let issues = match r.detail.get("issues") {
+                Some(issues) => issues.clone(),
+                None => json!([{ "reason": r.code }]),
+            };
             mismatches.push(json!({"name": name, "reason": "incompatible", "issues": issues}));
         }
     }
@@ -669,26 +676,27 @@ impl ApplyLogic<'_> {
                     ));
                 }
                 Some(d) => {
-                    // Text is compared as an add would store it (trimmed), so a file
+                    // Text equal to the stored text is no change; other text is read as
+                    // an add would read it (trimmed, refused when invalid), so a file
                     // applies twice alike.
-                    let same = |key: &str, held: Option<&str>| match b.get(key) {
-                        None => true,
-                        Some(v) => {
-                            same_text(Some(v), held)
-                                || match key {
-                                    "title" => decision::title_of(Some(v)).ok().as_deref() == held,
-                                    "body" => decision::body_of(Some(v)).ok().as_deref() == held,
-                                    _ => {
-                                        decision::reference_of(Some(v)).ok().flatten().as_deref()
-                                            == held
-                                    }
-                                }
+                    let same = |key: &str, held: Option<&str>| -> Result<bool, Reject> {
+                        let Some(v) = b.get(key) else {
+                            return Ok(true);
+                        };
+                        if same_text(Some(v), held) {
+                            return Ok(true);
                         }
+                        let read = match key {
+                            "title" => decision::title_of(Some(v)).map(Some),
+                            "body" => decision::body_of(Some(v)).map(Some),
+                            _ => decision::reference_of(Some(v)),
+                        };
+                        Ok(read.map_err(|r| under(&at, r))?.as_deref() == held)
                     };
                     let held_by = chain.get(&ord).and_then(|(_, by)| *by);
-                    let locked = !same("title", Some(&d.title))
-                        || !same("body", Some(&d.body))
-                        || !same("ref", d.reference.as_deref())
+                    let locked = !same("title", Some(&d.title))?
+                        || !same("body", Some(&d.body))?
+                        || !same("ref", d.reference.as_deref())?
                         || matches!(by, Some(new) if held_by.is_some() && new != held_by);
                     if locked {
                         return Err(reject(422, "decision_locked", json!({ "path": at })));
