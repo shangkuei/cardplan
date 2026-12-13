@@ -243,7 +243,7 @@ fn bad_edits_are_refused_before_any_read() {
                 "--unset",
                 "title",
             ],
-            "only body or lane or deps",
+            "only body, lane or deps",
         ),
         (
             vec![
@@ -447,7 +447,7 @@ fn done_lines_name_the_row_and_the_version() {
                 "T",
             ],
             json!({"version": 5}),
-            "Saved milestone 21; plan demo/round1 is at version 5",
+            "Milestone 21 is as given; plan demo/round1 is at version 5",
         ),
         (
             vec!["finding", "add", "X", "--plan", "round1", "--result", "new"],

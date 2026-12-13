@@ -45,8 +45,8 @@ pub enum Command {
     /// Data schemas and type settings.
     #[command(subcommand)]
     Schema(SchemaCommand),
-    /// A plan's decisions that no card recorded: decisions are never deleted, only
-    /// superseded.
+    /// A plan's decisions. Those no card recorded are added and superseded here;
+    /// decisions are never deleted, only superseded.
     #[command(subcommand)]
     Decision(DecisionCommand),
     /// A plan's milestones.

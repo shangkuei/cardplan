@@ -20,8 +20,9 @@ fn rows_path(plan: &PlanRef, rows: &str) -> String {
     format!("/api/v1/plans/{}/{}/{rows}", plan.project, plan.plan)
 }
 
-/// A card as a listing gives it: a code, a card the caller cannot read, or one that is
-/// no longer a card of the project.
+/// A card a milestone waits on, as its listing gives it: a code, a card the caller
+/// cannot read, or one that is no longer a card of the project. (A decision's or
+/// finding's card is null both when it has none and when it is gone.)
 fn card_cell(value: &Value) -> String {
     if value["hidden"] == true {
         "(hidden)".into()
@@ -184,9 +185,10 @@ fn edit_body(
     let mut b = set;
     for key in unset {
         if !allowed.contains(&key.as_str()) {
+            let (last, rest) = allowed.split_last().expect("keys to unset");
             return Err(Failure::Local(format!(
-                "--unset {key}: only {} can be unset",
-                allowed.join(" or ")
+                "--unset {key}: only {} or {last} can be unset",
+                rest.join(", ")
             )));
         }
         if b.insert(key.clone(), cleared(key)).is_some() {
@@ -416,8 +418,8 @@ pub fn done_line(command: &Command, response: &Value, default: Option<&str>) -> 
                 output::cell(&response["ord"])
             ),
         ),
-        Command::Decision(DecisionCommand::Supersede { id, .. }) => (
-            plan_of(command),
+        Command::Decision(DecisionCommand::Supersede { id, plan, .. }) => (
+            plan,
             format!(
                 "Decision {id} is superseded by decision {}",
                 output::cell(&response["id"])
@@ -428,7 +430,7 @@ pub fn done_line(command: &Command, response: &Value, default: Option<&str>) -> 
             format!("Added milestone {}", output::cell(&response["id"])),
         ),
         Command::Milestone(MilestoneCommand::Edit { id, plan, .. }) => {
-            (plan, format!("Saved milestone {id}"))
+            (plan, format!("Milestone {id} is as given"))
         }
         Command::Finding(FindingCommand::Add { plan, .. }) => (
             plan,
@@ -439,7 +441,7 @@ pub fn done_line(command: &Command, response: &Value, default: Option<&str>) -> 
             ),
         ),
         Command::Finding(FindingCommand::Edit { id, plan, .. }) => {
-            (plan, format!("Saved finding {id}"))
+            (plan, format!("Finding {id} is as given"))
         }
         _ => return None,
     };
@@ -448,13 +450,6 @@ pub fn done_line(command: &Command, response: &Value, default: Option<&str>) -> 
         "{line}; plan {full} is at version {}",
         output::cell(&response["version"])
     ))
-}
-
-fn plan_of(command: &Command) -> &PlanArg {
-    match command {
-        Command::Decision(DecisionCommand::Supersede { plan, .. }) => plan,
-        _ => unreachable!("only supersede asks"),
-    }
 }
 
 #[cfg(test)]
