@@ -220,7 +220,8 @@ fn fields(
     })
 }
 
-fn put(insert: bool, plan_id: i64, m: PlanMilestone) -> Change {
+/// The change for `m`; `deps` replaces the stored cards only when set.
+fn put(insert: bool, plan_id: i64, m: PlanMilestone, deps: bool) -> Change {
     Change::PutMilestone {
         insert,
         id: m.id,
@@ -229,7 +230,7 @@ fn put(insert: bool, plan_id: i64, m: PlanMilestone) -> Change {
         title: m.title,
         body: m.body,
         lane: m.lane,
-        deps: m.deps.into_iter().map(|(id, _)| id).collect(),
+        deps: deps.then(|| m.deps.into_iter().map(|(id, _)| id).collect()),
     }
 }
 
@@ -251,7 +252,7 @@ impl WriteLogic for AddLogic {
         Ok(written(
             snapshot,
             plan,
-            put(true, plan.row.id, m),
+            put(true, plan.row.id, m, true),
             payload,
             201,
             response,
@@ -291,10 +292,11 @@ impl WriteLogic for EditLogic {
         }
         let payload = json!({"op": "milestone_edit", "id": m.id, "changed": changed});
         let response = json!({ "version": plan.row.version + 1 });
+        let deps = changed.contains(&"deps");
         Ok(written(
             snapshot,
             plan,
-            put(false, plan.row.id, m),
+            put(false, plan.row.id, m, deps),
             payload,
             200,
             response,

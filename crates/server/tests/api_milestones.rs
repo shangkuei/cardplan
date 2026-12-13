@@ -195,6 +195,17 @@ async fn bad_bodies_are_refused() {
 #[tokio::test]
 async fn an_edit_rewrites_the_milestone() {
     let s = seeded().await;
+    // Sending the seeded values back changes nothing.
+    let (status, out) = patch(
+        &s,
+        "21",
+        "w0",
+        json!({"code": "M1", "title": "First", "body": "round one", "lane": "a",
+               "deps": ["A1", "B1"], "ifVersion": {"plan": 1}}),
+    )
+    .await;
+    assert_eq!((status, out), (StatusCode::OK, json!({"version": 1})));
+    assert_eq!(event_count(&s).await, 0);
     let (status, out) = patch(
         &s,
         "21",
@@ -376,4 +387,62 @@ async fn only_the_owner_writes_and_an_archived_plan_takes_no_milestones() {
     );
     assert_eq!(list(&s).await.as_array().unwrap().len(), 1);
     assert_eq!(event_count(&s).await, 0);
+}
+
+#[tokio::test]
+async fn bad_edits_are_refused() {
+    let s = seeded().await;
+    for (i, (body, path)) in [
+        (json!({"lane": "z"}), "/lane"),
+        (json!({"deps": ["ZZ"]}), "/deps/0"),
+        (json!({"deps": ["A1", "A1"]}), "/deps/1"),
+        (json!({"title": null}), "/title"),
+        (json!({"code": null}), "/code"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut body = body;
+        body["ifVersion"] = json!({"plan": 1});
+        let (status, err) = patch(&s, "21", &format!("e{i}"), body.clone()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {err}");
+        assert_eq!(err["code"], "field_invalid", "{body}");
+        assert_eq!(err["detail"]["path"], path, "{body}");
+    }
+    assert_eq!(event_count(&s).await, 0);
+    assert_eq!(version(&s).await, 1);
+}
+
+#[tokio::test]
+async fn an_edit_without_cards_leaves_the_stored_cards_alone() {
+    let s = seeded().await;
+    // A stored card row the write path would refuse to insert today.
+    exec(
+        &s,
+        r#"INSERT INTO card (id, code, title, fields) VALUES (3, 'X1', 'X1',
+             '{"plan": {"_v": 1, "project_id": 2, "plan_id": 3}, "type": {"_v": 1, "name": "code"},
+               "workflow": {"_v": 1, "state": "todo"}, "lifecycle": {"_v": 1},
+               "links": {"_v": 1, "items": []},
+               "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}')"#,
+    )
+    .await;
+    exec(
+        &s,
+        "INSERT INTO milestone_dep (milestone_id, card_id) VALUES (21, 3)",
+    )
+    .await;
+    let (status, out) = patch(
+        &s,
+        "21",
+        "w1",
+        json!({"title": "Renamed", "ifVersion": {"plan": 1}}),
+    )
+    .await;
+    assert_eq!((status, out), (StatusCode::OK, json!({"version": 2})));
+    let kept: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM milestone_dep WHERE milestone_id = 21")
+            .fetch_one(s.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(kept, 3);
 }

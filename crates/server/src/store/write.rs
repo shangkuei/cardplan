@@ -513,7 +513,8 @@ pub enum Change {
         supersedes: Option<i64>,
     },
     /// Insert (with `insert`) or rewrite the milestone `id` of the route's plan, replace
-    /// the cards it waits on, and bump the plan's version. Owners only.
+    /// the cards it waits on when `deps` is given, and bump the plan's version. Owners
+    /// only.
     PutMilestone {
         /// Whether the milestone is new.
         insert: bool,
@@ -529,8 +530,8 @@ pub enum Change {
         body: Option<String>,
         /// Lane key of the plan.
         lane: Option<String>,
-        /// Cards of the project it waits on, each once.
-        deps: Vec<i64>,
+        /// Cards of the project it waits on, each once; `None` keeps the stored ones.
+        deps: Option<Vec<i64>>,
     },
     /// Mark a card's current decision as reopened and, when there was one, bump the
     /// plan's version.

@@ -1286,17 +1286,19 @@ async fn write(
                 if done.rows_affected() != 1 {
                     return Err(internal(format!("milestone {id} not in plan {plan_id}")));
                 }
-                q!("clear_milestone_deps")
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?;
-                for card in deps {
-                    in_project(card_project(tx, *card).await?, &format!("card {card}"))?;
-                    q!("insert_milestone_dep")
+                if let Some(deps) = deps {
+                    q!("clear_milestone_deps")
                         .bind(id)
-                        .bind(card)
                         .execute(&mut *tx)
                         .await?;
+                    for card in deps {
+                        in_project(card_project(tx, *card).await?, &format!("card {card}"))?;
+                        q!("insert_milestone_dep")
+                            .bind(id)
+                            .bind(card)
+                            .execute(&mut *tx)
+                            .await?;
+                    }
                 }
                 bump_plans(tx, vec![*plan_id], &auth.now).await?;
             }
