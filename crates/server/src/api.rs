@@ -105,6 +105,10 @@ pub fn routes<S: Store>(app: Shared<S>) -> Router {
             get(projects::one::<S>).patch(projects::edit::<S>),
         )
         .route(
+            "/api/v1/plans/{project}/{plan}/export",
+            get(projects::export::<S>),
+        )
+        .route(
             "/api/v1/plans/{project}/{plan}/decisions",
             get(plan_rows::list::<S, { plan_rows::DECISIONS }>)
                 .post(plan_rows::add::<S, { plan_rows::DECISIONS }>),

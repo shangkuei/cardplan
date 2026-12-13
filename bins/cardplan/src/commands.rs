@@ -109,6 +109,18 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 }
                 return Ok(());
             }
+            if let Command::Export { plan } = command {
+                let plan = target::plan(plan, default)?;
+                let text = self::plan::export(client()?, &plan)?;
+                if cli.json {
+                    output::json(&json!({ "plan": plan.full(), "yaml": text }));
+                } else if std::io::stdout().is_terminal() {
+                    print!("{}", session::printable(&text));
+                } else {
+                    print!("{text}");
+                }
+                return Ok(());
+            }
             if let Some(mut report) = report::resolve(command, default, env.var("CARDPLAN_CLAIM"))?
             {
                 if cli.json {
@@ -538,6 +550,7 @@ pub fn prepare(
         | Command::Prime { .. }
         | Command::Status(_)
         | Command::Note { .. }
+        | Command::Export { .. }
         | Command::Cache(_) => unreachable!("run handles these first"),
     };
     Ok(prepared)
@@ -668,6 +681,7 @@ fn done_line(command: &Command, response: &Value, default: Option<&str>) -> Stri
         | Command::Prime { .. }
         | Command::Status(_)
         | Command::Note { .. }
+        | Command::Export { .. }
         | Command::Cache(_) => unreachable!("run handles these first"),
     }
 }

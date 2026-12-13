@@ -971,4 +971,29 @@ fn a_plans_decisions_milestones_findings_and_links_round_trip() {
         row.contains("Pairing") && row.contains("pass") && row.contains("A1"),
         "{text}"
     );
+
+    // The plan exports as YAML with all of the above, exactly as the server sends it.
+    let yaml = s.ok(&["export", "r"]);
+    assert!(
+        yaml.starts_with("plan:\n  project: demo\n  slug: r\n  title: Round\n"),
+        "{yaml}"
+    );
+    for line in [
+        "- key: core",
+        "- label: Repo",
+        "- code: M1",
+        "  item: Pairing",
+        "  superseded_by: 2",
+        "- code: A1",
+    ] {
+        assert!(yaml.lines().any(|l| l == line), "{line}: {yaml}");
+    }
+    let json: Value = serde_json::from_str(&s.ok(&["--json", "export", "demo/r"])).unwrap();
+    assert_eq!(json, json!({"plan": "demo/r", "yaml": yaml}));
+    let missing = s.cli(&["export", "nope"]);
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("not_found"),
+        "{missing:?}"
+    );
 }

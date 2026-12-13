@@ -98,9 +98,15 @@ pub trait Api {
     fn server(&self) -> &Server;
 
     /// A read of plain text: the body of a 2xx `text/plain` answer, or the failure.
-    /// Only the real client reads plain text; stand-ins refuse.
     fn get_text(&self, path: &str) -> Result<String, Failure> {
-        Err(Failure::Local(format!("cannot read {path} as plain text")))
+        self.get_as(path, "text/plain")
+    }
+
+    /// A read of UTF-8 text of the media type `media` (such as `text/plain`): the body of
+    /// a 2xx answer of that type, or the failure. Only the real client reads text;
+    /// stand-ins refuse.
+    fn get_as(&self, path: &str, media: &str) -> Result<String, Failure> {
+        Err(Failure::Local(format!("cannot read {path} as {media}")))
     }
 
     /// A read that sends `claim_id` in the `claim-id` header, so the server can tell the
@@ -336,8 +342,8 @@ impl Api for Client {
         }
     }
 
-    fn get_text(&self, path: &str) -> Result<String, Failure> {
-        let (answer, kind) = self.exchange(Method::Get, path, None, None, "text/plain", None);
+    fn get_as(&self, path: &str, media: &str) -> Result<String, Failure> {
+        let (answer, kind) = self.exchange(Method::Get, path, None, None, media, None);
         let (status, body) = match answer {
             Answer::Definite { status, body } => (status, body),
             Answer::Unknown { reason } | Answer::NotSent { reason } => {
@@ -347,18 +353,18 @@ impl Api for Client {
         if !(200..300).contains(&status) {
             return parse(status, &body).map(|_| unreachable!("a status outside 2xx fails"));
         }
-        let plain = kind.is_some_and(|t| {
-            let media = t.split(';').next().unwrap_or("").trim();
-            media.eq_ignore_ascii_case("text/plain")
+        let typed = kind.is_some_and(|t| {
+            let got = t.split(';').next().unwrap_or("").trim();
+            got.eq_ignore_ascii_case(media)
         });
-        if !plain {
+        if !typed {
             return Err(Failure::Local(format!(
-                "{} answered without cardplan's plain text, so this is not cardplan's answer: check the server address",
+                "{} answered without the {media} cardplan sends, so this is not cardplan's answer: check the server address",
                 self.server.as_str()
             )));
         }
         String::from_utf8(body)
-            .map_err(|_| Failure::Local("the server's plain text is not UTF-8".into()))
+            .map_err(|_| Failure::Local(format!("the server's {media} is not UTF-8")))
     }
 }
 
@@ -577,6 +583,33 @@ mod tests {
         let err = local(port).get_text("/p").unwrap_err();
         assert!(
             matches!(&err, Failure::Local(m) if m == "the server answered 502"),
+            "{err:?}"
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_typed_read_takes_only_that_media_type() {
+        let (port, server) = serve_once(Some(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/yaml; charset=utf-8\r\ncontent-length: 5\r\nconnection: close\r\n\r\na: 1\n",
+        ));
+        assert_eq!(
+            local(port).get_as("/p", "application/yaml").unwrap(),
+            "a: 1\n"
+        );
+        let request = server.join().unwrap();
+        assert!(
+            request
+                .lines()
+                .any(|l| l.eq_ignore_ascii_case("accept: application/yaml")),
+            "{request}"
+        );
+        let (port, server) = serve_once(Some(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 5\r\nconnection: close\r\n\r\na: 1\n",
+        ));
+        let err = local(port).get_as("/p", "application/yaml").unwrap_err();
+        assert!(
+            matches!(&err, Failure::Local(m) if m.contains("without the application/yaml cardplan sends")),
             "{err:?}"
         );
         server.join().unwrap();
