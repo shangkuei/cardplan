@@ -181,8 +181,8 @@ fn card(
     {
         cx.issue(&format!("{path}/kind"), "unknown", Some(k.clone()));
     }
-    let lane = cx.string(d, &path, "category");
-    let phase = cx.string(d, &path, "phase");
+    let lane = cx.key(d, &path, "category");
+    let phase = cx.key(d, &path, "phase");
     let deps = cx.deps(d, &path, plan, &doc.id);
     let merged_into = cx.string(d, &path, MERGED_INTO);
     let mut data = Map::new();

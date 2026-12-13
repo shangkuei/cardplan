@@ -178,12 +178,16 @@ fn lanes_and_decisions_the_export_took_from_the_page_are_kept() {
     assert_eq!(plan.phases[0].title, "Now");
     assert_eq!(plan.decisions.len(), 1);
     assert_eq!(plan.decisions[0].title, "Rule B");
-    let added = import
+    let count = |reason| import.review.iter().filter(|r| r.reason == reason).count();
+    assert_eq!(count("lane_added"), 5, "{:#?}", import.review);
+    assert_eq!(count("phase_added"), 3);
+    let after = import
         .review
         .iter()
-        .filter(|r| r.reason == "lane_added")
-        .count();
-    assert_eq!(added, 5 + 3, "{:#?}", import.review);
+        .find(|r| r.detail.contains("phase \"after\""))
+        .unwrap();
+    // The first card that uses the phase.
+    assert_eq!(after.path, "/plans/0/collections/cards/4/data/phase");
     assert!(!import.review.iter().any(|r| r.reason == "lane_untitled"));
 }
 
@@ -253,7 +257,8 @@ fn a_code_in_two_plans_refuses_the_snapshot() {
     let found = issues(&snapshot);
     let dups: Vec<&Issue> = found.iter().filter(|i| i.reason == "duplicate").collect();
     assert_eq!(dups.len(), 9, "{found:#?}");
-    assert!(dups.iter().all(|i| i.path == "/plans/1"));
+    assert_eq!(dups[0].path, "/plans/1/collections/cards/0/id");
+    assert_eq!(dups[8].path, "/plans/1/collections/cards/8/id");
     assert!(
         dups[0]
             .detail
@@ -371,4 +376,95 @@ fn a_dependency_listed_twice_is_imported_once() {
     let import = ok(&snapshot);
     assert_eq!(import.plans[0].cards[5].deps, ["S2", "S5"]);
     assert_eq!(reasons(&import, Some("S6")), ["dropped"]);
+}
+
+#[test]
+fn states_outside_the_workflow_refuse() {
+    let mut snapshot = database();
+    snapshot["plans"][0]["collections"]["status"][0]["data"]["state"] = json!("merged");
+    let found = issues(&snapshot);
+    assert!(
+        has_issue(
+            &found,
+            "/plans/0/collections/status/0/data/state",
+            "unknown"
+        ),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn self_links_link_cycles_and_merge_loops_refuse() {
+    let base = "/plans/0/collections/cards";
+    let mut snapshot = database();
+    snapshot["plans"][0]["collections"]["cards"][1]["data"]["deps"] = json!(["S2"]);
+    assert!(has_issue(
+        &issues(&snapshot),
+        &format!("{base}/1"),
+        "invalid"
+    ));
+
+    let mut snapshot = database();
+    // S1 waits on S6, which waits on S2, which waits on S1.
+    snapshot["plans"][0]["collections"]["cards"][0]["data"]["deps"] = json!(["S6"]);
+    let found = issues(&snapshot);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].detail.as_deref().unwrap().contains("form a cycle"));
+
+    let mut snapshot = database();
+    let cards = &mut snapshot["plans"][0]["collections"]["cards"];
+    cards[2]["data"]["mergedInto"] = json!("S4");
+    cards[3]["data"]["mergedInto"] = json!("S3");
+    let found = issues(&snapshot);
+    assert!(
+        has_issue(&found, &format!("{base}/2"), "invalid"),
+        "{found:#?}"
+    );
+    assert!(has_issue(&found, &format!("{base}/3"), "invalid"));
+
+    // A chain of merges is fine.
+    let mut snapshot = database();
+    snapshot["plans"][0]["collections"]["cards"][3]["data"]["mergedInto"] = json!("S3");
+    ok(&snapshot);
+}
+
+#[test]
+fn blank_lanes_and_phases_refuse() {
+    let mut snapshot = database();
+    let cards = &mut snapshot["plans"][0]["collections"]["cards"];
+    cards[1]["data"]["category"] = json!(" ");
+    cards[1]["data"]["phase"] = json!("");
+    let found = issues(&snapshot);
+    assert!(has_issue(
+        &found,
+        "/plans/0/collections/cards/1/data/category",
+        "invalid"
+    ));
+    assert!(has_issue(
+        &found,
+        "/plans/0/collections/cards/1/data/phase",
+        "invalid"
+    ));
+}
+
+#[test]
+fn data_fields_named_like_a_plugin_refuse() {
+    let found = map(&database(), &["priority"]).expect_err("refused");
+    assert!(has_issue(&found, "/schema", "invalid"), "{found:#?}");
+}
+
+#[test]
+fn a_card_with_no_time_at_all_refuses() {
+    let mut snapshot = database();
+    let card = snapshot["plans"][0]["collections"]["cards"][8]
+        .as_object_mut()
+        .unwrap();
+    card.remove("updatedAt");
+    let found = issues(&snapshot);
+    let issue = found
+        .iter()
+        .find(|i| i.reason == "time_invalid")
+        .expect("time_invalid");
+    assert_eq!(issue.path, "/plans/0/collections/cards/8/updatedAt");
+    assert_eq!(issue.detail.as_deref(), Some("no time given"));
 }

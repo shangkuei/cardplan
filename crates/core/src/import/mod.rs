@@ -25,15 +25,14 @@ mod database;
 pub mod time;
 
 use serde_json::{Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::schema::check_schema_name;
+use crate::module::NOTE_MAX_LENGTH;
+use crate::schema::{Layer, SchemaDef, check_schema_name, token};
+use crate::workflow::Workflow;
 
 /// The `format` a snapshot declares.
 pub const FORMAT: &str = "cardplan-artifact-snapshot/1";
-
-/// The longest note a status carries, in characters.
-pub const MAX_NOTE_CHARS: usize = 200;
 
 /// A snapshot mapped onto cardplan, ready for the server to check and write.
 #[derive(Debug, Clone, PartialEq)]
@@ -109,7 +108,7 @@ pub struct CardImport {
     /// The state; `None` when the source has no status for the card, so it starts in
     /// the workflow's initial state.
     pub state: Option<String>,
-    /// The note, at most [`MAX_NOTE_CHARS`] characters.
+    /// The note, at most [`NOTE_MAX_LENGTH`] characters.
     pub note: String,
     /// When the status last changed (or, without a status, the card), UTC with
     /// milliseconds: the status event's time and `audit.updated_at`.
@@ -133,11 +132,12 @@ pub struct Review {
 
 impl Review {
     /// Every reason a review item may carry.
-    pub const REASONS: [&'static str; 8] = [
+    pub const REASONS: [&'static str; 9] = [
         "dropped",
         "lane_untitled",
         "phase_untitled",
         "lane_added",
+        "phase_added",
         "near_duplicate",
         "not_a_url",
         "status_missing",
@@ -220,6 +220,15 @@ pub fn map(snapshot: &Value, plugins: &[&str]) -> Result<Import, Vec<Issue>> {
         return Err(cx.issues);
     }
     let (types, definition) = database::settings(&schema, &mapped);
+    // The data schema's field names must not be the server's plugins' names either.
+    if let Err(e) = SchemaDef::parse(&definition, Layer::Project, plugins) {
+        cx.issue(
+            "/schema",
+            "invalid",
+            Some(format!("the data schema for this shape is refused: {e:?}")),
+        );
+        return Err(cx.issues);
+    }
     Ok(Import {
         project,
         schema,
@@ -295,11 +304,6 @@ pub fn valid_code(code: &str) -> bool {
         && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
 }
 
-/// One JSON Pointer segment.
-fn segment(key: &str) -> String {
-    key.replace('~', "~0").replace('/', "~1")
-}
-
 /// A database document as the artifact database lists it.
 struct Doc<'a> {
     id: String,
@@ -352,7 +356,7 @@ impl Cx {
     /// Refuses every key of `obj` not in `known`.
     fn keys(&mut self, obj: &Map<String, Value>, path: &str, known: &[&str]) {
         for key in obj.keys().filter(|k| !known.contains(&k.as_str())) {
-            self.issue(&format!("{path}/{}", segment(key)), "unknown", None);
+            self.issue(&format!("{path}/{}", token(key)), "unknown", None);
         }
     }
 
@@ -368,7 +372,7 @@ impl Cx {
         if kind.matches(v) {
             Some(v)
         } else {
-            let at = format!("{path}/{}", segment(key));
+            let at = format!("{path}/{}", token(key));
             self.issue(&at, "invalid", Some(kind.expected().into()));
             None
         }
@@ -386,7 +390,7 @@ impl Cx {
         path: &str,
         key: &str,
     ) -> Option<String> {
-        let at = format!("{path}/{}", segment(key));
+        let at = format!("{path}/{}", token(key));
         match self.string(obj, path, key) {
             Some(s) if !s.trim().is_empty() => Some(s),
             Some(_) => {
@@ -399,6 +403,17 @@ impl Cx {
             }
             None => None,
         }
+    }
+
+    /// A lane or phase key: absent, or a string that is not blank.
+    fn key(&mut self, obj: &Map<String, Value>, path: &str, key: &str) -> Option<String> {
+        let value = self.string(obj, path, key)?;
+        if value.trim().is_empty() {
+            let at = format!("{path}/{}", token(key));
+            self.issue(&at, "invalid", Some("not blank".into()));
+            return None;
+        }
+        Some(value)
     }
 
     fn strings(&mut self, obj: &Map<String, Value>, path: &str, key: &str) -> Vec<String> {
@@ -553,23 +568,30 @@ impl Cx {
     /// Adds the lanes and phases cards use that the plan does not list:
     /// titled by their key, for review.
     fn complete_sections(&mut self, plan: &mut PlanImport, at: &str, given: (bool, bool)) {
-        let lanes: Vec<String> = plan.cards.iter().filter_map(|c| c.lane.clone()).collect();
-        let phases: Vec<String> = plan.cards.iter().filter_map(|c| c.phase.clone()).collect();
-        for (keys, list, given, reason, what) in [
-            (lanes, &mut plan.lanes, given.0, "lane", "lanes"),
-            (phases, &mut plan.phases, given.1, "phase", "phases"),
+        let used = |key: fn(&CardImport) -> Option<&String>| -> Vec<(i64, String)> {
+            plan.cards
+                .iter()
+                .filter_map(|c| Some((c.order - 1, key(c)?.clone())))
+                .collect()
+        };
+        let lanes = used(|c| c.lane.as_ref());
+        let phases = used(|c| c.phase.as_ref());
+        let slug = plan.slug.clone();
+        for (keys, list, given, what, source) in [
+            (lanes, &mut plan.lanes, given.0, "lane", "category"),
+            (phases, &mut plan.phases, given.1, "phase", "phase"),
         ] {
-            for key in keys {
+            for (index, key) in keys {
                 if list.iter().any(|s| s.key == key) {
                     continue;
                 }
-                let (reason, detail) = match (given, reason) {
+                let (reason, detail) = match (given, what) {
                     (true, "lane") => (
                         "lane_added",
                         format!("lane {key:?} is not in the plan's lanes; added, titled {key:?}"),
                     ),
                     (true, _) => (
-                        "lane_added",
+                        "phase_added",
                         format!("phase {key:?} is not in the plan's phases; added, titled {key:?}"),
                     ),
                     (false, "lane") => (
@@ -585,8 +607,8 @@ impl Cx {
                         ),
                     ),
                 };
-                let path = format!("{at}/{what}");
-                let slug = plan.slug.clone();
+                // The first card that uses the key.
+                let path = format!("{at}/collections/cards/{index}/data/{source}");
                 self.review(&path, &slug, None, reason, detail);
                 list.push(Section {
                     title: key.clone(),
@@ -625,7 +647,12 @@ impl Cx {
             tried.push(format!("{path} = {text:?}"));
         }
         let path = candidates.first().map_or("", |(p, _)| p.as_str());
-        self.issue(path, "time_invalid", Some(tried.join(", ")));
+        let detail = if tried.is_empty() {
+            "no time given".to_owned()
+        } else {
+            tried.join(", ")
+        };
+        self.issue(path, "time_invalid", Some(detail));
         None
     }
 
@@ -674,11 +701,20 @@ impl Cx {
         let state = self.required_string(s.data, &data, "state");
         let note = self.string(s.data, &data, "note").unwrap_or_default();
         let chars = note.chars().count();
-        if chars > MAX_NOTE_CHARS {
+        if u64::try_from(chars).map_or(true, |n| n > NOTE_MAX_LENGTH) {
             self.issue(
                 &format!("{data}/note"),
                 "too_long",
-                Some(format!("{chars} characters; at most {MAX_NOTE_CHARS}")),
+                Some(format!("{chars} characters; at most {NOTE_MAX_LENGTH}")),
+            );
+        }
+        if let Some(st) = &state
+            && Workflow::deferrable().class_of(st).is_none()
+        {
+            self.issue(
+                &format!("{data}/state"),
+                "unknown",
+                Some(format!("{st:?} is no state of the deferrable workflow")),
             );
         }
         let own = self.string(s.data, &data, "updatedAt");
@@ -731,7 +767,7 @@ impl Cx {
             for card in &plan.cards {
                 if let Some(first) = codes.insert(&card.code, &plan.slug) {
                     self.issue(
-                        &format!("/plans/{i}"),
+                        &format!("/plans/{i}/collections/cards/{}/id", card.order - 1),
                         "duplicate",
                         Some(format!(
                             "card {} is in plans {first} and {}; codes are unique in a project",
@@ -743,38 +779,80 @@ impl Cx {
         }
     }
 
-    /// Links and merges name cards of the snapshot.
+    /// Links and merges name other cards of the snapshot, start links form no cycle,
+    /// and merges form no loop.
     fn check_references(&mut self, plans: &[PlanImport]) {
-        let codes: BTreeSet<&str> = plans
+        let cards: BTreeMap<&str, (usize, &CardImport)> = plans
             .iter()
-            .flat_map(|p| p.cards.iter().map(|c| c.code.as_str()))
+            .enumerate()
+            .flat_map(|(i, p)| p.cards.iter().map(move |c| (c.code.as_str(), (i, c))))
             .collect();
-        for (i, plan) in plans.iter().enumerate() {
-            let base = format!("/plans/{i}/collections/cards");
-            for card in &plan.cards {
-                let refs = card
-                    .deps
-                    .iter()
-                    .map(|d| ("deps", d))
-                    .chain(card.merged_into.iter().map(|m| (database::MERGED_INTO, m)));
-                for (key, to) in refs {
-                    if !codes.contains(to.as_str()) {
-                        self.issue(
-                            &format!("{base}/{}", card.order - 1),
-                            "unknown_card",
-                            Some(format!(
-                                "{} {key} {to}, which the snapshot does not hold",
-                                card.code
-                            )),
-                        );
-                    }
+        let at = |i: usize, card: &CardImport| {
+            format!("/plans/{i}/collections/cards/{}", card.order - 1)
+        };
+        for (code, (i, card)) in &cards {
+            let refs = card
+                .deps
+                .iter()
+                .map(|d| ("deps", d))
+                .chain(card.merged_into.iter().map(|m| (database::MERGED_INTO, m)));
+            for (key, to) in refs {
+                if to == code {
+                    let detail = format!("{code} {key} {to}: a card cannot point at itself");
+                    self.issue(&at(*i, card), "invalid", Some(detail));
+                } else if !cards.contains_key(to.as_str()) {
+                    let detail = format!("{code} {key} {to}, which the snapshot does not hold");
+                    self.issue(&at(*i, card), "unknown_card", Some(detail));
                 }
-                if card.merged_into.as_deref() == Some(card.code.as_str()) {
-                    self.issue(
-                        &format!("{base}/{}", card.order - 1),
-                        "invalid",
-                        Some(format!("{} is merged into itself", card.code)),
-                    );
+            }
+        }
+        if !self.issues.is_empty() {
+            return;
+        }
+        // A merge loop: following merges from a card comes back to it.
+        for (code, (i, card)) in &cards {
+            let mut seen = BTreeSet::from([*code]);
+            let mut next = card.merged_into.as_deref();
+            while let Some(to) = next {
+                if !seen.insert(to) {
+                    if to == *code {
+                        let detail = format!("the merges from {code} come back to it");
+                        self.issue(&at(*i, card), "invalid", Some(detail));
+                    }
+                    break;
+                }
+                next = cards.get(to).and_then(|(_, c)| c.merged_into.as_deref());
+            }
+        }
+        // A start link cycle, by depth-first search over the snapshot's cards.
+        let mut done: BTreeSet<&str> = BTreeSet::new();
+        for start in cards.keys() {
+            let mut stack: Vec<(&str, usize)> = vec![(start, 0)];
+            let mut path: BTreeSet<&str> = BTreeSet::from([*start]);
+            if done.contains(start) {
+                continue;
+            }
+            while let Some((code, next)) = stack.last().copied() {
+                let card = cards[code].1;
+                let Some(dep) = card.deps.get(next) else {
+                    stack.pop();
+                    path.remove(code);
+                    done.insert(code);
+                    continue;
+                };
+                if let Some(top) = stack.last_mut() {
+                    top.1 += 1;
+                }
+                let dep = dep.as_str();
+                if path.contains(dep) {
+                    let (i, card) = cards[code];
+                    let detail = format!("the start links through {code} and {dep} form a cycle");
+                    self.issue(&at(i, card), "invalid", Some(detail));
+                    return;
+                }
+                if !done.contains(dep) {
+                    path.insert(dep);
+                    stack.push((dep, 0));
                 }
             }
         }
