@@ -2,9 +2,10 @@
 
 use super::create::{refusal, target_codes};
 use super::project::valid_title;
+use super::schema::undefined_refusal_of;
 use super::status::{
     Refs, bug, card_of, data_schemas, edge_of, end_of, field_invalid, field_refused, indexed_paths,
-    plan_archived, refused_at, segment, types_of, workflow_of,
+    link_changes, plan_archived, refused_at, segment, types_of, workflow_of,
 };
 use super::write::App;
 use crate::store::{
@@ -269,18 +270,23 @@ impl EditLogic<'_> {
         let rows: Vec<&SchemaRow> = base.schemas.iter().chain(&snapshot.schemas).collect();
         let workflow = workflow_of(snapshot)?;
         let types = types_of(&rows, Some(head.plan_id))?;
-        let mut names: Vec<String> = Vec::new();
         let new_type = body
             .fields
             .get("type")
             .and_then(|t| t.get("name"))
-            .and_then(Value::as_str);
-        for ty in [Some(head.type_name.as_str()), new_type]
+            .and_then(Value::as_str)
+            .filter(|t| *t != head.type_name);
+        let listed: Vec<(&str, &[String])> = [Some(head.type_name.as_str()), new_type]
             .into_iter()
             .flatten()
-        {
-            names.extend(types.get(ty).map(|d| d.schemas.clone()).unwrap_or_default());
+            .filter_map(|ty| types.get(ty).map(|d| (ty, d.schemas.as_slice())))
+            .collect();
+        // Stored type settings may list a schema that has no project layer: the card's
+        // type, or the type it changes to.
+        if let Some(reject) = undefined_refusal_of(&rows, listed.iter().copied()) {
+            return Ok(Err(reject));
         }
+        let mut names: Vec<String> = listed.iter().flat_map(|(_, n)| n.to_vec()).collect();
         names.sort();
         names.dedup();
         let schemas = data_schemas(&rows, Some(head.plan_id), &names)?;
@@ -395,22 +401,9 @@ impl EditLogic<'_> {
             Mode::Edit => json!({ "op": "edit" }),
             Mode::Link { add } => json!({ "op": if add { "add" } else { "remove" } }),
         };
-        let (old, new) = (links_of(&card), links_of(&decided.card));
-        let item = |l: &cardplan_core::module::Link| json!({"to": l.to, "kind": l.kind.as_str()});
-        let mut added: Vec<Value> = new.iter().filter(|l| !old.contains(l)).map(item).collect();
-        let mut removed: Vec<Value> = old.iter().filter(|l| !new.contains(l)).map(item).collect();
-        // A link stored twice is one link.
-        for list in [&mut added, &mut removed] {
-            let mut seen = Vec::new();
-            list.retain(|l| {
-                let new = !seen.contains(l);
-                seen.push(l.clone());
-                new
-            });
-        }
         // A write that only reorders the links adds and removes nothing.
-        if !added.is_empty() || !removed.is_empty() {
-            payload["links"] = json!({ "added": added, "removed": removed });
+        if let Some(changed) = link_changes(&links_of(&card), &links_of(&decided.card)) {
+            payload["links"] = changed;
         }
         let (from, to) = (content::merge_of(&card), content::merge_of(&decided.card));
         if !content::same_merge(from, to) {

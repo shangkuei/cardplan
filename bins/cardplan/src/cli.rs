@@ -131,7 +131,8 @@ pub enum Command {
     Reserve(ReserveArgs),
     /// Print a plan's content as YAML, for a backup or a batch edit: its settings,
     /// lanes, phases, links, schemas (the project layer read-only), milestones, decisions,
-    /// findings, and its cards with their live reserved numbers. Card states, claims,
+    /// findings, and its cards with their live reserved numbers and versions (an apply
+    /// refuses a change to a group edited since, 409). Card states, claims,
     /// notes, the inbox and events are not content and stay out. On a terminal, hidden
     /// characters show as `?`: redirect to a file for an exact copy.
     Export {
@@ -141,6 +142,12 @@ pub enum Command {
     /// Import an artifact plan snapshot (owner), then check every card against it.
     #[command(subcommand)]
     Import(ImportCommand),
+    /// Write a plan file (YAML, as `export` prints it) to a plan (owner): rows and cards
+    /// upsert by their keys and codes, nothing is deleted, and the whole file is refused
+    /// or applied at once. `--check` shows what would change and writes nothing. A rerun
+    /// sends a saved request: the plan, `--if-version`, `--write-id` and `--from-file`.
+    #[command(group(ArgGroup::new("source").required(true).args(["file", "from_file"])))]
+    Apply(ApplyArgs),
     /// The CLI's local state.
     #[command(subcommand)]
     Cache(CacheCommand),
@@ -192,6 +199,30 @@ pub struct ReserveArgs {
     /// The card that takes the number: PROJECT/CODE, or CODE in the default project.
     #[arg(long, required = true, value_name = "REF")]
     pub card: Option<CardArg>,
+    #[command(flatten)]
+    pub write: WriteOpts,
+}
+
+/// The arguments of `apply`.
+#[derive(Debug, Args)]
+pub struct ApplyArgs {
+    /// The plan file.
+    #[arg(short = 'f', long = "file", value_name = "FILE")]
+    pub file: Option<PathBuf>,
+    /// PROJECT/PLAN, or PLAN in the default project; a file that names another plan is
+    /// refused.
+    #[arg(long)]
+    pub plan: String,
+    /// Show what an apply would change; nothing is written.
+    #[arg(long, conflicts_with_all = ["write_id", "from_file"])]
+    pub check: bool,
+    /// The plan's version to write over, as `apply --check` or `plan show` prints it
+    /// (a file holds none): another answers a conflict.
+    #[arg(long, value_name = "V")]
+    pub if_version: Option<u64>,
+    /// Send this request body as it is (what a rerun line names).
+    #[arg(long, value_name = "FILE", requires = "write_id")]
+    pub from_file: Option<PathBuf>,
     #[command(flatten)]
     pub write: WriteOpts,
 }

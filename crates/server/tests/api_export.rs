@@ -60,7 +60,7 @@ async fn export(s: &common::Server, uri: &str, token: &str) -> (Value, String) {
 #[tokio::test]
 async fn an_export_holds_the_plans_whole_content() {
     let s = detailed().await;
-    let (doc, text) = export(&s, "/api/v1/plans/demo/p1/export", &s.owner).await;
+    let (mut doc, text) = export(&s, "/api/v1/plans/demo/p1/export", &s.owner).await;
     assert_eq!(
         doc["plan"],
         json!({
@@ -122,7 +122,17 @@ async fn an_export_holds_the_plans_whole_content() {
             {"ord": 2, "item": "Logout", "result": "pass", "said": null, "card": null},
         ])
     );
-    // Cards by id: content without versions, workflow or audit, a nullable built-in
+    // Each card's versions, as a card read answers them, tombstones included.
+    assert_eq!(
+        doc["cards"][1]["versions"],
+        json!({"title": 1, "plan": 2, "type": 1, "workflow": 3, "lifecycle": 2, "links": 2, "extra": 4})
+    );
+    let (_, a1) = s.get("/api/v1/cards/demo/A1", &s.owner).await;
+    assert_eq!(doc["cards"][0]["versions"], a1["versions"]);
+    for card in doc["cards"].as_array_mut().unwrap() {
+        card.as_object_mut().unwrap().remove("versions");
+    }
+    // Cards by id: content without `_v`, workflow or audit, a nullable built-in
     // field (or group) the card has not as null, link and merge targets as codes, live numbers only.
     assert_eq!(
         doc["cards"],

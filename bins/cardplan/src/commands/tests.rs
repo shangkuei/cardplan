@@ -415,3 +415,144 @@ fn a_negative_schema_version_is_refused_by_the_parser() {
     ]);
     assert!(parsed.is_err());
 }
+
+#[test]
+fn an_apply_rerun_sends_the_saved_file_to_the_same_plan_and_version() {
+    let file = temp_file(b"cards: []\n");
+    let first = prepared(
+        &[
+            "apply",
+            "-f",
+            file.to_str().unwrap(),
+            "--plan",
+            "round4",
+            "--if-version",
+            "7",
+        ],
+        Some("demo"),
+    );
+    assert_eq!(
+        first.write.path,
+        "/api/v1/plans/demo/round4/apply?ifVersion=7"
+    );
+    assert_eq!(first.write.body, b"cards: []\n");
+    assert_eq!(
+        first.write.rerun,
+        ["apply", "--plan=demo/round4", "--if-version=7"]
+    );
+    assert!(first.write.content);
+    // Sent, and kept for a rerun, as YAML.
+    assert_eq!(first.write.media, crate::write::Media::Yaml);
+    let kept = crate::write::body_file(
+        std::path::Path::new("d"),
+        "https://plan.example",
+        &first.write,
+        "id-4",
+    );
+    assert_eq!(kept.extension().and_then(|e| e.to_str()), Some("yaml"));
+    let saved = temp_file(&first.write.body);
+    let line = crate::write::rerun_line("https://plan.example", &first.write, "id-4", Some(&saved));
+    let words = shell_words(&line);
+    let words: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+    // The plan file may change since; the rerun never reads it.
+    std::fs::write(&file, b"cards: [x]\n").unwrap();
+    let again = prepared(&words, Some("moved-elsewhere"));
+    assert_eq!(again.write, first.write);
+    assert_eq!(again.write_id, "id-4");
+    for f in [file, saved] {
+        std::fs::remove_file(f).unwrap();
+    }
+}
+
+#[test]
+fn apply_check_takes_no_write_id_and_lists_what_would_change() {
+    for args in [
+        vec![
+            "apply",
+            "-f",
+            "x.yaml",
+            "--plan",
+            "r",
+            "--check",
+            "--write-id",
+            "w",
+        ],
+        vec!["apply", "--plan", "r"],
+    ] {
+        let mut all = vec!["cardplan"];
+        all.extend_from_slice(&args);
+        assert!(Cli::parse_args(all).is_err(), "{args:?}");
+    }
+    let plan = target::plan("r", Some("demo")).unwrap();
+    let none = json!({"version": 3, "changes": {"plan": [], "cards": {"added": [], "changed": [], "reserved": []}}});
+    assert_eq!(
+        plan::check_text(&plan, &none),
+        "No changes to demo/r (version 3)\n"
+    );
+    let some = json!({"version": 3, "changes": {
+        "plan": ["lanes"], "decisions": {"added": [4], "superseded": []},
+        "cards": {"added": ["T21"], "changed": ["A1"],
+                  "reserved": [{"card": "A1", "namespace": "adr", "value": "9"}]}}});
+    assert_eq!(
+        plan::check_text(&plan, &some),
+        "Applying the file to demo/r (version 3) would change:\n  plan: lanes\n  decisions added: 4\n  cards added: T21\n  cards changed: A1\n  numbers reserved: A1 adr 9\n"
+    );
+}
+
+/// An API that answers every request with `answer`, after checking it is a check.
+struct Checked(crate::settings::Server, fn() -> crate::client::Answer);
+
+impl Api for Checked {
+    fn send(
+        &self,
+        method: Method,
+        path: &str,
+        _: Option<&[u8]>,
+        write_id: Option<&str>,
+    ) -> crate::client::Answer {
+        assert_eq!(method, Method::Post);
+        assert_eq!(path, "/api/v1/plans/demo/r/apply?check=1&ifVersion=2");
+        assert_eq!(write_id, None);
+        (self.1)()
+    }
+
+    fn send_as(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&[u8]>,
+        write_id: Option<&str>,
+        content_type: &str,
+    ) -> crate::client::Answer {
+        assert_eq!(content_type, "application/yaml");
+        self.send(method, path, body, write_id)
+    }
+
+    fn server(&self) -> &crate::settings::Server {
+        &self.0
+    }
+}
+
+#[test]
+fn apply_check_sends_no_write_id_and_refuses_an_answer_without_changes() {
+    use crate::client::Answer;
+    let server = crate::settings::Server::parse("https://plan.example").unwrap();
+    let plan = target::plan("demo/r", None).unwrap();
+    let unknown: fn() -> Answer = || Answer::Unknown {
+        reason: "server answered 502".into(),
+    };
+    let api = Checked(server.clone(), unknown);
+    match plan::check(&api, &plan, b"cards: []", Some(2)) {
+        Err(Failure::Local(m)) => assert!(m.contains("writes nothing, so run it again"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    let other: fn() -> Answer = || Answer::Definite {
+        status: 200,
+        body: br#"{"version": 2}"#.to_vec(),
+    };
+    let api = Checked(server, other);
+    assert!(matches!(
+        plan::check(&api, &plan, b"cards: []", Some(2)),
+        Err(Failure::Local(_))
+    ));
+}

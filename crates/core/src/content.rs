@@ -113,7 +113,18 @@ pub fn create(
     input: &CreateInput<'_>,
     request: &CreateRequest,
 ) -> Result<ContentDecision, ContentError> {
-    build(registry, input, request, None)
+    build(registry, input, request, 0, None)
+}
+
+/// Decides a new card as [`create`], with the id it is inserted with, so a batch whose
+/// cards link to each other checks its links and cycles with the ids it writes.
+pub fn create_as(
+    registry: &Registry,
+    input: &CreateInput<'_>,
+    request: &CreateRequest,
+    id: i64,
+) -> Result<ContentDecision, ContentError> {
+    build(registry, input, request, id, None)
 }
 
 /// What an import carries beyond a new card's request.
@@ -140,13 +151,14 @@ pub fn import(
     request: &CreateRequest,
     imported: &Imported,
 ) -> Result<ContentDecision, ContentError> {
-    build(registry, input, request, Some(imported))
+    build(registry, input, request, imported.id, Some(imported))
 }
 
 fn build(
     registry: &Registry,
     input: &CreateInput<'_>,
     request: &CreateRequest,
+    id: i64,
     imported: Option<&Imported>,
 ) -> Result<ContentDecision, ContentError> {
     if !input.owner {
@@ -165,7 +177,7 @@ fn build(
         ));
     }
 
-    let mut draft = Card::new(imported.map_or(0, |i| i.id), &request.code, &request.title);
+    let mut draft = Card::new(id, &request.code, &request.title);
     let field = |name: &str| request.fields.get(name).cloned();
     let write = |draft: &mut Card, name: &str, value: Value| {
         builtin_schema(name)

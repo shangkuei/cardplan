@@ -204,8 +204,8 @@ pub async fn export<S: ReadStore>(
     for head in &heads {
         // As in card reads, one card's bad stored data leaves that card out, logged,
         // and a link or merge to no card of the project shows as null.
-        let fields = match content_of(head, &others, readable.as_deref()) {
-            Ok(fields) => fields,
+        let (fields, versions) = match content_of(head, &others, readable.as_deref()) {
+            Ok(content) => content,
             Err(m) => {
                 eprintln!(
                     "cardplan-server: card {} left out of the export of plan {plan_id}: {m}",
@@ -217,6 +217,8 @@ pub async fn export<S: ReadStore>(
         let mut card = vec![
             ("code", val(head.code.clone())),
             ("title", val(head.title.clone())),
+            // What an apply checks the card's changed groups against.
+            ("versions", Node::Value(versions)),
             ("fields", Node::Value(fields)),
         ];
         let numbers = reserved.remove(head.code.as_str()).unwrap_or_default();
@@ -256,13 +258,15 @@ fn sections(list: &[Section]) -> Node {
     )
 }
 
-/// A card's content fields as clients see them, without the workflow and audit.
+/// A card's content fields as clients see them, without the workflow and audit, and its
+/// versions.
 fn content_of(
     head: &CardHead,
     others: &HashMap<i64, CardHead>,
     readable: Option<&[i64]>,
-) -> Result<Value, String> {
+) -> Result<(Value, Value), String> {
     let (_, card) = card_json(head, others, readable, false)?;
+    let versions = card.get("versions").cloned().unwrap_or(Value::Null);
     let mut fields = card
         .get("fields")
         .cloned()
@@ -285,5 +289,5 @@ fn content_of(
             }
         }
     }
-    Ok(fields)
+    Ok((fields, versions))
 }

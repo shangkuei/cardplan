@@ -33,6 +33,34 @@ pub struct Write {
     /// A content write: its body is saved to a private file and the rerun line names
     /// that file (`--from-file`) instead of repeating the content.
     pub content: bool,
+    /// What the body is: its `Content-Type`, and the name of its saved file.
+    pub media: Media,
+}
+
+/// What a write's body is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Media {
+    Json,
+    /// A plan file, sent as the user wrote it.
+    Yaml,
+}
+
+impl Media {
+    /// The `Content-Type` the body goes with.
+    pub fn content_type(self) -> &'static str {
+        match self {
+            Media::Json => "application/json",
+            Media::Yaml => "application/yaml",
+        }
+    }
+
+    /// The extension of the body's saved file.
+    fn extension(self) -> &'static str {
+        match self {
+            Media::Json => "json",
+            Media::Yaml => "yaml",
+        }
+    }
 }
 
 impl Write {
@@ -133,7 +161,13 @@ pub fn send(
             }
         }
     };
-    match api.send(write.method, &write.path, Some(&write.body), Some(write_id)) {
+    match api.send_as(
+        write.method,
+        &write.path,
+        Some(&write.body),
+        Some(write_id),
+        write.media.content_type(),
+    ) {
         Answer::Unknown { reason } => {
             eprintln!(
                 "The write's outcome is unknown ({reason}). Run this exact line again with the same token; if the server already applied it, it answers with the original result and writes nothing more:\n  {}",
@@ -187,7 +221,7 @@ pub fn body_file(dir: &Path, server: &str, write: &Write, write_id: &str) -> Pat
             hash = hash.wrapping_mul(0x0100_0000_01b3);
         }
     }
-    dir.join(format!("{hash:016x}.json"))
+    dir.join(format!("{hash:016x}.{}", write.media.extension()))
 }
 
 /// Creates `dir` readable by the user only, and refuses one that others can reach.
@@ -313,6 +347,7 @@ mod tests {
                 .map(String::from)
                 .to_vec(),
             content: true,
+            media: Media::Json,
         };
         assert_eq!(w.command(), "plan edit");
     }
@@ -368,6 +403,7 @@ mod tests {
                 "--name=示範 計畫".into(),
             ],
             content: false,
+            media: Media::Json,
         }
     }
 
@@ -383,6 +419,7 @@ mod tests {
                 "--project=demo".into(),
             ],
             content: true,
+            media: Media::Json,
         }
     }
 

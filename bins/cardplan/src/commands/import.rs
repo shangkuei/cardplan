@@ -7,7 +7,7 @@ use crate::cli::{Command, ImportCommand};
 use crate::client::{Failure, Method};
 use crate::output;
 use crate::target::{self, PlanRef};
-use crate::write::Write;
+use crate::write::{Media, Write};
 use cardplan_core::import::{CardImport, Import, PlanImport};
 use cardplan_core::workflow::Workflow;
 use serde_json::{Map, Value, json};
@@ -99,6 +99,7 @@ pub fn resolve(command: &Command, default: Option<&str>) -> Result<Option<Resolv
         rerun,
         // The file is the user's: the rerun sends it again instead of a copy.
         content: false,
+        media: Media::Json,
     };
     Ok(Some(Resolved {
         prepared: Prepared::new(w, write)?,

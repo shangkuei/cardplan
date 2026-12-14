@@ -1195,3 +1195,135 @@ fn a_status_only_import_writes_states_and_reports_cards_that_differ() {
     assert_eq!(shown["fields"]["workflow"]["state"], "done", "{shown}");
     assert_eq!(shown["fields"]["workflow"]["note"], "Shipped.", "{shown}");
 }
+
+#[test]
+fn a_plan_file_applies_after_a_check_reruns_by_write_id_and_refuses_a_stale_file() {
+    let s = serve();
+    s.ok(&["project", "add", "demo", "--repo", "demo/demo"]);
+    s.ok(&[
+        "plan",
+        "add",
+        "r",
+        "--title",
+        "Round",
+        "--workflow",
+        "merge",
+    ]);
+    let extra = s.file(
+        "extra.json",
+        &json!({"type": "object", "properties": {"model": {"type": "string"}}}),
+    );
+    s.ok(&["schema", "put", "extra", "--file", path(&extra)]);
+    let types = s.file(
+        "type.json",
+        &json!({"types": {"code": {"schemas": ["extra"]}}}),
+    );
+    s.ok(&["schema", "put", "type", "--file", path(&types)]);
+    s.ok(&[
+        "card",
+        "add",
+        "A1",
+        "--plan=r",
+        "--title=Base",
+        "--type=code",
+        "--set=extra.model=m1",
+    ]);
+    s.ok(&[
+        "card",
+        "add",
+        "A2",
+        "--plan=r",
+        "--title=Next",
+        "--type=code",
+        "--link=A1",
+    ]);
+    s.ok(&[
+        "card",
+        "add",
+        "A3",
+        "--plan=r",
+        "--title=Dup",
+        "--type=code",
+    ]);
+    s.ok(&["card", "edit", "A3", "--merged-into", "A1"]);
+    // An export with a custom schema, a link and a merge applies back with no change.
+    let exported = s.dir.0.join("r.yaml");
+    let yaml = s.ok(&["export", "r"]);
+    for part in ["model: m1", "merged_into: A1", "to: A1"] {
+        assert!(yaml.contains(part), "{part}: {yaml}");
+    }
+    std::fs::write(&exported, yaml).unwrap();
+    let out = s.ok(&["apply", "-f", path(&exported), "--plan", "r", "--check"]);
+    assert!(out.starts_with("No changes to demo/r (version "), "{out}");
+    // A check lists what an apply would change and writes nothing.
+    let file = s.dir.0.join("new.yaml");
+    std::fs::write(
+        &file,
+        "cards:\n  - {code: T21, title: Build, fields: {type: {name: code}}}\n",
+    )
+    .unwrap();
+    let out = s.ok(&["apply", "-f", path(&file), "--plan", "demo/r", "--check"]);
+    assert!(
+        out.starts_with("Applying the file to demo/r (version 1) would change:"),
+        "{out}"
+    );
+    assert!(out.lines().any(|l| l == "  cards added: T21"), "{out}");
+    assert!(!s.cli(&["card", "show", "T21"]).status.success());
+    let json: Value = serde_json::from_str(&s.ok(&[
+        "--json",
+        "apply",
+        "-f",
+        path(&file),
+        "--plan",
+        "r",
+        "--check",
+    ]))
+    .unwrap();
+    assert_eq!(json["changes"]["cards"]["added"], json!(["T21"]), "{json}");
+    // The apply writes it; the same write id answers the same and writes nothing more.
+    let first = s.ok(&[
+        "apply",
+        "-f",
+        path(&file),
+        "--plan",
+        "r",
+        "--write-id",
+        "apply-1",
+    ]);
+    assert!(first.starts_with("Applied to demo/r (version "), "{first}");
+    assert!(first.lines().any(|l| l == "  cards added: T21"), "{first}");
+    let again = s.ok(&[
+        "apply",
+        "-f",
+        path(&file),
+        "--plan",
+        "r",
+        "--write-id",
+        "apply-1",
+    ]);
+    assert_eq!(again, first);
+    s.ok(&["card", "show", "T21"]);
+    // A file for another plan is refused by the server.
+    s.ok(&["plan", "add", "q", "--title", "Q", "--workflow", "merge"]);
+    let other = s.cli(&["apply", "-f", path(&exported), "--plan", "q", "--check"]);
+    assert!(!other.status.success(), "{other:?}");
+    let said = String::from_utf8_lossy(&other.stderr);
+    assert!(
+        said.contains("field_invalid") && said.contains("/plan/"),
+        "{other:?}"
+    );
+    // A card changed since the export: the old file is refused, nothing is written.
+    s.ok(&["card", "edit", "A1", "--title", "Changed"]);
+    let edited = std::fs::read_to_string(&exported)
+        .unwrap()
+        .replace("title: Base", "title: Again");
+    std::fs::write(&exported, edited).unwrap();
+    let stale = s.cli(&["apply", "-f", path(&exported), "--plan", "r"]);
+    assert!(!stale.status.success(), "{stale:?}");
+    assert!(
+        String::from_utf8_lossy(&stale.stderr).contains("version_conflict"),
+        "{stale:?}"
+    );
+    let shown: Value = serde_json::from_str(&s.ok(&["--json", "card", "show", "A1"])).unwrap();
+    assert_eq!(shown["title"], "Changed");
+}
