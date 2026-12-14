@@ -623,6 +623,15 @@ async fn a_workflow_version_sent_with_a_merge_is_checked() {
 #[tokio::test]
 async fn a_type_listing_an_undefined_schema_refuses_edits() {
     let s = setup().await;
+    // A1 gets a link and is merged, so that removal and unmerge are writes it can take.
+    let links = "/api/v1/cards/demo/A1/links";
+    let link = json!({"to": "A2", "kind": "start", "ifVersion": {"links": 1}});
+    let (status, answer) = s
+        .send("POST", links, Some(&s.owner), Some("l"), Some(link))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (status, answer) = patch(&s, A1, &s.owner, "m", merge(json!("A2"), 1)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
     sqlx::query(
         r#"UPDATE schema_def SET body = '{"types": {"code": {"schemas": ["extra", "later"]}, "op": {"schemas": []},
              "noted": {"schemas": ["note"]}}}' WHERE name = 'type'"#,
@@ -660,12 +669,18 @@ async fn a_type_listing_an_undefined_schema_refuses_edits() {
             "u4",
             json!({"fields": {"type": {"name": "code"}}, "ifVersion": {"type": 1}}),
         ),
-        ("PATCH", A1, "u5", merge(json!("A2"), 1)),
+        ("PATCH", A1, "u5", merge(json!(null), 2)),
         (
             "POST",
-            "/api/v1/cards/demo/A1/links",
-            "u6",
-            json!({"to": "A2", "kind": "start", "ifVersion": {"links": 1}}),
+            links,
+            "u8",
+            json!({"to": "B1", "kind": "start", "ifVersion": {"links": 2}}),
+        ),
+        (
+            "DELETE",
+            links,
+            "u9",
+            json!({"to": "A2", "kind": "start", "ifVersion": {"links": 2}}),
         ),
     ] {
         let (status, answer) = s

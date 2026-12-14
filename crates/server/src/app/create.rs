@@ -167,12 +167,9 @@ impl CreateLogic<'_> {
         let rows: Vec<&SchemaRow> = base.schemas.iter().chain(&snapshot.schemas).collect();
         let workflow = workflow_of(snapshot)?;
         let types = types_of(&rows, Some(plan_id))?;
-        let applied: Vec<String> = type_name(&body.fields)
-            .and_then(|t| types.get(t))
-            .map(|d| d.schemas.clone())
-            .unwrap_or_default();
-        // Stored type settings may list a schema that has no project layer.
         let ty = type_name(&body.fields).unwrap_or_default();
+        let applied: Vec<String> = types.get(ty).map(|d| d.schemas.clone()).unwrap_or_default();
+        // Stored type settings may list a schema that has no project layer.
         if let Some(reject) = undefined_refusal(&rows, ty, &applied) {
             return Ok(Err(reject));
         }
