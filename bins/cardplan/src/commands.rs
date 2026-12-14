@@ -121,6 +121,20 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 }
                 return Ok(());
             }
+            if let Command::Apply(a) = command
+                && a.check
+            {
+                let plan = target::plan(&a.plan, default)?;
+                let file = a.file.as_deref().expect("clap requires -f with --check");
+                let body = read_file(file)?;
+                let answer = self::plan::check(client()?, &plan, &body, a.if_version)?;
+                if cli.json {
+                    output::json(&answer);
+                } else {
+                    print!("{}", self::plan::check_text(&plan, &answer));
+                }
+                return Ok(());
+            }
             if let Some(mut report) = report::resolve(command, default, env.var("CARDPLAN_CLAIM"))?
             {
                 if cli.json {
@@ -530,6 +544,20 @@ pub fn prepare(
                 ..Prepared::new(w, write)?
             }
         }
+        Command::Apply(a) => {
+            // Before the file is read, so a bad id costs nothing.
+            write::write_id(a.write.write_id.as_deref())?;
+            let p = target::plan(&a.plan, default)?;
+            let body = match (&a.from_file, &a.file) {
+                (Some(path), _) => read_body_file(path)?,
+                (None, Some(path)) => read_file(path)?,
+                (None, None) => unreachable!("clap requires -f or --from-file"),
+            };
+            Prepared {
+                from_file: a.from_file.clone(),
+                ..Prepared::new(plan::apply_write(&p, body, a.if_version), &a.write)?
+            }
+        }
         Command::Plan(PlanCommand::Ls { .. } | PlanCommand::Show { .. })
         | Command::Schema(SchemaCommand::Ls { .. }) => {
             unreachable!("run handles reads first")
@@ -654,6 +682,7 @@ fn done_line(command: &Command, response: &Value, default: Option<&str>) -> Stri
             unreachable!("run handles reads first, and card and rows lines their writes")
         }
         Command::Project(_) => format!("Added project {}", output::cell(&response["slug"])),
+        Command::Apply(a) => plan::applied_line(&a.plan, response, default),
         Command::Plan(PlanCommand::Edit(e)) => plan::done_line(&e.plan, response, default),
         Command::Plan(_) => format!(
             "Added plan {}/{}",

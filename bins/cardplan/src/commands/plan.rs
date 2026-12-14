@@ -7,7 +7,7 @@
 use super::card::{Edited, Editor, View, not_cardplan};
 use super::{Get, Prepared, args, body, read_body_file};
 use crate::cli::{Command, PlanCommand, PlanEdit};
-use crate::client::{Api, Failure, Method};
+use crate::client::{Answer, Api, Failure, Method, parse};
 use crate::editor;
 use crate::output;
 use crate::target::{self, PlanRef};
@@ -40,6 +40,139 @@ pub fn export(api: &dyn Api, plan: &PlanRef) -> Result<String, Failure> {
 
 fn plan_path(plan: &PlanRef) -> String {
     format!("/api/v1/plans/{}/{}", plan.project, plan.plan)
+}
+
+/// The path an apply of `plan` posts to, a check's or a write's.
+fn apply_path(plan: &PlanRef, check: bool, if_version: Option<u64>) -> String {
+    let mut query = Vec::new();
+    if check {
+        query.push("check=1".to_owned());
+    }
+    if let Some(v) = if_version {
+        query.push(format!("ifVersion={v}"));
+    }
+    let mut path = format!("{}/apply", plan_path(plan));
+    if !query.is_empty() {
+        path = format!("{path}?{}", query.join("&"));
+    }
+    path
+}
+
+/// `apply` as a write: the file's bytes, sent as they are, to the plan.
+pub(super) fn apply_write(plan: &PlanRef, body: Vec<u8>, if_version: Option<u64>) -> Write {
+    let mut rerun = args(&["apply"]);
+    rerun.push(format!("--plan={}", plan.full()));
+    if let Some(v) = if_version {
+        rerun.push(format!("--if-version={v}"));
+    }
+    Write {
+        method: Method::Post,
+        path: apply_path(plan, false, if_version),
+        body,
+        rerun,
+        content: true,
+    }
+}
+
+/// `apply --check`: what the file would change, as the server answers it. A check writes
+/// nothing, so it carries no write id and is simply sent again.
+pub fn check(
+    api: &dyn Api,
+    plan: &PlanRef,
+    body: &[u8],
+    if_version: Option<u64>,
+) -> Result<Value, Failure> {
+    let path = apply_path(plan, true, if_version);
+    let answer = match api.send(Method::Post, &path, Some(body), None) {
+        Answer::Definite { status, body } => parse(status, &body)?,
+        Answer::NotSent { reason } => return Err(Failure::Local(reason)),
+        Answer::Unknown { reason } => {
+            return Err(Failure::Local(format!(
+                "the check got no answer ({reason}); it writes nothing, so run it again"
+            )));
+        }
+    };
+    if !answer["changes"].is_object() {
+        return Err(not_cardplan());
+    }
+    Ok(answer)
+}
+
+/// The lines naming what an apply's `changes` hold, two spaces in; none for no change.
+fn change_lines(changes: &Value) -> Vec<String> {
+    let names = |at: &str| -> Vec<String> {
+        changes
+            .pointer(at)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(output::cell)
+            .collect()
+    };
+    let numbers: Vec<String> = changes
+        .pointer("/cards/reserved")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|n| {
+            format!(
+                "{} {} {}",
+                output::cell(&n["card"]),
+                output::cell(&n["namespace"]),
+                output::cell(&n["value"])
+            )
+        })
+        .collect();
+    let mut lines = Vec::new();
+    for (label, items) in [
+        ("plan", names("/plan")),
+        ("schemas", names("/schemas")),
+        ("milestones added", names("/milestones/added")),
+        ("milestones changed", names("/milestones/changed")),
+        ("decisions added", names("/decisions/added")),
+        ("decisions superseded", names("/decisions/superseded")),
+        ("findings added", names("/findings/added")),
+        ("findings changed", names("/findings/changed")),
+        ("cards added", names("/cards/added")),
+        ("cards changed", names("/cards/changed")),
+        ("numbers reserved", numbers),
+    ] {
+        if !items.is_empty() {
+            lines.push(format!("  {label}: {}", items.join(", ")));
+        }
+    }
+    lines
+}
+
+/// What `apply --check` prints.
+pub fn check_text(plan: &PlanRef, answer: &Value) -> String {
+    let lines = change_lines(&answer["changes"]);
+    if lines.is_empty() {
+        return format!(
+            "No changes to {} (version {})\n",
+            plan.full(),
+            output::cell(&answer["version"])
+        );
+    }
+    format!(
+        "Applying it to {} would change:\n{}\n",
+        plan.full(),
+        lines.join("\n")
+    )
+}
+
+/// The line an apply prints once the server took it.
+pub(super) fn applied_line(plan: &str, response: &Value, default: Option<&str>) -> String {
+    let full = target::plan(plan, default).map_or_else(|_| plan.to_owned(), |p| p.full());
+    let head = format!(
+        "Applied to {full} (version {})",
+        output::cell(&response["version"])
+    );
+    let lines = change_lines(&response["changes"]);
+    if lines.is_empty() {
+        return format!("{head}: no changes");
+    }
+    format!("{head}:\n{}", lines.join("\n"))
 }
 
 /// Reads the plan; refuses an answer without a plan object.

@@ -415,3 +415,77 @@ fn a_negative_schema_version_is_refused_by_the_parser() {
     ]);
     assert!(parsed.is_err());
 }
+
+#[test]
+fn an_apply_rerun_sends_the_saved_file_to_the_same_plan_and_version() {
+    let file = temp_file(b"cards: []\n");
+    let first = prepared(
+        &[
+            "apply",
+            "-f",
+            file.to_str().unwrap(),
+            "--plan",
+            "round4",
+            "--if-version",
+            "7",
+        ],
+        Some("demo"),
+    );
+    assert_eq!(
+        first.write.path,
+        "/api/v1/plans/demo/round4/apply?ifVersion=7"
+    );
+    assert_eq!(first.write.body, b"cards: []\n");
+    assert_eq!(
+        first.write.rerun,
+        ["apply", "--plan=demo/round4", "--if-version=7"]
+    );
+    assert!(first.write.content);
+    let saved = temp_file(&first.write.body);
+    let line = crate::write::rerun_line("https://plan.example", &first.write, "id-4", Some(&saved));
+    let words = shell_words(&line);
+    let words: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+    // The plan file may change since; the rerun never reads it.
+    std::fs::write(&file, b"cards: [x]\n").unwrap();
+    let again = prepared(&words, Some("moved-elsewhere"));
+    assert_eq!(again.write, first.write);
+    assert_eq!(again.write_id, "id-4");
+    for f in [file, saved] {
+        std::fs::remove_file(f).unwrap();
+    }
+}
+
+#[test]
+fn apply_check_takes_no_write_id_and_lists_what_would_change() {
+    for args in [
+        vec![
+            "apply",
+            "-f",
+            "x.yaml",
+            "--plan",
+            "r",
+            "--check",
+            "--write-id",
+            "w",
+        ],
+        vec!["apply", "--plan", "r"],
+    ] {
+        let mut all = vec!["cardplan"];
+        all.extend_from_slice(&args);
+        assert!(Cli::parse_args(all).is_err(), "{args:?}");
+    }
+    let plan = target::plan("r", Some("demo")).unwrap();
+    let none = json!({"version": 3, "changes": {"plan": [], "cards": {"added": [], "changed": [], "reserved": []}}});
+    assert_eq!(
+        plan::check_text(&plan, &none),
+        "No changes to demo/r (version 3)\n"
+    );
+    let some = json!({"version": 3, "changes": {
+        "plan": ["lanes"], "decisions": {"added": [4], "superseded": []},
+        "cards": {"added": ["T21"], "changed": ["A1"],
+                  "reserved": [{"card": "A1", "namespace": "adr", "value": "9"}]}}});
+    assert_eq!(
+        plan::check_text(&plan, &some),
+        "Applying it to demo/r would change:\n  plan: lanes\n  decisions added: 4\n  cards added: T21\n  cards changed: A1\n  numbers reserved: A1 adr 9\n"
+    );
+}
