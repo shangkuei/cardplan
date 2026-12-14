@@ -66,8 +66,6 @@ pub(super) fn cards(
         .ok_or_else(|| bug("a plan file without a project"))?;
     let mut sent = Vec::new();
     let mut seen = BTreeSet::new();
-    // Each number once in the file, by namespace and key.
-    let mut taken = BTreeSet::new();
     for (i, item) in items.iter().enumerate() {
         let at = format!("/cards/{i}");
         let b = object(item, &at, &CARD_KEYS)?;
@@ -124,7 +122,7 @@ pub(super) fn cards(
                 Some(s) => work.plan_reserved.iter().filter(|r| r.0 == s.id).collect(),
                 None => Vec::new(),
             };
-            let reserved = numbers(b.get("reserved"), &at, &live, &mut taken)?;
+            let reserved = numbers(b.get("reserved"), &at, &live)?;
             Ok((title, fields, reserved))
         })();
         let (title, fields, reserved) = parsed.map_err(|r| named(r, &code))?;
@@ -140,6 +138,19 @@ pub(super) fn cards(
     }
     // The file's order means nothing: cards are decided, and new ones numbered, by code.
     sent.sort_by(|a, b| a.code.cmp(&b.code));
+    // Each number once in the file, by namespace and key: a repeat is blamed on the card
+    // later by code, or later in its own list.
+    let mut taken = BTreeSet::new();
+    for card in &sent {
+        for (namespace, _, key, j) in &card.reserved {
+            if !taken.insert((namespace.clone(), key.clone())) {
+                return Err(named(
+                    invalid(&format!("{}/reserved/{j}", card.at), "given twice"),
+                    &card.code,
+                ));
+            }
+        }
+    }
     let next_id = work.next_card_id.ok_or_else(|| bug("no next card id"))?;
     let mut ids: BTreeMap<String, i64> =
         work.cards.iter().map(|c| (c.code.clone(), c.id)).collect();
@@ -315,7 +326,10 @@ pub(super) fn cards(
                     r.detail = json!({
                         "path": format!("{}/fields/lifecycle/merged_into", card.at),
                         "cards": [],
-                        "message": "an apply does not move an active card; use card edit --merged-into CODE --force",
+                        "message": match card.stored {
+                            Some(_) => "an apply does not merge an active card (that clears its claim); use card edit --merged-into CODE --force",
+                            None => "a new card that starts active is not merged by a file; add it, then use card edit --merged-into CODE --force",
+                        },
                     });
                     named(r, &card.code)
                 }
@@ -430,7 +444,7 @@ pub(super) fn cards(
                     detail: json!({
                         "path": format!("{}/fields/lifecycle/merged_into", card.at),
                         "cards": [],
-                        "message": "an apply does not move an active card; use card edit --unmerge",
+                        "message": "an apply does not unmerge an active card (that moves it to the start); use card edit --unmerge",
                     }),
                 },
                 &card.code,
@@ -556,7 +570,6 @@ fn numbers(
     value: Option<&Value>,
     at: &str,
     live: &[&(i64, String, String, String)],
-    taken: &mut BTreeSet<(String, String)>,
 ) -> Result<Vec<(String, String, String, usize)>, Reject> {
     let items = match value {
         None | Some(Value::Null) => return Ok(Vec::new()),
@@ -569,13 +582,9 @@ fn numbers(
         let text = |k: &str| n.get(k).and_then(Value::as_str);
         // The card's live number as stored (as exported) is no change, even where
         // today's rules would refuse it.
-        if let Some((_, ns, value, key)) = live
-            .iter()
-            .find(|(_, ns, v, _)| text("namespace") == Some(ns) && text("value") == Some(v))
-        {
-            if !taken.insert((ns.clone(), key.clone())) {
-                return Err(invalid(&path, "given twice"));
-            }
+        if let Some((_, ns, value, key)) = live.iter().find(|(_, ns, v, _)| {
+            text("namespace") == Some(ns) && text("value").map(str::trim) == Some(v)
+        }) {
             out.push((ns.clone(), value.clone(), key.clone(), j));
             continue;
         }
@@ -595,9 +604,6 @@ fn numbers(
                 "expected a number that shows, as text",
             ));
         };
-        if !taken.insert((namespace.to_owned(), key.clone())) {
-            return Err(invalid(&path, "given twice"));
-        }
         // The same number written another way: a number keeps how it was written.
         if live
             .iter()

@@ -665,6 +665,16 @@ async fn a_merge_that_moves_an_active_card_is_refused() {
         ),
         "{body}"
     );
+    assert_eq!(body["detail"]["card"], "A1", "{body}");
+    assert!(
+        body["detail"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--unmerge"),
+        "{body}"
+    );
+    let a1 = card(&s, "A1").await;
+    assert_eq!(a1["fields"]["workflow"]["state"], "doing", "{a1}");
 }
 
 #[tokio::test]
@@ -863,6 +873,20 @@ async fn live_numbers_apply_back_as_stored_and_are_not_respelled() {
              VALUES ('adr', 'Rx9', 'RX9', 1, 't1', NULL)",
     )
     .await;
+    // Padding is trimmed, as a reservation trims it: the stored spelling, no change.
+    let file = "cards: [{code: A1, reserved: [{namespace: adr, value: ' Rx9 '}]}]";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"]["cards"]["reserved"], json!([]), "{body}");
+    // A number once per file, blamed on the later card by code whatever the order.
+    for file in [
+        "cards: [{code: A1, reserved: [{namespace: rfc, value: '5'}]}, {code: N1, title: t, fields: {type: {name: code}}, reserved: [{namespace: rfc, value: '5'}]}]",
+        "cards: [{code: N1, title: t, fields: {type: {name: code}}, reserved: [{namespace: rfc, value: '5'}]}, {code: A1, reserved: [{namespace: rfc, value: '5'}]}]",
+    ] {
+        let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["detail"]["card"], "N1", "{body}");
+    }
     let file = "cards: [{code: A1, reserved: [{namespace: adr, value: rx9}]}]";
     let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
