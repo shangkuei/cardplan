@@ -12,6 +12,7 @@ use super::super::status::{
     Refs, card_of, data_schemas, end_with, indexed_paths, link_changes, types_of, workflow_of,
 };
 use super::{Out, invalid, list, object, under};
+use crate::store::index::card_ref;
 use crate::store::{CardHead, CardRef, Change, EventRow, PlanDetail, Reject, SchemaRow, Snapshot};
 use cardplan_core::card::TITLE_KEY;
 use cardplan_core::content::{
@@ -40,8 +41,8 @@ struct Sent {
     stored: Option<CardHead>,
     /// The merge the file changes to: the target's id, or null to unmerge.
     merge: Option<Value>,
-    /// The numbers it names, `(namespace, value, key)`.
-    reserved: Vec<(String, String, String)>,
+    /// The numbers it names, `(namespace, value, key, index in its list)`.
+    reserved: Vec<(String, String, String, usize)>,
 }
 
 /// The `cards` part of a file, upserted by code in the route's plan.
@@ -234,7 +235,7 @@ pub(super) fn cards(
     let chain: Vec<(i64, i64)> = heads
         .values()
         .filter_map(|h| {
-            let to = h.fields.pointer("/lifecycle/merged_into")?.as_i64()?;
+            let to = card_ref(h.fields.pointer("/lifecycle/merged_into")?)?;
             Some((h.id, to))
         })
         .collect();
@@ -413,7 +414,11 @@ pub(super) fn cards(
                 Reject {
                     status: 422,
                     code: "card_active".into(),
-                    detail: json!({ "path": format!("{}/fields/lifecycle/merged_into", card.at) }),
+                    detail: json!({
+                        "path": format!("{}/fields/lifecycle/merged_into", card.at),
+                        "cards": [],
+                        "message": "an apply does not move an active card; use card edit --unmerge",
+                    }),
                 },
                 &card.code,
             ));
@@ -538,7 +543,7 @@ fn numbers(
     value: Option<&Value>,
     at: &str,
     taken: &mut BTreeSet<(String, String)>,
-) -> Result<Vec<(String, String, String)>, Reject> {
+) -> Result<Vec<(String, String, String, usize)>, Reject> {
     let items = match value {
         None | Some(Value::Null) => return Ok(Vec::new()),
         Some(v) => list(v, &format!("{at}/reserved"))?,
@@ -566,7 +571,7 @@ fn numbers(
         if !taken.insert((namespace.to_owned(), key.clone())) {
             return Err(invalid(&path, "given twice"));
         }
-        out.push((namespace.to_owned(), value, key));
+        out.push((namespace.to_owned(), value, key, j));
     }
     Ok(out)
 }
@@ -582,10 +587,10 @@ fn reserve(
     heads: &BTreeMap<i64, CardHead>,
     out: &mut Out,
 ) -> Result<(), Reject> {
-    let new: Vec<&(String, String, String)> = card
+    let new: Vec<&(String, String, String, usize)> = card
         .reserved
         .iter()
-        .filter(|(namespace, _, key)| {
+        .filter(|(namespace, _, key, _)| {
             !work
                 .plan_reserved
                 .iter()
@@ -615,7 +620,27 @@ fn reserve(
             &card.code,
         ));
     }
-    for (namespace, value, key) in new {
+    // Taken already, live on another card or released: never moved.
+    for (namespace, _, key, j) in &new {
+        if work
+            .numbers
+            .iter()
+            .any(|(n, _, _)| n.namespace == *namespace && n.key == *key)
+        {
+            return Err(named(
+                reject(
+                    409,
+                    "conflict",
+                    json!({
+                        "constraint": "reservation_taken",
+                        "path": format!("{}/reserved/{j}", card.at),
+                    }),
+                ),
+                &card.code,
+            ));
+        }
+    }
+    for (namespace, value, key, _) in new {
         out.changes.push(Change::Reserve {
             card: id,
             namespace: namespace.clone(),
@@ -663,7 +688,7 @@ fn prepare(
         .stored
         .as_ref()
         .and_then(|s| s.fields.pointer("/lifecycle/merged_into"))
-        .and_then(Value::as_i64)
+        .and_then(card_ref)
         .map(|id| codes.get(&id).map_or(Value::Null, |c| Value::from(*c)))
         .unwrap_or(Value::Null);
     if let Some(lifecycle) = card.fields.remove("lifecycle") {

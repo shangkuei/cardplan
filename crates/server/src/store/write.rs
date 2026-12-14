@@ -216,6 +216,8 @@ pub struct ReadPlan {
     pub plan_recorded: bool,
     /// Whether to load [`Snapshot::archived_plans`] for the route's project.
     pub archived_plans: bool,
+    /// Reserved numbers whose holders to load into [`Snapshot::numbers`], in any project.
+    pub numbers: Vec<NumberKey>,
     /// A card code of the route's project whose head to load, with the stored merges
     /// followed from it into [`Snapshot::merge_chain`].
     pub merge_code: Option<String>,
@@ -352,6 +354,8 @@ pub struct Snapshot {
     pub plan_recorded: Vec<i64>,
     /// When asked for, the archived plans of the route's project, by id.
     pub archived_plans: Vec<i64>,
+    /// The holders of [`ReadPlan::numbers`] that are taken, `(number, card, released)`.
+    pub numbers: Vec<(NumberKey, i64, bool)>,
     /// Stored merges `(card, merged into)` followed from [`ReadPlan::merge_code`].
     pub merge_chain: Vec<(i64, i64)>,
     /// Whether the plan of the [`ReadPlan::merge_code`] card is archived.

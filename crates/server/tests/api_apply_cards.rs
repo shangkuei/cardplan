@@ -616,7 +616,13 @@ async fn a_file_merges_and_unmerges_cards_by_code() {
         "{:?}",
         s.index(id).await
     );
-    // Merges may not loop, even through cards of the same file.
+    // Merges may not loop, made by the file alone or through a stored merge.
+    let file = "cards:
+  - {code: N1, fields: {lifecycle: {merged_into: A2}}}
+  - {code: A2, fields: {lifecycle: {merged_into: N1}}}
+";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     let file = "cards: [{code: N2, fields: {lifecycle: {merged_into: N3}}}]";
     let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
@@ -769,7 +775,19 @@ async fn merge_and_number_refusals_follow_the_card_rules() {
     let file = "cards: [{code: A1, title: Renamed, reserved: [{namespace: adr, value: '8'}]}]";
     let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(body["detail"]["constraint"], "reservation_taken", "{body}");
+    assert_eq!(
+        (
+            &body["detail"]["constraint"],
+            &body["detail"]["path"],
+            &body["detail"]["card"]
+        ),
+        (
+            &json!("reservation_taken"),
+            &json!("/cards/0/reserved/0"),
+            &json!("A1")
+        ),
+        "{body}"
+    );
     assert_eq!(s.events().await.len(), events);
     assert_eq!(card(&s, "A1").await["title"], "A1");
     // Unmerging a card and giving it a number in one file; one event per number.
@@ -793,4 +811,28 @@ async fn merge_and_number_refusals_follow_the_card_rules() {
         ["content", "reservation", "reservation"],
         "{kinds:?}"
     );
+}
+
+#[tokio::test]
+async fn a_merge_stored_as_a_whole_float_counts() {
+    let s = server().await;
+    sql(
+        &s,
+        &stored(
+            3,
+            "A2",
+            1,
+            r#", "lifecycle": {"_v": 1, "merged_into": 1.0},
+        "links": {"_v": 1, "items": []}"#,
+        ),
+    )
+    .await;
+    let file = "cards: [{code: A1, fields: {lifecycle: {merged_into: A2}}}]";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    // As stored, it applies back as no change.
+    let file = "cards: [{code: A2, fields: {lifecycle: {merged_into: A1}}}]";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"]["cards"]["changed"], json!([]), "{body}");
 }

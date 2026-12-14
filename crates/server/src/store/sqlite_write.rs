@@ -379,6 +379,17 @@ async fn run(
             archived_plans.push(row.try_get(0)?);
         }
     }
+    let mut numbers = Vec::new();
+    for number in &plan.numbers {
+        if let Some(row) = q!("number_holder")
+            .bind(&number.namespace)
+            .bind(&number.key)
+            .fetch_optional(&mut *tx)
+            .await?
+        {
+            numbers.push((number.clone(), row.try_get(0)?, row.try_get(1)?));
+        }
+    }
     let decision_history = match (&base.card, plan.decision_history) {
         (Some(card), true) => q!("decision_history")
             .bind(card.id)
@@ -507,6 +518,7 @@ async fn run(
         plan_reserved,
         plan_recorded,
         archived_plans,
+        numbers,
         merge_chain,
         merge_plan_archived,
         incoming,
