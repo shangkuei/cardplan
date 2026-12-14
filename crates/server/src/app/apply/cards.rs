@@ -9,7 +9,8 @@ use super::super::plan::reject;
 use super::super::project::{MAX_TITLE_CHARS, valid_title};
 use super::super::reservation::{number, valid_namespace};
 use super::super::status::{
-    Refs, card_of, data_schemas, end_with, indexed_paths, link_changes, types_of, workflow_of,
+    Refs, card_of, data_schemas, end_with, indexed_paths, link_changes, segment, types_of,
+    workflow_of,
 };
 use super::{Out, invalid, list, object, under};
 use crate::store::index::card_ref;
@@ -25,10 +26,13 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The keys of a card in a file.
-const CARD_KEYS: [&str; 4] = ["code", "title", "fields", "reserved"];
+const CARD_KEYS: [&str; 5] = ["code", "title", "versions", "fields", "reserved"];
 
 /// Built-in schemas only the server writes: a file may not hold them.
-const READ_ONLY: [&str; 2] = ["workflow", "audit"];
+const READ_ONLY: [&str; 2] = [WORKFLOW_KEY, "audit"];
+
+/// The workflow schema's key.
+const WORKFLOW_KEY: &str = "workflow";
 
 /// A card of the file, its fields ready for the core (link targets as ids).
 struct Sent {
@@ -43,6 +47,8 @@ struct Sent {
     merge: Option<Value>,
     /// The numbers it names, `(namespace, value, key, index in its list)`.
     reserved: Vec<(String, String, String, usize)>,
+    /// The versions the file holds for a stored card, if it gives any.
+    versions: Option<BTreeMap<String, u64>>,
 }
 
 /// The `cards` part of a file, upserted by code in the route's plan.
@@ -123,9 +129,11 @@ pub(super) fn cards(
                 None => Vec::new(),
             };
             let reserved = numbers(b.get("reserved"), &at, &live)?;
-            Ok((title, fields, reserved))
+            // A new card's versions are not read: a file may come from another plan.
+            let versions = versions_of(b.get("versions"), &at)?.filter(|_| stored.is_some());
+            Ok((title, fields, reserved, versions))
         })();
-        let (title, fields, reserved) = parsed.map_err(|r| named(r, &code))?;
+        let (title, fields, reserved, versions) = parsed.map_err(|r| named(r, &code))?;
         sent.push(Sent {
             at,
             code,
@@ -134,6 +142,7 @@ pub(super) fn cards(
             stored,
             merge: None,
             reserved,
+            versions,
         });
     }
     // The file's order means nothing: cards are decided, and new ones numbered, by code.
@@ -397,15 +406,24 @@ pub(super) fn cards(
             Some(stored) => {
                 let current = card_of(stored).map_err(bug)?;
                 let versions = current.versions();
-                // The file carries no versions (`?ifVersion` covers the plan's rows), so
-                // each key it names is checked at the version just read: always current.
-                let mut if_version: BTreeMap<String, u64> = card
-                    .fields
-                    .keys()
-                    .map(|k| (k.clone(), versions.get(k).copied().unwrap_or(0)))
-                    .collect();
+                // Each key the file names is checked at the version the file holds (0 for
+                // a group the card had not), or, with no versions in the file, at the
+                // version just read: always current. A merge or unmerge checks the
+                // workflow version the file holds too.
+                let held = |k: &str| match &card.versions {
+                    Some(file) => file.get(k).copied().unwrap_or(0),
+                    None => versions.get(k).copied().unwrap_or(0),
+                };
+                let mut if_version: BTreeMap<String, u64> =
+                    card.fields.keys().map(|k| (k.clone(), held(k))).collect();
                 if card.title.is_some() {
-                    if_version.insert(TITLE_KEY.to_owned(), current.title_v);
+                    if_version.insert(TITLE_KEY.to_owned(), held(TITLE_KEY));
+                }
+                if let Some(file) = &card.versions
+                    && card.fields.contains_key("lifecycle")
+                    && let Some(v) = file.get(WORKFLOW_KEY)
+                {
+                    if_version.insert(WORKFLOW_KEY.to_owned(), *v);
                 }
                 let input = EditInput {
                     owner: true,
@@ -566,6 +584,25 @@ impl Ends<'_> {
 
 /// The numbers a card's `reserved` names, as a reservation takes them: each once in the
 /// file. Left out or null names none.
+/// A card's `versions` in a file: a mapping of version keys to whole numbers, or
+/// nothing (left out or null).
+fn versions_of(value: Option<&Value>, at: &str) -> Result<Option<BTreeMap<String, u64>>, Reject> {
+    let path = format!("{at}/versions");
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(m)) => m
+            .iter()
+            .map(|(k, v)| {
+                v.as_u64().map(|v| (k.clone(), v)).ok_or_else(|| {
+                    invalid(&format!("{path}/{}", segment(k)), "expected a whole number")
+                })
+            })
+            .collect::<Result<_, _>>()
+            .map(Some),
+        Some(_) => Err(invalid(&path, "expected a mapping")),
+    }
+}
+
 fn numbers(
     value: Option<&Value>,
     at: &str,

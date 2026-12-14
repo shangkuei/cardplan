@@ -902,3 +902,89 @@ async fn live_numbers_apply_back_as_stored_and_are_not_respelled() {
     assert_eq!(checked["changes"], applied["changes"]);
     assert_eq!(applied["changes"]["cards"]["changed"], json!(["A1"]));
 }
+
+#[tokio::test]
+async fn exported_card_versions_refuse_a_file_older_than_the_card() {
+    let s = server().await;
+    let (_, _, text) = s.get_raw("/api/v1/plans/demo/p1/export", &s.owner).await;
+    let text = String::from_utf8(text).unwrap();
+    let doc: Value = serde_saphyr::from_str(&text).unwrap();
+    let versions = doc["cards"][0]["versions"].clone();
+    assert_eq!(doc["cards"][0]["code"], "A1");
+    assert_eq!(versions, card(&s, "A1").await["versions"]);
+    // The card changes after the export.
+    let (status, body) = s
+        .send(
+            "PATCH",
+            "/api/v1/cards/demo/A1",
+            Some(&s.owner),
+            Some("e1"),
+            Some(json!({"title": "Edited", "ifVersion": {"title": versions["title"]}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // The exported file would write the old title back: a conflict, in a check too,
+    // naming the card and the versions it holds now.
+    for (uri, key) in [(CHECK, None), (APPLY, Some("w1"))] {
+        let (status, body) = s.post_text(uri, &s.owner, key, &text).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["code"], "version_conflict", "{body}");
+        assert_eq!(body["detail"]["card"], "A1", "{body}");
+        assert_eq!(
+            body["detail"]["mismatches"],
+            json!([{"key": "title", "expected": 1, "actual": 2}]),
+            "{body}"
+        );
+        assert_eq!(body["detail"]["versions"]["title"], 2, "{body}");
+    }
+    assert_eq!(card(&s, "A1").await["title"], "Edited");
+    // Only what the file changes is checked: old versions with no change pass.
+    let old = serde_json::to_string(&versions).unwrap();
+    let file = format!("cards: [{{code: A1, title: Edited, versions: {old}}}]");
+    let (status, body) = s.post_text(CHECK, &s.owner, None, &file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // A group the card did not have when exported is version 0 there.
+    let file = "cards: [{code: A1, versions: {title: 2}, fields: {lifecycle: {merged_into: B1}}}]";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    // A merge also checks the workflow version the file holds.
+    let now = card(&s, "A1").await["versions"].clone();
+    let mut stale = now.clone();
+    stale["workflow"] = json!(now["workflow"].as_u64().unwrap() + 1);
+    for (versions, status) in [(&now, StatusCode::OK), (&stale, StatusCode::CONFLICT)] {
+        let v = serde_json::to_string(versions).unwrap();
+        let file = format!(
+            "cards: [{{code: A1, versions: {v}, fields: {{lifecycle: {{merged_into: B1}}}}}}]"
+        );
+        let (got, body) = s.post_text(CHECK, &s.owner, None, &file).await;
+        assert_eq!(got, status, "{file}: {body}");
+    }
+    // Without versions, or with null, nothing is checked.
+    for file in [
+        "cards: [{code: A1, title: Again}]",
+        "cards: [{code: A1, title: Again, versions: null}]",
+    ] {
+        let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+        assert_eq!(status, StatusCode::OK, "{file}: {body}");
+    }
+    // A new card's versions are not read (a file from another plan or server).
+    let file = "cards: [{code: N1, title: t, versions: {title: 7}, fields: {type: {name: code}}}]";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Versions are a map of whole numbers.
+    for (file, path) in [
+        ("cards: [{code: A1, versions: [1]}]", "/cards/0/versions"),
+        (
+            "cards: [{code: A1, versions: {title: -1}}]",
+            "/cards/0/versions/title",
+        ),
+        (
+            "cards: [{code: A1, versions: {title: '1'}}]",
+            "/cards/0/versions/title",
+        ),
+    ] {
+        let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{file}: {body}");
+        assert_eq!(body["detail"]["path"], path, "{file}: {body}");
+    }
+}
