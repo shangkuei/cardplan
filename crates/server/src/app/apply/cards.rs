@@ -120,7 +120,11 @@ pub(super) fn cards(
             if stored.is_none() && title.is_none() {
                 return Err(invalid(&format!("{at}/title"), "required"));
             }
-            let reserved = numbers(b.get("reserved"), &at, &mut taken)?;
+            let live: Vec<&(i64, String, String, String)> = match &stored {
+                Some(s) => work.plan_reserved.iter().filter(|r| r.0 == s.id).collect(),
+                None => Vec::new(),
+            };
+            let reserved = numbers(b.get("reserved"), &at, &live, &mut taken)?;
             Ok((title, fields, reserved))
         })();
         let (title, fields, reserved) = parsed.map_err(|r| named(r, &code))?;
@@ -306,6 +310,15 @@ pub(super) fn cards(
         };
         let refused = |e: ContentError, current: &BTreeMap<String, u64>| -> Reject {
             match refusal(e, &refs, current) {
+                // As an unmerge refused for an active card answers.
+                Ok(mut r) if r.code == "card_active" => {
+                    r.detail = json!({
+                        "path": format!("{}/fields/lifecycle/merged_into", card.at),
+                        "cards": [],
+                        "message": "an apply does not move an active card; use card edit --merged-into CODE --force",
+                    });
+                    named(r, &card.code)
+                }
                 Ok(r) => named(under(&card.at, r), &card.code),
                 Err(m) => bug(m),
             }
@@ -542,6 +555,7 @@ impl Ends<'_> {
 fn numbers(
     value: Option<&Value>,
     at: &str,
+    live: &[&(i64, String, String, String)],
     taken: &mut BTreeSet<(String, String)>,
 ) -> Result<Vec<(String, String, String, usize)>, Reject> {
     let items = match value {
@@ -552,6 +566,19 @@ fn numbers(
     for (j, item) in items.iter().enumerate() {
         let path = format!("{at}/reserved/{j}");
         let n = object(item, &path, &["namespace", "value"])?;
+        let text = |k: &str| n.get(k).and_then(Value::as_str);
+        // The card's live number as stored (as exported) is no change, even where
+        // today's rules would refuse it.
+        if let Some((_, ns, value, key)) = live
+            .iter()
+            .find(|(_, ns, v, _)| text("namespace") == Some(ns) && text("value") == Some(v))
+        {
+            if !taken.insert((ns.clone(), key.clone())) {
+                return Err(invalid(&path, "given twice"));
+            }
+            out.push((ns.clone(), value.clone(), key.clone(), j));
+            continue;
+        }
         let Some(namespace) = n
             .get("namespace")
             .and_then(Value::as_str)
@@ -570,6 +597,16 @@ fn numbers(
         };
         if !taken.insert((namespace.to_owned(), key.clone())) {
             return Err(invalid(&path, "given twice"));
+        }
+        // The same number written another way: a number keeps how it was written.
+        if live
+            .iter()
+            .any(|(_, ns, _, k)| ns == namespace && *k == key)
+        {
+            return Err(invalid(
+                &format!("{path}/value"),
+                "the card holds this number written another way; a file does not rewrite it",
+            ));
         }
         out.push((namespace.to_owned(), value, key, j));
     }

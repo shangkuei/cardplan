@@ -640,7 +640,14 @@ async fn a_merge_that_moves_an_active_card_is_refused() {
     let file = "cards: [{code: A1, fields: {lifecycle: {merged_into: B1}}}]";
     let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert_eq!(body["code"], "card_active", "{body}");
+    assert_eq!(
+        (&body["code"], &body["detail"]["path"]),
+        (
+            &json!("card_active"),
+            &json!("/cards/0/fields/lifecycle/merged_into")
+        ),
+        "{body}"
+    );
     // An active card merged before (with force) is not unmerged by a file either.
     sql(
         &s,
@@ -835,4 +842,39 @@ async fn a_merge_stored_as_a_whole_float_counts() {
     let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["changes"]["cards"]["changed"], json!([]), "{body}");
+}
+
+#[tokio::test]
+async fn live_numbers_apply_back_as_stored_and_are_not_respelled() {
+    let s = server().await;
+    // A number stored before today's rules: a namespace the CLI took later.
+    sql(
+        &s,
+        "INSERT INTO reservation (namespace, value, value_key, card_id, reserved_at, released_at)
+             VALUES ('help', 'Rx9', 'RX9', 1, 't1', NULL)",
+    )
+    .await;
+    let file = "cards: [{code: A1, reserved: [{namespace: help, value: Rx9}]}]";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    sql(
+        &s,
+        "INSERT INTO reservation (namespace, value, value_key, card_id, reserved_at, released_at)
+             VALUES ('adr', 'Rx9', 'RX9', 1, 't1', NULL)",
+    )
+    .await;
+    let file = "cards: [{code: A1, reserved: [{namespace: adr, value: rx9}]}]";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["detail"]["path"], "/cards/0/reserved/0/value",
+        "{body}"
+    );
+    // A merge and new numbers: a check answers what the apply does.
+    let file = "cards: [{code: A1, fields: {lifecycle: {merged_into: B1}}}, {code: N1, title: t, fields: {type: {name: code}}, reserved: [{namespace: rfc, value: '2'}]}]";
+    let (_, checked) = s.post_text(CHECK, &s.owner, None, file).await;
+    let (status, applied) = s.post_text(APPLY, &s.owner, Some("w"), file).await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    assert_eq!(checked["changes"], applied["changes"]);
+    assert_eq!(applied["changes"]["cards"]["changed"], json!(["A1"]));
 }

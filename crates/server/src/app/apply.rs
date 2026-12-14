@@ -944,7 +944,11 @@ impl WriteLogic for ApplyLogic<'_> {
                 let (_, key) = number(n.get("value")?.as_str()?)?;
                 Some(NumberKey { namespace, key })
             })
-            .collect();
+            .collect::<Vec<_>>();
+        // Each once: a holder is read per number.
+        let mut numbers = numbers;
+        numbers.sort_by(|a, b| (&a.namespace, &a.key).cmp(&(&b.namespace, &b.key)));
+        numbers.dedup();
         plan_rows::reads(
             base,
             ReadPlan {
