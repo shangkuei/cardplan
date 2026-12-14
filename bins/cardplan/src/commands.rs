@@ -235,6 +235,13 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 }
             }
             let response = response?;
+            // An apply's answer lists its changes; one without them is not cardplan's.
+            if matches!(command, Command::Apply(_)) && !response["changes"].is_object() {
+                return Err(Failure::Local(format!(
+                    "{} answered without the changes an apply lists, so this is not cardplan's answer: check the server address",
+                    settings.server.as_str()
+                )));
+            }
             if cli.json {
                 output::json(&response);
             } else {

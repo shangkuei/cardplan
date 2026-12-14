@@ -186,7 +186,8 @@ pub struct ApplyArgs {
     /// Show what an apply would change; nothing is written.
     #[arg(long, conflicts_with_all = ["write_id", "from_file"])]
     pub check: bool,
-    /// The plan's version the file was read at: another answers a conflict.
+    /// The plan's version to write over, as `apply --check` or `plan show` prints it
+    /// (a file holds none): another answers a conflict.
     #[arg(long, value_name = "V")]
     pub if_version: Option<u64>,
     /// Send this request body as it is (what a rerun line names).
