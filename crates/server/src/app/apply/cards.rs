@@ -9,23 +9,24 @@ use super::super::plan::reject;
 use super::super::project::{MAX_TITLE_CHARS, valid_title};
 use super::super::reservation::{number, valid_namespace};
 use super::super::status::{
-    Refs, card_of, data_schemas, end_with, indexed_paths, link_changes, types_of, workflow_of,
+    Refs, card_of, data_schemas, end_with, indexed_paths, link_changes, segment, types_of,
+    workflow_of,
 };
 use super::{Out, invalid, list, object, under};
 use crate::store::index::card_ref;
 use crate::store::{CardHead, CardRef, Change, EventRow, PlanDetail, Reject, SchemaRow, Snapshot};
-use cardplan_core::card::TITLE_KEY;
+use cardplan_core::card::{Card, TITLE_KEY};
 use cardplan_core::content::{
     self, ContentError, CreateInput, CreateRequest, EditInput, EditRequest, MergeTarget,
 };
 use cardplan_core::module::{
-    Edge, Link, LinkEnd, LinkGraph, PlanSettings, Registry, TypeConfig, links_of,
+    Edge, Link, LinkEnd, LinkGraph, PlanSettings, Registry, TypeConfig, builtin_schema, links_of,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The keys of a card in a file.
-const CARD_KEYS: [&str; 4] = ["code", "title", "fields", "reserved"];
+const CARD_KEYS: [&str; 5] = ["code", "title", "versions", "fields", "reserved"];
 
 /// Built-in schemas only the server writes: a file may not hold them.
 const READ_ONLY: [&str; 2] = ["workflow", "audit"];
@@ -43,6 +44,8 @@ struct Sent {
     merge: Option<Value>,
     /// The numbers it names, `(namespace, value, key, index in its list)`.
     reserved: Vec<(String, String, String, usize)>,
+    /// The versions the file holds for a stored card, if it gives any.
+    versions: Option<BTreeMap<String, u64>>,
 }
 
 /// The `cards` part of a file, upserted by code in the route's plan.
@@ -123,9 +126,11 @@ pub(super) fn cards(
                 None => Vec::new(),
             };
             let reserved = numbers(b.get("reserved"), &at, &live)?;
-            Ok((title, fields, reserved))
+            // A new card's versions are not read: a file may come from another plan.
+            let versions = versions_of(b.get("versions"), &at)?.filter(|_| stored.is_some());
+            Ok((title, fields, reserved, versions))
         })();
-        let (title, fields, reserved) = parsed.map_err(|r| named(r, &code))?;
+        let (title, fields, reserved, versions) = parsed.map_err(|r| named(r, &code))?;
         sent.push(Sent {
             at,
             code,
@@ -134,6 +139,7 @@ pub(super) fn cards(
             stored,
             merge: None,
             reserved,
+            versions,
         });
     }
     // The file's order means nothing: cards are decided, and new ones numbered, by code.
@@ -397,8 +403,8 @@ pub(super) fn cards(
             Some(stored) => {
                 let current = card_of(stored).map_err(bug)?;
                 let versions = current.versions();
-                // The file carries no versions (`?ifVersion` covers the plan's rows), so
-                // each key it names is checked at the version just read: always current.
+                // First at the versions just read (always current), as with no versions
+                // in the file; the file's versions are checked below.
                 let mut if_version: BTreeMap<String, u64> = card
                     .fields
                     .keys()
@@ -419,14 +425,52 @@ pub(super) fn cards(
                     merge_target: card.merge.as_ref().and_then(merge_target),
                     merge_chain: &chain,
                 };
-                let request = EditRequest {
+                let mut request = EditRequest {
                     title: card.title.clone(),
                     fields: card.fields.clone(),
                     if_version,
                     force: false,
                 };
-                let decided = content::edit(registry, &input, &current, &request)
-                    .map_err(|e| refused(e, &versions))?;
+                let first = content::edit(registry, &input, &current, &request);
+                // The versions the file holds: each key the entry names and the write
+                // changes at the file's version, 0 for a group the file does not list. A
+                // key the entry leaves as stored is not checked, so a file applies again
+                // after its own apply; the workflow is not named (a write that moves it is
+                // refused below as `card_active`). When the write is refused, each named key
+                // whose content differs from the stored one is checked, so a stale file
+                // answers the conflict rather than a refusal the core makes after its own
+                // version check (links, merges, type rules).
+                if let Some(file) = &card.versions {
+                    let read = request.if_version.clone();
+                    let checked: Vec<&String> = match &first {
+                        Ok(decided) => read
+                            .keys()
+                            .filter(|k| decided.versions.contains_key(*k))
+                            .collect(),
+                        Err(_) => read
+                            .keys()
+                            .filter(|k| *k == TITLE_KEY || differs(&current, k, &card.fields[*k]))
+                            .collect(),
+                    };
+                    let mut stale = false;
+                    for key in checked {
+                        let held = file.get(key).copied().unwrap_or(0);
+                        if held != read[key] {
+                            request.if_version.insert(key.clone(), held);
+                            stale = true;
+                        }
+                    }
+                    if stale {
+                        // The core's check answers the conflict, with its mismatches.
+                        let decided = content::edit(registry, &input, &current, &request)
+                            .map_err(|e| refused(e, &versions))?;
+                        return Err(bug(format!(
+                            "card {} passed a stale version check: {:?}",
+                            card.code, decided.versions
+                        )));
+                    }
+                }
+                let decided = first.map_err(|e| refused(e, &versions))?;
                 (decided, current.title_v)
             }
         };
@@ -561,6 +605,42 @@ impl Ends<'_> {
         let end = end_with(head, &self.types[&head.plan_id], self.decided).map_err(bug)?;
         self.ends.insert(id, end.clone());
         Ok(Some(end))
+    }
+}
+
+/// Whether a group sent for `card` differs from the stored one: a built-in group in any
+/// field it sends (fields merge), a data group as a whole (it replaces).
+fn differs(card: &Card, name: &str, sent: &Value) -> bool {
+    let stored = card.live(name).cloned().unwrap_or(Value::Null);
+    let field = |v: &Value, f: &str| v.get(f).cloned().unwrap_or(Value::Null);
+    match (builtin_schema(name), sent) {
+        (Some(_), Value::Object(m)) => m.iter().any(|(f, v)| field(&stored, f) != *v),
+        _ => {
+            let mut stored = stored;
+            if let Value::Object(m) = &mut stored {
+                m.remove("_v");
+            }
+            stored != *sent
+        }
+    }
+}
+
+/// A card's `versions` in a file: a mapping of version keys to whole numbers, or
+/// nothing (left out or null). Its shape is checked on a new card too.
+fn versions_of(value: Option<&Value>, at: &str) -> Result<Option<BTreeMap<String, u64>>, Reject> {
+    let path = format!("{at}/versions");
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(m)) => m
+            .iter()
+            .map(|(k, v)| {
+                v.as_u64().map(|v| (k.clone(), v)).ok_or_else(|| {
+                    invalid(&format!("{path}/{}", segment(k)), "expected a whole number")
+                })
+            })
+            .collect::<Result<_, _>>()
+            .map(Some),
+        Some(_) => Err(invalid(&path, "expected a mapping")),
     }
 }
 
