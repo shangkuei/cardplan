@@ -238,16 +238,15 @@ impl Client {
 }
 
 impl Client {
-    /// Sends one request that accepts `accept`; the answer, and for a definite one the
-    /// content type it came with.
+    /// Sends one request that accepts `accept`, with a body of its content type if any;
+    /// the answer, and for a definite one the content type it came with.
     fn exchange(
         &self,
         method: Method,
         path: &str,
-        body: Option<&[u8]>,
+        body: Option<(&[u8], &str)>,
         write_id: Option<&str>,
         accept: &str,
-        content_type: &str,
         claim_id: Option<&str>,
     ) -> (Answer, Option<String>) {
         let mut request = self
@@ -285,7 +284,7 @@ impl Client {
                 }
             }
         }
-        if let Some(body) = body {
+        if let Some((body, content_type)) = body {
             request = request
                 .header(reqwest::header::CONTENT_TYPE, content_type)
                 .body(body.to_vec());
@@ -349,16 +348,9 @@ impl Api for Client {
         write_id: Option<&str>,
         content_type: &str,
     ) -> Answer {
-        self.exchange(
-            method,
-            path,
-            body,
-            write_id,
-            "application/json",
-            content_type,
-            None,
-        )
-        .0
+        let body = body.map(|b| (b, content_type));
+        self.exchange(method, path, body, write_id, "application/json", None)
+            .0
     }
 
     fn server(&self) -> &Server {
@@ -368,7 +360,7 @@ impl Api for Client {
     fn get_claimed(&self, path: &str, claim_id: &str) -> Result<Value, Failure> {
         let accept = "application/json";
         match self
-            .exchange(Method::Get, path, None, None, accept, "", Some(claim_id))
+            .exchange(Method::Get, path, None, None, accept, Some(claim_id))
             .0
         {
             Answer::Definite { status, body } => parse(status, &body),
@@ -377,7 +369,7 @@ impl Api for Client {
     }
 
     fn get_as(&self, path: &str, media: &str) -> Result<String, Failure> {
-        let (answer, kind) = self.exchange(Method::Get, path, None, None, media, "", None);
+        let (answer, kind) = self.exchange(Method::Get, path, None, None, media, None);
         let (status, body) = match answer {
             Answer::Definite { status, body } => (status, body),
             Answer::Unknown { reason } | Answer::NotSent { reason } => {
