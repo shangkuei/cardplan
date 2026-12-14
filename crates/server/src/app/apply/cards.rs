@@ -406,24 +406,15 @@ pub(super) fn cards(
             Some(stored) => {
                 let current = card_of(stored).map_err(bug)?;
                 let versions = current.versions();
-                // Each key the file names is checked at the version the file holds (0 for
-                // a group the card had not), or, with no versions in the file, at the
-                // version just read: always current. A merge or unmerge checks the
-                // workflow version the file holds too.
-                let held = |k: &str| match &card.versions {
-                    Some(file) => file.get(k).copied().unwrap_or(0),
-                    None => versions.get(k).copied().unwrap_or(0),
-                };
-                let mut if_version: BTreeMap<String, u64> =
-                    card.fields.keys().map(|k| (k.clone(), held(k))).collect();
+                // Each key the entry names is checked at the version just read (always
+                // current), as with no versions in the file.
+                let mut if_version: BTreeMap<String, u64> = card
+                    .fields
+                    .keys()
+                    .map(|k| (k.clone(), versions.get(k).copied().unwrap_or(0)))
+                    .collect();
                 if card.title.is_some() {
-                    if_version.insert(TITLE_KEY.to_owned(), held(TITLE_KEY));
-                }
-                if let Some(file) = &card.versions
-                    && card.fields.contains_key("lifecycle")
-                    && let Some(v) = file.get(WORKFLOW_KEY)
-                {
-                    if_version.insert(WORKFLOW_KEY.to_owned(), *v);
+                    if_version.insert(TITLE_KEY.to_owned(), current.title_v);
                 }
                 let input = EditInput {
                     owner: true,
@@ -437,14 +428,33 @@ pub(super) fn cards(
                     merge_target: card.merge.as_ref().and_then(merge_target),
                     merge_chain: &chain,
                 };
-                let request = EditRequest {
+                let mut request = EditRequest {
                     title: card.title.clone(),
                     fields: card.fields.clone(),
                     if_version,
                     force: false,
                 };
-                let decided = content::edit(registry, &input, &current, &request)
+                let mut decided = content::edit(registry, &input, &current, &request)
                     .map_err(|e| refused(e, &versions))?;
+                // The versions the file holds: each key the write changes at the file's
+                // version, 0 for a group the file does not list. A key the file names but
+                // leaves as stored is not checked, so a file applies again after its own
+                // apply. (A write that moves the workflow is refused below as `card_active`.)
+                if let Some(file) = &card.versions {
+                    let mut stale = false;
+                    for key in decided.versions.keys() {
+                        let held = file.get(key).copied().unwrap_or(0);
+                        if held != versions.get(key).copied().unwrap_or(0) {
+                            request.if_version.insert(key.clone(), held);
+                            stale = true;
+                        }
+                    }
+                    if stale {
+                        // The core's check answers the conflict, with its mismatches.
+                        decided = content::edit(registry, &input, &current, &request)
+                            .map_err(|e| refused(e, &versions))?;
+                    }
+                }
                 (decided, current.title_v)
             }
         };
@@ -582,10 +592,8 @@ impl Ends<'_> {
     }
 }
 
-/// The numbers a card's `reserved` names, as a reservation takes them: each once in the
-/// file. Left out or null names none.
 /// A card's `versions` in a file: a mapping of version keys to whole numbers, or
-/// nothing (left out or null).
+/// nothing (left out or null). Its shape is checked on a new card too.
 fn versions_of(value: Option<&Value>, at: &str) -> Result<Option<BTreeMap<String, u64>>, Reject> {
     let path = format!("{at}/versions");
     match value {
@@ -603,6 +611,8 @@ fn versions_of(value: Option<&Value>, at: &str) -> Result<Option<BTreeMap<String
     }
 }
 
+/// The numbers a card's `reserved` names, as a reservation takes them: each once in the
+/// file. Left out or null names none.
 fn numbers(
     value: Option<&Value>,
     at: &str,

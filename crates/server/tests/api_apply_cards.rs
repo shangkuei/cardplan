@@ -947,18 +947,17 @@ async fn exported_card_versions_refuse_a_file_older_than_the_card() {
     let file = "cards: [{code: A1, versions: {title: 2}, fields: {lifecycle: {merged_into: B1}}}]";
     let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    // A merge also checks the workflow version the file holds.
-    let now = card(&s, "A1").await["versions"].clone();
-    let mut stale = now.clone();
-    stale["workflow"] = json!(now["workflow"].as_u64().unwrap() + 1);
-    for (versions, status) in [(&now, StatusCode::OK), (&stale, StatusCode::CONFLICT)] {
-        let v = serde_json::to_string(versions).unwrap();
-        let file = format!(
-            "cards: [{{code: A1, versions: {v}, fields: {{lifecycle: {{merged_into: B1}}}}}}]"
-        );
-        let (got, body) = s.post_text(CHECK, &s.owner, None, &file).await;
-        assert_eq!(got, status, "{file}: {body}");
+    // A file applies again after its own apply; a data group changed since is a conflict.
+    let now = serde_json::to_string(&card(&s, "A1").await["versions"]).unwrap();
+    let file = format!("cards: [{{code: A1, versions: {now}, fields: {{extra: {{model: m2}}}}}}]");
+    for key in ["w2", "w3"] {
+        let (status, body) = s.post_text(APPLY, &s.owner, Some(key), &file).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
     }
+    let file = format!("cards: [{{code: A1, versions: {now}, fields: {{extra: {{model: m3}}}}}}]");
+    let (status, body) = s.post_text(CHECK, &s.owner, None, &file).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["detail"]["mismatches"][0]["key"], "extra", "{body}");
     // Without versions, or with null, nothing is checked.
     for file in [
         "cards: [{code: A1, title: Again}]",
