@@ -15,12 +15,12 @@ use super::super::status::{
 use super::{Out, invalid, list, object, under};
 use crate::store::index::card_ref;
 use crate::store::{CardHead, CardRef, Change, EventRow, PlanDetail, Reject, SchemaRow, Snapshot};
-use cardplan_core::card::TITLE_KEY;
+use cardplan_core::card::{Card, TITLE_KEY};
 use cardplan_core::content::{
     self, ContentError, CreateInput, CreateRequest, EditInput, EditRequest, MergeTarget,
 };
 use cardplan_core::module::{
-    Edge, Link, LinkEnd, LinkGraph, PlanSettings, Registry, TypeConfig, links_of,
+    Edge, Link, LinkEnd, LinkGraph, PlanSettings, Registry, TypeConfig, builtin_schema, links_of,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -436,22 +436,26 @@ pub(super) fn cards(
                 // changes at the file's version, 0 for a group the file does not list. A
                 // key the entry leaves as stored is not checked, so a file applies again
                 // after its own apply; the workflow is not named (a write that moves it is
-                // refused below as `card_active`). When the write is refused, every named
-                // key is checked, so a stale file answers the conflict, not what its old
-                // content breaks.
+                // refused below as `card_active`). When the write is refused, each named key
+                // whose content differs from the stored one is checked, so a stale file
+                // answers the conflict rather than a refusal the core makes after its own
+                // version check (links, merges, type rules).
                 if let Some(file) = &card.versions {
-                    let named = request.if_version.clone();
+                    let read = request.if_version.clone();
                     let checked: Vec<&String> = match &first {
-                        Ok(decided) => named
+                        Ok(decided) => read
                             .keys()
                             .filter(|k| decided.versions.contains_key(*k))
                             .collect(),
-                        Err(_) => named.keys().collect(),
+                        Err(_) => read
+                            .keys()
+                            .filter(|k| *k == TITLE_KEY || differs(&current, k, &card.fields[*k]))
+                            .collect(),
                     };
                     let mut stale = false;
                     for key in checked {
                         let held = file.get(key).copied().unwrap_or(0);
-                        if held != named[key] {
+                        if held != read[key] {
                             request.if_version.insert(key.clone(), held);
                             stale = true;
                         }
@@ -601,6 +605,23 @@ impl Ends<'_> {
         let end = end_with(head, &self.types[&head.plan_id], self.decided).map_err(bug)?;
         self.ends.insert(id, end.clone());
         Ok(Some(end))
+    }
+}
+
+/// Whether a group sent for `card` differs from the stored one: a built-in group in any
+/// field it sends (fields merge), a data group as a whole (it replaces).
+fn differs(card: &Card, name: &str, sent: &Value) -> bool {
+    let stored = card.live(name).cloned().unwrap_or(Value::Null);
+    let field = |v: &Value, f: &str| v.get(f).cloned().unwrap_or(Value::Null);
+    match (builtin_schema(name), sent) {
+        (Some(_), Value::Object(m)) => m.iter().any(|(f, v)| field(&stored, f) != *v),
+        _ => {
+            let mut stored = stored;
+            if let Value::Object(m) = &mut stored {
+                m.remove("_v");
+            }
+            stored != *sent
+        }
     }
 }
 

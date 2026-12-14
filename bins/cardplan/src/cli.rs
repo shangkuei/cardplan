@@ -131,7 +131,8 @@ pub enum Command {
     Reserve(ReserveArgs),
     /// Print a plan's content as YAML, for a backup or a batch edit: its settings,
     /// lanes, phases, links, schemas (the project layer read-only), milestones, decisions,
-    /// findings, and its cards with their live reserved numbers. Card states, claims,
+    /// findings, and its cards with their live reserved numbers and versions (an apply
+    /// refuses a change to a group edited since, 409). Card states, claims,
     /// notes, the inbox and events are not content and stay out. On a terminal, hidden
     /// characters show as `?`: redirect to a file for an exact copy.
     Export {

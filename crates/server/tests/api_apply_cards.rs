@@ -978,6 +978,10 @@ async fn exported_card_versions_refuse_a_file_older_than_the_card() {
     );
     let (status, body) = s.post_text(CHECK, &s.owner, None, &file).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    // The group its own apply changed, sent as stored, is not checked: the real refusal.
+    let mine = file.replace("m4", "m2");
+    let (status, body) = s.post_text(CHECK, &s.owner, None, &mine).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     let file = file.replace(&format!("versions: {now}, "), "");
     let (status, body) = s.post_text(CHECK, &s.owner, None, &file).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
