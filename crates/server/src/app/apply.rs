@@ -518,7 +518,7 @@ impl ApplyLogic<'_> {
             }
         }
         let changed = changed_settings(&next, plan);
-        // Cards the same file adds count: they would be created in the old workflow.
+        // A file that holds cards counts: new ones would start in the old workflow.
         let adds_cards = f
             .get("cards")
             .and_then(Value::as_array)

@@ -521,3 +521,35 @@ async fn an_apply_keeps_status_and_a_stored_title_as_exported() {
         .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
 }
+
+#[tokio::test]
+async fn a_rows_refusal_names_its_card_and_data_schemas_replace_whole() {
+    let s = server().await;
+    let (status, body) = s
+        .post_text(
+            CHECK,
+            &s.owner,
+            None,
+            "cards: [{code: A1, fields: {workflow: {state: done}}}]",
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["detail"]["card"], "A1", "{body}");
+    // Another plan's code answers its conflict before the row's own errors.
+    let (status, body) = s
+        .post_text(CHECK, &s.owner, None, "cards: [{code: B1, title: ''}]")
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    // A data schema the file writes replaces the stored one whole.
+    let (status, body) = s
+        .post_text(
+            APPLY,
+            &s.owner,
+            Some("w"),
+            "cards: [{code: A1, fields: {extra: {}}}]",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let a1 = card(&s, "A1").await;
+    assert!(a1["fields"]["extra"].get("model").is_none(), "{a1}");
+}

@@ -71,24 +71,6 @@ pub(super) fn cards(
             return Err(invalid(&format!("{at}/code"), "given twice"));
         }
         let stored = work.cards.iter().find(|c| c.code == code).cloned();
-        // As on a create or an edit: stored trimmed. The stored title, as exported, is no
-        // change even where today's rule would refuse it.
-        let title = match b.get("title") {
-            None => None,
-            Some(Value::String(t)) if stored.as_ref().is_some_and(|s| s.title == *t) => None,
-            Some(Value::String(t)) if valid_title(t) => Some(t.trim().to_owned()),
-            Some(_) => {
-                return Err(invalid(
-                    &format!("{at}/title"),
-                    &format!("expected a title of 1 to {MAX_TITLE_CHARS} characters"),
-                ));
-            }
-        };
-        let fields = match b.get("fields") {
-            None | Some(Value::Null) => Map::new(),
-            Some(Value::Object(m)) => m.clone(),
-            Some(_) => return Err(invalid(&format!("{at}/fields"), "expected a mapping")),
-        };
         if let Some(other) = stored.as_ref().filter(|c| c.plan_id != plan.row.id) {
             let slug = work
                 .plans
@@ -101,14 +83,37 @@ pub(super) fn cards(
                 json!({"constraint": "card_code_taken", "path": format!("{at}/code"), "plan": slug}),
             ));
         }
-        // A stored card whose fields don't read refuses here, before anything indexes them.
-        if let Some(s) = &stored {
-            card_of(s).map_err(bug)?;
-        }
-        if stored.is_none() && title.is_none() {
-            return Err(invalid(&format!("{at}/title"), "required"));
-        }
-        reserved_unchanged(work, stored.as_ref(), b.get("reserved"), &at)?;
+        // Every refusal of a row names its card.
+        let parsed = (|| -> Result<_, Reject> {
+            // As on a create or an edit: stored trimmed. The stored title, as exported, is no
+            // change even where today's rule would refuse it.
+            let title = match b.get("title") {
+                None => None,
+                Some(Value::String(t)) if stored.as_ref().is_some_and(|s| s.title == *t) => None,
+                Some(Value::String(t)) if valid_title(t) => Some(t.trim().to_owned()),
+                Some(_) => {
+                    return Err(invalid(
+                        &format!("{at}/title"),
+                        &format!("expected a title of 1 to {MAX_TITLE_CHARS} characters"),
+                    ));
+                }
+            };
+            let fields = match b.get("fields") {
+                None | Some(Value::Null) => Map::new(),
+                Some(Value::Object(m)) => m.clone(),
+                Some(_) => return Err(invalid(&format!("{at}/fields"), "expected a mapping")),
+            };
+            // A stored card whose fields don't read refuses here, before anything indexes them.
+            if let Some(s) = &stored {
+                card_of(s).map_err(bug)?;
+            }
+            if stored.is_none() && title.is_none() {
+                return Err(invalid(&format!("{at}/title"), "required"));
+            }
+            reserved_unchanged(work, stored.as_ref(), b.get("reserved"), &at)?;
+            Ok((title, fields))
+        })();
+        let (title, fields) = parsed.map_err(|r| named(r, &code))?;
         sent.push(Sent {
             at,
             code,
@@ -128,7 +133,8 @@ pub(super) fn cards(
     // Stored references name stored cards only, so a dangling id never reads as a new card.
     let codes: BTreeMap<i64, &str> = work.cards.iter().map(|c| (c.id, c.code.as_str())).collect();
     for card in &mut sent {
-        prepare(card, &ids, &codes)?;
+        let code = card.code.clone();
+        prepare(card, &ids, &codes).map_err(|r| named(r, &code))?;
     }
 
     let workflow = workflow_of(work).map_err(bug)?;
