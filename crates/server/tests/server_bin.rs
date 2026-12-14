@@ -10,6 +10,21 @@ fn server(args: &[&str]) -> std::process::Output {
         .unwrap()
 }
 
+/// Waits for the first line a running server writes to stderr, and keeps reading the
+/// rest on a thread: a server that writes into a closed pipe panics and exits.
+fn first_line(stderr: std::process::ChildStderr) -> String {
+    use std::io::{BufRead, BufReader};
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut stderr = BufReader::new(stderr);
+        let mut line = String::new();
+        let _ = stderr.read_line(&mut line);
+        let _ = tx.send(line);
+        let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+    });
+    rx.recv_timeout(Duration::from_secs(30)).unwrap()
+}
+
 #[tokio::test]
 async fn migrate_then_bootstrap_prints_a_working_owner_token_once() {
     let dir = std::env::temp_dir().join(format!("cardplan-bin-{}", std::process::id()));
@@ -85,7 +100,6 @@ fn serve_refuses_to_start_without_a_secret() {
 
 #[test]
 fn serve_starts_with_a_secret() {
-    use std::io::{BufRead, BufReader};
     let dir = std::env::temp_dir().join(format!("cardplan-bin-serve-ok-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -110,14 +124,7 @@ fn serve_starts_with_a_secret() {
             .spawn()
             .unwrap(),
     );
-    let stderr = child.0.stderr.take().unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut line = String::new();
-        let _ = BufReader::new(stderr).read_line(&mut line);
-        let _ = tx.send(line);
-    });
-    let line = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    let line = first_line(child.0.stderr.take().unwrap());
     assert!(child.0.try_wait().unwrap().is_none(), "exited: {line}");
     assert!(line.contains("ready"), "{line}");
     assert!(!line.contains(&secret), "{line}");
@@ -164,7 +171,6 @@ fn serve_starts_with_a_secret() {
 
 #[test]
 fn serve_reads_its_settings_from_a_config_file() {
-    use std::io::{BufRead, BufReader};
     let dir = std::env::temp_dir().join(format!("cardplan-bin-config-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -198,14 +204,7 @@ fn serve_reads_its_settings_from_a_config_file() {
             .spawn()
             .unwrap(),
     );
-    let stderr = child.0.stderr.take().unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut lines = BufReader::new(stderr).lines();
-        let first = lines.next().and_then(Result::ok).unwrap_or_default();
-        let _ = tx.send(first);
-    });
-    let line = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    let line = first_line(child.0.stderr.take().unwrap());
     assert!(child.0.try_wait().unwrap().is_none(), "exited: {line}");
     assert!(line.contains("ready"), "{line}");
     assert!(line.contains(db.to_str().unwrap()), "{line}");
