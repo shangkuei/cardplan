@@ -673,6 +673,19 @@ async fn a_merge_that_moves_an_active_card_is_refused() {
             .contains("--unmerge"),
         "{body}"
     );
+    // A stale workflow version in the file does not turn that into a conflict.
+    let mut versions = card(&s, "A1").await["versions"].clone();
+    versions["workflow"] = json!(0);
+    let v = serde_json::to_string(&versions).unwrap();
+    let file = format!(
+        "cards: [{{code: A1, versions: {v}, fields: {{lifecycle: {{merged_into: null}}}}}}]"
+    );
+    let (status, body) = s.post_text(CHECK, &s.owner, None, &file).await;
+    assert_eq!(
+        (status, &body["code"]),
+        (StatusCode::UNPROCESSABLE_ENTITY, &json!("card_active")),
+        "{body}"
+    );
     let a1 = card(&s, "A1").await;
     assert_eq!(a1["fields"]["workflow"]["state"], "doing", "{a1}");
 }
@@ -958,6 +971,16 @@ async fn exported_card_versions_refuse_a_file_older_than_the_card() {
     let (status, body) = s.post_text(CHECK, &s.owner, None, &file).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["detail"]["mismatches"][0]["key"], "extra", "{body}");
+    // A stale file that a later check refuses (here a link to itself) answers the
+    // conflict first, as a card edit checks versions before links.
+    let file = format!(
+        "cards: [{{code: A1, versions: {now}, fields: {{extra: {{model: m4}}, links: {{items: [{{to: A1, kind: start}}]}}}}}}]"
+    );
+    let (status, body) = s.post_text(CHECK, &s.owner, None, &file).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let file = file.replace(&format!("versions: {now}, "), "");
+    let (status, body) = s.post_text(CHECK, &s.owner, None, &file).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     // Without versions, or with null, nothing is checked.
     for file in [
         "cards: [{code: A1, title: Again}]",

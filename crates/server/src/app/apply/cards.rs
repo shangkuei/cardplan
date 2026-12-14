@@ -29,10 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const CARD_KEYS: [&str; 5] = ["code", "title", "versions", "fields", "reserved"];
 
 /// Built-in schemas only the server writes: a file may not hold them.
-const READ_ONLY: [&str; 2] = [WORKFLOW_KEY, "audit"];
-
-/// The workflow schema's key.
-const WORKFLOW_KEY: &str = "workflow";
+const READ_ONLY: [&str; 2] = ["workflow", "audit"];
 
 /// A card of the file, its fields ready for the core (link targets as ids).
 struct Sent {
@@ -406,8 +403,8 @@ pub(super) fn cards(
             Some(stored) => {
                 let current = card_of(stored).map_err(bug)?;
                 let versions = current.versions();
-                // Each key the entry names is checked at the version just read (always
-                // current), as with no versions in the file.
+                // First at the versions just read (always current), as with no versions
+                // in the file; the file's versions are checked below.
                 let mut if_version: BTreeMap<String, u64> = card
                     .fields
                     .keys()
@@ -434,27 +431,42 @@ pub(super) fn cards(
                     if_version,
                     force: false,
                 };
-                let mut decided = content::edit(registry, &input, &current, &request)
-                    .map_err(|e| refused(e, &versions))?;
-                // The versions the file holds: each key the write changes at the file's
-                // version, 0 for a group the file does not list. A key the file names but
-                // leaves as stored is not checked, so a file applies again after its own
-                // apply. (A write that moves the workflow is refused below as `card_active`.)
+                let first = content::edit(registry, &input, &current, &request);
+                // The versions the file holds: each key the entry names and the write
+                // changes at the file's version, 0 for a group the file does not list. A
+                // key the entry leaves as stored is not checked, so a file applies again
+                // after its own apply; the workflow is not named (a write that moves it is
+                // refused below as `card_active`). When the write is refused, every named
+                // key is checked, so a stale file answers the conflict, not what its old
+                // content breaks.
                 if let Some(file) = &card.versions {
+                    let named = request.if_version.clone();
+                    let checked: Vec<&String> = match &first {
+                        Ok(decided) => named
+                            .keys()
+                            .filter(|k| decided.versions.contains_key(*k))
+                            .collect(),
+                        Err(_) => named.keys().collect(),
+                    };
                     let mut stale = false;
-                    for key in decided.versions.keys() {
+                    for key in checked {
                         let held = file.get(key).copied().unwrap_or(0);
-                        if held != versions.get(key).copied().unwrap_or(0) {
+                        if held != named[key] {
                             request.if_version.insert(key.clone(), held);
                             stale = true;
                         }
                     }
                     if stale {
                         // The core's check answers the conflict, with its mismatches.
-                        decided = content::edit(registry, &input, &current, &request)
+                        let decided = content::edit(registry, &input, &current, &request)
                             .map_err(|e| refused(e, &versions))?;
+                        return Err(bug(format!(
+                            "card {} passed a stale version check: {:?}",
+                            card.code, decided.versions
+                        )));
                     }
                 }
+                let decided = first.map_err(|e| refused(e, &versions))?;
                 (decided, current.title_v)
             }
         };
