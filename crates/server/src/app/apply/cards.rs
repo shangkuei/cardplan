@@ -183,6 +183,9 @@ pub(super) fn cards(
                 }
                 if let (Some(to), Some(f)) = (&card.merge, head.fields.as_object_mut()) {
                     let lifecycle = f.entry("lifecycle").or_insert_with(|| json!({}));
+                    if !lifecycle.is_object() {
+                        *lifecycle = json!({});
+                    }
                     lifecycle["merged_into"] = to.clone();
                 }
             }
@@ -355,7 +358,8 @@ pub(super) fn cards(
                         };
                         let mut merged = content::edit(registry, &input, &created.card, &request)
                             .map_err(|e| refused(e, &versions))?;
-                        merged.index_rows = created.index_rows;
+                        // The create's rows with the merge's.
+                        merged.index_rows.extend(created.index_rows);
                         merged.versions = merged.card.versions();
                         merged
                     }
@@ -439,6 +443,11 @@ pub(super) fn cards(
             None => {
                 event.card = Some(CardRef::New(inserted));
                 event.to_state = Some(initial.clone());
+                if let (Some(to), Some(p)) =
+                    (content::merge_of(&decided.card), event.payload.as_mut())
+                {
+                    p["merged_into"] = json!({ "from": null, "to": to });
+                }
                 out.changes.push(Change::InsertCard {
                     id: Some(id),
                     code: card.code.clone(),
@@ -551,7 +560,7 @@ fn numbers(
         let Some((value, key)) = n.get("value").and_then(Value::as_str).and_then(number) else {
             return Err(invalid(
                 &format!("{path}/value"),
-                "expected a number that shows",
+                "expected a number that shows, as text",
             ));
         };
         if !taken.insert((namespace.to_owned(), key.clone())) {
@@ -591,11 +600,7 @@ fn reserve(
         .ok_or_else(|| bug("a card of the file is not loaded"))?;
     let mark = if head.archived {
         Some("card_archived")
-    } else if head
-        .fields
-        .pointer("/lifecycle/merged_into")
-        .is_some_and(|m| !m.is_null())
-    {
+    } else if super::super::card::merged(head) {
         Some("card_merged")
     } else {
         None
@@ -689,10 +694,7 @@ fn prepare(
                         ));
                     }
                 };
-                // A new card starts unmerged.
-                if !(to.is_null() && card.stored.is_none()) {
-                    card.merge = Some(to.clone());
-                }
+                card.merge = Some(to.clone());
                 if card.stored.is_some() {
                     card.fields
                         .insert("lifecycle".into(), json!({ "merged_into": to }));

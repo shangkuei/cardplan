@@ -606,6 +606,16 @@ async fn a_file_merges_and_unmerges_cards_by_code() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let n3 = card(&s, "N3").await;
     assert_eq!(n3["fields"]["lifecycle"]["merged_into"], "N2", "{n3}");
+    // Its merge is indexed, as merge chains are read from the index.
+    let id = n3["id"].as_i64().unwrap();
+    let into = card(&s, "N2").await["id"].to_string();
+    assert!(
+        s.index(id)
+            .await
+            .contains(&("lifecycle.merged_into".to_owned(), into)),
+        "{:?}",
+        s.index(id).await
+    );
     // Merges may not loop, even through cards of the same file.
     let file = "cards: [{code: N2, fields: {lifecycle: {merged_into: N3}}}]";
     let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
@@ -703,5 +713,84 @@ async fn numbers_follow_the_reservation_rules() {
         (status, &body["code"]),
         (StatusCode::UNPROCESSABLE_ENTITY, &json!("card_merged")),
         "{body}"
+    );
+}
+
+#[tokio::test]
+async fn merge_and_number_refusals_follow_the_card_rules() {
+    let s = server().await;
+    sql(
+        &s,
+        &stored(
+            3,
+            "A4",
+            1,
+            r#", "lifecycle": {"_v": 1, "archived_at": "2026-12-10T09:00:00.000Z"},
+        "links": {"_v": 1, "items": []}"#,
+        ),
+    )
+    .await;
+    sql(&s, "UPDATE plan SET status = 'archived' WHERE id = 2").await;
+    for (file, code) in [
+        (
+            "cards: [{code: A1, fields: {lifecycle: {merged_into: A4}}}]",
+            "card_archived",
+        ),
+        (
+            "cards: [{code: A1, fields: {lifecycle: {merged_into: B1}}}]",
+            "plan_archived",
+        ),
+        (
+            "cards: [{code: A1, fields: {lifecycle: {merged_into: A1}}}]",
+            "field_invalid",
+        ),
+        (
+            "cards: [{code: A4, reserved: [{namespace: adr, value: '1'}]}]",
+            "card_archived",
+        ),
+        (
+            "cards: [{code: N1, title: t, fields: {type: {name: code}, lifecycle: {merged_into: A1}}, reserved: [{namespace: adr, value: '1'}]}]",
+            "card_merged",
+        ),
+    ] {
+        let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{file}: {body}");
+        assert_eq!(body["code"], code, "{file}: {body}");
+    }
+    sql(&s, "UPDATE plan SET status = 'active' WHERE id = 2").await;
+    // A number taken already is the reservation conflict, in a check too, writing nothing.
+    sql(
+        &s,
+        "INSERT INTO reservation (namespace, value, value_key, card_id, reserved_at, released_at)
+             VALUES ('adr', '8', '8', 2, 't2', NULL)",
+    )
+    .await;
+    let events = s.events().await.len();
+    let file = "cards: [{code: A1, title: Renamed, reserved: [{namespace: adr, value: '8'}]}]";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["detail"]["constraint"], "reservation_taken", "{body}");
+    assert_eq!(s.events().await.len(), events);
+    assert_eq!(card(&s, "A1").await["title"], "A1");
+    // Unmerging a card and giving it a number in one file; one event per number.
+    sql(
+        &s,
+        "UPDATE card SET fields = json_set(fields, '$.lifecycle.merged_into', 2) WHERE id = 1",
+    )
+    .await;
+    let file = "cards: [{code: A1, fields: {lifecycle: {merged_into: null}}, reserved: [{namespace: adr, value: '1'}, {namespace: rfc, value: '1'}]}]";
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w"), file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let kinds: Vec<String> = s
+        .events()
+        .await
+        .into_iter()
+        .skip(events)
+        .map(|e| e.0)
+        .collect();
+    assert_eq!(
+        kinds,
+        ["content", "reservation", "reservation"],
+        "{kinds:?}"
     );
 }
