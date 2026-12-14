@@ -15,14 +15,15 @@ use super::plan::{
 };
 use super::plan_rows::{self, plan_of};
 use super::project::{bug, invalid};
+use super::reservation::number;
 use super::schema::{TYPE, plan_layer, refused};
 use super::status::segment;
 use super::write::App;
 use super::{decision, finding};
 use crate::store::{
-    Base, CardRow, Change, Decision, EventRow, Outcome, PlanDetail, PlanFinding, PlanMilestone,
-    ReadPlan, Reject, SchemaRow, Section, Snapshot, StoreError, WriteLogic, WriteRequest,
-    WriteStore,
+    Base, CardRow, Change, Decision, EventRow, NumberKey, Outcome, PlanDetail, PlanFinding,
+    PlanMilestone, ReadPlan, Reject, SchemaRow, Section, Snapshot, StoreError, WriteLogic,
+    WriteRequest, WriteStore,
 };
 use cardplan_core::module::{Registry, TypeConfig};
 use cardplan_core::schema::{Layer, SchemaDef, check_project_change};
@@ -321,6 +322,8 @@ struct Diff {
     findings_changed: Vec<i64>,
     cards_added: Vec<String>,
     cards_changed: Vec<String>,
+    /// Numbers reserved for the file's cards, `{card, namespace, value}`.
+    cards_reserved: Vec<Value>,
 }
 
 impl Diff {
@@ -331,7 +334,11 @@ impl Diff {
             "milestones": {"added": self.milestones_added, "changed": self.milestones_changed},
             "decisions": {"added": self.decisions_added, "superseded": self.decisions_superseded},
             "findings": {"added": self.findings_added, "changed": self.findings_changed},
-            "cards": {"added": self.cards_added, "changed": self.cards_changed},
+            "cards": {
+                "added": self.cards_added,
+                "changed": self.cards_changed,
+                "reserved": self.cards_reserved,
+            },
         })
     }
 
@@ -917,11 +924,31 @@ impl WriteLogic for ApplyLogic<'_> {
     fn plan_reads(&self, base: &Base, request: &WriteRequest) -> ReadPlan {
         // What only cards need is read only for a file that holds some; a file that
         // doesn't parse is refused by `decide`.
-        let cards = file(request).is_ok_and(|f| {
+        let f = file(request).ok();
+        let cards = f.as_ref().is_some_and(|f| {
             f.get("cards")
                 .and_then(Value::as_array)
                 .is_some_and(|c| !c.is_empty())
         });
+        // The numbers the cards name, to find the ones taken already.
+        let numbers = f
+            .as_ref()
+            .and_then(|f| f.get("cards"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c.get("reserved").and_then(Value::as_array))
+            .flatten()
+            .filter_map(|n| {
+                let namespace = n.get("namespace")?.as_str()?.to_owned();
+                let (_, key) = number(n.get("value")?.as_str()?)?;
+                Some(NumberKey { namespace, key })
+            })
+            .collect::<Vec<_>>();
+        // Each once: a holder is read per number.
+        let mut numbers = numbers;
+        numbers.sort_by(|a, b| (&a.namespace, &a.key).cmp(&(&b.namespace, &b.key)));
+        numbers.dedup();
         plan_rows::reads(
             base,
             ReadPlan {
@@ -936,6 +963,8 @@ impl WriteLogic for ApplyLogic<'_> {
                 decisions: cards,
                 plan_reserved: cards,
                 plan_recorded: cards,
+                archived_plans: cards,
+                numbers,
                 ..ReadPlan::default()
             },
         )

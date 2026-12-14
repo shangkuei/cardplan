@@ -55,7 +55,7 @@ fn nothing() -> Value {
         "milestones": {"added": [], "changed": []},
         "decisions": {"added": [], "superseded": []},
         "findings": {"added": [], "changed": []},
-        "cards": {"added": [], "changed": []},
+        "cards": {"added": [], "changed": [], "reserved": []},
     })
 }
 
@@ -110,7 +110,7 @@ async fn a_file_upserts_the_plans_rows_by_their_keys() {
         "milestones": {"added": ["M2"], "changed": ["M1"]},
         "decisions": {"added": [], "superseded": []},
         "findings": {"added": [4], "changed": [1]},
-        "cards": {"added": [], "changed": []},
+        "cards": {"added": [], "changed": [], "reserved": []},
     });
     let (status, body) = s.post_text(CHECK, &s.owner, None, CHANGES).await;
     assert_eq!(

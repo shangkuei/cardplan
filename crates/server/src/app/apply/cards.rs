@@ -1,18 +1,22 @@
 //! The cards of a plan file, upserted by code in one batch. Every card is checked against
 //! the batch's final state (the stored cards with the file's cards written over them,
 //! new cards under the ids they get), so the result does not depend on the file's order.
+//! Merges follow the merge rules over the final state's merges; numbers follow the
+//! reservation rules, and the ones a file leaves out are kept.
 
 use super::super::create::{refusal, valid_code};
 use super::super::plan::reject;
 use super::super::project::{MAX_TITLE_CHARS, valid_title};
+use super::super::reservation::{number, valid_namespace};
 use super::super::status::{
     Refs, card_of, data_schemas, end_with, indexed_paths, link_changes, types_of, workflow_of,
 };
 use super::{Out, invalid, list, object, under};
+use crate::store::index::card_ref;
 use crate::store::{CardHead, CardRef, Change, EventRow, PlanDetail, Reject, SchemaRow, Snapshot};
 use cardplan_core::card::TITLE_KEY;
 use cardplan_core::content::{
-    self, ContentError, CreateInput, CreateRequest, EditInput, EditRequest,
+    self, ContentError, CreateInput, CreateRequest, EditInput, EditRequest, MergeTarget,
 };
 use cardplan_core::module::{
     Edge, Link, LinkEnd, LinkGraph, PlanSettings, Registry, TypeConfig, links_of,
@@ -35,6 +39,10 @@ struct Sent {
     fields: Map<String, Value>,
     /// The stored card with its code, if any.
     stored: Option<CardHead>,
+    /// The merge the file changes to: the target's id, or null to unmerge.
+    merge: Option<Value>,
+    /// The numbers it names, `(namespace, value, key, index in its list)`.
+    reserved: Vec<(String, String, String, usize)>,
 }
 
 /// The `cards` part of a file, upserted by code in the route's plan.
@@ -110,20 +118,39 @@ pub(super) fn cards(
             if stored.is_none() && title.is_none() {
                 return Err(invalid(&format!("{at}/title"), "required"));
             }
-            reserved_unchanged(work, stored.as_ref(), b.get("reserved"), &at)?;
-            Ok((title, fields))
+            let live: Vec<&(i64, String, String, String)> = match &stored {
+                Some(s) => work.plan_reserved.iter().filter(|r| r.0 == s.id).collect(),
+                None => Vec::new(),
+            };
+            let reserved = numbers(b.get("reserved"), &at, &live)?;
+            Ok((title, fields, reserved))
         })();
-        let (title, fields) = parsed.map_err(|r| named(r, &code))?;
+        let (title, fields, reserved) = parsed.map_err(|r| named(r, &code))?;
         sent.push(Sent {
             at,
             code,
             title,
             fields,
             stored,
+            merge: None,
+            reserved,
         });
     }
     // The file's order means nothing: cards are decided, and new ones numbered, by code.
     sent.sort_by(|a, b| a.code.cmp(&b.code));
+    // Each number once in the file, by namespace and key: a repeat is blamed on the card
+    // later by code, or later in its own list.
+    let mut taken = BTreeSet::new();
+    for card in &sent {
+        for (namespace, _, key, j) in &card.reserved {
+            if !taken.insert((namespace.clone(), key.clone())) {
+                return Err(named(
+                    invalid(&format!("{}/reserved/{j}", card.at), "given twice"),
+                    &card.code,
+                ));
+            }
+        }
+    }
     let next_id = work.next_card_id.ok_or_else(|| bug("no next card id"))?;
     let mut ids: BTreeMap<String, i64> =
         work.cards.iter().map(|c| (c.code.clone(), c.id)).collect();
@@ -170,6 +197,13 @@ pub(super) fn cards(
                 if let Some(items) = items {
                     head.fields["links"] = json!({ "items": items });
                 }
+                if let (Some(to), Some(f)) = (&card.merge, head.fields.as_object_mut()) {
+                    let lifecycle = f.entry("lifecycle").or_insert_with(|| json!({}));
+                    if !lifecycle.is_object() {
+                        *lifecycle = json!({});
+                    }
+                    lifecycle["merged_into"] = to.clone();
+                }
             }
             None => {
                 let id = ids[&card.code];
@@ -183,6 +217,7 @@ pub(super) fn cards(
                         fields: json!({
                             "links": {"items": items.unwrap_or(Value::Array(vec![]))},
                             "workflow": {"state": initial},
+                            "lifecycle": {"merged_into": card.merge.clone().unwrap_or(Value::Null)},
                         }),
                         project_id,
                         plan_id: plan.row.id,
@@ -211,6 +246,23 @@ pub(super) fn cards(
             ),
         }
     }
+    // The merges of the final state, for the merge rules' loop check.
+    let chain: Vec<(i64, i64)> = heads
+        .values()
+        .filter_map(|h| {
+            let to = card_ref(h.fields.pointer("/lifecycle/merged_into")?)?;
+            Some((h.id, to))
+        })
+        .collect();
+    let merge_target = |to: &Value| {
+        let id = to.as_i64()?;
+        let head = heads.get(&id)?;
+        Some(MergeTarget {
+            id,
+            archived: head.archived,
+            plan_archived: work.archived_plans.contains(&head.plan_id),
+        })
+    };
     let added: Vec<CardHead> = sent
         .iter()
         .filter(|c| c.stored.is_none())
@@ -269,6 +321,18 @@ pub(super) fn cards(
         };
         let refused = |e: ContentError, current: &BTreeMap<String, u64>| -> Reject {
             match refusal(e, &refs, current) {
+                // As an unmerge refused for an active card answers.
+                Ok(mut r) if r.code == "card_active" => {
+                    r.detail = json!({
+                        "path": format!("{}/fields/lifecycle/merged_into", card.at),
+                        "cards": [],
+                        "message": match card.stored {
+                            Some(_) => "an apply does not merge an active card (that clears its claim); use card edit --merged-into CODE --force",
+                            None => "a new card that starts active is not merged by a file; add it, then use card edit --merged-into CODE --force",
+                        },
+                    });
+                    named(r, &card.code)
+                }
                 Ok(r) => named(under(&card.at, r), &card.code),
                 Err(m) => bug(m),
             }
@@ -290,8 +354,44 @@ pub(super) fn cards(
                     title: card.title.clone().unwrap_or_default(),
                     fields: card.fields.clone(),
                 };
-                let decided = content::create_as(registry, &input, &request, id)
+                let created = content::create_as(registry, &input, &request, id)
                     .map_err(|e| refused(e, &BTreeMap::new()))?;
+                // A new card merges as a stored one would, right after it is created.
+                let decided = match card.merge.as_ref().filter(|to| !to.is_null()) {
+                    None => created,
+                    Some(to) => {
+                        let versions = created.card.versions();
+                        let input = EditInput {
+                            owner: true,
+                            workflow: &workflow,
+                            types: &types,
+                            plan: &settings,
+                            links: &links,
+                            schemas: &schemas,
+                            decision_history: false,
+                            merge_target: merge_target(to),
+                            merge_chain: &chain,
+                        };
+                        let request = EditRequest {
+                            title: None,
+                            fields: Map::from_iter([(
+                                "lifecycle".to_owned(),
+                                json!({ "merged_into": to }),
+                            )]),
+                            if_version: BTreeMap::from([(
+                                "lifecycle".to_owned(),
+                                versions.get("lifecycle").copied().unwrap_or(0),
+                            )]),
+                            force: false,
+                        };
+                        let mut merged = content::edit(registry, &input, &created.card, &request)
+                            .map_err(|e| refused(e, &versions))?;
+                        // The create's rows with the merge's.
+                        merged.index_rows.extend(created.index_rows);
+                        merged.versions = merged.card.versions();
+                        merged
+                    }
+                };
                 (decided, 0)
             }
             Some(stored) => {
@@ -316,8 +416,8 @@ pub(super) fn cards(
                     schemas: &schemas,
                     // Only a card's own decisions lock its type, not its status history.
                     decision_history: work.plan_recorded.contains(&stored.id),
-                    merge_target: None,
-                    merge_chain: &[],
+                    merge_target: card.merge.as_ref().and_then(merge_target),
+                    merge_chain: &chain,
                 };
                 let request = EditRequest {
                     title: card.title.clone(),
@@ -330,7 +430,28 @@ pub(super) fn cards(
                 (decided, current.title_v)
             }
         };
+        // An apply does not touch status: a merge or unmerge that would move the card's
+        // workflow is refused, as the card's own edit with `--force` or `--unmerge` does it.
+        let moved = match &card.stored {
+            Some(_) => decided.versions.contains_key("workflow"),
+            None => false,
+        };
+        if card.merge.is_some() && moved {
+            return Err(named(
+                Reject {
+                    status: 422,
+                    code: "card_active".into(),
+                    detail: json!({
+                        "path": format!("{}/fields/lifecycle/merged_into", card.at),
+                        "cards": [],
+                        "message": "an apply does not unmerge an active card (that moves it to the start); use card edit --unmerge",
+                    }),
+                },
+                &card.code,
+            ));
+        }
         if card.stored.is_some() && decided.versions.is_empty() {
+            reserve(work, &card, id, &heads, out)?;
             continue;
         }
         let mut indexed = indexed_paths(&schemas);
@@ -354,6 +475,11 @@ pub(super) fn cards(
             None => {
                 event.card = Some(CardRef::New(inserted));
                 event.to_state = Some(initial.clone());
+                if let (Some(to), Some(p)) =
+                    (content::merge_of(&decided.card), event.payload.as_mut())
+                {
+                    p["merged_into"] = json!({ "from": null, "to": to });
+                }
                 out.changes.push(Change::InsertCard {
                     id: Some(id),
                     code: card.code.clone(),
@@ -363,12 +489,21 @@ pub(super) fn cards(
                 });
                 out.changes.push(Change::Event(event));
                 inserted += 1;
-                out.diff.cards_added.push(card.code);
+                out.diff.cards_added.push(card.code.clone());
             }
             Some(stored) => {
-                let changed = link_changes(&old, &links_of(&decided.card));
-                if let (Some(changed), Some(p)) = (changed, event.payload.as_mut()) {
-                    p["links"] = changed;
+                let current = card_of(stored).map_err(bug)?;
+                if let Some(p) = event.payload.as_mut() {
+                    if let Some(changed) = link_changes(&old, &links_of(&decided.card)) {
+                        p["links"] = changed;
+                    }
+                    let (from, to) = (
+                        content::merge_of(&current),
+                        content::merge_of(&decided.card),
+                    );
+                    if !content::same_merge(from, to) {
+                        p["merged_into"] = json!({ "from": from, "to": to });
+                    }
                 }
                 event.card = Some(CardRef::Id(stored.id));
                 let title = (decided.card.title_v != old_title_v)
@@ -382,9 +517,11 @@ pub(super) fn cards(
                     indexed,
                 });
                 out.changes.push(Change::Event(event));
-                out.diff.cards_changed.push(card.code);
+                out.diff.cards_changed.push(card.code.clone());
             }
         }
+        // After the card's insert, so a new card's numbers name a card.
+        reserve(work, &card, id, &heads, out)?;
     }
     Ok(added)
 }
@@ -427,38 +564,151 @@ impl Ends<'_> {
     }
 }
 
-/// A card's `reserved` as the export writes it: left out, or the card's live numbers as
-/// stored, is no change; issuing or releasing numbers through a file is not supported yet.
-fn reserved_unchanged(
-    work: &Snapshot,
-    stored: Option<&CardHead>,
-    sent: Option<&Value>,
+/// The numbers a card's `reserved` names, as a reservation takes them: each once in the
+/// file. Left out or null names none.
+fn numbers(
+    value: Option<&Value>,
     at: &str,
-) -> Result<(), Reject> {
-    let Some(sent) = sent.filter(|v| !v.is_null()) else {
-        return Ok(());
+    live: &[&(i64, String, String, String)],
+) -> Result<Vec<(String, String, String, usize)>, Reject> {
+    let items = match value {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(v) => list(v, &format!("{at}/reserved"))?,
     };
-    let live: Vec<Value> = stored
-        .map(|s| {
-            work.plan_reserved
+    let mut out = Vec::new();
+    for (j, item) in items.iter().enumerate() {
+        let path = format!("{at}/reserved/{j}");
+        let n = object(item, &path, &["namespace", "value"])?;
+        let text = |k: &str| n.get(k).and_then(Value::as_str);
+        // The card's live number as stored (as exported) is no change, even where
+        // today's rules would refuse it.
+        if let Some((_, ns, value, key)) = live.iter().find(|(_, ns, v, _)| {
+            text("namespace") == Some(ns) && text("value").map(str::trim) == Some(v)
+        }) {
+            out.push((ns.clone(), value.clone(), key.clone(), j));
+            continue;
+        }
+        let Some(namespace) = n
+            .get("namespace")
+            .and_then(Value::as_str)
+            .filter(|ns| valid_namespace(ns))
+        else {
+            return Err(invalid(
+                &format!("{path}/namespace"),
+                "expected a lowercase letter, then lowercase letters, digits or -",
+            ));
+        };
+        let Some((value, key)) = n.get("value").and_then(Value::as_str).and_then(number) else {
+            return Err(invalid(
+                &format!("{path}/value"),
+                "expected a number that shows, as text",
+            ));
+        };
+        // The same number written another way: a number keeps how it was written.
+        if live
+            .iter()
+            .any(|(_, ns, _, k)| ns == namespace && *k == key)
+        {
+            return Err(invalid(
+                &format!("{path}/value"),
+                "the card holds this number written another way; a file does not rewrite it",
+            ));
+        }
+        out.push((namespace.to_owned(), value, key, j));
+    }
+    Ok(out)
+}
+
+/// Reserves `card`'s numbers it does not hold live yet, as a reservation does: a number
+/// held already (live on another card, or released) is the store's 409 `conflict`
+/// (`reservation_taken`); numbers the file leaves out are kept. A card archived or merged
+/// in the batch's final state takes no new number.
+fn reserve(
+    work: &Snapshot,
+    card: &Sent,
+    id: i64,
+    heads: &BTreeMap<i64, CardHead>,
+    out: &mut Out,
+) -> Result<(), Reject> {
+    let new: Vec<&(String, String, String, usize)> = card
+        .reserved
+        .iter()
+        .filter(|(namespace, _, key, _)| {
+            !work
+                .plan_reserved
                 .iter()
-                .filter(|(card, _, _)| *card == s.id)
-                .map(|(_, namespace, value)| json!({"namespace": namespace, "value": value}))
-                .collect()
+                .any(|(c, ns, _, k)| *c == id && ns == namespace && k == key)
         })
-        .unwrap_or_default();
-    if *sent == Value::Array(live) {
+        .collect();
+    if new.is_empty() {
         return Ok(());
     }
-    Err(invalid(
-        &format!("{at}/reserved"),
-        "changing reserved numbers is not supported yet",
-    ))
+    let head = heads
+        .get(&id)
+        .ok_or_else(|| bug("a card of the file is not loaded"))?;
+    let mark = if head.archived {
+        Some("card_archived")
+    } else if super::super::card::merged(head) {
+        Some("card_merged")
+    } else {
+        None
+    };
+    if let Some(code) = mark {
+        return Err(named(
+            Reject {
+                status: 422,
+                code: code.into(),
+                detail: json!({ "path": format!("{}/reserved", card.at) }),
+            },
+            &card.code,
+        ));
+    }
+    // Taken already, live on another card or released: never moved.
+    for (namespace, _, key, j) in &new {
+        if work
+            .numbers
+            .iter()
+            .any(|(n, _, _)| n.namespace == *namespace && n.key == *key)
+        {
+            return Err(named(
+                reject(
+                    409,
+                    "conflict",
+                    json!({
+                        "constraint": "reservation_taken",
+                        "path": format!("{}/reserved/{j}", card.at),
+                    }),
+                ),
+                &card.code,
+            ));
+        }
+    }
+    for (namespace, value, key, _) in new {
+        out.changes.push(Change::Reserve {
+            card: id,
+            namespace: namespace.clone(),
+            value: value.clone(),
+            key: key.clone(),
+        });
+        out.changes.push(Change::Event(EventRow {
+            kind: "reservation".into(),
+            project_id: Some(head.project_id),
+            plan_id: Some(head.plan_id),
+            card: Some(CardRef::Id(id)),
+            payload: Some(json!({ "reserved": {"namespace": namespace, "value": value} })),
+            ..EventRow::default()
+        }));
+        out.diff
+            .cards_reserved
+            .push(json!({"card": card.code, "namespace": namespace, "value": value}));
+    }
+    Ok(())
 }
 
 /// `card`'s fields as the core takes them: the read-only groups refused, the plan's
-/// placement and the lifecycle (merges are not applied yet) checked and left out, and
-/// link targets turned from codes into ids. Links given as stored are left out.
+/// placement left out, the lifecycle checked and kept only for a merge it changes (into
+/// [`Sent::merge`], the target as an id), and link targets turned from codes into ids.
+/// Links and a merge given as stored are left out.
 fn prepare(
     card: &mut Sent,
     ids: &BTreeMap<String, i64>,
@@ -481,7 +731,7 @@ fn prepare(
         .stored
         .as_ref()
         .and_then(|s| s.fields.pointer("/lifecycle/merged_into"))
-        .and_then(Value::as_i64)
+        .and_then(card_ref)
         .map(|id| codes.get(&id).map_or(Value::Null, |c| Value::from(*c)))
         .unwrap_or(Value::Null);
     if let Some(lifecycle) = card.fields.remove("lifecycle") {
@@ -499,13 +749,24 @@ fn prepare(
                     "an apply does not archive or unarchive a card; use card archive",
                 ));
             }
-            if l.get("merged_into")
-                .is_some_and(|merge| *merge != stored_merge)
-            {
-                return Err(invalid(
-                    &format!("{path}/merged_into"),
-                    "changing a merge is not supported yet",
-                ));
+            // A merge as stored (as the export writes it) is no change; another names a
+            // card of the project, or null to unmerge.
+            if let Some(merge) = l.get("merged_into").filter(|m| **m != stored_merge) {
+                let to = match merge {
+                    Value::Null => Value::Null,
+                    Value::String(code) if ids.contains_key(code) => Value::from(ids[code]),
+                    _ => {
+                        return Err(invalid(
+                            &format!("{path}/merged_into"),
+                            "expected the code of a card of the project, or null",
+                        ));
+                    }
+                };
+                card.merge = Some(to.clone());
+                if card.stored.is_some() {
+                    card.fields
+                        .insert("lifecycle".into(), json!({ "merged_into": to }));
+                }
             }
         }
     }
