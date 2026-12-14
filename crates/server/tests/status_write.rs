@@ -115,6 +115,7 @@ fn request(write_id: &str, token: i64, code: &str, body: Value) -> WriteRequest 
             card: Some(code.into()),
             plan: None,
             inbox: None,
+            reservation: None,
         },
         method: "POST",
         path_and_query: &path,

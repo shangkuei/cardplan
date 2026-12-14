@@ -1,11 +1,15 @@
 //! SQLite write path.
 
 use super::index::index_rows;
-use super::sqlite::{Tokens, db, head, plan_detail, reachable, token_rows, write_index};
+use super::sqlite::{
+    Tokens, db, head, plan_decisions, plan_detail, plan_findings, plan_milestones, reachable,
+    token_rows, write_index,
+};
 use super::{
-    Auth, Base, CardHead, CardRef, Change, Constraint, Decision, Edge, Identity, InboxItem,
-    Outcome, PlanUse, Receipt, Rejection, Resolved, SchemaRow, Scope, Snapshot, SqliteStore,
-    StateRow, StoreError, TransitionRow, WorkflowRows, WriteLogic, WriteRequest, WriteStore,
+    Auth, Base, CardHead, CardRef, Change, Constraint, Decision, Edge, IMPORT_VIA, Identity,
+    InboxItem, NumberItem, Outcome, PlanUse, Receipt, Rejection, Resolved, SchemaRow, Scope,
+    Snapshot, SqliteStore, StateRow, StoreError, TransitionRow, WorkflowRows, WriteLogic,
+    WriteRequest, WriteStore,
 };
 use serde_json::{Map, Value};
 use sqlx::sqlite::SqliteRow;
@@ -69,41 +73,71 @@ impl WriteStore for SqliteStore {
         request: &WriteRequest,
         logic: &dyn WriteLogic,
     ) -> Result<Outcome, StoreError> {
-        match run(self, request, logic).await {
-            Ok(outcome) => Ok(outcome),
-            Err(Failure::Conflict(c)) => Ok(Outcome::Rejected(Rejection::Conflict(c))),
-            Err(Failure::Store(e)) => Err(e),
-        }
+        answered(run(self, request, logic, false).await)
+    }
+
+    async fn check(
+        &self,
+        request: &WriteRequest,
+        logic: &dyn WriteLogic,
+    ) -> Result<Outcome, StoreError> {
+        answered(run(self, request, logic, true).await)
     }
 }
 
-/// One write in one `BEGIN IMMEDIATE` transaction, in the store's write turn.
+fn answered(run: Result<Outcome, Failure>) -> Result<Outcome, StoreError> {
+    match run {
+        Ok(outcome) => Ok(outcome),
+        Err(Failure::Conflict(c)) => Ok(Outcome::Rejected(Rejection::Conflict(c))),
+        Err(Failure::Store(e)) => Err(e),
+    }
+}
+
+/// One write in one `BEGIN IMMEDIATE` transaction, in the store's write turn. A `check`
+/// skips the receipt and rolls back after writing, so unique keys answer as they would.
 async fn run(
     store: &SqliteStore,
     request: &WriteRequest,
     logic: &dyn WriteLogic,
+    check: bool,
 ) -> Result<Outcome, Failure> {
     let mut slot = store.write_slot().await?;
-    let (outcome, clean) = transaction(&mut slot.conn, request, logic).await;
+    let (outcome, clean) = transaction(&mut slot.conn, request, logic, check).await;
     store.end_write(slot, clean).await;
     outcome
 }
 
-/// Commits an applied write and rolls back anything else, waiting for either to finish so
-/// that SQLite's lock is free before the turn passes on. Also says whether the transaction
-/// ended cleanly: after a failed commit or rollback the connection is closed.
+/// Commits an applied write and rolls back anything else (and a check), waiting for either
+/// to finish so that SQLite's lock is free before the turn passes on. Also says whether
+/// the transaction ended cleanly: after a failed commit or rollback the connection is
+/// closed.
 async fn transaction(
     conn: &mut SqliteConnection,
     request: &WriteRequest,
     logic: &dyn WriteLogic,
+    check: bool,
 ) -> (Result<Outcome, Failure>, bool) {
     let mut tx = match conn.begin_with("BEGIN IMMEDIATE").await {
         Ok(tx) => tx,
         // No transaction opened, so the connection is clean.
         Err(e) => return (Err(e.into()), true),
     };
-    let outcome = decide(&mut tx, request, logic).await;
+    let outcome = decide(&mut tx, request, logic, check).await;
     match outcome {
+        Ok(Outcome::Applied {
+            status, response, ..
+        }) if check => match tx.rollback().await {
+            Ok(()) => (
+                Ok(Outcome::Applied {
+                    status,
+                    response,
+                    claim_hash: None,
+                    events: Vec::new(),
+                }),
+                true,
+            ),
+            Err(e) => (Err(e.into()), false),
+        },
         Ok(Outcome::Applied { .. }) => match tx.commit().await {
             Ok(()) => (outcome, true),
             Err(e) => (Err(e.into()), false),
@@ -116,21 +150,23 @@ async fn transaction(
     }
 }
 
-/// Authorizes, looks up the receipt, reads, decides and writes, without ending the
-/// transaction.
+/// Authorizes, looks up the receipt (unless a check), reads, decides and writes, without
+/// ending the transaction.
 async fn decide(
     tx: &mut SqliteConnection,
     request: &WriteRequest,
     logic: &dyn WriteLogic,
+    check: bool,
 ) -> Result<Outcome, Failure> {
-    let (auth, card_id, route_plan, inbox) = match authorize(tx, request).await? {
+    let (auth, card_id, route_plan, inbox, reservation) = match authorize(tx, request).await? {
         Ok(found) => found,
         Err(rejection) => return Ok(Outcome::Rejected(rejection)),
     };
-    if let Some(row) = q!("receipt")
-        .bind(&request.write_id)
-        .fetch_optional(&mut *tx)
-        .await?
+    if !check
+        && let Some(row) = q!("receipt")
+            .bind(&request.write_id)
+            .fetch_optional(&mut *tx)
+            .await?
     {
         return replay(&row, request);
     }
@@ -143,12 +179,13 @@ async fn decide(
         None => None,
     };
     // The plan the write is about: the route card's, the one the route names, or the
-    // plan of the route inbox item's card.
+    // plan of the card of the route's inbox item or reserved number.
     let home_plan = card
         .as_ref()
         .map(|c| c.plan_id)
         .or(route_plan)
-        .or(inbox.as_ref().map(|i| i.plan_id));
+        .or(inbox.as_ref().map(|i| i.plan_id))
+        .or(reservation.as_ref().map(|r| r.plan_id));
     let plan_archived = match home_plan {
         Some(id) => q!("plan_archived")
             .bind(id)
@@ -168,6 +205,7 @@ async fn decide(
         plan_archived,
         schemas: base_schemas,
         inbox,
+        reservation,
     };
     let mut plan = logic.plan_reads(&base, request);
     for ids in [
@@ -361,6 +399,24 @@ async fn decide(
             plan_schemas.extend(rows.into_iter().filter(|s| s.plan_id.is_some()));
         }
     }
+    let mut plan_history = Vec::new();
+    if let (Some(id), true) = (base.plan, plan.plan_history) {
+        for row in q!("plan_history").bind(id).fetch_all(&mut *tx).await? {
+            plan_history.push(row.try_get(0)?);
+        }
+    }
+    let mut plan_reserved = Vec::new();
+    if let (Some(id), true) = (base.plan, plan.plan_reserved) {
+        for row in q!("plan_reserved").bind(id).fetch_all(&mut *tx).await? {
+            plan_reserved.push((row.try_get(0)?, row.try_get(1)?, row.try_get(2)?));
+        }
+    }
+    let mut plan_recorded = Vec::new();
+    if let (Some(id), true) = (base.plan, plan.plan_recorded) {
+        for row in q!("plan_recorded").bind(id).fetch_all(&mut *tx).await? {
+            plan_recorded.push(row.try_get(0)?);
+        }
+    }
     let decision_history = match (&base.card, plan.decision_history) {
         (Some(card), true) => q!("decision_history")
             .bind(card.id)
@@ -407,9 +463,18 @@ async fn decide(
         true => Some(q!("next_plan_id").fetch_one(&mut *tx).await?.try_get(0)?),
         false => None,
     };
+    let next_card_id = match plan.next_card_id {
+        true => Some(q!("next_card_id").fetch_one(&mut *tx).await?.try_get(0)?),
+        false => None,
+    };
     let (mut plan_row, mut plan_use) = (None, PlanUse::default());
-    if let (Some(id), true) = (base.plan, plan.plan_edit) {
+    if let (Some(id), true) = (
+        base.plan,
+        plan.plan_edit || plan.plan_decisions || plan.plan_milestones || plan.plan_findings,
+    ) {
         plan_row = plan_detail(tx, id).await?;
+    }
+    if let (Some(id), true) = (base.plan, plan.plan_edit) {
         for row in q!("plan_use").bind(id).fetch_all(&mut *tx).await? {
             let kind: String = row.try_get(0)?;
             let key: Option<String> = row.try_get(1)?;
@@ -425,12 +490,60 @@ async fn decide(
         plan_use.phases.sort();
         plan_use.phases.dedup();
     }
+    let (plan_decisions, next_decision_id) = match (base.plan, plan.plan_decisions) {
+        (Some(id), true) => (
+            plan_decisions(tx, id).await.map_err(Failure::Store)?,
+            Some(
+                q!("next_decision_id")
+                    .fetch_one(&mut *tx)
+                    .await?
+                    .try_get(0)?,
+            ),
+        ),
+        (_, false) if plan.next_decision_id => (
+            Vec::new(),
+            Some(
+                q!("next_decision_id")
+                    .fetch_one(&mut *tx)
+                    .await?
+                    .try_get(0)?,
+            ),
+        ),
+        _ => (Vec::new(), None),
+    };
+    let (plan_milestones, next_milestone_id) = match (base.plan, plan.plan_milestones) {
+        (Some(id), true) => (
+            plan_milestones(tx, id).await.map_err(Failure::Store)?,
+            Some(
+                q!("next_milestone_id")
+                    .fetch_one(&mut *tx)
+                    .await?
+                    .try_get(0)?,
+            ),
+        ),
+        _ => (Vec::new(), None),
+    };
+    let (plan_findings, next_finding_id) = match (base.plan, plan.plan_findings) {
+        (Some(id), true) => (
+            plan_findings(tx, id).await.map_err(Failure::Store)?,
+            Some(
+                q!("next_finding_id")
+                    .fetch_one(&mut *tx)
+                    .await?
+                    .try_get(0)?,
+            ),
+        ),
+        _ => (Vec::new(), None),
+    };
     let snapshot = Snapshot {
         base,
         cards,
         schemas: plan_schemas,
         edges,
         decision_history,
+        plan_history,
+        plan_reserved,
+        plan_recorded,
         merge_chain,
         merge_plan_archived,
         incoming,
@@ -444,8 +557,15 @@ async fn decide(
         next_project_id,
         plans: project_plans,
         next_plan_id,
+        next_card_id,
         plan: plan_row,
         plan_use,
+        plan_decisions,
+        next_decision_id,
+        plan_milestones,
+        next_milestone_id,
+        plan_findings,
+        next_finding_id,
     };
     let decision = match logic.decide(&snapshot, request) {
         Ok(decision) => decision,
@@ -462,7 +582,7 @@ async fn decide(
     if !(200..=299).contains(&decision.status) {
         return Err(internal("decision status is not 2xx"));
     }
-    let events = write(tx, request, &snapshot.base.auth, &decision).await?;
+    let events = write(tx, request, &snapshot.base.auth, &decision, !check).await?;
     Ok(Outcome::Applied {
         status: decision.status,
         response: decision.response,
@@ -471,9 +591,18 @@ async fn decide(
     })
 }
 
-/// The authorization, the route card's id, the route plan's id and the route's inbox
-/// item.
-type Authorized = Result<(Auth, Option<i64>, Option<i64>, Option<InboxItem>), Rejection>;
+/// The authorization, the route card's id, the route plan's id, the route's inbox item
+/// and the route's reserved number.
+type Authorized = Result<
+    (
+        Auth,
+        Option<i64>,
+        Option<i64>,
+        Option<InboxItem>,
+        Option<NumberItem>,
+    ),
+    Rejection,
+>;
 
 /// Token validity, project scope, then the card and its plan scope, all inside the lock.
 async fn authorize(
@@ -534,13 +663,45 @@ async fn authorize(
             plan_id: row.try_get(2)?,
             handled_at: row.try_get(3)?,
         };
-        return Ok(Ok((auth, None, None, Some(item))));
+        return Ok(Ok((auth, None, None, Some(item), None)));
+    }
+    if let Some(number) = &request.route.reservation {
+        let route = &request.route;
+        if route.project.is_some() || route.card.is_some() || route.plan.is_some() {
+            return Err(internal("reservation route with a project, card or plan"));
+        }
+        // Only owners release numbers: a session is refused whatever the number, before
+        // it is read, as for inbox items.
+        if scope == Scope::Session {
+            return Ok(Err(Rejection::OutOfScope));
+        }
+        let Some(row) = q!("reservation_item")
+            .bind(&number.namespace)
+            .bind(&number.key)
+            .fetch_optional(&mut *tx)
+            .await?
+        else {
+            return Ok(Err(Rejection::NotFound));
+        };
+        auth.project_id = Some(row.try_get(4)?);
+        let item = NumberItem {
+            namespace: number.namespace.clone(),
+            value: row.try_get(0)?,
+            key: number.key.clone(),
+            card_id: row.try_get(1)?,
+            code: row.try_get(2)?,
+            plan_id: row.try_get(3)?,
+            project: row.try_get(5)?,
+            reserved_at: row.try_get(6)?,
+            released_at: row.try_get(7)?,
+        };
+        return Ok(Ok((auth, None, None, None, Some(item))));
     }
     let Some(slug) = &request.route.project else {
         if request.route.card.is_some() || request.route.plan.is_some() {
             return Err(internal("card or plan route without a project"));
         }
-        return Ok(Ok((auth, None, None, None)));
+        return Ok(Ok((auth, None, None, None, None)));
     };
     let row = q!("project_scope")
         .bind(token)
@@ -597,7 +758,7 @@ async fn authorize(
         }
     };
     let Some(code) = &request.route.card else {
-        return Ok(Ok((auth, None, plan, None)));
+        return Ok(Ok((auth, None, plan, None, None)));
     };
     let Some(row) = q!("card_scope")
         .bind(token)
@@ -617,7 +778,7 @@ async fn authorize(
     if !row.try_get::<bool, _>(1)? {
         return Ok(Err(Rejection::OutOfScope));
     }
-    Ok(Ok((auth, Some(row.try_get(0)?), plan, None)))
+    Ok(Ok((auth, Some(row.try_get(0)?), plan, None, None)))
 }
 
 /// A receipt answers only the same identity and the same request bytes.
@@ -754,7 +915,7 @@ fn stamp(
         Some(Value::Object(m)) => m,
         _ => Map::new(),
     };
-    let import = identity.via == "import";
+    let import = identity.via == IMPORT_VIA;
     let server = (
         Value::from(auth.now.as_str()),
         Value::from(identity.actor.as_str()),
@@ -800,6 +961,11 @@ async fn card_project(tx: &mut SqliteConnection, id: i64) -> Result<Option<i64>,
     Ok(row.map(|r| r.try_get(0)).transpose()?)
 }
 
+async fn plan_project(tx: &mut SqliteConnection, id: i64) -> Result<Option<i64>, Failure> {
+    let row = q!("plan_project").bind(id).fetch_optional(&mut *tx).await?;
+    Ok(row.map(|r| r.try_get(0)).transpose()?)
+}
+
 /// Bumps the version of each plan once.
 async fn bump_plans(
     tx: &mut SqliteConnection,
@@ -827,13 +993,14 @@ fn json(v: &Option<Value>) -> Option<String> {
     v.as_ref().map(Value::to_string)
 }
 
-/// Writes the decided changes and the receipt, and returns the ids of the events. A write
-/// that changes anything must append at least one event.
+/// Writes the decided changes and, with `receipt`, the receipt, and returns the ids of
+/// the events. A write that changes anything must append at least one event.
 async fn write(
     tx: &mut SqliteConnection,
     request: &WriteRequest,
     auth: &Auth,
     decision: &Decision,
+    receipt: bool,
 ) -> Result<Vec<i64>, Failure> {
     if !decision.changes.is_empty()
         && !decision
@@ -877,6 +1044,7 @@ async fn write(
     for change in &decision.changes {
         match change {
             Change::InsertCard {
+                id,
                 code,
                 title,
                 fields,
@@ -887,6 +1055,7 @@ async fn write(
                 // Checked before the insert too, so another project's keys are never hit.
                 in_project(new_project(fields), &format!("new card {code}"))?;
                 let row = q!("insert_card")
+                    .bind(id)
                     .bind(code)
                     .bind(title)
                     .bind(fields.to_string())
@@ -966,7 +1135,10 @@ async fn write(
                     .bind(&identity.actor)
                     .bind(identity.token_id)
                     .bind(&identity.via)
-                    .bind(&auth.now)
+                    .bind(match &e.at {
+                        Some(at) if identity.via == IMPORT_VIA => at,
+                        _ => &auth.now,
+                    })
                     .fetch_one(&mut *tx)
                     .await?
                     .try_get(0)?;
@@ -1195,13 +1367,22 @@ async fn write(
                     return Err(internal(format!("token {id} not revocable")));
                 }
             }
-            Change::RecordDecision { card, title, body } => {
+            Change::RecordDecision {
+                card,
+                title,
+                body,
+                at,
+            } => {
                 in_project(card_project(tx, *card).await?, &format!("card {card}"))?;
+                let decided_at = match at {
+                    Some(at) if identity.via == IMPORT_VIA => at,
+                    _ => &auth.now,
+                };
                 let row = q!("insert_decision")
                     .bind(card)
                     .bind(title)
                     .bind(body)
-                    .bind(&auth.now)
+                    .bind(decided_at)
                     .fetch_one(&mut *tx)
                     .await?;
                 let id: i64 = row.try_get(0)?;
@@ -1213,6 +1394,150 @@ async fn write(
                     .await?;
                 plans.extend(plan_ids(&superseded)?);
                 bump_plans(tx, plans, &auth.now).await?;
+            }
+            Change::AddDecision {
+                id,
+                plan_id,
+                ord,
+                title,
+                body,
+                reference,
+                supersedes,
+            } => {
+                admin("add decisions")?;
+                in_project(
+                    plan_project(tx, *plan_id).await?,
+                    &format!("plan {plan_id}"),
+                )?;
+                q!("add_decision")
+                    .bind(id)
+                    .bind(plan_id)
+                    .bind(ord)
+                    .bind(title)
+                    .bind(body)
+                    .bind(&auth.now)
+                    .bind(reference)
+                    .execute(&mut *tx)
+                    .await?;
+                if let Some(old) = supersedes {
+                    let done = q!("supersede_decision")
+                        .bind(old)
+                        .bind(plan_id)
+                        .bind(id)
+                        .execute(&mut *tx)
+                        .await?;
+                    if done.rows_affected() != 1 {
+                        return Err(internal(format!("decision {old} not supersedable")));
+                    }
+                }
+                bump_plans(tx, vec![*plan_id], &auth.now).await?;
+            }
+            Change::LinkDecision { id, plan_id, by } => {
+                admin("supersede decisions")?;
+                in_project(
+                    plan_project(tx, *plan_id).await?,
+                    &format!("plan {plan_id}"),
+                )?;
+                let done = q!("link_decision")
+                    .bind(id)
+                    .bind(plan_id)
+                    .bind(by)
+                    .execute(&mut *tx)
+                    .await?;
+                if done.rows_affected() != 1 {
+                    return Err(internal(format!("decision {id} not supersedable by {by}")));
+                }
+                bump_plans(tx, vec![*plan_id], &auth.now).await?;
+            }
+            Change::PutMilestone {
+                insert,
+                id,
+                plan_id,
+                code,
+                title,
+                body,
+                lane,
+                deps,
+            } => {
+                admin("write milestones")?;
+                in_project(
+                    plan_project(tx, *plan_id).await?,
+                    &format!("plan {plan_id}"),
+                )?;
+                let query = match insert {
+                    true => q!("insert_milestone"),
+                    false => q!("update_milestone"),
+                };
+                let done = query
+                    .bind(id)
+                    .bind(plan_id)
+                    .bind(code)
+                    .bind(title)
+                    .bind(body)
+                    .bind(lane)
+                    .execute(&mut *tx)
+                    .await?;
+                if done.rows_affected() != 1 {
+                    return Err(internal(format!("milestone {id} not in plan {plan_id}")));
+                }
+                if let Some(deps) = deps {
+                    q!("clear_milestone_deps")
+                        .bind(id)
+                        .execute(&mut *tx)
+                        .await?;
+                    for card in deps {
+                        in_project(card_project(tx, *card).await?, &format!("card {card}"))?;
+                        q!("insert_milestone_dep")
+                            .bind(id)
+                            .bind(card)
+                            .execute(&mut *tx)
+                            .await?;
+                    }
+                }
+                bump_plans(tx, vec![*plan_id], &auth.now).await?;
+            }
+            Change::PutFinding {
+                insert,
+                id,
+                plan_id,
+                ord,
+                item,
+                result,
+                said,
+                card,
+            } => {
+                admin("write findings")?;
+                in_project(
+                    plan_project(tx, *plan_id).await?,
+                    &format!("plan {plan_id}"),
+                )?;
+                if let Some(Some(card)) = card {
+                    in_project(card_project(tx, *card).await?, &format!("card {card}"))?;
+                }
+                let done = match insert {
+                    true => q!("insert_finding")
+                        .bind(id)
+                        .bind(plan_id)
+                        .bind(ord)
+                        .bind(item)
+                        .bind(result)
+                        .bind(said)
+                        .bind(card.flatten()),
+                    false => q!("update_finding")
+                        .bind(id)
+                        .bind(plan_id)
+                        .bind(item)
+                        .bind(result)
+                        .bind(said)
+                        .bind(card.flatten())
+                        .bind(card.is_some()),
+                }
+                .execute(&mut *tx)
+                .await?;
+                if done.rows_affected() != 1 {
+                    return Err(internal(format!("finding {id} not in plan {plan_id}")));
+                }
+                bump_plans(tx, vec![*plan_id], &auth.now).await?;
             }
             Change::ReopenDecisions { card } => {
                 in_project(card_project(tx, *card).await?, &format!("card {card}"))?;
@@ -1241,6 +1566,51 @@ async fn write(
                     return Err(internal(format!("inbox item {id} was already handled")));
                 }
             }
+            Change::Reserve {
+                card,
+                namespace,
+                value,
+                key,
+            } => {
+                admin("reserve numbers")?;
+                in_project(card_project(tx, *card).await?, &format!("card {card}"))?;
+                // A key its namespace holds already, live or released, is the primary key's
+                // `reservation_taken` conflict.
+                q!("insert_reservation")
+                    .bind(namespace)
+                    .bind(value)
+                    .bind(key)
+                    .bind(card)
+                    .bind(&auth.now)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            Change::Release { namespace, key } => {
+                admin("release numbers")?;
+                let Some(row) = q!("reservation_item")
+                    .bind(namespace)
+                    .bind(key)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                else {
+                    return Err(internal(format!("no reserved number {namespace}/{key}")));
+                };
+                in_project(Some(row.try_get(4)?), &format!("number {namespace}/{key}"))?;
+                let released: String = q!("release_reservation")
+                    .bind(namespace)
+                    .bind(key)
+                    .bind(&auth.now)
+                    .fetch_one(&mut *tx)
+                    .await?
+                    .try_get(0)?;
+                // The logic releases only live numbers; under the write lock nothing else
+                // releases one in between.
+                if released != auth.now {
+                    return Err(internal(format!(
+                        "number {namespace}/{key} was already released"
+                    )));
+                }
+            }
             Change::Inbox {
                 event,
                 card,
@@ -1265,6 +1635,9 @@ async fn write(
                     .await?;
             }
         }
+    }
+    if !receipt {
+        return Ok(events);
     }
     q!("insert_receipt")
         .bind(&request.write_id)

@@ -293,12 +293,21 @@ pub(super) fn end_of(
     rows: &[&SchemaRow],
     decided: &[i64],
 ) -> Result<LinkEnd, String> {
+    let types = types_of(rows, Some(head.plan_id))?;
+    end_with(head, &types, decided)
+}
+
+/// [`end_of`] with the type settings of the card's plan already read.
+pub(super) fn end_with(
+    head: &CardHead,
+    types: &TypeConfig,
+    decided: &[i64],
+) -> Result<LinkEnd, String> {
     let class = head
         .class
         .as_deref()
         .and_then(StateClass::parse)
         .ok_or_else(|| format!("card {} has no state class", head.id))?;
-    let types = types_of(rows, Some(head.plan_id))?;
     let def = types.get(&head.type_name);
     let records = def.is_some_and(|d| d.behaviours.iter().any(|b| b == DECISION_ON_DONE));
     let merged = head
@@ -657,6 +666,7 @@ impl StatusLogic<'_> {
             note: event.note,
             pr_number: event.pr,
             payload: None,
+            at: None,
         }));
         let mut seq = 0;
         for effect in decided.effects {
@@ -665,6 +675,7 @@ impl StatusLogic<'_> {
                     card: head.id,
                     title,
                     body,
+                    at: None,
                 }),
                 Effect::ReopenDecisions => changes.push(Change::ReopenDecisions { card: head.id }),
                 Effect::AddInbox { kind, text } => {
@@ -751,4 +762,23 @@ impl WriteLogic for StatusLogic<'_> {
         self.decide_inner(snapshot, request)
             .unwrap_or_else(|m| Err(bug(m)))
     }
+}
+
+/// The links an edit added and removed, as an edit's event writes them; `None` when the
+/// links only moved.
+pub(super) fn link_changes(old: &[module::Link], new: &[module::Link]) -> Option<Value> {
+    let item = |l: &module::Link| json!({"to": l.to, "kind": l.kind.as_str()});
+    let mut added: Vec<Value> = new.iter().filter(|l| !old.contains(l)).map(item).collect();
+    let mut removed: Vec<Value> = old.iter().filter(|l| !new.contains(l)).map(item).collect();
+    // A link stored twice is one link.
+    for list in [&mut added, &mut removed] {
+        let mut seen = Vec::new();
+        list.retain(|l| {
+            let new = !seen.contains(l);
+            seen.push(l.clone());
+            new
+        });
+    }
+    (!added.is_empty() || !removed.is_empty())
+        .then(|| json!({ "added": added, "removed": removed }))
 }

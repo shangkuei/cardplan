@@ -3,8 +3,11 @@
 mod board;
 mod cards;
 mod error;
+mod imports;
 mod inbox;
+mod plan_rows;
 mod projects;
+mod reservations;
 mod schemas;
 
 pub use error::{ApiError, message};
@@ -14,11 +17,11 @@ use crate::app::write::{App, Incoming, prepare};
 use crate::store::{Outcome, ReadStore, Reads, Route, StoreError, WriteRequest, WriteStore};
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::Query;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
+use axum::extract::{DefaultBodyLimit, Query};
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{get, patch, post, put};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -37,8 +40,20 @@ impl<S: Reads + WriteStore + 'static> Store for S {}
 /// Shared state of the handlers.
 pub type Shared<S> = Arc<App<S>>;
 
-/// The API routes over `app`.
+/// The API routes over `app`, answering unknown paths and methods with the API's error
+/// shape.
 pub fn router<S: Store>(app: Shared<S>) -> Router {
+    routes(app).fallback(not_found)
+}
+
+/// The answer to a path no route serves.
+pub async fn not_found() -> ApiError {
+    ApiError::new(404, "not_found")
+}
+
+/// The API routes over `app`, answering a method a route does not serve with the API's
+/// 405, and without a fallback for unknown paths: the server's router adds its own.
+pub fn routes<S: Store>(app: Shared<S>) -> Router {
     Router::new()
         .route(
             "/api/v1/projects",
@@ -48,10 +63,27 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
             "/api/v1/plans",
             get(projects::plans::<S>).post(projects::add_plan::<S>),
         )
+        .route(
+            "/api/v1/import/artifact/{project}",
+            post(imports::artifact::<S>)
+                .layer(DefaultBodyLimit::max(imports::MAX_BODY))
+                .route_layer(axum::middleware::from_fn_with_state(
+                    app.clone(),
+                    imports::authenticated::<S>,
+                )),
+        )
         .route("/api/v1/next", get(board::next::<S>))
         .route("/api/v1/blocked", get(board::blocked::<S>))
         .route("/api/v1/inbox", get(inbox::list::<S>))
         .route("/api/v1/inbox/{id}/done", post(inbox::done::<S>))
+        .route(
+            "/api/v1/reservations",
+            get(reservations::list::<S>).post(reservations::reserve::<S>),
+        )
+        .route(
+            "/api/v1/reservations/{namespace}/{value}/release",
+            post(reservations::release::<S>),
+        )
         .route("/api/v1/schemas/{project}", get(schemas::of_project::<S>))
         // The static `plans` segment wins over `{name}` only when more segments follow,
         // so a project schema may still be named `plans`; a `/{project}/plans` route of
@@ -71,6 +103,41 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
         .route(
             "/api/v1/plans/{project}/{plan}",
             get(projects::one::<S>).patch(projects::edit::<S>),
+        )
+        .route(
+            "/api/v1/plans/{project}/{plan}/export",
+            get(projects::export::<S>),
+        )
+        .route(
+            "/api/v1/plans/{project}/{plan}/apply",
+            post(projects::apply::<S>),
+        )
+        .route(
+            "/api/v1/plans/{project}/{plan}/decisions",
+            get(plan_rows::list::<S, { plan_rows::DECISIONS }>)
+                .post(plan_rows::add::<S, { plan_rows::DECISIONS }>),
+        )
+        .route(
+            "/api/v1/plans/{project}/{plan}/decisions/{id}",
+            patch(plan_rows::edit::<S, { plan_rows::DECISIONS }>),
+        )
+        .route(
+            "/api/v1/plans/{project}/{plan}/milestones",
+            get(plan_rows::list::<S, { plan_rows::MILESTONES }>)
+                .post(plan_rows::add::<S, { plan_rows::MILESTONES }>),
+        )
+        .route(
+            "/api/v1/plans/{project}/{plan}/milestones/{id}",
+            patch(plan_rows::edit::<S, { plan_rows::MILESTONES }>),
+        )
+        .route(
+            "/api/v1/plans/{project}/{plan}/findings",
+            get(plan_rows::list::<S, { plan_rows::FINDINGS }>)
+                .post(plan_rows::add::<S, { plan_rows::FINDINGS }>),
+        )
+        .route(
+            "/api/v1/plans/{project}/{plan}/findings/{id}",
+            patch(plan_rows::edit::<S, { plan_rows::FINDINGS }>),
         )
         .route(
             "/api/v1/plans/{project}/{plan}/cards",
@@ -104,7 +171,6 @@ pub fn router<S: Store>(app: Shared<S>) -> Router {
             "/api/v1/cards/{project}/{code}/links",
             post(cards::add_link::<S>).delete(cards::remove_link::<S>),
         )
-        .fallback(|| async { ApiError::new(404, "not_found") })
         .method_not_allowed_fallback(|| async { ApiError::new(405, "method_not_allowed") })
         .with_state(app)
 }
@@ -239,6 +305,31 @@ pub fn written(outcome: Result<Outcome, StoreError>) -> Response {
         Ok(Outcome::Retry) => ApiError::from(StoreError::Busy).into_response(),
         Err(e) => ApiError::from(e).into_response(),
     }
+}
+
+/// The write id of a check, which neither reads nor keeps a receipt. No client write
+/// carries it: [`write_request`] takes only ids without spaces.
+const CHECK_ID: &str = "check only";
+
+/// A write to run as a check (see `App::check`) from the request parts: it needs no
+/// Idempotency-Key, and one that is sent is not used.
+pub fn check_request(
+    caller: &Caller,
+    route: Route,
+    method: &Method,
+    uri: &Uri,
+    body: &Bytes,
+) -> Result<WriteRequest, ApiError> {
+    let path_and_query = uri.path_and_query().map_or(uri.path(), |p| p.as_str());
+    prepare(Incoming {
+        write_id: Some(CHECK_ID),
+        identity: caller.identity(VIA),
+        route,
+        method: method.as_str(),
+        path_and_query,
+        body: body.to_vec(),
+    })
+    .map_err(|_| ApiError::from(StoreError::Internal("a check without its write id".into())))
 }
 
 /// `value` as a JSON response with `status`.

@@ -109,6 +109,18 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 }
                 return Ok(());
             }
+            if let Command::Export { plan } = command {
+                let plan = target::plan(plan, default)?;
+                let text = self::plan::export(client()?, &plan)?;
+                if cli.json {
+                    output::json(&json!({ "plan": plan.full(), "yaml": text }));
+                } else if std::io::stdout().is_terminal() {
+                    print!("{}", session::printable(&text));
+                } else {
+                    print!("{text}");
+                }
+                return Ok(());
+            }
             if let Some(mut report) = report::resolve(command, default, env.var("CARDPLAN_CLAIM"))?
             {
                 if cli.json {
@@ -135,7 +147,13 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 Some(view) => Some(view),
                 None => match plan::view(command, default, &mut get)? {
                     Some(view) => Some(view),
-                    None => session::view(command, &mut get)?,
+                    None => match reserve::view(command, default, &mut get)? {
+                        Some(view) => Some(view),
+                        None => match rows::view(command, default, &mut get)? {
+                            Some(view) => Some(view),
+                            None => session::view(command, &mut get)?,
+                        },
+                    },
                 },
             };
             if let Some(view) = view {
@@ -413,6 +431,12 @@ pub fn prepare(
     if let Some(prepared) = session::prepare(command)? {
         return Ok(prepared);
     }
+    if let Some(prepared) = reserve::prepare(command, default)? {
+        return Ok(prepared);
+    }
+    if let Some(prepared) = rows::prepare(command, default, get)? {
+        return Ok(prepared);
+    }
     let prepared = match command {
         Command::Project(ProjectCommand::Add {
             slug,
@@ -512,7 +536,11 @@ pub fn prepare(
         }
         Command::Plan(PlanCommand::Edit(_)) => unreachable!("plan::prepare handles it"),
         Command::Card(_) | Command::Link(_) => unreachable!("card::prepare handles these"),
+        Command::Decision(_) | Command::Milestone(_) | Command::Finding(_) => {
+            unreachable!("rows::prepare and rows::view handle these")
+        }
         Command::Inbox { command: Some(_) } => unreachable!("session::prepare handles it"),
+        Command::Reserve(_) => unreachable!("reserve::prepare handles it"),
         Command::Login
         | Command::Use { .. }
         | Command::Prompt { .. }
@@ -522,6 +550,7 @@ pub fn prepare(
         | Command::Prime { .. }
         | Command::Status(_)
         | Command::Note { .. }
+        | Command::Export { .. }
         | Command::Cache(_) => unreachable!("run handles these first"),
     };
     Ok(prepared)
@@ -608,12 +637,21 @@ fn done_line(command: &Command, response: &Value, default: Option<&str>) -> Stri
     if let Some(line) = card::done_line(command, response, default) {
         return line;
     }
+    if let Some(line) = reserve::done_line(command, response) {
+        return line;
+    }
+    if let Some(line) = rows::done_line(command, response, default) {
+        return line;
+    }
     match command {
         Command::Plan(PlanCommand::Ls { .. } | PlanCommand::Show { .. })
         | Command::Schema(SchemaCommand::Ls { .. })
         | Command::Card(_)
-        | Command::Link(_) => {
-            unreachable!("run handles reads first, and card::done_line card writes")
+        | Command::Link(_)
+        | Command::Decision(_)
+        | Command::Milestone(_)
+        | Command::Finding(_) => {
+            unreachable!("run handles reads first, and card and rows lines their writes")
         }
         Command::Project(_) => format!("Added project {}", output::cell(&response["slug"])),
         Command::Plan(PlanCommand::Edit(e)) => plan::done_line(&e.plan, response, default),
@@ -633,6 +671,7 @@ fn done_line(command: &Command, response: &Value, default: Option<&str>) -> Stri
             )
         }
         Command::Inbox { command: Some(_) } => session::done_line(response),
+        Command::Reserve(_) => unreachable!("reserve::done_line handles it"),
         Command::Login
         | Command::Use { .. }
         | Command::Prompt { .. }
@@ -642,6 +681,7 @@ fn done_line(command: &Command, response: &Value, default: Option<&str>) -> Stri
         | Command::Prime { .. }
         | Command::Status(_)
         | Command::Note { .. }
+        | Command::Export { .. }
         | Command::Cache(_) => unreachable!("run handles these first"),
     }
 }
@@ -649,6 +689,8 @@ fn done_line(command: &Command, response: &Value, default: Option<&str>) -> Stri
 mod card;
 mod plan;
 mod report;
+mod reserve;
+mod rows;
 mod session;
 
 #[cfg(test)]

@@ -123,17 +123,17 @@ fn detail_json(detail: &PlanDetail, cards: Value, code: impl Fn(i64) -> Value) -
 }
 
 /// The most characters a lede or a preamble may hold.
-const MAX_LONG_TEXT: usize = 100_000;
+pub(super) const MAX_LONG_TEXT: usize = 100_000;
 /// The most characters a lane or phase key may hold.
 const MAX_KEY: usize = 64;
 /// The most characters a lane or phase note may hold.
-const MAX_NOTE: usize = 2_000;
+pub(super) const MAX_NOTE: usize = 2_000;
 /// The most characters a link URL may hold.
 const MAX_URL: usize = 2_000;
 /// The most lanes or phases a plan may hold.
-const MAX_SECTIONS: usize = 200;
+pub(super) const MAX_SECTIONS: usize = 200;
 /// The most header links a plan may hold.
-const MAX_LINKS: usize = 50;
+pub(super) const MAX_LINKS: usize = 50;
 
 /// The keys a plan edit takes besides `ifVersion`.
 const SETTINGS: [&str; 11] = [
@@ -163,7 +163,7 @@ pub async fn edit<S: WriteStore>(
 /// plan), version, then locked workflow and lanes and phases still in use.
 pub struct PlanLogic;
 
-fn reject(status: u16, code: &str, detail: Value) -> Reject {
+pub(super) fn reject(status: u16, code: &str, detail: Value) -> Reject {
     Reject {
         status,
         code: code.into(),
@@ -172,7 +172,11 @@ fn reject(status: u16, code: &str, detail: Value) -> Reject {
 }
 
 /// Text that shows (the title rule), trimmed: `Ok(None)` for null when `nullable`.
-fn short_text(value: &Value, path: &str, nullable: bool) -> Result<Option<String>, Reject> {
+pub(super) fn short_text(
+    value: &Value,
+    path: &str,
+    nullable: bool,
+) -> Result<Option<String>, Reject> {
     match value {
         Value::Null if nullable => Ok(None),
         Value::String(s) if valid_title(s) => Ok(Some(s.trim().to_owned())),
@@ -188,7 +192,7 @@ fn short_text(value: &Value, path: &str, nullable: bool) -> Result<Option<String
 }
 
 /// Any text of at most `max` characters, or null.
-fn long_text(value: &Value, path: &str, max: usize) -> Result<Option<String>, Reject> {
+pub(super) fn long_text(value: &Value, path: &str, max: usize) -> Result<Option<String>, Reject> {
     match value {
         Value::Null => Ok(None),
         Value::String(s) if s.chars().count() <= max => Ok(Some(s.clone())),
@@ -215,7 +219,7 @@ fn valid_key(key: &str) -> bool {
 }
 
 /// Whether the optional text `value` (absent or null for `None`) is `stored`.
-fn same_text(value: Option<&Value>, stored: Option<&str>) -> bool {
+pub(super) fn same_text(value: Option<&Value>, stored: Option<&str>) -> bool {
     match (value, stored) {
         (None | Some(Value::Null), None) => true,
         (Some(Value::String(v)), Some(s)) => v == s,
@@ -225,7 +229,11 @@ fn same_text(value: Option<&Value>, stored: Option<&str>) -> bool {
 
 /// A whole list of lanes or phases at `path`. A key in `stored` is taken as it is,
 /// and an item equal to a stored one is kept unchecked, so stored data round-trips.
-fn sections_of(value: &Value, path: &str, stored: &[Section]) -> Result<Vec<Section>, Reject> {
+pub(super) fn sections_of(
+    value: &Value,
+    path: &str,
+    stored: &[Section],
+) -> Result<Vec<Section>, Reject> {
     let Value::Array(items) = value else {
         return Err(invalid(path, "expected a list"));
     };
@@ -334,7 +342,7 @@ fn valid_url(url: &str) -> bool {
 
 /// A whole list of header links at `path`; a link equal to a stored one is kept
 /// unchecked, so stored data round-trips.
-fn links_of(
+pub(super) fn links_of(
     value: &Value,
     path: &str,
     stored: &[(String, String)],
@@ -380,6 +388,39 @@ fn links_of(
     Ok(out)
 }
 
+/// Checks the body's `ifVersion` against the plan's version `current`, as card writes
+/// do: each version first (422 `field_invalid` at its path), then unknown keys (400
+/// `if_version_unknown`), then, when `required`, the missing `plan` (400
+/// `if_version_missing`), then the value (409 `version_conflict`).
+pub(super) fn check_version(
+    if_version: Option<&Value>,
+    current: i64,
+    required: bool,
+) -> Result<(), Reject> {
+    let versions = if_version_of(if_version.cloned())?;
+    let unknown: Vec<&String> = versions.keys().filter(|k| *k != "plan").collect();
+    if !unknown.is_empty() {
+        return Err(reject(400, "if_version_unknown", json!({"keys": unknown})));
+    }
+    let Some(&if_version) = versions.get("plan") else {
+        if required {
+            return Err(reject(400, "if_version_missing", json!({"keys": ["plan"]})));
+        }
+        return Ok(());
+    };
+    if i64::try_from(if_version) != Ok(current) {
+        return Err(reject(
+            409,
+            "version_conflict",
+            json!({
+                "mismatches": [{"key": "plan", "expected": if_version, "actual": current}],
+                "versions": {"plan": current},
+            }),
+        ));
+    }
+    Ok(())
+}
+
 /// The keys of `stored` that `edited` drops and `used` still needs, sorted.
 fn still_used(stored: &[Section], edited: &[Section], used: &[String]) -> Vec<String> {
     stored
@@ -390,6 +431,94 @@ fn still_used(stored: &[Section], edited: &[Section], used: &[String]) -> Vec<St
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
+}
+
+/// The plan's settings as stored, with no list changed.
+pub(super) fn stored_settings(stored: &PlanDetail) -> PlanSettings {
+    PlanSettings {
+        title: stored.row.title.clone(),
+        kicker: stored.kicker.clone(),
+        lede: stored.lede.clone(),
+        revision: stored.revision.clone(),
+        workflow: stored.row.workflow.clone(),
+        lane_label: stored.lane_label.clone(),
+        preamble: stored.preamble.clone(),
+        op_preamble: stored.op_preamble.clone(),
+        lanes: None,
+        phases: None,
+        links: None,
+    }
+}
+
+/// Sets the scalar setting `key` (any but lanes, phases and links) of `next` to `value`,
+/// checked at `prefix` then `/key`; other keys are left to the caller. A text equal to
+/// the stored one is no change, checked or not, so stored data round-trips.
+pub(super) fn scalar_setting(
+    next: &mut PlanSettings,
+    stored: &PlanDetail,
+    key: &str,
+    value: &Value,
+    prefix: &str,
+) -> Result<(), Reject> {
+    let same = match key {
+        "title" => same_text(Some(value), Some(&stored.row.title)),
+        "lane_label" => same_text(Some(value), Some(&stored.lane_label)),
+        "kicker" => same_text(Some(value), stored.kicker.as_deref()),
+        "revision" => same_text(Some(value), stored.revision.as_deref()),
+        "lede" => same_text(Some(value), stored.lede.as_deref()),
+        "preamble" => same_text(Some(value), stored.preamble.as_deref()),
+        "op_preamble" => same_text(Some(value), stored.op_preamble.as_deref()),
+        _ => false,
+    };
+    if same {
+        return Ok(());
+    }
+    let path = format!("{prefix}/{key}");
+    match key {
+        "title" => next.title = short_text(value, &path, false)?.unwrap_or_default(),
+        "lane_label" => next.lane_label = short_text(value, &path, false)?.unwrap_or_default(),
+        "kicker" => next.kicker = short_text(value, &path, true)?,
+        "revision" => next.revision = short_text(value, &path, true)?,
+        "lede" => next.lede = long_text(value, &path, MAX_LONG_TEXT)?,
+        "preamble" => next.preamble = long_text(value, &path, MAX_LONG_TEXT)?,
+        "op_preamble" => next.op_preamble = long_text(value, &path, MAX_LONG_TEXT)?,
+        "workflow" => match value.as_str() {
+            // The stored workflow is no change, built in or not.
+            Some(w)
+                if w == stored.row.workflow
+                    || Workflow::builtins().iter().any(|b| b.name() == w) =>
+            {
+                next.workflow = w.to_owned();
+            }
+            _ => return Err(invalid(&path, "no such workflow")),
+        },
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The settings `next` changes from `stored`, sorted; a list is changed when it is set.
+pub(super) fn changed_settings(next: &PlanSettings, stored: &PlanDetail) -> Vec<&'static str> {
+    let mut changed: Vec<&'static str> = Vec::new();
+    for (key, differs) in [
+        ("title", next.title != stored.row.title),
+        ("kicker", next.kicker != stored.kicker),
+        ("lede", next.lede != stored.lede),
+        ("revision", next.revision != stored.revision),
+        ("workflow", next.workflow != stored.row.workflow),
+        ("lane_label", next.lane_label != stored.lane_label),
+        ("preamble", next.preamble != stored.preamble),
+        ("op_preamble", next.op_preamble != stored.op_preamble),
+        ("lanes", next.lanes.is_some()),
+        ("phases", next.phases.is_some()),
+        ("links", next.links.is_some()),
+    ] {
+        if differs {
+            changed.push(key);
+        }
+    }
+    changed.sort_unstable();
+    changed
 }
 
 impl WriteLogic for PlanLogic {
@@ -419,84 +548,18 @@ impl WriteLogic for PlanLogic {
             .plan
             .as_ref()
             .ok_or_else(|| bug("a plan edit without its plan"))?;
-        let mut next = PlanSettings {
-            title: stored.row.title.clone(),
-            kicker: stored.kicker.clone(),
-            lede: stored.lede.clone(),
-            revision: stored.revision.clone(),
-            workflow: stored.row.workflow.clone(),
-            lane_label: stored.lane_label.clone(),
-            preamble: stored.preamble.clone(),
-            op_preamble: stored.op_preamble.clone(),
-            lanes: None,
-            phases: None,
-            links: None,
-        };
+        let mut next = stored_settings(stored);
         for (key, value) in &b {
-            // A text setting equal to the stored one is no change, checked or not, so
-            // stored data round-trips.
-            let same = match key.as_str() {
-                "title" => same_text(Some(value), Some(&stored.row.title)),
-                "lane_label" => same_text(Some(value), Some(&stored.lane_label)),
-                "kicker" => same_text(Some(value), stored.kicker.as_deref()),
-                "revision" => same_text(Some(value), stored.revision.as_deref()),
-                "lede" => same_text(Some(value), stored.lede.as_deref()),
-                "preamble" => same_text(Some(value), stored.preamble.as_deref()),
-                "op_preamble" => same_text(Some(value), stored.op_preamble.as_deref()),
-                _ => false,
-            };
-            if same {
-                continue;
-            }
             let path = format!("/{key}");
             match key.as_str() {
-                "title" => next.title = short_text(value, &path, false)?.unwrap_or_default(),
-                "lane_label" => {
-                    next.lane_label = short_text(value, &path, false)?.unwrap_or_default()
-                }
-                "kicker" => next.kicker = short_text(value, &path, true)?,
-                "revision" => next.revision = short_text(value, &path, true)?,
-                "lede" => next.lede = long_text(value, &path, MAX_LONG_TEXT)?,
-                "preamble" => next.preamble = long_text(value, &path, MAX_LONG_TEXT)?,
-                "op_preamble" => next.op_preamble = long_text(value, &path, MAX_LONG_TEXT)?,
-                "workflow" => match value.as_str() {
-                    // The stored workflow is no change, built in or not.
-                    Some(w)
-                        if w == stored.row.workflow
-                            || Workflow::builtins().iter().any(|b| b.name() == w) =>
-                    {
-                        next.workflow = w.to_owned();
-                    }
-                    _ => return Err(invalid(&path, "no such workflow")),
-                },
                 "lanes" => next.lanes = Some(sections_of(value, &path, &stored.lanes)?),
                 "phases" => next.phases = Some(sections_of(value, &path, &stored.phases)?),
                 "links" => next.links = Some(links_of(value, &path, &stored.links)?),
-                _ => {}
+                _ => scalar_setting(&mut next, stored, key, value, "")?,
             }
         }
-        // As card writes answer: each version is checked first (422 `field_invalid` at
-        // its path), then unknown keys (400 `if_version_unknown`), then the missing one
-        // (400 `if_version_missing`).
-        let versions = if_version_of(b.get("ifVersion").cloned())?;
-        let unknown: Vec<&String> = versions.keys().filter(|k| *k != "plan").collect();
-        if !unknown.is_empty() {
-            return Err(reject(400, "if_version_unknown", json!({"keys": unknown})));
-        }
-        let Some(&if_version) = versions.get("plan") else {
-            return Err(reject(400, "if_version_missing", json!({"keys": ["plan"]})));
-        };
         let current = stored.row.version;
-        if i64::try_from(if_version) != Ok(current) {
-            return Err(reject(
-                409,
-                "version_conflict",
-                json!({
-                    "mismatches": [{"key": "plan", "expected": if_version, "actual": current}],
-                    "versions": {"plan": current},
-                }),
-            ));
-        }
+        check_version(b.get("ifVersion"), current, true)?;
         // A list equal to the stored one is no change.
         if next.lanes.as_deref() == Some(&stored.lanes[..]) {
             next.lanes = None;
@@ -507,25 +570,7 @@ impl WriteLogic for PlanLogic {
         if next.links.as_deref() == Some(&stored.links[..]) {
             next.links = None;
         }
-        let mut changed: Vec<&str> = Vec::new();
-        for (key, differs) in [
-            ("title", next.title != stored.row.title),
-            ("kicker", next.kicker != stored.kicker),
-            ("lede", next.lede != stored.lede),
-            ("revision", next.revision != stored.revision),
-            ("workflow", next.workflow != stored.row.workflow),
-            ("lane_label", next.lane_label != stored.lane_label),
-            ("preamble", next.preamble != stored.preamble),
-            ("op_preamble", next.op_preamble != stored.op_preamble),
-            ("lanes", next.lanes.is_some()),
-            ("phases", next.phases.is_some()),
-            ("links", next.links.is_some()),
-        ] {
-            if differs {
-                changed.push(key);
-            }
-        }
-        changed.sort_unstable();
+        let changed = changed_settings(&next, stored);
         let plan_use = &snapshot.plan_use;
         if changed.contains(&"workflow") && plan_use.has_cards {
             return Err(reject(422, "workflow_locked", Value::Null));

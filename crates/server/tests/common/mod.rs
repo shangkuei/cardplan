@@ -2,6 +2,8 @@
 //! data schema and two cards.
 #![allow(dead_code)]
 
+pub mod web;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -143,6 +145,46 @@ impl Server {
             serde_json::from_slice(&bytes).unwrap()
         };
         (status, value)
+    }
+
+    /// A `POST` of `text` as it is (a plan file), answered as JSON.
+    pub async fn post_text(
+        &self,
+        uri: &str,
+        token: &str,
+        key: Option<&str>,
+        text: &str,
+    ) -> (StatusCode, Value) {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("authorization", format!("Bearer {token}"));
+        if let Some(key) = key {
+            request = request.header("idempotency-key", key);
+        }
+        let request = request.body(Body::from(text.to_owned())).unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    /// A `GET` whose answer is returned as it came: status, content type and body.
+    pub async fn get_raw(&self, uri: &str, token: &str) -> (StatusCode, Option<String>, Vec<u8>) {
+        let request = Request::builder()
+            .method("GET")
+            .uri(uri)
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let kind = response
+            .headers()
+            .get("content-type")
+            .map(|v| v.to_str().unwrap().to_owned());
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, kind, bytes.to_vec())
     }
 
     pub async fn put(&self, uri: &str, token: &str, key: &str, body: Value) -> (StatusCode, Value) {

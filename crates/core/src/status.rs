@@ -430,6 +430,124 @@ pub fn decide(
     })
 }
 
+/// A card's status as a status-only import writes it: the source's state and note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedStatus {
+    pub to: String,
+    pub note: String,
+}
+
+/// Decides a status-only import of one card: writes the source's state and note as
+/// they are, with no claim, and checks no transition, readiness, gate or PR rule. The
+/// card must exist and not be archived (a merged card takes its source status too),
+/// and the state must be in the workflow;
+/// the modules' `on_change` still runs, so a decision card entering done needs a note
+/// (`decision_empty`) and records its decision.
+pub fn import(
+    registry: &Registry,
+    input: &StatusInput<'_>,
+    status: &ImportedStatus,
+) -> Result<StatusDecision, StatusError> {
+    let card = input.card.ok_or(StatusError::NotFound)?;
+    if marked(card, "archived_at") {
+        return Err(StatusError::CardArchived);
+    }
+    let old = CardHead::of(card);
+    let from = old.state.clone().unwrap_or_default();
+    if input.workflow.class_of(&from).is_none() {
+        return Err(StatusError::Bug(format!(
+            "stored state {from:?} is not in the workflow"
+        )));
+    }
+    if input.workflow.class_of(&status.to).is_none() {
+        return Err(StatusError::Invalid(Error::FieldInvalid(vec![
+            FieldError {
+                path: "/to".into(),
+                reason: FieldReason::NotInEnum,
+            },
+        ])));
+    }
+    let mut draft = card.clone();
+    // An empty source note writes none: the merge write keeps the stored note. The
+    // server imports only into clean cards, which hold none.
+    let mut value = serde_json::json!({
+        "state": status.to,
+        "claim_hash": null,
+        "claimed_at": null,
+    });
+    if !status.note.is_empty() {
+        value["note"] = Value::from(status.note.as_str());
+    }
+    builtin_schema(WORKFLOW_KEY)
+        .expect("workflow is a built-in schema")
+        .write(&mut draft, &value, true)
+        .map_err(|e| StatusError::Invalid(request_paths(e)))?;
+
+    for spec in registry.reads(Operation::Status, &CardHead::of(&draft)) {
+        let present = match spec {
+            ReadSpec::PlanSettings => input.plan.is_some(),
+            ReadSpec::PlanDecisions => false,
+            _ => true,
+        };
+        if !present {
+            return Err(StatusError::Bug(format!(
+                "the snapshot lacks the {spec:?} read a module asked for"
+            )));
+        }
+    }
+    let change = CardChange {
+        op: Operation::Status,
+        source: Source::Import,
+        force: false,
+        pr_in_request: false,
+        old,
+        new: CardHead::of(&draft),
+    };
+    let snap = Snapshot {
+        card,
+        workflow: input.workflow,
+        types: input.types,
+        plan: input.plan,
+        links: Some(input.links),
+    };
+    let decided = registry
+        .run(&snap, &change, draft, input.data, || Ok(()))
+        .map_err(|e| match e {
+            HookError::Reject(r) => StatusError::Rejected(r),
+            HookError::Invalid(e) => StatusError::Invalid(e),
+            HookError::Bug(s) => StatusError::Bug(s),
+        })?;
+    let before = card.versions();
+    let versions: BTreeMap<String, u64> = decided
+        .card
+        .versions()
+        .into_iter()
+        .filter(|(k, v)| before.get(k) != Some(v))
+        .collect();
+    let changed = decided.card != *card || !decided.effects.is_empty();
+    let event = changed.then(|| {
+        let head = CardHead::of(&decided.card);
+        StatusEvent {
+            from_state: from,
+            to_state: status.to.clone(),
+            note: head.note,
+            pr: head.pr,
+            force: false,
+            ignore_gates: false,
+            skipped_gates: vec![],
+        }
+    });
+    Ok(StatusDecision {
+        card: decided.card,
+        effects: decided.effects,
+        index_rows: decided.index_rows,
+        versions,
+        claim_id: None,
+        claim_hash: None,
+        event,
+    })
+}
+
 /// A session writes to an active card only with its claim, and to any other
 /// card only to claim it or to move it between the open and parked classes.
 fn check_claim(

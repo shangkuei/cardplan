@@ -1,6 +1,8 @@
 //! Write path types and the write store trait.
 
-use super::{CardHead, Edge, PlanDetail, Section, StoreError};
+use super::{
+    CardHead, Edge, PlanDecision, PlanDetail, PlanFinding, PlanMilestone, Section, StoreError,
+};
 use serde_json::Value;
 use std::future::Future;
 
@@ -27,6 +29,18 @@ pub struct Route {
     /// Inbox item, for settling it; the write's project is the item's card's. Only
     /// owners and web writes reach items.
     pub inbox: Option<i64>,
+    /// Reserved number, for releasing it; the write's project is its card's. Only owners
+    /// and web writes reach numbers.
+    pub reservation: Option<NumberKey>,
+}
+
+/// A reserved number as routes name it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NumberKey {
+    /// Namespace, as stored.
+    pub namespace: String,
+    /// The number's comparison key, from `cardplan_core::reservation::normalize_key`.
+    pub key: String,
 }
 
 /// A write as the store receives it: route and raw body, decoded by the logic only when
@@ -44,6 +58,10 @@ pub struct WriteRequest {
     /// The raw body.
     pub body: Vec<u8>,
 }
+
+/// The channel of an import's writes: the store keeps the audit pairs and event times
+/// such a write carries, where any other write gets the write's own.
+pub const IMPORT_VIA: &str = "import";
 
 /// How far the caller reaches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,6 +149,29 @@ pub struct InboxItem {
     pub handled_at: Option<String>,
 }
 
+/// The route's reserved number, read after the write lock was taken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NumberItem {
+    /// Namespace.
+    pub namespace: String,
+    /// The number as written.
+    pub value: String,
+    /// Its comparison key.
+    pub key: String,
+    /// The card it was reserved for.
+    pub card_id: i64,
+    /// That card's code.
+    pub code: String,
+    /// That card's plan.
+    pub plan_id: i64,
+    /// That card's project slug.
+    pub project: String,
+    /// When it was reserved.
+    pub reserved_at: String,
+    /// When it was released; `None` while live.
+    pub released_at: Option<String>,
+}
+
 /// What the store reads before asking the logic for its read plan.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Base {
@@ -140,14 +181,16 @@ pub struct Base {
     pub card: Option<CardHead>,
     /// The route's plan id, for writes into a plan.
     pub plan: Option<i64>,
-    /// Whether the route card's plan (or the route's plan, or the plan of the route inbox
-    /// item's card) is archived. Read after the receipt, so replays still answer; the
-    /// logic refuses after its own scope checks.
+    /// Whether the route card's plan (or the route's plan, or the plan of the card of the
+    /// route's inbox item or reserved number) is archived. Read after the receipt, so
+    /// replays still answer; the logic refuses after its own scope checks.
     pub plan_archived: bool,
     /// Schema rows of the project and of the route card's plan (or the route's plan).
     pub schemas: Vec<SchemaRow>,
     /// The route's inbox item.
     pub inbox: Option<InboxItem>,
+    /// The route's reserved number.
+    pub reservation: Option<NumberItem>,
 }
 
 /// Extra reads the logic asks for. The store limits cards, reachable edges and plans to
@@ -165,6 +208,12 @@ pub struct ReadPlan {
     pub codes_reachable: bool,
     /// Whether to check if the route card ever recorded a decision.
     pub decision_history: bool,
+    /// Whether to load [`Snapshot::plan_history`] for the route's plan.
+    pub plan_history: bool,
+    /// Whether to load [`Snapshot::plan_reserved`] for the route's plan.
+    pub plan_reserved: bool,
+    /// Whether to load [`Snapshot::plan_recorded`] for the route's plan.
+    pub plan_recorded: bool,
     /// A card code of the route's project whose head to load, with the stored merges
     /// followed from it into [`Snapshot::merge_chain`].
     pub merge_code: Option<String>,
@@ -184,8 +233,18 @@ pub struct ReadPlan {
     pub plan_settings: bool,
     /// Whether to check which loaded cards hold a valid decision.
     pub decisions: bool,
+    /// Whether to load every decision of the route's plan into
+    /// [`Snapshot::plan_decisions`], the id the next inserted decision gets, and the
+    /// route's plan with its settings into [`Snapshot::plan`].
+    pub plan_decisions: bool,
+    /// As [`ReadPlan::plan_decisions`], for the plan's milestones.
+    pub plan_milestones: bool,
+    /// As [`ReadPlan::plan_decisions`], for the plan's findings.
+    pub plan_findings: bool,
     /// Whether to load the route's plan with its settings into [`Snapshot::plan`], and
-    /// what its cards and milestones use into [`Snapshot::plan_use`].
+    /// what its cards and milestones use into [`Snapshot::plan_use`]. Only this flag
+    /// fills [`Snapshot::plan_use`]; [`ReadPlan::plan_decisions`],
+    /// [`ReadPlan::plan_milestones`] and [`ReadPlan::plan_findings`] fill the plan alone.
     pub plan_edit: bool,
     /// Tokens to load, in any project; unknown ids are left out.
     pub tokens: Vec<i64>,
@@ -202,6 +261,11 @@ pub struct ReadPlan {
     pub project_cards: bool,
     /// Whether to read the id the next inserted plan gets.
     pub next_plan_id: bool,
+    /// Whether to read the id the next inserted card gets.
+    pub next_card_id: bool,
+    /// Whether to read the id the next inserted decision gets, without the route plan's
+    /// decisions (as [`ReadPlan::plan_decisions`] reads them).
+    pub next_decision_id: bool,
 }
 
 /// A token binding as clients name it: `project/*` or `project/plan`.
@@ -275,6 +339,15 @@ pub struct Snapshot {
     pub edges: Vec<Edge>,
     /// When asked for, whether the route card ever recorded a decision.
     pub decision_history: bool,
+    /// When asked for, the route plan's cards that have a status event or recorded a
+    /// decision, by id.
+    pub plan_history: Vec<i64>,
+    /// When asked for, the live reserved numbers `(card, namespace, value)` of the route
+    /// plan's cards, in the order an export lists them.
+    pub plan_reserved: Vec<(i64, String, String)>,
+    /// When asked for, the route plan's cards that ever recorded a decision (in any
+    /// plan), by id.
+    pub plan_recorded: Vec<i64>,
     /// Stored merges `(card, merged into)` followed from [`ReadPlan::merge_code`].
     pub merge_chain: Vec<(i64, i64)>,
     /// Whether the plan of the [`ReadPlan::merge_code`] card is archived.
@@ -303,10 +376,25 @@ pub struct Snapshot {
     pub plans: Vec<(i64, String)>,
     /// The id the next inserted plan gets, when asked for.
     pub next_plan_id: Option<i64>,
+    /// The id the next inserted card gets, when asked for.
+    pub next_card_id: Option<i64>,
     /// The route's plan with its settings, when asked for.
     pub plan: Option<PlanDetail>,
     /// What the route plan's cards and milestones use, when asked for.
     pub plan_use: PlanUse,
+    /// Every decision of the route's plan, superseded ones included, by number, when
+    /// asked for.
+    pub plan_decisions: Vec<PlanDecision>,
+    /// The id the next inserted decision gets, when the plan's decisions were asked for.
+    pub next_decision_id: Option<i64>,
+    /// Every milestone of the route's plan, when asked for.
+    pub plan_milestones: Vec<PlanMilestone>,
+    /// The id the next inserted milestone gets, when the milestones were asked for.
+    pub next_milestone_id: Option<i64>,
+    /// Every finding of the route's plan, when asked for.
+    pub plan_findings: Vec<PlanFinding>,
+    /// The id the next inserted finding gets, when the findings were asked for.
+    pub next_finding_id: Option<i64>,
 }
 
 /// What a plan's cards (archived and merged included) and milestones use.
@@ -363,6 +451,9 @@ pub enum Change {
     /// store fills `audit` (imports keep the times and authors they carry). The card must
     /// belong to the route's project.
     InsertCard {
+        /// Id, from [`Snapshot::next_card_id`], for an import that links its new cards
+        /// to each other; `None` lets the store pick one.
+        id: Option<i64>,
         /// Code.
         code: String,
         /// Title.
@@ -475,6 +566,81 @@ pub enum Change {
         title: String,
         /// Body.
         body: String,
+        /// The decision time an import carries (its status event's); any other write's
+        /// decision takes the write's time.
+        at: Option<String>,
+    },
+    /// Add a decision with no source card to the route's plan, decided at the write's
+    /// time, and bump the plan's version. Owners only.
+    AddDecision {
+        /// Id, from [`Snapshot::next_decision_id`].
+        id: i64,
+        /// Plan id.
+        plan_id: i64,
+        /// Number in the plan, unique.
+        ord: i64,
+        /// Title.
+        title: String,
+        /// Body.
+        body: String,
+        /// Free text reference.
+        reference: Option<String>,
+        /// Id of a decision of the plan with no source card, not superseded yet, that the
+        /// new one supersedes.
+        supersedes: Option<i64>,
+    },
+    /// Point the decision `id` of the route's plan, with no source card and not
+    /// superseded yet, at another decision `by` of the same plan whose successors do not
+    /// lead back to `id`, and bump the plan's version. Owners only.
+    LinkDecision {
+        /// Id of the superseded decision.
+        id: i64,
+        /// Plan id.
+        plan_id: i64,
+        /// Id of the decision that supersedes it.
+        by: i64,
+    },
+    /// Insert (with `insert`) or rewrite the milestone `id` of the route's plan, replace
+    /// the cards it waits on when `deps` is given, and bump the plan's version. Owners
+    /// only.
+    PutMilestone {
+        /// Whether the milestone is new.
+        insert: bool,
+        /// Id; a new one from [`Snapshot::next_milestone_id`].
+        id: i64,
+        /// Plan id.
+        plan_id: i64,
+        /// Code, unique in the plan.
+        code: String,
+        /// Title.
+        title: String,
+        /// Description.
+        body: Option<String>,
+        /// Lane key of the plan.
+        lane: Option<String>,
+        /// Cards of the project it waits on, each once; `None` keeps the stored ones.
+        deps: Option<Vec<i64>>,
+    },
+    /// Insert (with `insert`) or rewrite the finding `id` of the route's plan and bump the
+    /// plan's version. Owners only.
+    PutFinding {
+        /// Whether the finding is new.
+        insert: bool,
+        /// Id; a new one from [`Snapshot::next_finding_id`].
+        id: i64,
+        /// Plan id.
+        plan_id: i64,
+        /// Number in the plan, unique; kept on a rewrite.
+        ord: i64,
+        /// What was tested.
+        item: String,
+        /// `pass`, `fail` or `new`.
+        result: String,
+        /// What the owner wrote.
+        said: Option<String>,
+        /// A card of the project, or none. An insert always sets it; on a rewrite, `None`
+        /// keeps the stored one untouched.
+        card: Option<Option<i64>>,
     },
     /// Mark a card's current decision as reopened and, when there was one, bump the
     /// plan's version.
@@ -488,6 +654,28 @@ pub enum Change {
     HandleInbox {
         /// Item id.
         id: i64,
+    },
+    /// Reserve a number for a card of the route's project at the write's server time.
+    /// Owners only. A number whose key its namespace holds already, live or released, is
+    /// the `reservation_taken` conflict.
+    Reserve {
+        /// Card.
+        card: i64,
+        /// Namespace.
+        namespace: String,
+        /// The number as written.
+        value: String,
+        /// Its comparison key.
+        key: String,
+    },
+    /// Release a live reserved number of the route's project at the write's server time.
+    /// Owners only. A number already released is an internal error: the logic answers
+    /// those without a change.
+    Release {
+        /// Namespace.
+        namespace: String,
+        /// Comparison key.
+        key: String,
     },
     /// Add an inbox item to the n-th event of this write.
     Inbox {
@@ -531,6 +719,9 @@ pub struct EventRow {
     pub pr_number: Option<i64>,
     /// Structured detail.
     pub payload: Option<Value>,
+    /// When it happened, UTC with milliseconds. Kept only for imports (identity `via`
+    /// `import`), which carry the source's times; any other write records its own time.
+    pub at: Option<String>,
 }
 
 /// An accepted decision: the changes and the response to store in the receipt.
@@ -710,6 +901,15 @@ pub trait WriteStore: Send + Sync {
         request: &WriteRequest,
         logic: &dyn WriteLogic,
     ) -> impl Future<Output = Result<Outcome, StoreError>> + Send;
+
+    /// Runs one write as [`WriteStore::execute`] does, without looking up or storing a
+    /// receipt, and rolls it back: what the write would answer now. An applied answer
+    /// lists no events, since none were kept.
+    fn check(
+        &self,
+        request: &WriteRequest,
+        logic: &dyn WriteLogic,
+    ) -> impl Future<Output = Result<Outcome, StoreError>> + Send;
 }
 
 /// Attempts per write before answering busy.
@@ -724,6 +924,21 @@ pub async fn execute_with_retry<S: WriteStore>(
 ) -> Result<Outcome, StoreError> {
     for _ in 0..MAX_ATTEMPTS {
         match store.execute(request, logic).await? {
+            Outcome::Retry => continue,
+            other => return Ok(other),
+        }
+    }
+    Err(StoreError::Busy)
+}
+
+/// As [`execute_with_retry`], for [`WriteStore::check`].
+pub async fn check_with_retry<S: WriteStore>(
+    store: &S,
+    request: &WriteRequest,
+    logic: &dyn WriteLogic,
+) -> Result<Outcome, StoreError> {
+    for _ in 0..MAX_ATTEMPTS {
+        match store.check(request, logic).await? {
             Outcome::Retry => continue,
             other => return Ok(other),
         }

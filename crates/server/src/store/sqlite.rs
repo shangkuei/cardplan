@@ -1,9 +1,10 @@
 //! SQLite store.
 
 use super::{
-    AdminStore, CardHead, DecisionRow, Edge, InboxRow, IndexRow, MilestoneRow, PlanDetail, PlanRow,
-    ProjectRow, ProjectSchemas, ReadStore, Reads, SchemaRow, Section, StoreError, Target, TokenRow,
-    WorkflowRows, index_rows,
+    AdminStore, CardHead, DecisionRow, Edge, InboxRow, IndexRow, MilestoneRow, PlanDecision,
+    PlanDetail, PlanFinding, PlanMilestone, PlanRow, ProjectRow, ProjectSchemas, ReadStore, Reads,
+    RecentEvent, ReservationRow, SchemaRow, Section, StoreError, Target, TokenRow, WorkflowRows,
+    index_rows,
 };
 use serde_json::Value;
 use sqlx::pool::PoolConnection;
@@ -290,6 +291,115 @@ fn plan_row(row: &SqliteRow) -> Result<PlanRow, sqlx::Error> {
     })
 }
 
+/// The card at columns `id`, `id + 1` (code) and `id + 2` (plan) of `r`.
+fn card_row(r: &SqliteRow, id: usize) -> Result<Option<super::CardRow>, sqlx::Error> {
+    let Some(card) = r.try_get::<Option<i64>, _>(id)? else {
+        return Ok(None);
+    };
+    let head = match r.try_get::<Option<String>, _>(id + 1)? {
+        Some(code) => Some((code, r.try_get(id + 2)?)),
+        None => None,
+    };
+    Ok(Some((card, head)))
+}
+
+/// Every milestone of the plan `plan`, in the order they were added, read on `conn`.
+pub(super) async fn plan_milestones(
+    conn: &mut SqliteConnection,
+    plan: i64,
+) -> Result<Vec<PlanMilestone>, StoreError> {
+    let mut list = q!("plan_milestones")
+        .bind(plan)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db)?
+        .iter()
+        .map(|r| {
+            Ok(PlanMilestone {
+                id: r.try_get(0)?,
+                code: r.try_get(1)?,
+                title: r.try_get(2)?,
+                body: r.try_get(3)?,
+                lane: r.try_get(4)?,
+                deps: Vec::new(),
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()
+        .map_err(db)?;
+    for r in q!("plan_milestone_deps")
+        .bind(plan)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db)?
+    {
+        let milestone: i64 = r.try_get(0).map_err(db)?;
+        let dep = card_row(&r, 1)
+            .map_err(db)?
+            .ok_or_else(|| StoreError::Internal("a milestone dep without a card".into()))?;
+        if let Some(m) = list.iter_mut().find(|m| m.id == milestone) {
+            m.deps.push(dep);
+        }
+    }
+    Ok(list)
+}
+
+/// Every finding of the plan `plan`, by number, read on `conn`.
+pub(super) async fn plan_findings(
+    conn: &mut SqliteConnection,
+    plan: i64,
+) -> Result<Vec<PlanFinding>, StoreError> {
+    q!("plan_findings")
+        .bind(plan)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db)?
+        .iter()
+        .map(|r| {
+            Ok(PlanFinding {
+                id: r.try_get(0)?,
+                ord: r.try_get(1)?,
+                item: r.try_get(2)?,
+                result: r.try_get(3)?,
+                said: r.try_get(4)?,
+                card: card_row(r, 5)?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()
+        .map_err(db)
+}
+
+/// Every decision of the plan `plan`, by number, read on `conn`.
+pub(super) async fn plan_decisions(
+    conn: &mut SqliteConnection,
+    plan: i64,
+) -> Result<Vec<PlanDecision>, StoreError> {
+    q!("plan_decisions")
+        .bind(plan)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db)?
+        .iter()
+        .map(|r| {
+            Ok(PlanDecision {
+                id: r.try_get(0)?,
+                ord: r.try_get(1)?,
+                title: r.try_get(2)?,
+                body: r.try_get(3)?,
+                decided_at: r.try_get(4)?,
+                reference: r.try_get(5)?,
+                card: r.try_get(6)?,
+                reopened: r.try_get(7)?,
+                superseded_by: r.try_get(8)?,
+                card_head: match r.try_get::<Option<String>, _>(9)? {
+                    Some(code) => Some((code, r.try_get(10)?)),
+                    None => None,
+                },
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()
+        .map_err(db)
+}
+
 /// The plan `plan` with its lanes, phases, links, milestones and decisions, read on `conn`.
 pub(super) async fn plan_detail(
     conn: &mut SqliteConnection,
@@ -574,6 +684,18 @@ impl ReadStore for SqliteRead {
         plan_detail(&mut **self.tx.lock().await, plan).await
     }
 
+    async fn plan_decisions(&self, plan: i64) -> Result<Vec<PlanDecision>, StoreError> {
+        plan_decisions(&mut **self.tx.lock().await, plan).await
+    }
+
+    async fn plan_milestones(&self, plan: i64) -> Result<Vec<PlanMilestone>, StoreError> {
+        plan_milestones(&mut **self.tx.lock().await, plan).await
+    }
+
+    async fn plan_findings(&self, plan: i64) -> Result<Vec<PlanFinding>, StoreError> {
+        plan_findings(&mut **self.tx.lock().await, plan).await
+    }
+
     async fn lanes(&self, plan: i64) -> Result<Vec<String>, StoreError> {
         q!("lanes_of_plan")
             .bind(plan)
@@ -610,12 +732,67 @@ impl ReadStore for SqliteRead {
             .map_err(db)
     }
 
+    async fn recent_events(&self, limit: i64) -> Result<Vec<RecentEvent>, StoreError> {
+        q!("recent_events")
+            .bind(limit)
+            .fetch_all(&mut **self.tx.lock().await)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(|r| {
+                Ok(RecentEvent {
+                    id: r.try_get(0)?,
+                    kind: r.try_get(1)?,
+                    created_at: r.try_get(2)?,
+                    actor: r.try_get(3)?,
+                    via: r.try_get(4)?,
+                    project: r.try_get(5)?,
+                    plan: r.try_get(6)?,
+                    code: r.try_get(7)?,
+                    title: r.try_get(8)?,
+                    from_state: r.try_get(9)?,
+                    to_state: r.try_get(10)?,
+                    note: r.try_get(11)?,
+                })
+            })
+            .collect::<Result<_, sqlx::Error>>()
+            .map_err(db)
+    }
+
     async fn reserved(&self, card: i64) -> Result<Vec<(String, String)>, StoreError> {
         pairs(
             q!("reserved_of_card").bind(card),
             &mut **self.tx.lock().await,
         )
         .await
+    }
+
+    async fn reservations(
+        &self,
+        namespace: Option<&str>,
+        card: Option<(&str, &str)>,
+    ) -> Result<Vec<ReservationRow>, StoreError> {
+        q!("reservations_all")
+            .bind(namespace)
+            .bind(card.map(|(project, _)| project))
+            .bind(card.map(|(_, code)| code))
+            .fetch_all(&mut **self.tx.lock().await)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(|r| {
+                Ok(ReservationRow {
+                    namespace: r.try_get(0)?,
+                    value: r.try_get(1)?,
+                    project: r.try_get(2)?,
+                    plan: r.try_get(3)?,
+                    code: r.try_get(4)?,
+                    reserved_at: r.try_get(5)?,
+                    released_at: r.try_get(6)?,
+                })
+            })
+            .collect::<Result<_, sqlx::Error>>()
+            .map_err(db)
     }
 
     async fn index_of(&self, card_id: i64) -> Result<Vec<IndexRow>, StoreError> {

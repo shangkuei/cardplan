@@ -85,6 +85,7 @@ fn request(write_id: &str, token: Option<i64>, card: Option<&str>) -> WriteReque
             card: card.map(Into::into),
             plan: None,
             inbox: None,
+            reservation: None,
         },
         request_hash: vec![7; 32],
         body: b"{}".to_vec(),
@@ -144,6 +145,7 @@ fn ok(mut changes: Vec<Change>) -> Result<Decision, Reject> {
 
 fn insert(code: &str, fields: Value) -> Change {
     Change::InsertCard {
+        id: None,
         code: code.into(),
         title: format!("Card {code}"),
         fields,
@@ -887,6 +889,10 @@ impl WriteStore for Scripted {
         self.1.fetch_add(1, Ordering::SeqCst);
         Ok(self.0.lock().unwrap().remove(0))
     }
+
+    async fn check(&self, r: &WriteRequest, l: &dyn WriteLogic) -> Result<Outcome, StoreError> {
+        self.execute(r, l).await
+    }
 }
 
 #[tokio::test]
@@ -1074,6 +1080,59 @@ async fn writes_outside_the_route_project_are_internal_errors() {
     assert_eq!(count(&store, "card").await, 1);
     assert_eq!(count(&store, "event").await, 0);
     assert_eq!(count(&store, "write_receipt").await, 0);
+}
+
+#[tokio::test]
+async fn a_decision_links_only_to_another_decision_of_its_plan_without_a_loop() {
+    let store = seeded().await;
+    // 4 is superseded by 5, which is superseded by 1: linking 1 to 4 or 5 would loop.
+    sqlx::query(
+        "INSERT INTO decision (id, plan_id, ord, title, body, superseded_by, reopened_at)
+           VALUES (1, 1, 3, 'D', 'd', NULL, NULL), (2, 1, 1, 'Older', 'o', 6, 't'),
+                  (3, 2, 4, 'Other plan', 'o', NULL, NULL), (4, 1, 5, 'A', 'a', 5, NULL),
+                  (5, 1, 6, 'B', 'b', 1, NULL), (6, 1, 2, 'C', 'c', NULL, NULL)",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let link_from = |id, by| {
+        vec![
+            Change::LinkDecision { id, plan_id: 1, by },
+            Change::Event(EventRow {
+                kind: "plan".into(),
+                project_id: Some(1),
+                plan_id: Some(1),
+                ..EventRow::default()
+            }),
+        ]
+    };
+    let link = |by| link_from(1, by);
+    // Decision 2 is superseded already.
+    let changes = link_from(2, 6);
+    let logic = Logic::new(move |_| ok(changes.clone()));
+    let out = store.execute(&request("s2", Some(1), None), &logic).await;
+    assert!(matches!(out, Err(StoreError::Internal(_))), "{out:?}");
+    for by in [1, 3, 4, 5, 99] {
+        let changes = link(by);
+        let logic = Logic::new(move |_| ok(changes.clone()));
+        let out = store
+            .execute(&request(&format!("w{by}"), Some(1), None), &logic)
+            .await;
+        assert!(matches!(out, Err(StoreError::Internal(_))), "{by}: {out:?}");
+    }
+    // An older, superseded and reopened decision may supersede it.
+    let changes = link(2);
+    let logic = Logic::new(move |_| ok(changes.clone()));
+    store
+        .execute(&request("w2", Some(1), None), &logic)
+        .await
+        .unwrap();
+    let by: Option<i64> = sqlx::query("SELECT superseded_by FROM decision WHERE id = 1")
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(by, Some(2));
 }
 
 #[tokio::test]
@@ -1413,6 +1472,7 @@ async fn recorded_decisions_supersede_the_last_and_reopening_marks_the_current_o
                 card: 1,
                 title: "T".into(),
                 body: body.into(),
+                at: None,
             }])
         })
     };
@@ -1495,6 +1555,7 @@ async fn a_decision_kept_under_an_earlier_plan_bumps_that_plan_when_reopened() {
             card: 1,
             title: "T".into(),
             body: "b".into(),
+            at: None,
         }])
     });
     store
@@ -1523,4 +1584,61 @@ async fn a_decision_kept_under_an_earlier_plan_bumps_that_plan_when_reopened() {
     let mut expected = before.clone();
     expected[0] += 1;
     assert_eq!(versions().await, expected);
+}
+
+#[tokio::test]
+async fn an_event_keeps_its_carried_time_only_for_imports() {
+    let store = seeded().await;
+    let event = Change::Event(EventRow {
+        kind: "plan".into(),
+        project_id: Some(1),
+        at: Some("2020-01-01T00:00:00.000Z".into()),
+        ..EventRow::default()
+    });
+    for (write_id, via) in [("w1", "cli"), ("w2", "import")] {
+        let event = event.clone();
+        let logic = Logic::new(move |_| ok(vec![event.clone()]));
+        let mut req = request(write_id, Some(1), None);
+        req.identity.via = via.into();
+        store.execute(&req, &logic).await.unwrap();
+    }
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT e.via, e.created_at FROM event e ORDER BY e.id")
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].0, "cli");
+    assert_ne!(rows[0].1, "2020-01-01T00:00:00.000Z");
+    assert_eq!(
+        rows[1],
+        ("import".into(), "2020-01-01T00:00:00.000Z".into())
+    );
+}
+
+#[tokio::test]
+async fn a_recorded_decision_keeps_its_carried_time_only_for_imports() {
+    let store = seeded().await;
+    create(&store, "w1", vec![("A1", fields(1, "todo", json!([])))]).await;
+    for (write_id, via) in [("w2", "cli"), ("w3", "import")] {
+        let logic = Logic::new(|_| {
+            ok(vec![Change::RecordDecision {
+                card: 1,
+                title: "T".into(),
+                body: "b".into(),
+                at: Some("2020-01-01T00:00:00.000Z".into()),
+            }])
+        });
+        let mut req = request(write_id, Some(1), Some("A1"));
+        req.identity.via = via.into();
+        store.execute(&req, &logic).await.unwrap();
+    }
+    let times: Vec<(String,)> =
+        sqlx::query_as("SELECT decided_at FROM decision WHERE card_id = 1 ORDER BY id")
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(times.len(), 2);
+    assert_ne!(times[0].0, "2020-01-01T00:00:00.000Z");
+    assert_eq!(times[1].0, "2020-01-01T00:00:00.000Z");
 }

@@ -177,6 +177,98 @@ pub struct DecisionRow {
     pub reopened: bool,
 }
 
+/// A decision of a plan as its decision listing shows it, superseded ones included.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanDecision {
+    /// Row id.
+    pub id: i64,
+    /// Number in the plan, from 1.
+    pub ord: i64,
+    /// Title.
+    pub title: String,
+    /// Body.
+    pub body: String,
+    /// When it was decided.
+    pub decided_at: Option<String>,
+    /// Free text reference.
+    pub reference: Option<String>,
+    /// Id of the card it came from; `None` for a decision added on its own.
+    pub card: Option<i64>,
+    /// Whether its source card was reopened.
+    pub reopened: bool,
+    /// The id of the decision that supersedes it.
+    pub superseded_by: Option<i64>,
+    /// The source card's code and plan, when the card is in the plan's project.
+    pub card_head: Option<(String, i64)>,
+}
+
+/// A card a plan row names: its id, and its code and plan when it is a card of the
+/// plan's project.
+pub type CardRow = (i64, Option<(String, i64)>);
+
+/// A milestone of a plan as its milestone listing shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanMilestone {
+    /// Row id.
+    pub id: i64,
+    /// Code, unique in the plan.
+    pub code: String,
+    /// Title.
+    pub title: String,
+    /// Description.
+    pub body: Option<String>,
+    /// Lane key.
+    pub lane: Option<String>,
+    /// The cards it waits on, by card id.
+    pub deps: Vec<CardRow>,
+}
+
+/// A finding (test result) of a plan as its finding listing shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanFinding {
+    /// Row id.
+    pub id: i64,
+    /// Number in the plan, from 1.
+    pub ord: i64,
+    /// What was tested.
+    pub item: String,
+    /// `pass`, `fail` or `new`.
+    pub result: String,
+    /// What the owner wrote about it.
+    pub said: Option<String>,
+    /// The card it belongs to.
+    pub card: Option<CardRow>,
+}
+
+/// An event as the overview lists it, with the slugs and card it belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentEvent {
+    /// Event id; ids grow in commit order.
+    pub id: i64,
+    /// Event kind, such as `status`.
+    pub kind: String,
+    /// When it was written.
+    pub created_at: String,
+    /// Who wrote it.
+    pub actor: String,
+    /// The channel it came through, such as `api`.
+    pub via: String,
+    /// Project slug, when the event belongs to a project.
+    pub project: Option<String>,
+    /// Plan slug, when the event belongs to a plan.
+    pub plan: Option<String>,
+    /// Card code, when the event belongs to a card.
+    pub code: Option<String>,
+    /// Card title.
+    pub title: Option<String>,
+    /// State before a status change.
+    pub from_state: Option<String>,
+    /// State after a status change.
+    pub to_state: Option<String>,
+    /// The write's note.
+    pub note: Option<String>,
+}
+
 /// An inbox item not handled yet, with its card and the event it came with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InboxRow {
@@ -200,6 +292,25 @@ pub struct InboxRow {
     pub pr: Option<i64>,
     /// The note of the write that added the item.
     pub note: Option<String>,
+}
+
+/// A reserved number with its card, as listings show it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReservationRow {
+    /// Namespace.
+    pub namespace: String,
+    /// The number as written.
+    pub value: String,
+    /// Project slug of its card.
+    pub project: String,
+    /// Plan slug of its card.
+    pub plan: String,
+    /// Card code.
+    pub code: String,
+    /// When it was reserved.
+    pub reserved_at: String,
+    /// When it was released; `None` while live.
+    pub released_at: Option<String>,
 }
 
 /// The schema definitions of a project, read together.
@@ -319,17 +430,45 @@ pub trait ReadStore: Send + Sync {
         &self,
         plan: i64,
     ) -> impl Future<Output = Result<Option<PlanDetail>, StoreError>> + Send;
+    /// Every decision of the plan `plan`, superseded ones included, by number.
+    fn plan_decisions(
+        &self,
+        plan: i64,
+    ) -> impl Future<Output = Result<Vec<PlanDecision>, StoreError>> + Send;
+    /// Every milestone of the plan `plan`, in the order they were added.
+    fn plan_milestones(
+        &self,
+        plan: i64,
+    ) -> impl Future<Output = Result<Vec<PlanMilestone>, StoreError>> + Send;
+    /// Every finding of the plan `plan`, by number.
+    fn plan_findings(
+        &self,
+        plan: i64,
+    ) -> impl Future<Output = Result<Vec<PlanFinding>, StoreError>> + Send;
     /// The lane keys of the plan `plan`, in board order.
     fn lanes(&self, plan: i64) -> impl Future<Output = Result<Vec<String>, StoreError>> + Send;
     /// Every inbox item not handled yet in an active plan: newest write first, and the
     /// items of one write in their order.
     fn inbox(&self) -> impl Future<Output = Result<Vec<InboxRow>, StoreError>> + Send;
+    /// The latest `limit` events of every project, newest first.
+    fn recent_events(
+        &self,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<RecentEvent>, StoreError>> + Send;
     /// The card's reservations that are not released, as `(namespace, value)`, by
     /// namespace and then in the order they were reserved.
     fn reserved(
         &self,
         card: i64,
     ) -> impl Future<Output = Result<Vec<(String, String)>, StoreError>> + Send;
+    /// Every reserved number, released ones included, by namespace, then by when they
+    /// were reserved and by number; only those of `namespace` and of the card `(project
+    /// slug, code)` when given.
+    fn reservations(
+        &self,
+        namespace: Option<&str>,
+        card: Option<(&str, &str)>,
+    ) -> impl Future<Output = Result<Vec<ReservationRow>, StoreError>> + Send;
 }
 
 /// Server-side maintenance.

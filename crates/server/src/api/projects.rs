@@ -1,16 +1,20 @@
 //! `/api/v1/projects` and `/api/v1/plans`.
 
 use super::{
-    ApiError, Shared, Store, body, json_response, query, reader, write_request, writer, written,
+    ApiError, Shared, Store, body, check_request, json_response, query, reader, write_request,
+    writer, written,
 };
-use crate::app::{plan, project, stats};
+use crate::app::{apply, export, plan, project, stats};
 use crate::store::Route;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, Method, Uri};
+use axum::http::{HeaderMap, Method, Uri, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
+
+/// The media type of a plan export.
+pub const YAML: &str = "application/yaml; charset=utf-8";
 
 /// `GET /api/v1/projects`: the projects the caller may read.
 pub async fn list<S: Store>(
@@ -90,6 +94,75 @@ pub async fn one<S: Store>(
     run.await.unwrap_or_else(IntoResponse::into_response)
 }
 
+/// `GET /api/v1/plans/{project}/{plan}/export`: the plan's content as YAML.
+pub async fn export<S: Store>(
+    State(app): State<Shared<S>>,
+    Path((project, slug)): Path<(String, String)>,
+    raw: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    headers: HeaderMap,
+) -> Response {
+    let run = async {
+        let (read, caller) = reader(&app, &headers).await?;
+        query(raw, &[])?;
+        let text = export::export(&read, &caller, &project, &slug)
+            .await?
+            .map_err(ApiError::from)?;
+        let kind = [(header::CONTENT_TYPE, YAML)];
+        Ok::<_, ApiError>((kind, text).into_response())
+    };
+    run.await.unwrap_or_else(IntoResponse::into_response)
+}
+
+/// `POST /api/v1/plans/{project}/{plan}/apply`: applies a plan file (YAML) to the plan
+/// (owner); with `?check=1`, answers only what it would change, and keeps nothing. With
+/// `?ifVersion=N`, a plan whose version is not N answers 409 `version_conflict`.
+pub async fn apply<S: Store>(
+    State(app): State<Shared<S>>,
+    Path((project, slug)): Path<(String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    params: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    raw: Result<Bytes, BytesRejection>,
+) -> Response {
+    let run = async {
+        let caller = writer(&app, &headers).await?;
+        let params = query(params, &["check", "ifVersion"])?;
+        let refused = |path: &str, reason: &str| {
+            ApiError::new(422, "field_invalid").with_detail(json!({"path": path, "reason": reason}))
+        };
+        let check = match params.get("check").map(String::as_str) {
+            None => false,
+            Some("1") => true,
+            Some(_) => return Err(refused("?check", "expected 1")),
+        };
+        let if_version = match params.get("ifVersion") {
+            None => None,
+            Some(v) => Some(
+                v.parse::<i64>()
+                    .ok()
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| refused("?ifVersion", "expected a version"))?,
+            ),
+        };
+        let raw = body(raw)?;
+        let route = Route {
+            project: Some(project),
+            card: None,
+            plan: Some(slug),
+            inbox: None,
+            reservation: None,
+        };
+        if check {
+            let request = check_request(&caller, route, &method, &uri, &raw)?;
+            return Ok(written(apply::check(&app, &request, if_version).await));
+        }
+        let request = write_request(&caller, route, &method, &uri, &headers, &raw)?;
+        Ok::<_, ApiError>(written(apply::apply(&app, &request, if_version).await))
+    };
+    run.await.unwrap_or_else(IntoResponse::into_response)
+}
+
 /// `PATCH /api/v1/plans/{project}/{plan}`: edits the plan's settings (owner).
 pub async fn edit<S: Store>(
     State(app): State<Shared<S>>,
@@ -109,6 +182,7 @@ pub async fn edit<S: Store>(
             card: None,
             plan: Some(slug),
             inbox: None,
+            reservation: None,
         };
         let request = write_request(&caller, route, &method, &uri, &headers, &raw)?;
         Ok::<_, ApiError>(written(plan::edit(&app, &request).await))
@@ -134,6 +208,7 @@ pub async fn add_plan<S: Store>(
             card: None,
             plan: None,
             inbox: None,
+            reservation: None,
         };
         // A body naming no project routes nowhere; the logic still answers in order
         // (scope, then body).

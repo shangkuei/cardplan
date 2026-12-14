@@ -806,3 +806,194 @@ fn a_session_claims_reports_and_resends_a_kept_write_first() {
         "{out:?}"
     );
 }
+
+#[test]
+fn reserve_gives_numbers_lists_them_and_releases_one() {
+    let s = serve();
+    s.ok(&["project", "add", "demo"]);
+    s.ok(&["plan", "add", "r", "--title=Round", "--workflow=merge"]);
+    let types = s.file("type.json", &json!({"types": {"op": {}}}));
+    s.ok(&["schema", "put", "type", "--file", path(&types)]);
+    s.ok(&[
+        "card",
+        "add",
+        "--plan=r",
+        "C1",
+        "--title=Build",
+        "--type=op",
+    ]);
+    s.ok(&[
+        "card",
+        "add",
+        "--plan=r",
+        "C2",
+        "--title=After",
+        "--type=op",
+    ]);
+
+    assert_eq!(
+        s.ok(&["reserve", "test", "Rx9-57", "--card", "C1"]),
+        "Reserved test Rx9-57 for demo/C1\n"
+    );
+    s.ok(&["reserve", "device", "HW-18", "--card", "demo/C2"]);
+    // Another spelling of a taken number is refused.
+    let out = s.cli(&["reserve", "test", "rx9 - 57", "--card", "C2"]);
+    assert!(!out.status.success(), "{out:?}");
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("reservation_taken"), "{err}");
+
+    let listed = s.ok(&["reserve", "ls", "--namespace", "test"]);
+    assert!(listed.starts_with("NAMESPACE"), "{listed}");
+    assert!(
+        listed.contains("Rx9-57") && !listed.contains("HW-18"),
+        "{listed}"
+    );
+
+    let released = s.ok(&["reserve", "release", "test", "rx9-57"]);
+    assert!(
+        released.starts_with("Released test Rx9-57 of demo/C1 at "),
+        "{released}"
+    );
+    let listed: Value =
+        serde_json::from_str(&s.ok(&["--json", "reserve", "ls", "--card", "C1"])).unwrap();
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1, "{listed}");
+    assert!(listed["items"][0]["released_at"].is_string(), "{listed}");
+    let prime: Value = serde_json::from_str(&s.ok(&["--json", "prime", "C1"])).unwrap();
+    assert_eq!(prime["reserved"], json!({}), "{prime}");
+    // Still taken after its release.
+    let out = s.cli(&["reserve", "test", "Rx9-57", "--card", "C2"]);
+    assert!(!out.status.success(), "{out:?}");
+}
+
+#[test]
+fn a_plans_decisions_milestones_findings_and_links_round_trip() {
+    let s = serve();
+    s.ok(&["project", "add", "demo", "--repo", "demo/demo"]);
+    s.ok(&[
+        "plan",
+        "add",
+        "r",
+        "--title",
+        "Round",
+        "--workflow",
+        "merge",
+    ]);
+    let types = s.file("type.json", &json!({"types": {"code": {}}}));
+    s.ok(&["schema", "put", "type", "--file", path(&types)]);
+    s.ok(&[
+        "card", "add", "A1", "--plan", "r", "--title", "Base", "--type", "code",
+    ]);
+    // Header links and a lane, through plan edit.
+    s.ok(&[
+        "plan",
+        "edit",
+        "r",
+        "--lane",
+        "core=Core",
+        "--link",
+        "Repo=https://example.com/r",
+        "--link",
+        "Board=https://example.com/b",
+    ]);
+    let shown: Value = serde_json::from_str(&s.ok(&["--json", "plan", "show", "r"])).unwrap();
+    assert_eq!(
+        shown["links"],
+        json!([{"label": "Repo", "url": "https://example.com/r"},
+               {"label": "Board", "url": "https://example.com/b"}])
+    );
+
+    // Decisions: add two, then supersede the first by the second.
+    let out = s.ok(&[
+        "decision", "add", "--plan", "r", "--title", "Ship", "--body", "Weekly",
+    ]);
+    assert!(out.starts_with("Added decision 1 (number 1)"), "{out}");
+    s.ok(&[
+        "decision", "add", "--plan", "r", "--title", "Ship", "--body", "Daily",
+    ]);
+    let out = s.ok(&["decision", "supersede", "1", "--plan", "r", "--by", "2"]);
+    assert!(
+        out.starts_with("Decision 1 is superseded by decision 2"),
+        "{out}"
+    );
+    let listed: Value =
+        serde_json::from_str(&s.ok(&["--json", "decision", "ls", "--plan", "r"])).unwrap();
+    assert_eq!(listed["decisions"][0]["superseded_by"], 2);
+    let refused = s.cli(&["decision", "supersede", "1", "--plan", "r", "--by", "2"]);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("decision_locked"),
+        "{refused:?}"
+    );
+
+    // Milestones: add with a card it waits on, then edit.
+    s.ok(&[
+        "milestone",
+        "add",
+        "M1",
+        "--plan",
+        "r",
+        "--title",
+        "First",
+        "--lane",
+        "core",
+        "--dep",
+        "A1",
+    ]);
+    s.ok(&[
+        "milestone",
+        "edit",
+        "1",
+        "--plan",
+        "r",
+        "--title",
+        "One",
+        "--unset",
+        "lane",
+    ]);
+    let listed: Value =
+        serde_json::from_str(&s.ok(&["--json", "milestone", "ls", "--plan", "r"])).unwrap();
+    assert_eq!(
+        listed["milestones"],
+        json!([{"id": 1, "code": "M1", "title": "One", "body": null, "lane": null,
+                "deps": ["A1"]}])
+    );
+
+    // Findings: add, then edit; the number stays.
+    s.ok(&[
+        "finding", "add", "Pairing", "--plan", "r", "--result", "fail", "--card", "A1",
+    ]);
+    s.ok(&[
+        "finding", "edit", "1", "--plan", "r", "--result", "pass", "--said", "fixed",
+    ]);
+    let text = s.ok(&["finding", "ls", "--plan", "r"]);
+    let row = text.lines().nth(1).unwrap();
+    assert!(
+        row.contains("Pairing") && row.contains("pass") && row.contains("A1"),
+        "{text}"
+    );
+
+    // The plan exports as YAML with all of the above, exactly as the server sends it.
+    let yaml = s.ok(&["export", "r"]);
+    assert!(
+        yaml.starts_with("plan:\n  project: demo\n  slug: r\n  title: Round\n"),
+        "{yaml}"
+    );
+    for line in [
+        "- key: core",
+        "- label: Repo",
+        "- code: M1",
+        "  item: Pairing",
+        "  superseded_by: 2",
+        "- code: A1",
+    ] {
+        assert!(yaml.lines().any(|l| l == line), "{line}: {yaml}");
+    }
+    let json: Value = serde_json::from_str(&s.ok(&["--json", "export", "demo/r"])).unwrap();
+    assert_eq!(json, json!({"plan": "demo/r", "yaml": yaml}));
+    let missing = s.cli(&["export", "nope"]);
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("not_found"),
+        "{missing:?}"
+    );
+}

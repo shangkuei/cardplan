@@ -47,6 +47,26 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 - A session holds an active card in `prime` only when it sends the claim id whose hash the card stores, in the `claim-id` request header; without it, or with another id, a session is offered no move on an active card. The owner needs no claim id.
 - An endpoint that reads or writes fields a plugin defines is routed only when that plugin is registered in the server; without it the route answers 404. Endpoints that use only built-in data are always routed.
 
+## Plan decisions
+
+- Only the owner adds or supersedes a plan's decisions; a session token reads them where it reads the plan, and any write answers 403 `out_of_scope`.
+- A stored decision never changes. `POST /api/v1/plans/{project}/{plan}/decisions` adds a decision with no source card; `PATCH /api/v1/plans/{project}/{plan}/decisions/{id}` supersedes decision `id`: it adds a new decision, with the plan's next number and the write's time, that takes the old one's `title`, `body` and `ref` where the body leaves them out, and points the old one's `superseded_by` at the new one. A body that changes nothing adds nothing. A decision a card recorded, or one already superseded, answers 422 `decision_locked`.
+- `PATCH …/decisions/{id}` with `{superseded_by, ifVersion}` (and no `title`, `body` or `ref`) points decision `id` at a decision already in the plan instead of adding one. That decision may be any other decision of the plan, older, superseded, reopened or a card's, as long as following its `superseded_by` chain does not lead back to `id`. Naming another answers 422 `field_invalid` at `/superseded_by`, and sending `title`, `body` or `ref` with it answers `field_invalid` at that key.
+- A path names a decision by its database `id`; the listing shows it next to the decision's number in the plan (`ord`).
+- Adding or superseding a decision raises the plan's version. Superseding requires `ifVersion: {plan: n}`; adding checks it only when it is sent.
+
+## Plan milestones and findings
+
+- Only the owner adds or edits a plan's milestones and findings; a session token reads them where it reads the plan, and any write answers 403 `out_of_scope`. Neither is ever deleted.
+- `PATCH /api/v1/plans/{project}/{plan}/milestones/{id}` and `…/findings/{id}` edit the row in place, name it by its database `id`, and require `ifVersion: {plan: n}`; adding one checks `ifVersion` only when it is sent. Every add, and every edit that changes a field, raises the plan's version; an edit that changes nothing writes nothing. A finding keeps its number in the plan.
+
+## Reserved numbers
+
+- A reserved number is kept as written, trimmed of leading and trailing whitespace: 1 to 64 characters, none of them control characters or characters that show nothing on their own (format characters, joiners, variation selectors, tag characters, the Hangul fillers and the blank Braille pattern), and at least one that shows; a number whose key (below) is `.` or `..` cannot sit in a URL path segment and is refused too. Anything else answers 422 `field_invalid` at `/value`.
+- A namespace is a lowercase ASCII letter followed by up to 31 lowercase ASCII letters, digits or `-`, and is not `ls`, `release` or `help` (the CLI's `reserve` subcommands); anything else answers 422 `field_invalid` at `/namespace`. One namespace is shared by every project.
+- Numbers compare by `cardplan_core::reservation::normalize_key()`: NFKC, every whitespace character removed, each character lower-cased and then upper-cased, then NFKC again. Case variants that upper-case differently (`ẞ` and `ß`) name one number.
+- An archived card answers a new reservation with 422 `card_archived`, a merged card with 422 `card_merged`, after the archived-plan check and before the body's other fields. Their numbers can still be released. An archived card that is also merged answers `card_archived`.
+
 ## Data schemas
 
 - `enum` applies to scalar fields only, and `maxLength` to string fields only.
@@ -62,6 +82,17 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 - A type that has cards may not move from a plan layer to the project layer: the project and plan layers never define the same type name.
 - A status, archive or unarchive write to a card whose type, as merged in the card's plan, lists a data schema with no project layer (possible only through stored type settings) answers 422 `schema_incompatible`, with one `unknown_schema` issue per such name (`detail` is the name, `path` is `/types/<type>/schemas/<index>`; no `plan` key, even when the type comes from a plan layer). A schema with only a plan layer counts as undefined. The refusal comes after the scope and archived-plan checks and before the core's own checks (an archived or merged card, claim, `ifVersion`, transition, an archive that changes nothing). The write is not applied; admin tooling repairs the type settings.
 
+## Plan files
+
+- `POST /api/v1/plans/{project}/{plan}/apply` upserts a plan's rows by their keys and never deletes one. A decision the file gives with the number of a stored decision with no card must match it: a different `title`, `body` or `ref`, a different `superseded_by`, or `superseded_by: null` for one already superseded answers 422 `decision_locked`, as does a number held by a decision a card recorded. A file may set `superseded_by` on a decision that has none. Setting one needs `?ifVersion` (422 `field_invalid` at `?ifVersion` without it), as a supersede does.
+- A decision an apply adds takes the write's time; the file's `decided_at` is not read.
+- `?ifVersion` on apply compares the plan's version only; schema layers carry their own versions. An export writes each plan layer as `{version, body}`, and an apply that changes a layer must name the version it read (left out or null for a layer the plan does not hold): another answers 409 `version_conflict` (`schema`, `versions: {schema: …}`). A changed layer is then written through the schema write rules; a schema write does not raise the plan's version.
+- `?ifVersion=N` is optional on apply and on `?check=1`: when sent, a plan whose version is not N answers 409 `version_conflict` (`versions: {plan: …}`). Without it, the apply writes over whatever the plan holds; `?check=1` answers the version it read so an apply can send it.
+- The order of lanes, phases and links in a file is not applied: stored rows keep their place and new ones go at the end. A plan edit (`PATCH …/plans/{project}/{plan}`) reorders them.
+- An apply does not archive or unarchive a card. A card's `lifecycle.archived_at` that matches the stored state (set on an archived card, null or left out on another) is no change; one that would archive, unarchive or create the card archived answers 422 `field_invalid` at `/cards/{i}/fields/lifecycle/archived_at`. `cardplan card archive` and `unarchive` do that.
+- An apply checks the plan's schema layers against the cards as stored, before the file's cards are applied. A file that narrows a layer and fixes the cards it would refuse is refused as a whole; apply the cards first, then the layer.
+- An apply does not check card versions yet: a file applied after a card changed writes over that change. Exported card versions, checked on apply (409 on a mismatch), come in a later change.
+
 ## Storage
 
 - Every timestamp column ends in `_at` and holds UTC ISO 8601 with milliseconds (`2026-12-11T06:06:04.123Z`). A recorded decision's `decided_at` is the time of the event that recorded it.
@@ -76,3 +107,13 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 - When a status or note write kept from an earlier run is sent first and the server refuses it with 403 or 409 `claim_lost`, the command ends like any other resend: exit 3, and `--json` prints the `replayed` object with that answer (`executed: false`); the explanation goes to stderr.
 - The rerun line printed after a status or note write's unknown outcome carries the claim id that was sent (`--claim=…`), so it sends the same bytes under the same write id on a machine whose state is gone.
 - A status or note write refused with 401 or 429 the first time it is sent is not kept (the server did not apply it): the command fails and is run again by hand. A kept write sent again and answered 401 or 429 stays kept.
+
+## Imports
+
+- An artifact snapshot whose plans hold the same card code twice is refused as a whole, since card codes are unique in a project; each repeat is listed as `duplicate` at its card document's `id`. The import never renames a code.
+- An artifact import (`POST /api/v1/import/artifact/{project}`) records `via = "import"` and `actor = "artifact"` on its events and receipts, an exception to the REST API's `via = "api"`, and keeps each card's source time on its status event and in its audit; a card without a readable source time takes the write's time.
+- A status-only artifact import (`?statusOnly=1&plan=PLAN`) keeps each card's source time on its status event, in its audit and on the decision it records, even when that time is earlier than the card's creation in cardplan, so `updated_at` may precede `created_at`.
+
+## Web
+
+- The web pages' labels are Traditional Chinese, except the word `session`, which stays in English as the CLI and token names use it: the overview's group of cards a session can take is headed 「可以交給 session」.

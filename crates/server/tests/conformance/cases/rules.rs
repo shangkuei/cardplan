@@ -193,6 +193,7 @@ impl WriteLogic for Import {
         Ok(Decision {
             changes: vec![
                 Change::InsertCard {
+                    id: None,
                     code: self.code.clone(),
                     title: self.code.clone(),
                     fields: self.fields.clone(),
