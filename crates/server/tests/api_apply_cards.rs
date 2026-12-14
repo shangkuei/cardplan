@@ -70,7 +70,7 @@ async fn an_exported_card_applies_back_with_no_change_and_edits_by_code() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         body["changes"]["cards"],
-        json!({"added": [], "changed": []})
+        json!({"added": [], "changed": [], "reserved": []})
     );
     assert_eq!(s.events().await.len(), events);
     let file = "cards: [{code: A1, title: Renamed, fields: {extra: {model: m2}}}]";
@@ -117,12 +117,17 @@ async fn a_batch_is_refused_whole() {
         ),
         ("cards: [{code: A1, title: '  '}]", 422, "/cards/0/title"),
         (
-            "cards: [{code: A1, reserved: [{namespace: adr, value: '1'}]}]",
+            "cards: [{code: A1, reserved: [{namespace: Adr, value: '1'}]}]",
             422,
-            "/cards/0/reserved",
+            "/cards/0/reserved/0/namespace",
         ),
         (
-            "cards: [{code: A1, fields: {lifecycle: {merged_into: B1}}}]",
+            "cards: [{code: A1, reserved: [{namespace: adr, value: '1'}, {namespace: adr, value: ' 1'}]}]",
+            422,
+            "/cards/0/reserved/1",
+        ),
+        (
+            "cards: [{code: A1, fields: {lifecycle: {merged_into: ZZ}}}]",
             422,
             "/cards/0/fields/lifecycle/merged_into",
         ),
@@ -227,7 +232,7 @@ async fn an_export_with_links_merges_archives_and_numbers_applies_back_unchanged
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         body["changes"]["cards"],
-        json!({"added": [], "changed": []})
+        json!({"added": [], "changed": [], "reserved": []})
     );
     assert_eq!(s.events().await.len(), events);
     // An apply does not archive or unarchive.
@@ -248,11 +253,11 @@ async fn an_export_with_links_merges_archives_and_numbers_applies_back_unchanged
     let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["changes"]["cards"]["changed"], json!([]), "{body}");
-    // Changing the numbers through a file is not supported yet.
+    // Numbers the file leaves out are kept.
     let file = "cards: [{code: A1, reserved: []}]";
     let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert_eq!(body["detail"]["path"], "/cards/0/reserved", "{body}");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"]["cards"]["reserved"], json!([]), "{body}");
     // A changed list may not keep the link to the card that is gone.
     let file = "cards: [{code: A2, fields: {links: {items: [{to: null, kind: finish}]}}}]";
     let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
@@ -290,7 +295,7 @@ async fn bad_stored_data_on_an_unrelated_card_does_not_refuse_the_batch() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         body["changes"]["cards"],
-        json!({"added": ["N1"], "changed": ["A1"]})
+        json!({"added": ["N1"], "changed": ["A1"], "reserved": []})
     );
 }
 
@@ -552,4 +557,151 @@ async fn a_rows_refusal_names_its_card_and_data_schemas_replace_whole() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let a1 = card(&s, "A1").await;
     assert!(a1["fields"]["extra"].get("model").is_none(), "{a1}");
+}
+
+#[tokio::test]
+async fn a_file_merges_and_unmerges_cards_by_code() {
+    let s = server().await;
+    sql(
+        &s,
+        &stored(
+            3,
+            "A2",
+            1,
+            r#", "lifecycle": {"_v": 1, "merged_into": 1},
+        "links": {"_v": 1, "items": []}"#,
+        ),
+    )
+    .await;
+    // Unmerge A2, merge A1 into a card the file adds, in either order.
+    let file = "cards:
+  - {code: N1, title: t, fields: {type: {name: code}}}
+  - {code: A2, fields: {lifecycle: {merged_into: null}}}
+  - {code: A1, fields: {lifecycle: {merged_into: N1}}}
+";
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w1"), file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["changes"]["cards"]["changed"],
+        json!(["A1", "A2"]),
+        "{body}"
+    );
+    let a1 = card(&s, "A1").await;
+    assert_eq!(a1["fields"]["lifecycle"]["merged_into"], "N1", "{a1}");
+    let a2 = card(&s, "A2").await;
+    assert!(a2["fields"]["lifecycle"]["merged_into"].is_null(), "{a2}");
+    let payloads = s.payloads().await;
+    assert!(
+        payloads
+            .iter()
+            .any(|p| p["merged_into"] == json!({"from": null, "to": 4})),
+        "{payloads:?}"
+    );
+    // A new card may merge into another the file adds.
+    let file = "cards:
+  - {code: N3, title: t, fields: {type: {name: code}, lifecycle: {merged_into: N2}}}
+  - {code: N2, title: t, fields: {type: {name: code}}}
+";
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w2"), file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let n3 = card(&s, "N3").await;
+    assert_eq!(n3["fields"]["lifecycle"]["merged_into"], "N2", "{n3}");
+    // Merges may not loop, even through cards of the same file.
+    let file = "cards: [{code: N2, fields: {lifecycle: {merged_into: N3}}}]";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["detail"]["card"], "N2", "{body}");
+}
+
+#[tokio::test]
+async fn a_merge_that_moves_an_active_card_is_refused() {
+    let s = server().await;
+    sql(
+        &s,
+        "UPDATE card SET fields = json_set(fields, '$.workflow.state', 'doing') WHERE id = 1",
+    )
+    .await;
+    let file = "cards: [{code: A1, fields: {lifecycle: {merged_into: B1}}}]";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "card_active", "{body}");
+    // An active card merged before (with force) is not unmerged by a file either.
+    sql(
+        &s,
+        "UPDATE card SET fields = json_set(fields, '$.lifecycle.merged_into', 2) WHERE id = 1",
+    )
+    .await;
+    let file = "cards: [{code: A1, fields: {lifecycle: {merged_into: null}}}]";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        (&body["code"], &body["detail"]["path"]),
+        (
+            &json!("card_active"),
+            &json!("/cards/0/fields/lifecycle/merged_into")
+        ),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn numbers_follow_the_reservation_rules() {
+    let s = server().await;
+    sql(
+        &s,
+        &stored(
+            3,
+            "A2",
+            1,
+            r#", "lifecycle": {"_v": 1, "merged_into": 1},
+        "links": {"_v": 1, "items": []}"#,
+        ),
+    )
+    .await;
+    sql(
+        &s,
+        "INSERT INTO reservation (namespace, value, value_key, card_id, reserved_at, released_at)
+             VALUES ('adr', '7', '7', 1, 't1', NULL), ('adr', '8', '8', 1, 't2', 't3')",
+    )
+    .await;
+    // The same card's live number is no change; a new one, for a new card too, is taken.
+    let file = "cards:
+  - {code: A1, reserved: [{namespace: adr, value: '7'}, {namespace: adr, value: '9'}]}
+  - {code: N1, title: t, fields: {type: {name: code}}, reserved: [{namespace: rfc, value: '1'}]}
+";
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w1"), file).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["changes"]["cards"]["reserved"],
+        json!([
+            {"card": "A1", "namespace": "adr", "value": "9"},
+            {"card": "N1", "namespace": "rfc", "value": "1"},
+        ])
+    );
+    let (_, list) = s.get("/api/v1/reservations?namespace=rfc", &s.owner).await;
+    assert!(list.to_string().contains("N1"), "{list}");
+    // A number released, or another card's, is a conflict; nothing else is written.
+    for (key, file) in [
+        (
+            "w2",
+            "cards: [{code: A1, reserved: [{namespace: adr, value: '8'}]}]",
+        ),
+        (
+            "w3",
+            "cards: [{code: N2, title: t, fields: {type: {name: code}}, reserved: [{namespace: adr, value: '9'}]}]",
+        ),
+    ] {
+        let (status, body) = s.post_text(APPLY, &s.owner, Some(key), file).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{file}: {body}");
+    }
+    let (status, _) = s.get("/api/v1/cards/demo/N2", &s.owner).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // A merged card takes no new number.
+    let file = "cards: [{code: A2, reserved: [{namespace: adr, value: '10'}]}]";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(
+        (status, &body["code"]),
+        (StatusCode::UNPROCESSABLE_ENTITY, &json!("card_merged")),
+        "{body}"
+    );
 }

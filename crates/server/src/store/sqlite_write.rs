@@ -353,13 +353,30 @@ async fn run(
     let mut plan_reserved = Vec::new();
     if let (Some(id), true) = (base.plan, plan.plan_reserved) {
         for row in q!("plan_reserved").bind(id).fetch_all(&mut *tx).await? {
-            plan_reserved.push((row.try_get(0)?, row.try_get(1)?, row.try_get(2)?));
+            plan_reserved.push((
+                row.try_get(0)?,
+                row.try_get(1)?,
+                row.try_get(2)?,
+                row.try_get(3)?,
+            ));
         }
     }
     let mut plan_recorded = Vec::new();
     if let (Some(id), true) = (base.plan, plan.plan_recorded) {
         for row in q!("plan_recorded").bind(id).fetch_all(&mut *tx).await? {
             plan_recorded.push(row.try_get(0)?);
+        }
+    }
+    let mut archived_plans = Vec::new();
+    if plan.archived_plans
+        && let Some(project) = project
+    {
+        for row in q!("archived_plans_of_project")
+            .bind(project)
+            .fetch_all(&mut *tx)
+            .await?
+        {
+            archived_plans.push(row.try_get(0)?);
         }
     }
     let decision_history = match (&base.card, plan.decision_history) {
@@ -489,6 +506,7 @@ async fn run(
         plan_history,
         plan_reserved,
         plan_recorded,
+        archived_plans,
         merge_chain,
         merge_plan_archived,
         incoming,

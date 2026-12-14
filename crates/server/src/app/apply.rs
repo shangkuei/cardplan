@@ -321,6 +321,8 @@ struct Diff {
     findings_changed: Vec<i64>,
     cards_added: Vec<String>,
     cards_changed: Vec<String>,
+    /// Numbers reserved for the file's cards, `{card, namespace, value}`.
+    cards_reserved: Vec<Value>,
 }
 
 impl Diff {
@@ -331,7 +333,11 @@ impl Diff {
             "milestones": {"added": self.milestones_added, "changed": self.milestones_changed},
             "decisions": {"added": self.decisions_added, "superseded": self.decisions_superseded},
             "findings": {"added": self.findings_added, "changed": self.findings_changed},
-            "cards": {"added": self.cards_added, "changed": self.cards_changed},
+            "cards": {
+                "added": self.cards_added,
+                "changed": self.cards_changed,
+                "reserved": self.cards_reserved,
+            },
         })
     }
 
@@ -936,6 +942,7 @@ impl WriteLogic for ApplyLogic<'_> {
                 decisions: cards,
                 plan_reserved: cards,
                 plan_recorded: cards,
+                archived_plans: cards,
                 ..ReadPlan::default()
             },
         )
