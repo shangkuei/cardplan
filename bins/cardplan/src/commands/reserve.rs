@@ -6,7 +6,7 @@ use crate::cli::{Command, ReserveArgs, ReserveCommand};
 use crate::client::{Failure, Method};
 use crate::output;
 use crate::target;
-use crate::write::Write;
+use crate::write::{Media, Write};
 use serde_json::{Value, json};
 
 /// `reserve ls`; `None` for any other command.
@@ -118,6 +118,7 @@ pub fn prepare(command: &Command, default: Option<&str>) -> Result<Option<Prepar
                         value.clone(),
                     ],
                     content: false,
+                    media: Media::Json,
                 },
                 write,
             )
@@ -143,6 +144,7 @@ pub fn prepare(command: &Command, default: Option<&str>) -> Result<Option<Prepar
                         value.clone(),
                     ],
                     content: false,
+                    media: Media::Json,
                 },
                 &args.write,
             )

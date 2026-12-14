@@ -8,7 +8,7 @@ use crate::client::{Api, Client, Failure, Method};
 use crate::output;
 use crate::settings::{Credentials, Env, Settings};
 use crate::target::{self, PlanRef};
-use crate::write::{self, BodyFiles, Write};
+use crate::write::{self, BodyFiles, Media, Write};
 use serde_json::{Map, Value, json};
 use std::cell::OnceCell;
 use std::io::{BufRead as _, IsTerminal as _};
@@ -121,6 +121,20 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 }
                 return Ok(());
             }
+            if let Command::Apply(a) = command
+                && a.check
+            {
+                let plan = target::plan(&a.plan, default)?;
+                let file = a.file.as_deref().expect("clap requires -f with --check");
+                let body = read_file(file)?;
+                let answer = self::plan::check(client()?, &plan, &body, a.if_version)?;
+                if cli.json {
+                    output::json(&answer);
+                } else {
+                    print!("{}", self::plan::check_text(&plan, &answer));
+                }
+                return Ok(());
+            }
             if let Some(mut report) = report::resolve(command, default, env.var("CARDPLAN_CLAIM"))?
             {
                 if cli.json {
@@ -221,6 +235,13 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 }
             }
             let response = response?;
+            // An apply's answer lists its changes; one without them is not cardplan's.
+            if matches!(command, Command::Apply(_)) && !response["changes"].is_object() {
+                return Err(Failure::Local(format!(
+                    "{} answered without the changes an apply lists, so this is not cardplan's answer: check the server address",
+                    settings.server.as_str()
+                )));
+            }
             if cli.json {
                 output::json(&response);
             } else {
@@ -461,6 +482,7 @@ pub fn prepare(
                 body: body(&Value::Object(b)),
                 rerun,
                 content: false,
+                media: Media::Json,
             };
             Prepared::new(w, write)?
         }
@@ -485,6 +507,7 @@ pub fn prepare(
                     format!("--workflow={workflow}"),
                 ],
                 content: false,
+                media: Media::Json,
             };
             Prepared::new(w, write)?
         }
@@ -524,10 +547,25 @@ pub fn prepare(
                 body,
                 rerun,
                 content: true,
+                media: Media::Json,
             };
             Prepared {
                 from_file: from_file.clone(),
                 ..Prepared::new(w, write)?
+            }
+        }
+        Command::Apply(a) => {
+            // Before the file is read, so a bad id costs nothing.
+            write::write_id(a.write.write_id.as_deref())?;
+            let p = target::plan(&a.plan, default)?;
+            let body = match (&a.from_file, &a.file) {
+                (Some(path), _) => read_body_file(path)?,
+                (None, Some(path)) => read_file(path)?,
+                (None, None) => unreachable!("clap requires -f or --from-file"),
+            };
+            Prepared {
+                from_file: a.from_file.clone(),
+                ..Prepared::new(plan::apply_write(&p, body, a.if_version), &a.write)?
             }
         }
         Command::Plan(PlanCommand::Ls { .. } | PlanCommand::Show { .. })
@@ -654,6 +692,7 @@ fn done_line(command: &Command, response: &Value, default: Option<&str>) -> Stri
             unreachable!("run handles reads first, and card and rows lines their writes")
         }
         Command::Project(_) => format!("Added project {}", output::cell(&response["slug"])),
+        Command::Apply(a) => plan::applied_line(&a.plan, response, default),
         Command::Plan(PlanCommand::Edit(e)) => plan::done_line(&e.plan, response, default),
         Command::Plan(_) => format!(
             "Added plan {}/{}",

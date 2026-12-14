@@ -94,6 +94,20 @@ pub trait Api {
         write_id: Option<&str>,
     ) -> Answer;
 
+    /// Sends one request whose body is of the media type `content_type`. Stand-ins
+    /// take it as [`Api::send`].
+    fn send_as(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&[u8]>,
+        write_id: Option<&str>,
+        content_type: &str,
+    ) -> Answer {
+        let _ = content_type;
+        self.send(method, path, body, write_id)
+    }
+
     /// The server the requests go to.
     fn server(&self) -> &Server;
 
@@ -224,13 +238,13 @@ impl Client {
 }
 
 impl Client {
-    /// Sends one request that accepts `accept`; the answer, and for a definite one the
-    /// content type it came with.
+    /// Sends one request that accepts `accept`, with a body of its content type if any;
+    /// the answer, and for a definite one the content type it came with.
     fn exchange(
         &self,
         method: Method,
         path: &str,
-        body: Option<&[u8]>,
+        body: Option<(&[u8], &str)>,
         write_id: Option<&str>,
         accept: &str,
         claim_id: Option<&str>,
@@ -270,9 +284,9 @@ impl Client {
                 }
             }
         }
-        if let Some(body) = body {
+        if let Some((body, content_type)) = body {
             request = request
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .header(reqwest::header::CONTENT_TYPE, content_type)
                 .body(body.to_vec());
         }
         let answer = match request.send() {
@@ -323,6 +337,18 @@ impl Api for Client {
         body: Option<&[u8]>,
         write_id: Option<&str>,
     ) -> Answer {
+        self.send_as(method, path, body, write_id, "application/json")
+    }
+
+    fn send_as(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&[u8]>,
+        write_id: Option<&str>,
+        content_type: &str,
+    ) -> Answer {
+        let body = body.map(|b| (b, content_type));
         self.exchange(method, path, body, write_id, "application/json", None)
             .0
     }
@@ -500,6 +526,34 @@ mod tests {
         );
         assert!(request.contains("idempotency-key: w-1"), "{request}");
         assert!(request.ends_with(r#"{"slug":"demo"}"#), "{request}");
+        assert!(
+            request.contains("content-type: application/json"),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn a_body_goes_out_with_the_media_type_it_is_sent_as() {
+        let (port, server) = serve_once(Some(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+        ));
+        let answer = local(port).send_as(
+            Method::Post,
+            "/api/v1/plans/demo/r/apply",
+            Some(b"cards: []\n"),
+            Some("w-5"),
+            "application/yaml",
+        );
+        assert!(
+            matches!(answer, Answer::Definite { status: 200, .. }),
+            "{answer:?}"
+        );
+        let request = server.join().unwrap().to_ascii_lowercase();
+        assert!(
+            request.contains("content-type: application/yaml"),
+            "{request}"
+        );
+        assert!(request.ends_with("cards: []\n"), "{request}");
     }
 
     #[test]
