@@ -13,7 +13,7 @@ use super::{
 };
 use serde_json::{Map, Value};
 use sqlx::sqlite::SqliteRow;
-use sqlx::{Row, SqliteConnection};
+use sqlx::{Connection, Row, SqliteConnection};
 use std::collections::HashSet;
 
 /// Cards reindexed per statement: their fields are held in memory together.
@@ -93,17 +93,72 @@ fn answered(run: Result<Outcome, Failure>) -> Result<Outcome, StoreError> {
     }
 }
 
-/// One write in one `BEGIN IMMEDIATE` transaction. Any early return drops the
-/// transaction, which rolls it back. A `check` skips the receipt and rolls back after
-/// writing, so unique keys answer as they would.
+/// One write in one `BEGIN IMMEDIATE` transaction, in the store's write turn. A `check`
+/// skips the receipt and rolls back after writing, so unique keys answer as they would.
 async fn run(
     store: &SqliteStore,
     request: &WriteRequest,
     logic: &dyn WriteLogic,
     check: bool,
 ) -> Result<Outcome, Failure> {
-    let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let (auth, card_id, route_plan, inbox, reservation) = match authorize(&mut tx, request).await? {
+    let mut slot = store.write_slot().await?;
+    let (outcome, clean) = transaction(&mut slot.conn, request, logic, check).await;
+    store.end_write(slot, clean).await;
+    outcome
+}
+
+/// Commits an applied write and rolls back anything else (and a check), waiting for either
+/// to finish so that SQLite's lock is free before the turn passes on. Also says whether
+/// the transaction ended cleanly: after a failed commit or rollback the connection is
+/// closed.
+async fn transaction(
+    conn: &mut SqliteConnection,
+    request: &WriteRequest,
+    logic: &dyn WriteLogic,
+    check: bool,
+) -> (Result<Outcome, Failure>, bool) {
+    let mut tx = match conn.begin_with("BEGIN IMMEDIATE").await {
+        Ok(tx) => tx,
+        // No transaction opened, so the connection is clean.
+        Err(e) => return (Err(e.into()), true),
+    };
+    let outcome = decide(&mut tx, request, logic, check).await;
+    match outcome {
+        Ok(Outcome::Applied {
+            status, response, ..
+        }) if check => match tx.rollback().await {
+            Ok(()) => (
+                Ok(Outcome::Applied {
+                    status,
+                    response,
+                    claim_hash: None,
+                    events: Vec::new(),
+                }),
+                true,
+            ),
+            Err(e) => (Err(e.into()), false),
+        },
+        Ok(Outcome::Applied { .. }) => match tx.commit().await {
+            Ok(()) => (outcome, true),
+            Err(e) => (Err(e.into()), false),
+        },
+        // A rejection or a replay stands even if its rollback fails.
+        _ => {
+            let clean = tx.rollback().await.is_ok();
+            (outcome, clean)
+        }
+    }
+}
+
+/// Authorizes, looks up the receipt (unless a check), reads, decides and writes, without
+/// ending the transaction.
+async fn decide(
+    tx: &mut SqliteConnection,
+    request: &WriteRequest,
+    logic: &dyn WriteLogic,
+    check: bool,
+) -> Result<Outcome, Failure> {
+    let (auth, card_id, route_plan, inbox, reservation) = match authorize(tx, request).await? {
         Ok(found) => found,
         Err(rejection) => return Ok(Outcome::Rejected(rejection)),
     };
@@ -117,7 +172,7 @@ async fn run(
     }
     let card = match card_id {
         Some(id) => Some(
-            card_head(&mut tx, id)
+            card_head(tx, id)
                 .await?
                 .ok_or_else(|| internal(format!("card {id} not readable")))?,
         ),
@@ -140,7 +195,7 @@ async fn run(
         None => false,
     };
     let base_schemas = match auth.project_id {
-        Some(project) => schemas(&mut tx, project, home_plan).await?,
+        Some(project) => schemas(tx, project, home_plan).await?,
         None => Vec::new(),
     };
     let base = Base {
@@ -166,7 +221,7 @@ async fn run(
     let project = base.auth.project_id;
     let mut cards = Vec::with_capacity(plan.cards.len());
     for id in &plan.cards {
-        if let Some(card) = card_head(&mut tx, *id).await?
+        if let Some(card) = card_head(tx, *id).await?
             && Some(card.project_id) == project
         {
             cards.push(card);
@@ -188,7 +243,7 @@ async fn run(
                 plan.reachable_from.push(id);
             }
             if !cards.iter().any(|c: &CardHead| c.id == id)
-                && let Some(card) = card_head(&mut tx, id).await?
+                && let Some(card) = card_head(tx, id).await?
             {
                 cards.push(card);
             }
@@ -206,7 +261,7 @@ async fn run(
             .transpose()?;
         if let Some(id) = id {
             if !cards.iter().any(|c: &CardHead| c.id == id)
-                && let Some(card) = card_head(&mut tx, id).await?
+                && let Some(card) = card_head(tx, id).await?
             {
                 cards.push(card);
             }
@@ -226,10 +281,10 @@ async fn run(
     plan.reachable_from.dedup();
     let mut edges = Vec::new();
     for from in &plan.reachable_from {
-        if let Some(card) = card_head(&mut tx, *from).await?
+        if let Some(card) = card_head(tx, *from).await?
             && Some(card.project_id) == project
         {
-            edges.extend(reachable(&mut tx, *from).await?);
+            edges.extend(reachable(tx, *from).await?);
         }
     }
     edges.sort();
@@ -238,7 +293,7 @@ async fn run(
     if plan.codes_reachable {
         for id in edges.iter().flat_map(|e| [e.from, e.to]) {
             if !cards.iter().any(|c: &CardHead| c.id == id)
-                && let Some(card) = card_head(&mut tx, id).await?
+                && let Some(card) = card_head(tx, id).await?
                 && Some(card.project_id) == project
             {
                 cards.push(card);
@@ -247,17 +302,17 @@ async fn run(
     }
     let mut incoming = Vec::new();
     for to in &plan.incoming {
-        if let Some(card) = card_head(&mut tx, *to).await?
+        if let Some(card) = card_head(tx, *to).await?
             && Some(card.project_id) == project
         {
-            incoming.extend(edges_into(&mut tx, *to).await?);
+            incoming.extend(edges_into(tx, *to).await?);
         }
     }
     incoming.sort();
     incoming.dedup();
     for edge in &incoming {
         if !cards.iter().any(|c| c.id == edge.from)
-            && let Some(card) = card_head(&mut tx, edge.from).await?
+            && let Some(card) = card_head(tx, edge.from).await?
             && Some(card.project_id) == project
         {
             cards.push(card);
@@ -286,7 +341,7 @@ async fn run(
         plans.dedup();
     }
     let workflow = match (home_plan, plan.workflow) {
-        (Some(id), true) => Some(workflow(&mut tx, id).await?),
+        (Some(id), true) => Some(workflow(tx, id).await?),
         _ => None,
     };
     let (mut lanes, mut phases) = (Vec::new(), Vec::new());
@@ -334,13 +389,13 @@ async fn run(
         {
             project_plans.push((row.try_get(0)?, row.try_get(1)?));
         }
-        plan_schemas = schema_rows(q!("schemas_of_project").bind(project), &mut tx).await?;
+        plan_schemas = schema_rows(q!("schemas_of_project").bind(project), tx).await?;
         // These rows already cover every plan the other fields asked for.
         plans.clear();
     }
     if let Some(project) = project {
         for plan_id in &plans {
-            let rows = schemas(&mut tx, project, Some(*plan_id)).await?;
+            let rows = schemas(tx, project, Some(*plan_id)).await?;
             plan_schemas.extend(rows.into_iter().filter(|s| s.plan_id.is_some()));
         }
     }
@@ -372,7 +427,7 @@ async fn run(
     };
     let mut tokens = Vec::with_capacity(plan.tokens.len());
     for id in &plan.tokens {
-        tokens.extend(token_rows(&mut tx, Tokens::Id(*id), &base.auth.now).await?);
+        tokens.extend(token_rows(tx, Tokens::Id(*id), &base.auth.now).await?);
     }
     let mut targets = Vec::with_capacity(plan.targets.len());
     for target in plan.targets {
@@ -417,7 +472,7 @@ async fn run(
         base.plan,
         plan.plan_edit || plan.plan_decisions || plan.plan_milestones || plan.plan_findings,
     ) {
-        plan_row = plan_detail(&mut tx, id).await?;
+        plan_row = plan_detail(tx, id).await?;
     }
     if let (Some(id), true) = (base.plan, plan.plan_edit) {
         for row in q!("plan_use").bind(id).fetch_all(&mut *tx).await? {
@@ -437,7 +492,7 @@ async fn run(
     }
     let (plan_decisions, next_decision_id) = match (base.plan, plan.plan_decisions) {
         (Some(id), true) => (
-            plan_decisions(&mut tx, id).await.map_err(Failure::Store)?,
+            plan_decisions(tx, id).await.map_err(Failure::Store)?,
             Some(
                 q!("next_decision_id")
                     .fetch_one(&mut *tx)
@@ -458,7 +513,7 @@ async fn run(
     };
     let (plan_milestones, next_milestone_id) = match (base.plan, plan.plan_milestones) {
         (Some(id), true) => (
-            plan_milestones(&mut tx, id).await.map_err(Failure::Store)?,
+            plan_milestones(tx, id).await.map_err(Failure::Store)?,
             Some(
                 q!("next_milestone_id")
                     .fetch_one(&mut *tx)
@@ -470,7 +525,7 @@ async fn run(
     };
     let (plan_findings, next_finding_id) = match (base.plan, plan.plan_findings) {
         (Some(id), true) => (
-            plan_findings(&mut tx, id).await.map_err(Failure::Store)?,
+            plan_findings(tx, id).await.map_err(Failure::Store)?,
             Some(
                 q!("next_finding_id")
                     .fetch_one(&mut *tx)
@@ -527,17 +582,7 @@ async fn run(
     if !(200..=299).contains(&decision.status) {
         return Err(internal("decision status is not 2xx"));
     }
-    let events = write(&mut tx, request, &snapshot.base.auth, &decision, !check).await?;
-    if check {
-        tx.rollback().await?;
-        return Ok(Outcome::Applied {
-            status: decision.status,
-            response: decision.response,
-            claim_hash: None,
-            events: Vec::new(),
-        });
-    }
-    tx.commit().await?;
+    let events = write(tx, request, &snapshot.base.auth, &decision, !check).await?;
     Ok(Outcome::Applied {
         status: decision.status,
         response: decision.response,
