@@ -210,6 +210,10 @@ pub struct ReadPlan {
     pub decision_history: bool,
     /// Whether to load [`Snapshot::plan_history`] for the route's plan.
     pub plan_history: bool,
+    /// Whether to load [`Snapshot::plan_reserved`] for the route's plan.
+    pub plan_reserved: bool,
+    /// Whether to load [`Snapshot::plan_recorded`] for the route's plan.
+    pub plan_recorded: bool,
     /// A card code of the route's project whose head to load, with the stored merges
     /// followed from it into [`Snapshot::merge_chain`].
     pub merge_code: Option<String>,
@@ -338,6 +342,12 @@ pub struct Snapshot {
     /// When asked for, the route plan's cards that have a status event or recorded a
     /// decision, by id.
     pub plan_history: Vec<i64>,
+    /// When asked for, the live reserved numbers `(card, namespace, value)` of the route
+    /// plan's cards, in the order an export lists them.
+    pub plan_reserved: Vec<(i64, String, String)>,
+    /// When asked for, the route plan's cards that ever recorded a decision (in any
+    /// plan), by id.
+    pub plan_recorded: Vec<i64>,
     /// Stored merges `(card, merged into)` followed from [`ReadPlan::merge_code`].
     pub merge_chain: Vec<(i64, i64)>,
     /// Whether the plan of the [`ReadPlan::merge_code`] card is archived.

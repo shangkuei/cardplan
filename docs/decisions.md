@@ -89,6 +89,9 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 - `?ifVersion` on apply compares the plan's version only; schema layers carry their own versions. An export writes each plan layer as `{version, body}`, and an apply that changes a layer must name the version it read (left out or null for a layer the plan does not hold): another answers 409 `version_conflict` (`schema`, `versions: {schema: …}`). A changed layer is then written through the schema write rules; a schema write does not raise the plan's version.
 - `?ifVersion=N` is optional on apply and on `?check=1`: when sent, a plan whose version is not N answers 409 `version_conflict` (`versions: {plan: …}`). Without it, the apply writes over whatever the plan holds; `?check=1` answers the version it read so an apply can send it.
 - The order of lanes, phases and links in a file is not applied: stored rows keep their place and new ones go at the end. A plan edit (`PATCH …/plans/{project}/{plan}`) reorders them.
+- An apply does not archive or unarchive a card. A card's `lifecycle.archived_at` that matches the stored state (set on an archived card, null or left out on another) is no change; one that would archive, unarchive or create the card archived answers 422 `field_invalid` at `/cards/{i}/fields/lifecycle/archived_at`. `cardplan card archive` and `unarchive` do that.
+- An apply checks the plan's schema layers against the cards as stored, before the file's cards are applied. A file that narrows a layer and fixes the cards it would refuse is refused as a whole; apply the cards first, then the layer.
+- An apply does not check card versions yet: a file applied after a card changed writes over that change. Exported card versions, checked on apply (409 on a mismatch), come in a later change.
 
 ## Storage
 

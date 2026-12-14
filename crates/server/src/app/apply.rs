@@ -1,10 +1,12 @@
 //! Applying a plan file: the YAML a plan export writes, sent back to upsert the plan's
 //! content in one write. The plan's settings, lanes, phases, links, plan-layer schemas,
-//! milestones, decisions with no card and findings are upserted by their natural keys
-//! and never deleted; the project layer of the schemas is checked, not written, and
-//! cards are not applied yet. Lanes, phases and links keep their stored order (a plan
+//! cards, milestones, decisions with no card and findings are upserted by their natural
+//! keys and never deleted; the project layer of the schemas is checked, not written.
+//! Lanes, phases and links keep their stored order (a plan
 //! edit reorders them). `?check=1` runs the same write and rolls it back, answering what
 //! would change and the version it read.
+
+mod cards;
 
 use super::milestone;
 use super::plan::{
@@ -99,11 +101,13 @@ pub async fn check<S: WriteStore>(
 
 /// Applying a plan file. Order: scope, archived plan, the file (YAML holding one
 /// mapping of [`KEYS`]), its plan naming the route's, `ifVersion` when sent, the project
-/// schemas it was written against, cards (refused unless empty), then the settings,
-/// lanes, phases and links, the plan's schema layers, the milestones, the decisions with
-/// no card and the findings. A part the file leaves out is kept; within a part, each row
+/// schemas it was written against, then the settings, lanes, phases and links, the
+/// plan's schema layers (checked against the cards as stored, before the file's cards),
+/// the cards (see [`cards`]; before the rows that name cards, so
+/// those may name a card the file adds), the milestones, the decisions with no card and
+/// the findings. A part the file leaves out is kept; within a part, each row
 /// is upserted by its key (lanes and phases by `key`, links by `url`, schemas by name,
-/// milestones by `code`, decisions and findings by `ord`), and rows the file does not
+/// cards and milestones by `code`, decisions and findings by `ord`), and rows the file does not
 /// hold are kept. A key a row leaves out keeps its stored value; a row equal to a stored one
 /// pairs with it, and other links sharing a url pair up in order (see [`pairs`]). `card_decisions` is what the plan's cards recorded, which only the cards
 /// change: a file's copy is not read. Nothing changes: no event, only the receipt.
@@ -122,6 +126,14 @@ pub struct ApplyLogic<'a> {
 fn under(prefix: &str, mut r: Reject) -> Reject {
     if let Some(Value::String(path)) = r.detail.get_mut("path") {
         *path = format!("{prefix}{path}");
+    }
+    // The paths of each field error too, so a client reading them finds the row.
+    if let Some(Value::Array(errors)) = r.detail.get_mut("errors") {
+        for e in errors {
+            if let Some(Value::String(path)) = e.get_mut("path") {
+                *path = format!("{prefix}{path}");
+            }
+        }
     }
     r
 }
@@ -307,6 +319,8 @@ struct Diff {
     decisions_superseded: Vec<i64>,
     findings_added: Vec<i64>,
     findings_changed: Vec<i64>,
+    cards_added: Vec<String>,
+    cards_changed: Vec<String>,
 }
 
 impl Diff {
@@ -317,10 +331,12 @@ impl Diff {
             "milestones": {"added": self.milestones_added, "changed": self.milestones_changed},
             "decisions": {"added": self.decisions_added, "superseded": self.decisions_superseded},
             "findings": {"added": self.findings_added, "changed": self.findings_changed},
+            "cards": {"added": self.cards_added, "changed": self.cards_changed},
         })
     }
 
-    /// The parts of the plan that change, sorted.
+    /// The parts of the plan that change, sorted; cards are not plan parts (each changed
+    /// card has its own event).
     fn parts(&self) -> Vec<&'static str> {
         let mut parts = self.plan.clone();
         for (part, changed) in [
@@ -502,11 +518,19 @@ impl ApplyLogic<'_> {
             }
         }
         let changed = changed_settings(&next, plan);
-        if changed.contains(&"workflow") && work.plan_use.has_cards {
+        // A file that holds cards counts: new ones would start in the old workflow.
+        let adds_cards = f
+            .get("cards")
+            .and_then(Value::as_array)
+            .is_some_and(|c| !c.is_empty());
+        if changed.contains(&"workflow") && (work.plan_use.has_cards || adds_cards) {
             return Err(reject(422, "workflow_locked", Value::Null));
         }
         if let Some(lanes) = &next.lanes {
             work.lanes = lanes.iter().map(|s| s.key.clone()).collect();
+        }
+        if let Some(phases) = &next.phases {
+            work.phases = phases.iter().map(|s| s.key.clone()).collect();
         }
         if !changed.is_empty() {
             out.changes.push(Change::EditPlan {
@@ -890,7 +914,14 @@ impl ApplyLogic<'_> {
 }
 
 impl WriteLogic for ApplyLogic<'_> {
-    fn plan_reads(&self, base: &Base, _: &WriteRequest) -> ReadPlan {
+    fn plan_reads(&self, base: &Base, request: &WriteRequest) -> ReadPlan {
+        // What only cards need is read only for a file that holds some; a file that
+        // doesn't parse is refused by `decide`.
+        let cards = file(request).is_ok_and(|f| {
+            f.get("cards")
+                .and_then(Value::as_array)
+                .is_some_and(|c| !c.is_empty())
+        });
         plan_rows::reads(
             base,
             ReadPlan {
@@ -900,6 +931,11 @@ impl WriteLogic for ApplyLogic<'_> {
                 plan_decisions: true,
                 project_cards: true,
                 project_plans: true,
+                next_card_id: cards,
+                workflow: cards,
+                decisions: cards,
+                plan_reserved: cards,
+                plan_recorded: cards,
                 ..ReadPlan::default()
             },
         )
@@ -915,13 +951,9 @@ impl WriteLogic for ApplyLogic<'_> {
         if let Some(v) = f.get("project_schemas") {
             check_project_schemas(snapshot, v)?;
         }
-        if f.get("cards")
-            .is_some_and(|v| !matches!(v, Value::Array(a) if a.is_empty()))
-        {
-            return Err(invalid("/cards", "applying cards is not supported yet"));
-        }
         let mut work = snapshot.clone();
         work.lanes = plan.lanes.iter().map(|s| s.key.clone()).collect();
+        work.phases = plan.phases.iter().map(|s| s.key.clone()).collect();
         let mut out = Out {
             changes: Vec::new(),
             bumps: 0,
@@ -930,6 +962,11 @@ impl WriteLogic for ApplyLogic<'_> {
         self.settings(&mut work, plan, &f, &mut out)?;
         if let Some(v) = f.get("schemas") {
             self.schemas(&mut work, request, plan, v, &mut out)?;
+        }
+        if let Some(v) = f.get("cards") {
+            let project = request.route.project.as_deref().unwrap_or_default();
+            let added = cards::cards(self.registry, &work, plan, project, v, &mut out)?;
+            work.cards.extend(added);
         }
         if let Some(v) = f.get("milestones") {
             self.milestones(&work, plan, v, &mut out)?;
@@ -943,11 +980,16 @@ impl WriteLogic for ApplyLogic<'_> {
         let parts = out.diff.parts();
         let changes = out.diff.json();
         if !parts.is_empty() {
+            // Each card has its own event, so the plan's lists only plan rows.
+            let mut rows = changes.clone();
+            if let Some(r) = rows.as_object_mut() {
+                r.remove("cards");
+            }
             out.changes.push(Change::Event(EventRow {
                 kind: "plan".into(),
                 project_id: snapshot.base.auth.project_id,
                 plan_id: Some(plan.row.id),
-                payload: Some(json!({"op": "apply", "changed": parts, "rows": changes})),
+                payload: Some(json!({"op": "apply", "changed": parts, "rows": rows})),
                 ..EventRow::default()
             }));
         }
