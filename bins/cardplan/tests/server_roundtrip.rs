@@ -1066,7 +1066,7 @@ fn a_plan_file_applies_after_a_check_reruns_by_write_id_and_refuses_a_stale_file
     .unwrap();
     let out = s.ok(&["apply", "-f", path(&file), "--plan", "demo/r", "--check"]);
     assert!(
-        out.starts_with("Applying it to demo/r would change:"),
+        out.starts_with("Applying it to demo/r (version 1) would change:"),
         "{out}"
     );
     assert!(out.lines().any(|l| l == "  cards added: T21"), "{out}");
@@ -1109,6 +1109,11 @@ fn a_plan_file_applies_after_a_check_reruns_by_write_id_and_refuses_a_stale_file
     s.ok(&["plan", "add", "q", "--title", "Q", "--workflow", "merge"]);
     let other = s.cli(&["apply", "-f", path(&exported), "--plan", "q", "--check"]);
     assert!(!other.status.success(), "{other:?}");
+    let said = String::from_utf8_lossy(&other.stderr);
+    assert!(
+        said.contains("field_invalid") && said.contains("/plan/"),
+        "{other:?}"
+    );
     // A card changed since the export: the old file is refused, nothing is written.
     s.ok(&["card", "edit", "A1", "--title", "Changed"]);
     let edited = std::fs::read_to_string(&exported)

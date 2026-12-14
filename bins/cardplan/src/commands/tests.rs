@@ -486,6 +486,52 @@ fn apply_check_takes_no_write_id_and_lists_what_would_change() {
                   "reserved": [{"card": "A1", "namespace": "adr", "value": "9"}]}}});
     assert_eq!(
         plan::check_text(&plan, &some),
-        "Applying it to demo/r would change:\n  plan: lanes\n  decisions added: 4\n  cards added: T21\n  cards changed: A1\n  numbers reserved: A1 adr 9\n"
+        "Applying it to demo/r (version 3) would change:\n  plan: lanes\n  decisions added: 4\n  cards added: T21\n  cards changed: A1\n  numbers reserved: A1 adr 9\n"
     );
+}
+
+/// An API that answers every request with `answer`, after checking it is a check.
+struct Checked(crate::settings::Server, fn() -> crate::client::Answer);
+
+impl Api for Checked {
+    fn send(
+        &self,
+        method: Method,
+        path: &str,
+        _: Option<&[u8]>,
+        write_id: Option<&str>,
+    ) -> crate::client::Answer {
+        assert_eq!(method, Method::Post);
+        assert_eq!(path, "/api/v1/plans/demo/r/apply?check=1&ifVersion=2");
+        assert_eq!(write_id, None);
+        (self.1)()
+    }
+
+    fn server(&self) -> &crate::settings::Server {
+        &self.0
+    }
+}
+
+#[test]
+fn apply_check_sends_no_write_id_and_refuses_an_answer_without_changes() {
+    use crate::client::Answer;
+    let server = crate::settings::Server::parse("https://plan.example").unwrap();
+    let plan = target::plan("demo/r", None).unwrap();
+    let unknown: fn() -> Answer = || Answer::Unknown {
+        reason: "server answered 502".into(),
+    };
+    let api = Checked(server.clone(), unknown);
+    match plan::check(&api, &plan, b"cards: []", Some(2)) {
+        Err(Failure::Local(m)) => assert!(m.contains("writes nothing, so run it again"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    let other: fn() -> Answer = || Answer::Definite {
+        status: 200,
+        body: br#"{"version": 2}"#.to_vec(),
+    };
+    let api = Checked(server, other);
+    assert!(matches!(
+        plan::check(&api, &plan, b"cards: []", Some(2)),
+        Err(Failure::Local(_))
+    ));
 }

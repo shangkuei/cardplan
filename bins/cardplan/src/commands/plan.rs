@@ -88,7 +88,7 @@ pub fn check(
         Answer::NotSent { reason } => return Err(Failure::Local(reason)),
         Answer::Unknown { reason } => {
             return Err(Failure::Local(format!(
-                "the check got no answer ({reason}); it writes nothing, so run it again"
+                "the check failed ({reason}); it writes nothing, so run it again"
             )));
         }
     };
@@ -154,9 +154,11 @@ pub fn check_text(plan: &PlanRef, answer: &Value) -> String {
             output::cell(&answer["version"])
         );
     }
+    // The version read, so an apply can pass it as `--if-version`.
     format!(
-        "Applying it to {} would change:\n{}\n",
+        "Applying it to {} (version {}) would change:\n{}\n",
         plan.full(),
+        output::cell(&answer["version"]),
         lines.join("\n")
     )
 }
