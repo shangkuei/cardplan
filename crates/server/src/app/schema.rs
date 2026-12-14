@@ -680,13 +680,25 @@ pub(super) fn undefined_refusal(
     type_name: &str,
     names: &[String],
 ) -> Option<Reject> {
-    let issues: Vec<Value> = names
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| !is_defined(rows, n))
-        .map(|(i, n)| {
-            json!({"reason": "unknown_schema", "detail": n,
-                   "path": format!("/types/{}/schemas/{i}", segment(type_name))})
+    undefined_refusal_of(rows, [(type_name, names)])
+}
+
+/// [`undefined_refusal`] over several types, their issues in the order given.
+pub(super) fn undefined_refusal_of<'a>(
+    rows: &[&SchemaRow],
+    types: impl IntoIterator<Item = (&'a str, &'a [String])>,
+) -> Option<Reject> {
+    let issues: Vec<Value> = types
+        .into_iter()
+        .flat_map(|(type_name, names)| {
+            names
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| !is_defined(rows, n))
+                .map(move |(i, n)| {
+                    json!({"reason": "unknown_schema", "detail": n,
+                           "path": format!("/types/{}/schemas/{i}", segment(type_name))})
+                })
         })
         .collect();
     (!issues.is_empty()).then(|| reject(422, "schema_incompatible", json!({ "issues": issues })))

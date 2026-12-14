@@ -1,6 +1,7 @@
 //! Adding a card to a plan: the core decision run inside the store's transaction.
 
 use super::project::valid_title;
+use super::schema::undefined_refusal;
 use super::status::{
     Refs, bug, data_schemas, end_of, error_detail, field_invalid, field_refused, indexed_paths,
     plan_archived, refused_at, segment, types_of, workflow_of,
@@ -170,6 +171,11 @@ impl CreateLogic<'_> {
             .and_then(|t| types.get(t))
             .map(|d| d.schemas.clone())
             .unwrap_or_default();
+        // Stored type settings may list a schema that has no project layer.
+        let ty = type_name(&body.fields).unwrap_or_default();
+        if let Some(reject) = undefined_refusal(&rows, ty, &applied) {
+            return Ok(Err(reject));
+        }
         let schemas = data_schemas(&rows, Some(plan_id), &applied)?;
         let links = LinkGraph {
             ends: targets

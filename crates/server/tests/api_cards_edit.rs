@@ -619,3 +619,65 @@ async fn a_workflow_version_sent_with_a_merge_is_checked() {
     let (status, answer) = patch(&s, A1, &s.owner, "w2", body).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
 }
+
+#[tokio::test]
+async fn a_type_listing_an_undefined_schema_refuses_edits() {
+    let s = setup().await;
+    sqlx::query(
+        r#"UPDATE schema_def SET body = '{"types": {"code": {"schemas": ["extra", "later"]}, "op": {"schemas": []},
+             "noted": {"schemas": ["note"]}}}' WHERE name = 'type'"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let events = event_count(&s).await;
+    let a2 = "/api/v1/cards/demo/A2";
+    let unknown = json!([{"reason": "unknown_schema", "detail": "later",
+                          "path": "/types/code/schemas/1"}]);
+    // The card's own type, the type it changes to, and every edit-path write.
+    for (method, uri, key, body) in [
+        (
+            "PATCH",
+            A1,
+            "u1",
+            json!({"title": "T", "ifVersion": {"title": 1}}),
+        ),
+        (
+            "PATCH",
+            A1,
+            "u2",
+            json!({"fields": {"later": {"x": 1}}, "ifVersion": {"later": 1}}),
+        ),
+        (
+            "PATCH",
+            A1,
+            "u3",
+            json!({"fields": {"type": {"name": "op"}}, "ifVersion": {"type": 1}}),
+        ),
+        (
+            "PATCH",
+            a2,
+            "u4",
+            json!({"fields": {"type": {"name": "code"}}, "ifVersion": {"type": 1}}),
+        ),
+        ("PATCH", A1, "u5", merge(json!("A2"), 1)),
+        (
+            "POST",
+            "/api/v1/cards/demo/A1/links",
+            "u6",
+            json!({"to": "A2", "kind": "start", "ifVersion": {"links": 1}}),
+        ),
+    ] {
+        let (status, answer) = s
+            .send(method, uri, Some(&s.owner), Some(key), Some(body))
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{key}: {answer}");
+        assert_eq!(answer["code"], "schema_incompatible", "{key}: {answer}");
+        assert_eq!(answer["detail"]["issues"], unknown, "{key}");
+    }
+    assert_eq!(event_count(&s).await, events);
+    // A card whose type lists only defined schemas still takes edits.
+    let body = json!({"title": "T", "ifVersion": {"title": 1}});
+    let (status, answer) = patch(&s, a2, &s.owner, "u7", body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+}
