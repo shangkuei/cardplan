@@ -5,7 +5,7 @@ use crate::cli::{CardCommand, Command, LinkArgs, LinkCommand, NewLink};
 use crate::client::{Failure, Method};
 use crate::output;
 use crate::target::{self, CardRef, PlanRef};
-use crate::write::{self, Write};
+use crate::write::{self, Media, Write};
 use cardplan_core::module::{ModuleType, builtin_schema};
 use cardplan_core::schema::{FieldType, ScalarType};
 use serde_json::{Map, Value, json};
@@ -537,6 +537,7 @@ pub fn prepare(
                 body,
                 rerun: args(&["card", "add", &format!("--plan={}", plan.full())]),
                 content: true,
+                media: Media::Json,
             };
             Prepared {
                 from_file: from_file.clone(),
@@ -603,6 +604,7 @@ fn lifecycle(
         body: body(&b),
         rerun,
         content: false,
+        media: Media::Json,
     };
     Ok(Prepared::new(w, write)?)
 }
@@ -637,6 +639,7 @@ fn link(
         body: body(&json!({"to": a.to, "kind": kind, "ifVersion": {"links": version}})),
         rerun,
         content: false,
+        media: Media::Json,
     };
     Ok(Prepared::new(w, &a.write)?)
 }

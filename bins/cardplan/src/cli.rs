@@ -180,7 +180,8 @@ pub struct ApplyArgs {
     /// The plan file.
     #[arg(short = 'f', long = "file", value_name = "FILE")]
     pub file: Option<PathBuf>,
-    /// PROJECT/PLAN, or PLAN in the default project; the file must be for this plan.
+    /// PROJECT/PLAN, or PLAN in the default project; a file that names another plan is
+    /// refused.
     #[arg(long)]
     pub plan: String,
     /// Show what an apply would change; nothing is written.

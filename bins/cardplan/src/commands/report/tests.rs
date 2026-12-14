@@ -528,6 +528,7 @@ fn the_rerun_line_sends_the_same_bytes_where_the_state_is_gone() {
             body: Vec::new(),
             rerun: rerun_args(&first, 5, Some("c1")),
             content: false,
+            media: Media::Json,
         };
         let line = write::rerun_line("https://plan.example", &write, &first.write_id, None);
         // The line's words, unquoted, without the program name and the server flag.

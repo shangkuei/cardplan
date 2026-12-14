@@ -8,7 +8,7 @@ use crate::client::{Api, Failure, Method};
 use crate::output;
 use crate::state::CardFile;
 use crate::target;
-use crate::write::Write;
+use crate::write::{Media, Write};
 use serde_json::Value;
 use std::io::Write as _;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -664,6 +664,7 @@ pub fn prepare(command: &Command) -> Result<Option<Prepared>, Failure> {
         body: b"{}".to_vec(),
         rerun: vec!["inbox".into(), "done".into(), id.to_string()],
         content: false,
+        media: Media::Json,
     };
     Ok(Some(Prepared::new(w, write)?))
 }

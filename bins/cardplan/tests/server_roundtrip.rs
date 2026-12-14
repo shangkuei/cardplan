@@ -1066,7 +1066,7 @@ fn a_plan_file_applies_after_a_check_reruns_by_write_id_and_refuses_a_stale_file
     .unwrap();
     let out = s.ok(&["apply", "-f", path(&file), "--plan", "demo/r", "--check"]);
     assert!(
-        out.starts_with("Applying it to demo/r (version 1) would change:"),
+        out.starts_with("Applying the file to demo/r (version 1) would change:"),
         "{out}"
     );
     assert!(out.lines().any(|l| l == "  cards added: T21"), "{out}");

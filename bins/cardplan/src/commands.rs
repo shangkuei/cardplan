@@ -8,7 +8,7 @@ use crate::client::{Api, Client, Failure, Method};
 use crate::output;
 use crate::settings::{Credentials, Env, Settings};
 use crate::target::{self, PlanRef};
-use crate::write::{self, BodyFiles, Write};
+use crate::write::{self, BodyFiles, Media, Write};
 use serde_json::{Map, Value, json};
 use std::cell::OnceCell;
 use std::io::{BufRead as _, IsTerminal as _};
@@ -482,6 +482,7 @@ pub fn prepare(
                 body: body(&Value::Object(b)),
                 rerun,
                 content: false,
+                media: Media::Json,
             };
             Prepared::new(w, write)?
         }
@@ -506,6 +507,7 @@ pub fn prepare(
                     format!("--workflow={workflow}"),
                 ],
                 content: false,
+                media: Media::Json,
             };
             Prepared::new(w, write)?
         }
@@ -545,6 +547,7 @@ pub fn prepare(
                 body,
                 rerun,
                 content: true,
+                media: Media::Json,
             };
             Prepared {
                 from_file: from_file.clone(),

@@ -441,6 +441,15 @@ fn an_apply_rerun_sends_the_saved_file_to_the_same_plan_and_version() {
         ["apply", "--plan=demo/round4", "--if-version=7"]
     );
     assert!(first.write.content);
+    // Sent, and kept for a rerun, as YAML.
+    assert_eq!(first.write.media, crate::write::Media::Yaml);
+    let kept = crate::write::body_file(
+        std::path::Path::new("d"),
+        "https://plan.example",
+        &first.write,
+        "id-4",
+    );
+    assert_eq!(kept.extension().and_then(|e| e.to_str()), Some("yaml"));
     let saved = temp_file(&first.write.body);
     let line = crate::write::rerun_line("https://plan.example", &first.write, "id-4", Some(&saved));
     let words = shell_words(&line);
@@ -486,7 +495,7 @@ fn apply_check_takes_no_write_id_and_lists_what_would_change() {
                   "reserved": [{"card": "A1", "namespace": "adr", "value": "9"}]}}});
     assert_eq!(
         plan::check_text(&plan, &some),
-        "Applying it to demo/r (version 3) would change:\n  plan: lanes\n  decisions added: 4\n  cards added: T21\n  cards changed: A1\n  numbers reserved: A1 adr 9\n"
+        "Applying the file to demo/r (version 3) would change:\n  plan: lanes\n  decisions added: 4\n  cards added: T21\n  cards changed: A1\n  numbers reserved: A1 adr 9\n"
     );
 }
 
@@ -505,6 +514,18 @@ impl Api for Checked {
         assert_eq!(path, "/api/v1/plans/demo/r/apply?check=1&ifVersion=2");
         assert_eq!(write_id, None);
         (self.1)()
+    }
+
+    fn send_as(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&[u8]>,
+        write_id: Option<&str>,
+        content_type: &str,
+    ) -> crate::client::Answer {
+        assert_eq!(content_type, "application/yaml");
+        self.send(method, path, body, write_id)
     }
 
     fn server(&self) -> &crate::settings::Server {

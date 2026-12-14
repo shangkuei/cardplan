@@ -10,7 +10,7 @@ use crate::client::{Failure, Method};
 use crate::commands::{Get, Prepared, args, body, read_body_file};
 use crate::editor::{self, Saved};
 use crate::target::{self, CardRef, PlanRef};
-use crate::write::{self, Write};
+use crate::write::{self, Media, Write};
 use cardplan_core::module::builtin_schema;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -130,6 +130,7 @@ pub fn prepare(
         body: bytes,
         rerun: args(&["card", "edit", &card.full()]),
         content: true,
+        media: Media::Json,
     };
     Ok(Some(Edited::Write(Prepared {
         from_file: from_file.clone(),

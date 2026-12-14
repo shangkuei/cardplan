@@ -94,6 +94,20 @@ pub trait Api {
         write_id: Option<&str>,
     ) -> Answer;
 
+    /// Sends one request whose body is of the media type `content_type`. Stand-ins
+    /// take it as [`Api::send`].
+    fn send_as(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&[u8]>,
+        write_id: Option<&str>,
+        content_type: &str,
+    ) -> Answer {
+        let _ = content_type;
+        self.send(method, path, body, write_id)
+    }
+
     /// The server the requests go to.
     fn server(&self) -> &Server;
 
@@ -233,6 +247,7 @@ impl Client {
         body: Option<&[u8]>,
         write_id: Option<&str>,
         accept: &str,
+        content_type: &str,
         claim_id: Option<&str>,
     ) -> (Answer, Option<String>) {
         let mut request = self
@@ -272,7 +287,7 @@ impl Client {
         }
         if let Some(body) = body {
             request = request
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .header(reqwest::header::CONTENT_TYPE, content_type)
                 .body(body.to_vec());
         }
         let answer = match request.send() {
@@ -323,8 +338,27 @@ impl Api for Client {
         body: Option<&[u8]>,
         write_id: Option<&str>,
     ) -> Answer {
-        self.exchange(method, path, body, write_id, "application/json", None)
-            .0
+        self.send_as(method, path, body, write_id, "application/json")
+    }
+
+    fn send_as(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&[u8]>,
+        write_id: Option<&str>,
+        content_type: &str,
+    ) -> Answer {
+        self.exchange(
+            method,
+            path,
+            body,
+            write_id,
+            "application/json",
+            content_type,
+            None,
+        )
+        .0
     }
 
     fn server(&self) -> &Server {
@@ -334,7 +368,7 @@ impl Api for Client {
     fn get_claimed(&self, path: &str, claim_id: &str) -> Result<Value, Failure> {
         let accept = "application/json";
         match self
-            .exchange(Method::Get, path, None, None, accept, Some(claim_id))
+            .exchange(Method::Get, path, None, None, accept, "", Some(claim_id))
             .0
         {
             Answer::Definite { status, body } => parse(status, &body),
@@ -343,7 +377,7 @@ impl Api for Client {
     }
 
     fn get_as(&self, path: &str, media: &str) -> Result<String, Failure> {
-        let (answer, kind) = self.exchange(Method::Get, path, None, None, media, None);
+        let (answer, kind) = self.exchange(Method::Get, path, None, None, media, "", None);
         let (status, body) = match answer {
             Answer::Definite { status, body } => (status, body),
             Answer::Unknown { reason } | Answer::NotSent { reason } => {
@@ -500,6 +534,34 @@ mod tests {
         );
         assert!(request.contains("idempotency-key: w-1"), "{request}");
         assert!(request.ends_with(r#"{"slug":"demo"}"#), "{request}");
+        assert!(
+            request.contains("content-type: application/json"),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn a_body_goes_out_with_the_media_type_it_is_sent_as() {
+        let (port, server) = serve_once(Some(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+        ));
+        let answer = local(port).send_as(
+            Method::Post,
+            "/api/v1/plans/demo/r/apply",
+            Some(b"cards: []\n"),
+            Some("w-5"),
+            "application/yaml",
+        );
+        assert!(
+            matches!(answer, Answer::Definite { status: 200, .. }),
+            "{answer:?}"
+        );
+        let request = server.join().unwrap().to_ascii_lowercase();
+        assert!(
+            request.contains("content-type: application/yaml"),
+            "{request}"
+        );
+        assert!(request.ends_with("cards: []\n"), "{request}");
     }
 
     #[test]

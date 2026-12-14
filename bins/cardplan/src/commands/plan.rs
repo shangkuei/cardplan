@@ -11,7 +11,7 @@ use crate::client::{Answer, Api, Failure, Method, parse};
 use crate::editor;
 use crate::output;
 use crate::target::{self, PlanRef};
-use crate::write::{self, Write};
+use crate::write::{self, Media, Write};
 use serde_json::{Map, Value, json};
 
 /// The settings a plan edit writes (the editor shows them sorted by name).
@@ -71,6 +71,7 @@ pub(super) fn apply_write(plan: &PlanRef, body: Vec<u8>, if_version: Option<u64>
         body,
         rerun,
         content: true,
+        media: Media::Yaml,
     }
 }
 
@@ -83,7 +84,13 @@ pub fn check(
     if_version: Option<u64>,
 ) -> Result<Value, Failure> {
     let path = apply_path(plan, true, if_version);
-    let answer = match api.send(Method::Post, &path, Some(body), None) {
+    let answer = match api.send_as(
+        Method::Post,
+        &path,
+        Some(body),
+        None,
+        Media::Yaml.content_type(),
+    ) {
         Answer::Definite { status, body } => parse(status, &body)?,
         Answer::NotSent { reason } => return Err(Failure::Local(reason)),
         Answer::Unknown { reason } => {
@@ -156,7 +163,7 @@ pub fn check_text(plan: &PlanRef, answer: &Value) -> String {
     }
     // The version read, so an apply can pass it as `--if-version`.
     format!(
-        "Applying it to {} (version {}) would change:\n{}\n",
+        "Applying the file to {} (version {}) would change:\n{}\n",
         plan.full(),
         output::cell(&answer["version"]),
         lines.join("\n")
@@ -661,6 +668,7 @@ pub fn prepare(
         body: bytes,
         rerun: args(&["plan", "edit", &plan.full()]),
         content: true,
+        media: Media::Json,
     };
     Ok(Some(Edited::Write(Prepared {
         from_file: from_file.clone(),

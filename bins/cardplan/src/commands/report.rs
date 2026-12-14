@@ -8,7 +8,7 @@ use crate::client::{Answer, Api, Failure, Method};
 use crate::output;
 use crate::state::{CardFile, CardState, Pending};
 use crate::target::{self, CardRef};
-use crate::write::{self, Write};
+use crate::write::{self, Media, Write};
 use serde_json::{Map, Value, json};
 
 /// The version key status and note writes check.
@@ -276,6 +276,7 @@ fn deliver(
         body: pending.body.clone().into_bytes(),
         rerun,
         content: false,
+        media: Media::Json,
     };
     let answer = api.send(
         Method::Post,

@@ -11,7 +11,7 @@ use crate::cli::{Command, DecisionCommand, FindingCommand, MilestoneCommand, Pla
 use crate::client::{Failure, Method};
 use crate::output;
 use crate::target::{self, PlanRef};
-use crate::write::{self, Write};
+use crate::write::{self, Media, Write};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 
@@ -146,6 +146,7 @@ impl Rows<'_> {
             body: bytes,
             rerun,
             content: true,
+            media: Media::Json,
         };
         Ok(Prepared {
             from_file: self.from_file.clone(),
