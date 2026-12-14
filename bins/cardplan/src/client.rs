@@ -10,6 +10,9 @@ use std::time::Duration;
 /// How long one request may take, connection included.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long a request that uploads a whole snapshot may take.
+pub const UPLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+
 /// How long connecting may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -176,6 +179,8 @@ pub struct Client {
     token: String,
     access: Option<(String, String)>,
     http: Http,
+    /// How long each request may take, when not [`TIMEOUT`].
+    timeout: Option<Duration>,
 }
 
 impl Client {
@@ -233,11 +238,18 @@ impl Client {
             token,
             access,
             http,
+            timeout: None,
         })
     }
 }
 
 impl Client {
+    /// The same client, with each request allowed `timeout` instead.
+    pub fn with_timeout(mut self, timeout: Duration) -> Client {
+        self.timeout = Some(timeout);
+        self
+    }
+
     /// Sends one request that accepts `accept`, with a body of its content type if any;
     /// the answer, and for a definite one the content type it came with.
     fn exchange(
@@ -254,6 +266,9 @@ impl Client {
             .request(method.http(), self.server.url(path))
             .bearer_auth(&self.token)
             .header(reqwest::header::ACCEPT, accept);
+        if let Some(timeout) = self.timeout {
+            request = request.timeout(timeout);
+        }
         if let Some((id, secret)) = &self.access {
             request = request.header("CF-Access-Client-Id", id);
             // Marked sensitive, like the bearer token, so it never shows in debug output.

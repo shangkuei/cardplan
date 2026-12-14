@@ -139,6 +139,9 @@ pub enum Command {
         /// PROJECT/PLAN, or PLAN in the default project.
         plan: String,
     },
+    /// Import an artifact plan snapshot (owner), then check every card against it.
+    #[command(subcommand)]
+    Import(ImportCommand),
     /// Write a plan file (YAML, as `export` prints it) to a plan (owner): rows and cards
     /// upsert by their keys and codes, nothing is deleted, and the whole file is refused
     /// or applied at once. `--check` shows what would change and writes nothing. A rerun
@@ -152,6 +155,32 @@ pub enum Command {
     Inbox {
         #[command(subcommand)]
         command: Option<InboxCommand>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ImportCommand {
+    /// Import an artifact snapshot (JSON): with --project, every plan and card into a
+    /// project that holds nothing yet; with --status-only --plan, only the states, notes
+    /// and times of that plan's cards, which must all be untouched. Then read the plan's
+    /// cards back and report, per card, whether content, state, note, time and links
+    /// match the snapshot (exit 1 when any differ), and list what the import asks a
+    /// person to review.
+    #[command(group(ArgGroup::new("into").required(true).args(["project", "status_only"])))]
+    Artifact {
+        /// The snapshot file.
+        file: PathBuf,
+        /// The project to import into: it must exist and hold nothing yet.
+        #[arg(long, conflicts_with_all = ["status_only", "plan"])]
+        project: Option<String>,
+        /// Write only the states, notes and times of one plan's untouched cards.
+        #[arg(long, requires = "plan")]
+        status_only: bool,
+        /// PROJECT/PLAN, or PLAN in the default project, for --status-only.
+        #[arg(long, requires = "status_only")]
+        plan: Option<String>,
+        #[command(flatten)]
+        write: WriteOpts,
     },
 }
 
@@ -1034,6 +1063,28 @@ mod tests {
         for extra in ["C4", "--title=t", "--set=a.b=c", "--link=C3", "--type=code"] {
             let args = [&base[..], &[extra]].concat();
             assert!(Cli::parse_args(args).is_err(), "{extra}");
+        }
+    }
+
+    #[test]
+    fn import_artifact_takes_a_project_or_a_status_only_plan() {
+        let base = ["cardplan", "import", "artifact", "s.json"];
+        for extra in [
+            &[][..],
+            &["--status-only"][..],
+            &["--plan=d/main"][..],
+            &["--project=d", "--status-only", "--plan=d/main"][..],
+            &["--project=d", "--plan=d/main"][..],
+        ] {
+            let args = [&base[..], extra].concat();
+            assert!(Cli::try_parse_from(&args).is_err(), "{args:?}");
+        }
+        for extra in [
+            &["--project=d"][..],
+            &["--status-only", "--plan=d/main"][..],
+        ] {
+            let args = [&base[..], extra].concat();
+            assert!(Cli::try_parse_from(&args).is_ok(), "{args:?}");
         }
     }
 }

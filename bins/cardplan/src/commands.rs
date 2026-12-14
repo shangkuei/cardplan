@@ -121,6 +121,63 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 }
                 return Ok(());
             }
+            if let Some(mut resolved) = import::resolve(command, default)? {
+                if cli.json {
+                    resolved.prepared.write.rerun.insert(0, "--json".into());
+                }
+                // A snapshot may be large, and the server writes it all at once.
+                let api = &Client::new(&settings)?.with_timeout(crate::client::UPLOAD_TIMEOUT);
+                let answer = match resolved.prepared.send(api, &BodyFiles::default()) {
+                    Err(Failure::Unknown) => {
+                        // The rerun sends the file again, so it must hold the same bytes.
+                        eprintln!("Keep the snapshot file unchanged until that rerun has answered");
+                        return Err(Failure::Unknown);
+                    }
+                    answer => answer?,
+                };
+                // Read back after the write, against the same mapping the server made.
+                // A failed read still shows what the server answered.
+                let verified = import::mapped(&resolved.prepared.write.body).map(|mapped| {
+                    import::verify(
+                        &mapped,
+                        &resolved.project,
+                        resolved.plan.as_ref().map(|p| p.plan.as_str()),
+                        // Reads keep the usual timeout.
+                        &mut |path: &str| client()?.get(path),
+                    )
+                });
+                let shown = verified.as_ref().map(|(checks, _)| checks.as_slice());
+                if cli.json {
+                    output::json(&import::json(&answer, shown));
+                } else {
+                    print!("{}", import::text(&answer, shown));
+                }
+                let Some((checks, failure)) = verified else {
+                    return Err(Failure::Local(
+                        "the import was written but not checked: this CLI cannot map the snapshot as the server did".into(),
+                    ));
+                };
+                if let Some(failure) = failure {
+                    // The same write id replays the server's answer and checks again.
+                    eprintln!(
+                        "The import was written, but some of its cards could not be read back to check them. To check again (the server answers from its receipt and writes nothing more):\n  {}",
+                        write::rerun_line(
+                            api.server().as_str(),
+                            &resolved.prepared.write,
+                            &resolved.prepared.write_id,
+                            None
+                        )
+                    );
+                    return Err(failure);
+                }
+                // A snapshot plan with no cards leaves nothing to compare, and nothing wrong.
+                return match import::failed(&checks) {
+                    0 => Ok(()),
+                    n => Err(Failure::Local(format!(
+                        "{n} card(s) do not match the snapshot; the import itself was written"
+                    ))),
+                };
+            }
             if let Command::Apply(a) = command
                 && a.check
             {
@@ -589,6 +646,7 @@ pub fn prepare(
         | Command::Status(_)
         | Command::Note { .. }
         | Command::Export { .. }
+        | Command::Import(_)
         | Command::Cache(_) => unreachable!("run handles these first"),
     };
     Ok(prepared)
@@ -721,11 +779,13 @@ fn done_line(command: &Command, response: &Value, default: Option<&str>) -> Stri
         | Command::Status(_)
         | Command::Note { .. }
         | Command::Export { .. }
+        | Command::Import(_)
         | Command::Cache(_) => unreachable!("run handles these first"),
     }
 }
 
 mod card;
+mod import;
 mod plan;
 mod report;
 mod reserve;
