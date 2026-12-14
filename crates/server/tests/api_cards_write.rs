@@ -351,3 +351,36 @@ async fn an_archived_plan_takes_no_new_cards() {
         (StatusCode::CREATED, first)
     );
 }
+
+#[tokio::test]
+async fn a_type_listing_an_undefined_schema_refuses_new_cards() {
+    let s = setup().await;
+    sqlx::query(
+        r#"UPDATE schema_def SET body = '{"types": {"code": {"schemas": ["extra", "later"]}, "op": {"schemas": []}}}'
+           WHERE name = 'type' AND plan_id IS NULL"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let cards = card_count(&s).await;
+    // With or without data under the undefined name.
+    for (key, fields) in [
+        ("u1", json!({"type": {"name": "code"}})),
+        ("u2", json!({"type": {"name": "code"}, "later": {"x": 1}})),
+    ] {
+        let body = json!({"code": "N1", "title": "N1", "fields": fields});
+        let (status, answer) = post(&s, &s.owner, key, body).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        assert_eq!(answer["code"], "schema_incompatible", "{answer}");
+        assert_eq!(
+            answer["detail"]["issues"],
+            json!([{"reason": "unknown_schema", "detail": "later",
+                    "path": "/types/code/schemas/1"}])
+        );
+    }
+    assert_eq!(card_count(&s).await, cards);
+    // A type whose schemas are all defined still adds cards.
+    let body = json!({"code": "N2", "title": "N2", "fields": {"type": {"name": "op"}}});
+    let (status, answer) = post(&s, &s.owner, "u3", body).await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+}
