@@ -1075,4 +1075,20 @@ async fn a_type_listing_an_undefined_schema_refuses_its_cards_by_code() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    // When both types list one, the card's current type's issues come first.
+    sql(
+        &s,
+        r#"UPDATE schema_def SET body = '{"types": {"code": {"schemas": ["extra", "later"]}, "op": {"schemas": ["gone"]}}}'
+           WHERE name = 'type' AND plan_id IS NULL"#,
+    )
+    .await;
+    let file = "cards: [{code: A1, fields: {type: {name: op}}}]";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["detail"]["issues"],
+        json!([{"reason": "unknown_schema", "detail": "later", "path": "/types/code/schemas/1"},
+               {"reason": "unknown_schema", "detail": "gone", "path": "/types/op/schemas/0"}]),
+        "{body}"
+    );
 }
