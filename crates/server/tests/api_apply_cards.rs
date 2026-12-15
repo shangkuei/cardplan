@@ -1014,3 +1014,54 @@ async fn exported_card_versions_refuse_a_file_older_than_the_card() {
         assert_eq!(body["detail"]["path"], path, "{file}: {body}");
     }
 }
+
+#[tokio::test]
+async fn a_type_listing_an_undefined_schema_refuses_its_cards_by_code() {
+    let s = server().await;
+    sql(
+        &s,
+        r#"UPDATE schema_def SET body = '{"types": {"code": {"schemas": ["extra", "later"]}, "op": {"schemas": []}}}'
+           WHERE name = 'type' AND plan_id IS NULL"#,
+    )
+    .await;
+    let issues = json!([{"reason": "unknown_schema", "detail": "later",
+                         "path": "/types/code/schemas/1"}]);
+    let events = s.events().await.len();
+    // A new card of the type, a stored card of it (even when the file moves it to
+    // another type), and a stored card moved onto it.
+    for (file, code) in [
+        (
+            "cards: [{code: N1, title: t, fields: {type: {name: code}}}]",
+            "N1",
+        ),
+        ("cards: [{code: A1, title: Renamed}]", "A1"),
+        ("cards: [{code: A1, fields: {type: {name: op}}}]", "A1"),
+        (
+            "cards:
+  - {code: N2, title: t, fields: {type: {name: op}}}
+  - {code: N3, title: t, fields: {type: {name: code}, later: {x: 1}}}",
+            "N3",
+        ),
+    ] {
+        for (url, key) in [(CHECK, None), (APPLY, Some("w"))] {
+            let (status, body) = s.post_text(url, &s.owner, key, file).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{file}: {body}");
+            assert_eq!(body["code"], "schema_incompatible", "{file}: {body}");
+            assert_eq!(body["detail"]["card"], code, "{file}: {body}");
+            assert_eq!(body["detail"]["issues"], issues, "{file}: {body}");
+        }
+    }
+    assert_eq!(s.events().await.len(), events);
+    let (status, _) = s.get("/api/v1/cards/demo/N2", &s.owner).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // A type whose schemas are all defined still applies.
+    let (status, body) = s
+        .post_text(
+            APPLY,
+            &s.owner,
+            Some("w2"),
+            "cards: [{code: N2, title: t, fields: {type: {name: op}}}]",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
