@@ -1045,6 +1045,12 @@ async fn a_type_listing_an_undefined_schema_refuses_its_cards_by_code() {
             "N1",
         ),
         ("cards: [{code: A1, title: Renamed}]", "A1"),
+        // An entry that changes nothing, or only gives a number, is refused too.
+        ("cards: [{code: A1}]", "A1"),
+        (
+            "cards: [{code: A1, reserved: [{namespace: adr, value: '9'}]}]",
+            "A1",
+        ),
         ("cards: [{code: A1, fields: {type: {name: op}}}]", "A1"),
         ("cards: [{code: O1, fields: {type: {name: code}}}]", "O1"),
         (
