@@ -1083,12 +1083,16 @@ async fn a_type_listing_an_undefined_schema_refuses_its_cards_by_code() {
     )
     .await;
     let file = "cards: [{code: A1, fields: {type: {name: op}}}]";
-    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert_eq!(
-        body["detail"]["issues"],
-        json!([{"reason": "unknown_schema", "detail": "later", "path": "/types/code/schemas/1"},
-               {"reason": "unknown_schema", "detail": "gone", "path": "/types/op/schemas/0"}]),
-        "{body}"
-    );
+    let events = s.events().await.len();
+    for (url, key) in [(CHECK, None), (APPLY, Some("w3"))] {
+        let (status, body) = s.post_text(url, &s.owner, key, file).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(
+            body["detail"]["issues"],
+            json!([{"reason": "unknown_schema", "detail": "later", "path": "/types/code/schemas/1"},
+                   {"reason": "unknown_schema", "detail": "gone", "path": "/types/op/schemas/0"}]),
+            "{body}"
+        );
+    }
+    assert_eq!(s.events().await.len(), events);
 }
