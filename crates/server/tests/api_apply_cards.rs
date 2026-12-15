@@ -1018,6 +1018,16 @@ async fn exported_card_versions_refuse_a_file_older_than_the_card() {
 #[tokio::test]
 async fn a_type_listing_an_undefined_schema_refuses_its_cards_by_code() {
     let s = server().await;
+    // A stored card of a type whose schemas are all defined, to move onto the type.
+    let (status, body) = s
+        .post_text(
+            APPLY,
+            &s.owner,
+            Some("w0"),
+            "cards: [{code: O1, title: t, fields: {type: {name: op}}}]",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     sql(
         &s,
         r#"UPDATE schema_def SET body = '{"types": {"code": {"schemas": ["extra", "later"]}, "op": {"schemas": []}}}'
@@ -1028,7 +1038,7 @@ async fn a_type_listing_an_undefined_schema_refuses_its_cards_by_code() {
                          "path": "/types/code/schemas/1"}]);
     let events = s.events().await.len();
     // A new card of the type, a stored card of it (even when the file moves it to
-    // another type), and a stored card moved onto it.
+    // another type), a stored card moved onto it, and a new card after one that applies.
     for (file, code) in [
         (
             "cards: [{code: N1, title: t, fields: {type: {name: code}}}]",
@@ -1036,6 +1046,7 @@ async fn a_type_listing_an_undefined_schema_refuses_its_cards_by_code() {
         ),
         ("cards: [{code: A1, title: Renamed}]", "A1"),
         ("cards: [{code: A1, fields: {type: {name: op}}}]", "A1"),
+        ("cards: [{code: O1, fields: {type: {name: code}}}]", "O1"),
         (
             "cards:
   - {code: N2, title: t, fields: {type: {name: op}}}

@@ -288,6 +288,18 @@ pub(super) fn cards(
     let mut inserted = 0;
     for card in sent {
         let id = ids[&card.code];
+        let old_type = card.stored.as_ref().map(|s| s.type_name.clone());
+        let new_type = type_of(&card.fields).filter(|t| old_type.as_ref() != Some(t));
+        let listed: Vec<(&str, &[String])> = [old_type.as_deref(), new_type.as_deref()]
+            .into_iter()
+            .flatten()
+            .filter_map(|ty| types.get(ty).map(|d| (ty, d.schemas.as_slice())))
+            .collect();
+        // Stored type settings may list a schema that has no project layer: the card's
+        // type, or the type the file changes it to. Refused as a create or an edit is.
+        if let Some(r) = undefined_refusal_of(&rows, listed.iter().copied()) {
+            return Err(named(r, &card.code));
+        }
         // Only the cards a link check looks at: the old and new targets and the sources
         // of incoming links, as on a create or an edit.
         let old: Vec<Link> = match &card.stored {
@@ -308,18 +320,6 @@ pub(super) fn cards(
             reachable: edges.clone(),
             incoming,
         };
-        let old_type = card.stored.as_ref().map(|s| s.type_name.clone());
-        let new_type = type_of(&card.fields).filter(|t| old_type.as_ref() != Some(t));
-        let listed: Vec<(&str, &[String])> = [old_type.as_deref(), new_type.as_deref()]
-            .into_iter()
-            .flatten()
-            .filter_map(|ty| types.get(ty).map(|d| (ty, d.schemas.as_slice())))
-            .collect();
-        // Stored type settings may list a schema that has no project layer: the card's
-        // type, or the type the file changes it to. Refused as a create or an edit is.
-        if let Some(r) = undefined_refusal_of(&rows, listed.iter().copied()) {
-            return Err(named(r, &card.code));
-        }
         let mut names: Vec<String> = listed.iter().flat_map(|(_, n)| n.to_vec()).collect();
         names.sort();
         names.dedup();
