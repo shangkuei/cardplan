@@ -1014,3 +1014,91 @@ async fn exported_card_versions_refuse_a_file_older_than_the_card() {
         assert_eq!(body["detail"]["path"], path, "{file}: {body}");
     }
 }
+
+#[tokio::test]
+async fn a_type_listing_an_undefined_schema_refuses_its_cards_by_code() {
+    let s = server().await;
+    // A stored card of a type whose schemas are all defined, to move onto the type.
+    let (status, body) = s
+        .post_text(
+            APPLY,
+            &s.owner,
+            Some("w0"),
+            "cards: [{code: O1, title: t, fields: {type: {name: op}}}]",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    sql(
+        &s,
+        r#"UPDATE schema_def SET body = '{"types": {"code": {"schemas": ["extra", "later"]}, "op": {"schemas": []}}}'
+           WHERE name = 'type' AND plan_id IS NULL"#,
+    )
+    .await;
+    let issues = json!([{"reason": "unknown_schema", "detail": "later",
+                         "path": "/types/code/schemas/1"}]);
+    let events = s.events().await.len();
+    // A new card of the type, a stored card of it (even when the file moves it to
+    // another type), a stored card moved onto it, and a new card after one that applies.
+    for (file, code) in [
+        (
+            "cards: [{code: N1, title: t, fields: {type: {name: code}}}]",
+            "N1",
+        ),
+        ("cards: [{code: A1, title: Renamed}]", "A1"),
+        // An entry that changes nothing, or only gives a number, is refused too.
+        ("cards: [{code: A1}]", "A1"),
+        (
+            "cards: [{code: A1, reserved: [{namespace: adr, value: '9'}]}]",
+            "A1",
+        ),
+        ("cards: [{code: A1, fields: {type: {name: op}}}]", "A1"),
+        ("cards: [{code: O1, fields: {type: {name: code}}}]", "O1"),
+        (
+            "cards:
+  - {code: N2, title: t, fields: {type: {name: op}}}
+  - {code: N3, title: t, fields: {type: {name: code}, later: {x: 1}}}",
+            "N3",
+        ),
+    ] {
+        for (url, key) in [(CHECK, None), (APPLY, Some("w"))] {
+            let (status, body) = s.post_text(url, &s.owner, key, file).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{file}: {body}");
+            assert_eq!(body["code"], "schema_incompatible", "{file}: {body}");
+            assert_eq!(body["detail"]["card"], code, "{file}: {body}");
+            assert_eq!(body["detail"]["issues"], issues, "{file}: {body}");
+        }
+    }
+    assert_eq!(s.events().await.len(), events);
+    let (status, _) = s.get("/api/v1/cards/demo/N2", &s.owner).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // A type whose schemas are all defined still applies.
+    let (status, body) = s
+        .post_text(
+            APPLY,
+            &s.owner,
+            Some("w2"),
+            "cards: [{code: N2, title: t, fields: {type: {name: op}}}]",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // When both types list one, the card's current type's issues come first.
+    sql(
+        &s,
+        r#"UPDATE schema_def SET body = '{"types": {"code": {"schemas": ["extra", "later"]}, "op": {"schemas": ["gone"]}}}'
+           WHERE name = 'type' AND plan_id IS NULL"#,
+    )
+    .await;
+    let file = "cards: [{code: A1, fields: {type: {name: op}}}]";
+    let events = s.events().await.len();
+    for (url, key) in [(CHECK, None), (APPLY, Some("w3"))] {
+        let (status, body) = s.post_text(url, &s.owner, key, file).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(
+            body["detail"]["issues"],
+            json!([{"reason": "unknown_schema", "detail": "later", "path": "/types/code/schemas/1"},
+                   {"reason": "unknown_schema", "detail": "gone", "path": "/types/op/schemas/0"}]),
+            "{body}"
+        );
+    }
+    assert_eq!(s.events().await.len(), events);
+}
