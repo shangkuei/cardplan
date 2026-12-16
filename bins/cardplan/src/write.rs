@@ -63,6 +63,33 @@ impl Media {
     }
 }
 
+/// What a write's answer holds when cardplan gave it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Expect {
+    /// A JSON object.
+    #[default]
+    Object,
+    /// An object listing the apply's `changes`.
+    Changes,
+}
+
+impl Expect {
+    fn holds(self, answer: &Value) -> bool {
+        match self {
+            Expect::Object => answer.is_object(),
+            Expect::Changes => answer["changes"].is_object(),
+        }
+    }
+
+    /// What an answer that does not hold it lacks.
+    fn lacking(self) -> &'static str {
+        match self {
+            Expect::Object => "cardplan's JSON",
+            Expect::Changes => "the changes an apply lists",
+        }
+    }
+}
+
 impl Write {
     /// The command this write comes from, such as `card edit`: the first two words of
     /// its rerun arguments that are not flags.
@@ -108,7 +135,8 @@ pub fn write_id(given: Option<&str>) -> Result<String, String> {
 
 /// Sends `write` once with `write_id`. A content write's body is first saved to its body
 /// file (or, on a rerun, is already in `files.from_file`). On an unknown outcome the
-/// rerun line goes to stderr and the failure is [`Failure::Unknown`].
+/// rerun line goes to stderr and the failure is [`Failure::Unknown`]. A 2xx answer is
+/// cardplan's only when it holds what `expects` names.
 ///
 /// The CLI's own body file goes once nothing can be waiting on it: after the server's
 /// own answer, or, when this run wrote the file, after any answer that shows the request
@@ -119,6 +147,7 @@ pub fn send(
     write: &Write,
     write_id: &str,
     files: &BodyFiles,
+    expects: Expect,
 ) -> Result<Value, Failure> {
     let (file, fresh) = match (write.content, &files.from_file) {
         (false, _) => (None, false),
@@ -182,7 +211,7 @@ pub fn send(
         Answer::Definite { status, body } => {
             let answer = parse(status, &body);
             let (from_cardplan, code) = match &answer {
-                Ok(value) => (value.is_object(), None),
+                Ok(value) => (expects.holds(value), None),
                 Err(Failure::Api { body, .. }) => (body["code"].is_string(), body["code"].as_str()),
                 Err(_) => (false, None),
             };
@@ -199,8 +228,9 @@ pub fn send(
             settle(fresh || (from_cardplan && settles));
             match answer {
                 Ok(_) if !from_cardplan => Err(Failure::Local(format!(
-                    "{} answered {status} without cardplan's JSON, so this is not cardplan's answer: check the server address",
-                    api.server().as_str()
+                    "{} answered {status} without {}, so this is not cardplan's answer: check the server address",
+                    api.server().as_str(),
+                    expects.lacking()
                 ))),
                 other => other,
             }
@@ -352,8 +382,8 @@ mod tests {
         assert_eq!(w.command(), "plan edit");
     }
 
-    /// A request as sent: method, path, body and write id.
-    type Sent = (Method, String, Option<Vec<u8>>, Option<String>);
+    /// A request as sent: method, path, body, write id and content type.
+    type Sent = (Method, String, Option<Vec<u8>>, Option<String>, String);
 
     struct Fake {
         server: Server,
@@ -362,18 +392,20 @@ mod tests {
     }
 
     impl Api for Fake {
-        fn send(
+        fn send_as(
             &self,
             method: Method,
             path: &str,
             body: Option<&[u8]>,
             write_id: Option<&str>,
+            content_type: &str,
         ) -> Answer {
             self.sent.borrow_mut().push((
                 method,
                 path.to_owned(),
                 body.map(<[u8]>::to_vec),
                 write_id.map(str::to_owned),
+                content_type.to_owned(),
             ));
             self.answer.clone()
         }
@@ -503,7 +535,7 @@ mod tests {
             reason: "the server answered 503".into(),
         });
         assert!(matches!(
-            send(&api, &project_write(), "id-5", &files()),
+            send(&api, &project_write(), "id-5", &files(), Expect::Object),
             Err(Failure::Unknown)
         ));
         let sent = api.sent.borrow();
@@ -514,7 +546,7 @@ mod tests {
             body: br#"{"slug":"demo"}"#.to_vec(),
         });
         assert_eq!(
-            send(&api, &project_write(), "id-6", &files()).unwrap()["slug"],
+            send(&api, &project_write(), "id-6", &files(), Expect::Object).unwrap()["slug"],
             "demo"
         );
         let api = fake(Answer::Definite {
@@ -522,14 +554,14 @@ mod tests {
             body: b"<html>portal</html>".to_vec(),
         });
         assert!(matches!(
-            send(&api, &project_write(), "id-8", &files()),
+            send(&api, &project_write(), "id-8", &files(), Expect::Object),
             Err(Failure::Local(m)) if m.contains("without cardplan's JSON")
         ));
         let api = fake(Answer::NotSent {
             reason: "bad header".into(),
         });
         assert!(matches!(
-            send(&api, &project_write(), "id-7", &files()),
+            send(&api, &project_write(), "id-7", &files(), Expect::Object),
             Err(Failure::Local(_))
         ));
     }
@@ -543,7 +575,7 @@ mod tests {
             reason: "timeout".into(),
         });
         assert!(matches!(
-            send(&api, &write, "id-1", &files),
+            send(&api, &write, "id-1", &files, Expect::Object),
             Err(Failure::Unknown)
         ));
         let file = saved(&dir, "id-1");
@@ -564,7 +596,7 @@ mod tests {
             from_file: Some(file.clone()),
             ..BodyFiles::clone(&files)
         };
-        send(&api, &write, "id-1", &rerun).unwrap();
+        send(&api, &write, "id-1", &rerun, Expect::Object).unwrap();
         assert_eq!(api.sent.borrow()[0].3.as_deref(), Some("id-1"));
         assert!(!file.exists(), "the CLI's own body file is removed");
     }
@@ -583,7 +615,7 @@ mod tests {
             ..BodyFiles::clone(&files)
         };
         assert!(matches!(
-            send(&api, &content_write(), "own-1", &rerun),
+            send(&api, &content_write(), "own-1", &rerun, Expect::Object),
             Err(Failure::Api { status: 422, .. })
         ));
         assert!(own.exists());
@@ -613,7 +645,7 @@ mod tests {
                 from_file: Some(path.clone()),
                 ..BodyFiles::clone(&other)
             };
-            send(&ok(), &content_write(), "moved", &rerun).unwrap();
+            send(&ok(), &content_write(), "moved", &rerun, Expect::Object).unwrap();
             assert_eq!(path.exists(), kept, "{}", path.display());
         }
     }
@@ -628,7 +660,7 @@ mod tests {
             status: 200,
             body: b"{}".to_vec(),
         });
-        let err = send(&api, &content_write(), "clash", &files).unwrap_err();
+        let err = send(&api, &content_write(), "clash", &files, Expect::Object).unwrap_err();
         assert!(matches!(err, Failure::Local(m) if m.contains("another request")));
         assert!(api.sent.borrow().is_empty(), "nothing was sent");
     }
@@ -675,7 +707,7 @@ mod tests {
                 },
             ),
         ] {
-            assert!(send(&fake(answer), &content_write(), id, &files).is_err());
+            assert!(send(&fake(answer), &content_write(), id, &files, Expect::Object).is_err());
             assert!(!saved(&dir, id).exists(), "{id}");
         }
     }
@@ -688,7 +720,7 @@ mod tests {
         let unknown = fake(Answer::Unknown {
             reason: "timeout".into(),
         });
-        assert!(send(&unknown, &write, "r", &files).is_err());
+        assert!(send(&unknown, &write, "r", &files, Expect::Object).is_err());
         let file = saved(&dir, "r");
         let rerun = BodyFiles {
             from_file: Some(file.clone()),
@@ -712,20 +744,20 @@ mod tests {
                 body: br#"{"code":"body_invalid"}"#.to_vec(),
             },
         ] {
-            assert!(send(&fake(answer), &write, "r", &rerun).is_err());
+            assert!(send(&fake(answer), &write, "r", &rerun, Expect::Object).is_err());
             assert!(file.exists(), "the first attempt may have been applied");
         }
         // The original command again, with the same id, finds the same body saved.
         let again = fake(Answer::NotSent {
             reason: "cannot reach the server".into(),
         });
-        assert!(send(&again, &write, "r", &files).is_err());
+        assert!(send(&again, &write, "r", &files, Expect::Object).is_err());
         assert!(file.exists());
         let conflict = fake(Answer::Definite {
             status: 409,
             body: br#"{"code":"version_conflict"}"#.to_vec(),
         });
-        assert!(send(&conflict, &write, "r", &rerun).is_err());
+        assert!(send(&conflict, &write, "r", &rerun, Expect::Object).is_err());
         assert!(!file.exists());
     }
 
@@ -750,7 +782,14 @@ mod tests {
             status: 200,
             body: b"{}".to_vec(),
         });
-        let err = send(&api, &content_write(), "x", &BodyFiles::default()).unwrap_err();
+        let err = send(
+            &api,
+            &content_write(),
+            "x",
+            &BodyFiles::default(),
+            Expect::Object,
+        )
+        .unwrap_err();
         assert!(matches!(err, Failure::Local(m) if m.contains("HOME")));
         assert!(api.sent.borrow().is_empty());
     }
@@ -763,7 +802,7 @@ mod tests {
         let unknown = fake(Answer::Unknown {
             reason: "timeout".into(),
         });
-        assert!(send(&unknown, &write, "k", &files).is_err());
+        assert!(send(&unknown, &write, "k", &files, Expect::Object).is_err());
         let file = saved(&dir, "k");
         let rerun = BodyFiles {
             from_file: Some(file.clone()),
@@ -778,7 +817,7 @@ mod tests {
                 status,
                 body: format!(r#"{{"code":"{code}"}}"#).into_bytes(),
             });
-            assert!(send(&api, &write, "k", &rerun).is_err());
+            assert!(send(&api, &write, "k", &rerun, Expect::Object).is_err());
             assert!(file.exists(), "{code}");
         }
     }
@@ -791,7 +830,75 @@ mod tests {
             status: 200,
             body: br#"{"version":1}"#.to_vec(),
         });
-        send(&api, &content_write(), "ok", &files).unwrap();
+        send(&api, &content_write(), "ok", &files, Expect::Object).unwrap();
         assert!(!saved(&dir, "ok").exists());
+    }
+
+    fn apply_write() -> Write {
+        Write {
+            method: Method::Post,
+            path: "/api/v1/plans/demo/r/apply".into(),
+            body: b"cards: []\n".to_vec(),
+            rerun: vec!["apply".into(), "--plan=demo/r".into()],
+            content: true,
+            media: Media::Yaml,
+        }
+    }
+
+    #[test]
+    fn a_write_goes_with_its_media_type() {
+        let ok = || {
+            fake(Answer::Definite {
+                status: 200,
+                body: br#"{"changes":{}}"#.to_vec(),
+            })
+        };
+        let api = ok();
+        send(&api, &apply_write(), "y", &files(), Expect::Changes).unwrap();
+        assert_eq!(api.sent.borrow()[0].4, "application/yaml");
+        let api = ok();
+        send(&api, &content_write(), "j", &files(), Expect::Object).unwrap();
+        assert_eq!(api.sent.borrow()[0].4, "application/json");
+    }
+
+    #[test]
+    fn a_plain_send_is_json() {
+        let api = fake(Answer::Definite {
+            status: 200,
+            body: b"{}".to_vec(),
+        });
+        let _ = api.send(Method::Post, "/x", Some(b"{}"), Some("p"));
+        assert_eq!(api.sent.borrow()[0].4, "application/json");
+    }
+
+    #[test]
+    fn a_rerun_keeps_its_body_file_when_the_answer_lacks_what_the_write_expects() {
+        let files = files();
+        let dir = files.dir.clone().unwrap();
+        let write = apply_write();
+        let server = Server::parse("https://plan.example").unwrap();
+        let file = body_file(&dir, server.as_str(), &write, "a-1");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&file, &write.body).unwrap();
+        let rerun = BodyFiles {
+            from_file: Some(file.clone()),
+            ..BodyFiles::clone(&files)
+        };
+        // A 200 `{}` is JSON but not an apply's answer: the earlier attempt may stand.
+        let api = fake(Answer::Definite {
+            status: 200,
+            body: b"{}".to_vec(),
+        });
+        assert!(matches!(
+            send(&api, &write, "a-1", &rerun, Expect::Changes),
+            Err(Failure::Local(m)) if m.contains("without the changes an apply lists")
+        ));
+        assert!(file.exists(), "the saved request is kept");
+        let api = fake(Answer::Definite {
+            status: 200,
+            body: br#"{"version":3,"changes":{}}"#.to_vec(),
+        });
+        send(&api, &write, "a-1", &rerun, Expect::Changes).unwrap();
+        assert!(!file.exists(), "cardplan's answer settles it");
     }
 }

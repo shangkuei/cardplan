@@ -15,12 +15,13 @@ struct Scripted {
 }
 
 impl Api for Scripted {
-    fn send(
+    fn send_as(
         &self,
         method: Method,
         path: &str,
         body: Option<&[u8]>,
         write_id: Option<&str>,
+        _: &str,
     ) -> Answer {
         let body = body.map_or(Value::Null, |b| serde_json::from_slice(b).unwrap());
         self.sent

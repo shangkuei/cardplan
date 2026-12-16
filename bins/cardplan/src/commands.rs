@@ -8,7 +8,7 @@ use crate::client::{Api, Client, Failure, Method};
 use crate::output;
 use crate::settings::{Credentials, Env, Settings};
 use crate::target::{self, PlanRef};
-use crate::write::{self, BodyFiles, Media, Write};
+use crate::write::{self, BodyFiles, Expect, Media, Write};
 use serde_json::{Map, Value, json};
 use std::cell::OnceCell;
 use std::io::{BufRead as _, IsTerminal as _};
@@ -292,13 +292,6 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 }
             }
             let response = response?;
-            // An apply's answer lists its changes; one without them is not cardplan's.
-            if matches!(command, Command::Apply(_)) && !response["changes"].is_object() {
-                return Err(Failure::Local(format!(
-                    "{} answered without the changes an apply lists, so this is not cardplan's answer: check the server address",
-                    settings.server.as_str()
-                )));
-            }
             if cli.json {
                 output::json(&response);
             } else {
@@ -469,6 +462,8 @@ pub struct Prepared {
     /// The file an edit made in the editor is in: removed once the server takes the
     /// write, named otherwise.
     pub edit_file: Option<std::path::PathBuf>,
+    /// What the server's answer holds.
+    pub expects: Expect,
 }
 
 impl Prepared {
@@ -478,11 +473,12 @@ impl Prepared {
             write_id: write::write_id(opts.write_id.as_deref())?,
             from_file: None,
             edit_file: None,
+            expects: Expect::Object,
         })
     }
 
     fn send(&self, api: &dyn Api, files: &BodyFiles) -> Result<Value, Failure> {
-        write::send(api, &self.write, &self.write_id, files)
+        write::send(api, &self.write, &self.write_id, files, self.expects)
     }
 }
 
@@ -622,6 +618,8 @@ pub fn prepare(
             };
             Prepared {
                 from_file: a.from_file.clone(),
+                // An apply's answer lists its changes; one without them is not cardplan's.
+                expects: Expect::Changes,
                 ..Prepared::new(plan::apply_write(&p, body, a.if_version), &a.write)?
             }
         }
