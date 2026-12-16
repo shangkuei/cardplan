@@ -102,12 +102,13 @@ struct Listing {
 }
 
 impl Api for Listing {
-    fn send(
+    fn send_as(
         &self,
         method: Method,
         path: &str,
         _: Option<&[u8]>,
         _: Option<&str>,
+        _: &str,
     ) -> crate::client::Answer {
         assert_eq!((method, path), (Method::Get, "/api/v1/projects"));
         crate::client::Answer::Definite {
@@ -503,29 +504,19 @@ fn apply_check_takes_no_write_id_and_lists_what_would_change() {
 struct Checked(crate::settings::Server, fn() -> crate::client::Answer);
 
 impl Api for Checked {
-    fn send(
+    fn send_as(
         &self,
         method: Method,
         path: &str,
         _: Option<&[u8]>,
         write_id: Option<&str>,
+        content_type: &str,
     ) -> crate::client::Answer {
         assert_eq!(method, Method::Post);
         assert_eq!(path, "/api/v1/plans/demo/r/apply?check=1&ifVersion=2");
         assert_eq!(write_id, None);
-        (self.1)()
-    }
-
-    fn send_as(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<&[u8]>,
-        write_id: Option<&str>,
-        content_type: &str,
-    ) -> crate::client::Answer {
         assert_eq!(content_type, "application/yaml");
-        self.send(method, path, body, write_id)
+        (self.1)()
     }
 
     fn server(&self) -> &crate::settings::Server {

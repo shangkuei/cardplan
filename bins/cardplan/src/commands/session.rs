@@ -706,12 +706,13 @@ mod tests {
     }
 
     impl Api for Priming<'_> {
-        fn send(
+        fn send_as(
             &self,
             _: crate::client::Method,
             path: &str,
             _: Option<&[u8]>,
             _: Option<&str>,
+            _: &str,
         ) -> crate::client::Answer {
             panic!("prime reads through get or get_claimed, not {path}")
         }

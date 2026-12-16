@@ -88,17 +88,7 @@ impl From<String> for Failure {
 
 /// The API as commands see it. Tests stand in their own.
 pub trait Api {
-    /// Sends one request.
-    fn send(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<&[u8]>,
-        write_id: Option<&str>,
-    ) -> Answer;
-
-    /// Sends one request whose body is of the media type `content_type`. Stand-ins
-    /// take it as [`Api::send`].
+    /// Sends one request whose body is of the media type `content_type`.
     fn send_as(
         &self,
         method: Method,
@@ -106,9 +96,17 @@ pub trait Api {
         body: Option<&[u8]>,
         write_id: Option<&str>,
         content_type: &str,
+    ) -> Answer;
+
+    /// Sends one request with a JSON body.
+    fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&[u8]>,
+        write_id: Option<&str>,
     ) -> Answer {
-        let _ = content_type;
-        self.send(method, path, body, write_id)
+        self.send_as(method, path, body, write_id, "application/json")
     }
 
     /// The server the requests go to.
@@ -345,16 +343,6 @@ impl Client {
 }
 
 impl Api for Client {
-    fn send(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<&[u8]>,
-        write_id: Option<&str>,
-    ) -> Answer {
-        self.send_as(method, path, body, write_id, "application/json")
-    }
-
     fn send_as(
         &self,
         method: Method,
