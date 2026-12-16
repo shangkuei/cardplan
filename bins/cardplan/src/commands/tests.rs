@@ -444,6 +444,8 @@ fn an_apply_rerun_sends_the_saved_file_to_the_same_plan_and_version() {
     assert!(first.write.content);
     // Sent, and kept for a rerun, as YAML.
     assert_eq!(first.write.media, crate::write::Media::Yaml);
+    // Its answer must list the changes before a rerun's body file goes.
+    assert_eq!(first.expects, Expect::Changes);
     let kept = crate::write::body_file(
         std::path::Path::new("d"),
         "https://plan.example",
