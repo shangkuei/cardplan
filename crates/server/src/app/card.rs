@@ -12,7 +12,7 @@ use cardplan_core::readiness::{CardStatus, LinkTarget, Readiness, readiness};
 use cardplan_core::schema::{FieldType, ScalarType};
 use cardplan_core::workflow::StateClass;
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The index paths every plan can filter on, besides x-indexed data fields.
 const BUILTIN_PATHS: [&str; 5] = [
@@ -25,6 +25,9 @@ const BUILTIN_PATHS: [&str; 5] = [
 
 /// Paths whose values are card references: given as codes, indexed as ids.
 const CARD_PATHS: [&str; 3] = ["links.start", "links.finish", "lifecycle.merged_into"];
+
+/// How many of its latest events a single card read lists.
+pub const RECENT_EVENTS: i64 = 20;
 
 /// The readiness names a filter may ask for.
 const READINESS: [&str; 5] = ["closed", "doing", "later", "wait", "ready"];
@@ -272,7 +275,36 @@ pub async fn card<S: ReadStore>(
     }
     out["blocks"] = json!(blocks);
     out["behaviours"] = json!(behaviours);
+    out["reserved"] = reserved(store, head.id).await?;
+    out["events"] = store
+        .card_events(head.id, RECENT_EVENTS)
+        .await?
+        .into_iter()
+        .map(|e| {
+            json!({
+                "id": e.id,
+                "kind": e.kind,
+                "created_at": e.created_at,
+                "actor": e.actor,
+                "via": e.via,
+                "from_state": e.from_state,
+                "to_state": e.to_state,
+                "note": e.note,
+                "pr": e.pr,
+            })
+        })
+        .collect();
     Ok(Ok(out))
+}
+
+/// The card's numbers that are not released, as `{namespace: [value]}`: namespaces in
+/// order, and the values of one in the order they were reserved.
+pub(super) async fn reserved<S: ReadStore>(store: &S, card: i64) -> Result<Value, StoreError> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (namespace, value) in store.reserved(card).await? {
+        out.entry(namespace).or_default().push(value);
+    }
+    Ok(json!(out))
 }
 
 /// What a single read needs around a card: the cards its links and merge name and the

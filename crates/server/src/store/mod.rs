@@ -240,6 +240,29 @@ pub struct PlanFinding {
     pub card: Option<CardRow>,
 }
 
+/// An event as a single card read lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardEvent {
+    /// Event id; ids grow in commit order.
+    pub id: i64,
+    /// Event kind, such as `status`.
+    pub kind: String,
+    /// When it was written.
+    pub created_at: String,
+    /// Who wrote it.
+    pub actor: String,
+    /// The channel it came through, such as `api`.
+    pub via: String,
+    /// State before a status change.
+    pub from_state: Option<String>,
+    /// State after a status change.
+    pub to_state: Option<String>,
+    /// The write's note.
+    pub note: Option<String>,
+    /// The PR number the write set.
+    pub pr: Option<i64>,
+}
+
 /// An event as the overview lists it, with the slugs and card it belongs to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecentEvent {
@@ -455,6 +478,12 @@ pub trait ReadStore: Send + Sync {
         &self,
         limit: i64,
     ) -> impl Future<Output = Result<Vec<RecentEvent>, StoreError>> + Send;
+    /// The latest `limit` events of the card `card`, newest first.
+    fn card_events(
+        &self,
+        card: i64,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<CardEvent>, StoreError>> + Send;
     /// The card's reservations that are not released, as `(namespace, value)`, by
     /// namespace and then in the order they were reserved.
     fn reserved(

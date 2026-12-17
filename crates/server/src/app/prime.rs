@@ -1,6 +1,6 @@
 //! What a session reads about its card: `prime` and the composed opening prompt.
 
-use super::card::{Around, around, bad_card, card_json, class, link_json, load, merged};
+use super::card::{Around, around, bad_card, card_json, class, link_json, load, merged, reserved};
 use super::secret::{claim_hash, hex};
 use super::status::{card_of, data_schemas, end_of, types_of, workflow_from};
 use super::token::Caller;
@@ -14,7 +14,7 @@ use cardplan_core::readiness::{CardStatus, LinkTarget, Readiness, readiness};
 use cardplan_core::schema::DataSchema;
 use cardplan_core::workflow::{StateClass, Workflow};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 
 /// Everything a session needs to start on the card `code` of `project`, in one read: the
 /// card, its versions, behaviours, roles, readiness, links, reservations, the plan's live
@@ -112,10 +112,7 @@ pub async fn prime<S: ReadStore>(
             .map(|s| link_json(project, s, readable, None))
             .collect(),
     };
-    let mut reserved: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (namespace, value) in store.reserved(head.id).await? {
-        reserved.entry(namespace).or_default().push(value);
-    }
+    let reserved = reserved(store, head.id).await?;
     let decisions: Vec<Value> = store
         .decisions(head.plan_id)
         .await?
