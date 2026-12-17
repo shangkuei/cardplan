@@ -1,10 +1,10 @@
 //! SQLite store.
 
 use super::{
-    AdminStore, CardHead, DecisionRow, Edge, InboxRow, IndexRow, MilestoneRow, PlanDecision,
-    PlanDetail, PlanFinding, PlanMilestone, PlanRow, ProjectRow, ProjectSchemas, ReadStore, Reads,
-    RecentEvent, ReservationRow, SchemaRow, Section, StoreError, Target, TokenRow, WorkflowRows,
-    index_rows,
+    AdminStore, CardEvent, CardHead, DecisionRow, Edge, InboxRow, IndexRow, MilestoneRow,
+    PlanDecision, PlanDetail, PlanFinding, PlanMilestone, PlanRow, ProjectRow, ProjectSchemas,
+    ReadStore, Reads, RecentEvent, ReservationRow, SchemaRow, Section, StoreError, Target,
+    TokenRow, WorkflowRows, index_rows,
 };
 use serde_json::Value;
 use sqlx::pool::PoolConnection;
@@ -753,6 +753,31 @@ impl ReadStore for SqliteRead {
                     from_state: r.try_get(9)?,
                     to_state: r.try_get(10)?,
                     note: r.try_get(11)?,
+                })
+            })
+            .collect::<Result<_, sqlx::Error>>()
+            .map_err(db)
+    }
+
+    async fn card_events(&self, card: i64, limit: i64) -> Result<Vec<CardEvent>, StoreError> {
+        q!("card_events")
+            .bind(card)
+            .bind(limit)
+            .fetch_all(&mut **self.tx.lock().await)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(|r| {
+                Ok(CardEvent {
+                    id: r.try_get(0)?,
+                    kind: r.try_get(1)?,
+                    created_at: r.try_get(2)?,
+                    actor: r.try_get(3)?,
+                    via: r.try_get(4)?,
+                    from_state: r.try_get(5)?,
+                    to_state: r.try_get(6)?,
+                    note: r.try_get(7)?,
+                    pr: r.try_get(8)?,
                 })
             })
             .collect::<Result<_, sqlx::Error>>()

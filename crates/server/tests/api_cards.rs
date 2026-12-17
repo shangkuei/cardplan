@@ -489,3 +489,64 @@ async fn type_settings_that_do_not_parse_leave_reads_up() {
     assert_eq!(status, StatusCode::OK, "{list}");
     assert_eq!(codes(&list), vec!["B1"]);
 }
+
+#[tokio::test]
+async fn one_card_shows_its_live_numbers_and_recent_events() {
+    let s = cards().await;
+    for sql in [
+        "INSERT INTO reservation (namespace, value, value_key, card_id, reserved_at, released_at)
+           VALUES ('test', 'T2', 't2', 1, '2026-12-10T08:00:02.000Z', NULL),
+                  ('test', 'T1', 't1', 1, '2026-12-10T08:00:01.000Z', NULL),
+                  ('device', 'D1', 'd1', 1, '2026-12-10T08:00:03.000Z', NULL),
+                  ('test', 'T0', 't0', 1, '2026-12-10T08:00:00.000Z', '2026-12-10T09:00:00.000Z'),
+                  ('test', 'B9', 'b9', 2, '2026-12-10T08:00:00.000Z', NULL)",
+        // 22 events on A1, one on A2 and one on the plan: A1 shows its latest 20.
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 22)
+         INSERT INTO event (write_id, kind, project_id, plan_id, card_id, note, actor, via,
+                            created_at)
+           SELECT 'w' || i, 'content', 1, 1, 1, 'n' || i, 'owner', 'api',
+                  printf('2026-12-10T08:%02d:00.000Z', i)
+             FROM n",
+        "INSERT INTO event (write_id, kind, project_id, plan_id, card_id, from_state, to_state,
+                            note, pr_number, payload, actor, via, created_at)
+           VALUES ('s1', 'status', 1, 1, 1, 'todo', 'review', 'up', 7, '{\"to\": 3}', 'sess',
+                   'api', '2026-12-10T09:00:00.000Z'),
+                  ('o1', 'status', 1, 1, 3, 'todo', 'doing', NULL, NULL, NULL, 'sess', 'api',
+                   '2026-12-10T09:01:00.000Z'),
+                  ('p1', 'plan', 1, 1, NULL, NULL, NULL, NULL, NULL, NULL, 'owner', 'api',
+                   '2026-12-10T09:02:00.000Z')",
+    ] {
+        sqlx::query(sql).execute(s.store.pool()).await.unwrap();
+    }
+    let (status, card) = s.get("/api/v1/cards/demo/A1", SESSION).await;
+    assert_eq!(status, StatusCode::OK, "{card}");
+    // Released numbers and other cards' numbers stay out.
+    assert_eq!(
+        card["reserved"],
+        json!({"device": ["D1"], "test": ["T1", "T2"]})
+    );
+    let mut events = card["events"].as_array().unwrap().clone();
+    assert_eq!(events.len(), 20, "{card}");
+    // Newest first, by event id.
+    let ids: Vec<i64> = events.iter().map(|e| e["id"].as_i64().unwrap()).collect();
+    assert!(ids.windows(2).all(|w| w[0] > w[1]), "{ids:?}");
+    for e in &mut events {
+        e.as_object_mut().unwrap().remove("id");
+    }
+    assert_eq!(
+        events[0],
+        json!({"kind": "status", "created_at": "2026-12-10T09:00:00.000Z", "actor": "sess",
+               "via": "api", "from_state": "todo", "to_state": "review", "note": "up",
+               "pr": 7})
+    );
+    assert_eq!(
+        events[1],
+        json!({"kind": "content", "created_at": "2026-12-10T08:22:00.000Z", "actor": "owner",
+               "via": "api", "from_state": null, "to_state": null, "note": "n22", "pr": null})
+    );
+    assert_eq!(events[19]["note"], "n4");
+    // A card with no numbers or events shows them empty.
+    let (_, card) = s.get("/api/v1/cards/demo/A4", &s.owner).await;
+    assert_eq!(card["reserved"], json!({}));
+    assert_eq!(card["events"], json!([]));
+}
