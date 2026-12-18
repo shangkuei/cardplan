@@ -901,15 +901,28 @@ async fn live_numbers_apply_back_as_stored_and_are_not_respelled() {
         assert_eq!(body["detail"]["card"], "N1", "{body}");
     }
     // A number live on a card listed as exported is blamed on the other card that names
-    // it, even one earlier by code, with the reservation conflict.
-    for (file, path) in [
+    // it, new or stored, earlier or later by code, with the reservation conflict.
+    sql(&s, &stored(3, "A2", 1, "")).await;
+    for (file, path, code) in [
         (
             "cards: [{code: A0, title: t, fields: {type: {name: code}}, reserved: [{namespace: adr, value: Rx9}]}, {code: A1, reserved: [{namespace: adr, value: Rx9}]}]",
             "/cards/0/reserved/0",
+            "A0",
         ),
         (
             "cards: [{code: A1, reserved: [{namespace: adr, value: Rx9}]}, {code: A0, title: t, fields: {type: {name: code}}, reserved: [{namespace: adr, value: Rx9}]}]",
             "/cards/1/reserved/0",
+            "A0",
+        ),
+        (
+            "cards: [{code: A1, reserved: [{namespace: adr, value: Rx9}]}, {code: N1, title: t, fields: {type: {name: code}}, reserved: [{namespace: adr, value: Rx9}]}]",
+            "/cards/1/reserved/0",
+            "N1",
+        ),
+        (
+            "cards: [{code: A2, reserved: [{namespace: adr, value: Rx9}]}, {code: A1, reserved: [{namespace: adr, value: Rx9}]}]",
+            "/cards/0/reserved/0",
+            "A2",
         ),
     ] {
         let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
@@ -920,7 +933,7 @@ async fn live_numbers_apply_back_as_stored_and_are_not_respelled() {
                 &body["detail"]["path"],
                 &body["detail"]["card"]
             ),
-            (&json!("reservation_taken"), &json!(path), &json!("A0")),
+            (&json!("reservation_taken"), &json!(path), &json!(code)),
             "{file}: {body}"
         );
     }
