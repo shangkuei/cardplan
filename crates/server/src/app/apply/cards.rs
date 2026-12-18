@@ -146,11 +146,34 @@ pub(super) fn cards(
     // The file's order means nothing: cards are decided, and new ones numbered, by code.
     sent.sort_by(|a, b| a.code.cmp(&b.code));
     // Each number once in the file, by namespace and key: a repeat is blamed on the card
-    // later by code, or later in its own list.
+    // later by code, or later in its own list. A number its own card lists live counts
+    // first: another card naming it is left to `reserve()`'s conflict, whatever the codes.
+    let live_here = |card: &Sent, namespace: &str, key: &str| {
+        card.stored.as_ref().is_some_and(|s| {
+            work.plan_reserved
+                .iter()
+                .any(|(c, ns, _, k)| *c == s.id && ns == namespace && k == key)
+        })
+    };
+    let mut held = BTreeSet::new();
     let mut taken = BTreeSet::new();
     for card in &sent {
         for (namespace, _, key, j) in &card.reserved {
-            if !taken.insert((namespace.clone(), key.clone())) {
+            if live_here(card, namespace, key) && !held.insert((namespace.clone(), key.clone())) {
+                return Err(named(
+                    invalid(&format!("{}/reserved/{j}", card.at), "given twice"),
+                    &card.code,
+                ));
+            }
+        }
+    }
+    for card in &sent {
+        for (namespace, _, key, j) in &card.reserved {
+            let number = (namespace.clone(), key.clone());
+            if held.contains(&number) {
+                continue;
+            }
+            if !taken.insert(number) {
                 return Err(named(
                     invalid(&format!("{}/reserved/{j}", card.at), "given twice"),
                     &card.code,
