@@ -149,8 +149,10 @@ pub(super) fn cards(
     // later by code, or later in its own list. A number its own card lists live counts
     // first: another card naming it is left to `reserve()`'s conflict, whatever the codes.
     // Any other number held already (live on a card that does not list it, or released)
-    // named more than once is the reservation conflict a single naming card gets from
-    // `reserve()`, blamed here on the first card by code that names it.
+    // named more than once answers 409 `conflict` (`reservation_taken`), blamed on the
+    // first card by code that names it. As with every repeat, this check over all entries
+    // comes before each card's own checks, so it answers even where that card, archived
+    // or merged, would be refused for its mark. The first repeat met in code order answers.
     let live_here = |card: &Sent, namespace: &str, key: &str| {
         card.stored.as_ref().is_some_and(|s| {
             work.plan_reserved
