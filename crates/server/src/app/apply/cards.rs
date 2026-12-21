@@ -148,6 +148,8 @@ pub(super) fn cards(
     // Each number once in the file, by namespace and key: a repeat is blamed on the card
     // later by code, or later in its own list. A number its own card lists live counts
     // first: another card naming it is left to `reserve()`'s conflict, whatever the codes.
+    // So is any other number held already (live on a card that does not list it, or
+    // released): `reserve()` blames the first card by code that names it.
     let live_here = |card: &Sent, namespace: &str, key: &str| {
         card.stored.as_ref().is_some_and(|s| {
             work.plan_reserved
@@ -170,7 +172,12 @@ pub(super) fn cards(
     for card in &sent {
         for (namespace, _, key, j) in &card.reserved {
             let number = (namespace.clone(), key.clone());
-            if held.contains(&number) {
+            let outside = || {
+                work.numbers
+                    .iter()
+                    .any(|(n, _, _)| n.namespace == number.0 && n.key == number.1)
+            };
+            if held.contains(&number) || outside() {
                 continue;
             }
             if !taken.insert(number) {
