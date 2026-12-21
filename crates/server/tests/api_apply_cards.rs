@@ -938,8 +938,19 @@ async fn live_numbers_apply_back_as_stored_and_are_not_respelled() {
         );
     }
     // A number held outside the file is the reservation conflict, however many cards name
-    // it: blamed on the first card by code.
+    // it: blamed on the first card by code. A released number is held too.
+    sql(
+        &s,
+        "INSERT INTO reservation (namespace, value, value_key, card_id, reserved_at, released_at)
+             VALUES ('adr', 'Q7', 'Q7', 1, 't1', 't2')",
+    )
+    .await;
     for (file, path, code) in [
+        (
+            "cards: [{code: N2, title: t, fields: {type: {name: code}}, reserved: [{namespace: adr, value: Q7}]}, {code: N1, title: t, fields: {type: {name: code}}, reserved: [{namespace: adr, value: Q7}]}]",
+            "/cards/1/reserved/0",
+            "N1",
+        ),
         (
             "cards: [{code: N1, title: t, fields: {type: {name: code}}, reserved: [{namespace: adr, value: Rx9}]}, {code: N2, title: t, fields: {type: {name: code}}, reserved: [{namespace: adr, value: Rx9}]}]",
             "/cards/0/reserved/0",
@@ -960,6 +971,13 @@ async fn live_numbers_apply_back_as_stored_and_are_not_respelled() {
             "/cards/0/reserved/0",
             "N1",
         ),
+        // A repeat is a check over all entries: it answers before a card earlier by code
+        // is refused.
+        (
+            "cards: [{code: M1, title: t, fields: {type: {name: code}, links: {items: [{to: M1, kind: start}]}}}, {code: N1, title: t, fields: {type: {name: code}}, reserved: [{namespace: adr, value: Rx9}]}, {code: N2, title: t, fields: {type: {name: code}}, reserved: [{namespace: adr, value: Rx9}]}]",
+            "/cards/1/reserved/0",
+            "N1",
+        ),
     ] {
         let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
         assert_eq!(status, StatusCode::CONFLICT, "{file}: {body}");
@@ -973,6 +991,11 @@ async fn live_numbers_apply_back_as_stored_and_are_not_respelled() {
             "{file}: {body}"
         );
     }
+    // Named once, the number is that card's own reservation, after the earlier card.
+    let file = "cards: [{code: M1, title: t, fields: {type: {name: code}, links: {items: [{to: M1, kind: start}]}}}, {code: N1, title: t, fields: {type: {name: code}}, reserved: [{namespace: adr, value: Rx9}]}]";
+    let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["detail"]["card"], "M1", "{body}");
     // The holder listing its own number twice is still the repeat.
     let file = "cards: [{code: A1, reserved: [{namespace: adr, value: Rx9}, {namespace: adr, value: Rx9}]}]";
     let (status, body) = s.post_text(CHECK, &s.owner, None, file).await;

@@ -148,8 +148,9 @@ pub(super) fn cards(
     // Each number once in the file, by namespace and key: a repeat is blamed on the card
     // later by code, or later in its own list. A number its own card lists live counts
     // first: another card naming it is left to `reserve()`'s conflict, whatever the codes.
-    // So is any other number held already (live on a card that does not list it, or
-    // released): `reserve()` blames the first card by code that names it.
+    // Any other number held already (live on a card that does not list it, or released)
+    // named more than once is the reservation conflict a single naming card gets from
+    // `reserve()`, blamed here on the first card by code that names it.
     let live_here = |card: &Sent, namespace: &str, key: &str| {
         card.stored.as_ref().is_some_and(|s| {
             work.plan_reserved
@@ -159,6 +160,7 @@ pub(super) fn cards(
     };
     let mut held = BTreeSet::new();
     let mut taken = BTreeSet::new();
+    let mut outside: BTreeMap<(String, String), (String, &str)> = BTreeMap::new();
     for card in &sent {
         for (namespace, _, key, j) in &card.reserved {
             if live_here(card, namespace, key) && !held.insert((namespace.clone(), key.clone())) {
@@ -172,12 +174,28 @@ pub(super) fn cards(
     for card in &sent {
         for (namespace, _, key, j) in &card.reserved {
             let number = (namespace.clone(), key.clone());
-            let outside = || {
-                work.numbers
-                    .iter()
-                    .any(|(n, _, _)| n.namespace == number.0 && n.key == number.1)
-            };
-            if held.contains(&number) || outside() {
+            if held.contains(&number) {
+                continue;
+            }
+            if work
+                .numbers
+                .iter()
+                .any(|(n, _, _)| n.namespace == *namespace && n.key == *key)
+            {
+                if let Some((at, code)) = outside.get(&number) {
+                    return Err(named(
+                        reject(
+                            409,
+                            "conflict",
+                            json!({ "constraint": "reservation_taken", "path": at }),
+                        ),
+                        code,
+                    ));
+                }
+                outside.insert(
+                    number,
+                    (format!("{}/reserved/{j}", card.at), card.code.as_str()),
+                );
                 continue;
             }
             if !taken.insert(number) {
