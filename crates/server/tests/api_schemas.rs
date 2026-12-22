@@ -748,3 +748,147 @@ async fn plan_layers_sit_under_plans_and_the_old_paths_are_gone() {
     assert_eq!(status, StatusCode::CREATED, "{answer}");
     assert_eq!(answer["name"], "plans");
 }
+
+/// `demo/extra` with a date, a date-time, a list of options and a list of days.
+fn dated() -> serde_json::Value {
+    extra(json!({
+        "model": {"type": "string"},
+        "due": {"type": "string", "format": "date", "x-indexed": true},
+        "at": {"type": "string", "format": "date-time", "x-indexed": true},
+        "tags": {"type": "array", "items": {"type": "string", "enum": ["bug", "docs"]}},
+        "days": {"type": "array", "items": {"type": "string", "format": "date"}},
+        "times": {"type": "array", "items": {"type": "string", "format": "date-time"},
+                  "x-indexed": true}
+    }))
+}
+
+#[tokio::test]
+async fn dates_and_list_options_are_listed_and_checked_on_cards() {
+    let s = server().await;
+    let schema = "/api/v1/schemas/demo/extra";
+    let body = json!({"definition": dated(), "ifVersion": 1});
+    let (status, answer) = s.put(schema, &s.owner, "w1", body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (_, list) = s.get("/api/v1/schemas/demo/plans/p1", SESSION).await;
+    assert_eq!(
+        list["schemas"][7]["definition"]["properties"],
+        dated()["properties"]
+    );
+
+    let cards = "/api/v1/plans/demo/p1/cards";
+    let new = |code: &str, extra: serde_json::Value| json!({"code": code, "title": "T", "fields": {"type": {"name": "code"}, "extra": extra}});
+    let bad = json!({"due": "2026-02-30", "at": "soon", "tags": ["bug", "x"], "days": ["1"]});
+    let (status, err) = s
+        .send(
+            "POST",
+            cards,
+            Some(&s.owner),
+            Some("c1"),
+            Some(new("N1", bad)),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    let mut errors = err["detail"]["errors"].as_array().unwrap().clone();
+    errors.sort_by_key(|e| e["path"].to_string());
+    assert_eq!(
+        errors,
+        [
+            json!({"path": "/fields/extra/at", "reason": "bad_format", "expected": "date-time"}),
+            json!({"path": "/fields/extra/days/0", "reason": "bad_format", "expected": "date"}),
+            json!({"path": "/fields/extra/due", "reason": "bad_format", "expected": "date"}),
+            json!({"path": "/fields/extra/tags/1", "reason": "not_in_enum"}),
+        ]
+    );
+
+    let good = json!({"due": "2026-12-31", "at": "2026-12-31T18:00:00+08:00", "tags": ["docs"],
+                      "times": ["2026-12-31T18:00:00+08:00"]});
+    let (status, card) = s
+        .send(
+            "POST",
+            cards,
+            Some(&s.owner),
+            Some("c2"),
+            Some(new("N1", good)),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{card}");
+    let (_, card) = s.get("/api/v1/cards/demo/N1", &s.owner).await;
+    assert_eq!(card["fields"]["extra"]["at"], "2026-12-31T10:00:00.000Z");
+    let version = &card["versions"]["extra"];
+
+    // The same moment in another offset is no change.
+    let same = json!({"due": "2026-12-31", "at": "2026-12-31T05:00:00-05:00", "tags": ["docs"],
+                      "times": ["2026-12-31T10:00:00Z"]});
+    let body = json!({"fields": {"extra": same}, "ifVersion": {"extra": version}});
+    let (status, answer) = s
+        .send(
+            "PATCH",
+            "/api/v1/cards/demo/N1",
+            Some(&s.owner),
+            Some("c3"),
+            Some(body),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (_, card) = s.get("/api/v1/cards/demo/N1", &s.owner).await;
+    assert_eq!(&card["versions"]["extra"], version);
+
+    // A filter finds the moment whatever offset it is written in.
+    for (filter, found) in [
+        ("f.extra.due=2026-12-31", 1),
+        ("f.extra.due=2026-12-30", 0),
+        ("f.extra.at=2026-12-31T10:00:00.000Z", 1),
+        ("f.extra.at=2026-12-31T18:00:00%2B08:00", 1),
+        ("f.extra.at=2026-12-31T18:00:00Z", 0),
+        ("f.extra.times=2026-12-31T18:00:00%2B08:00", 1),
+    ] {
+        let (status, list) = s.get(&format!("{cards}?{filter}"), &s.owner).await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        assert_eq!(list["cards"].as_array().unwrap().len(), found, "{filter}");
+    }
+    for field in ["due", "at", "times"] {
+        let (status, err) = s
+            .get(&format!("{cards}?f.extra.{field}=soon"), &s.owner)
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+        assert_eq!(err["detail"]["path"], format!("?f.extra.{field}"));
+    }
+}
+
+#[tokio::test]
+async fn format_refusals_are_named() {
+    let s = server().await;
+    let schema = "/api/v1/schemas/demo/extra";
+    let mut def = dated();
+    def["properties"]["due"]["format"] = json!("uri");
+    let (status, err) = s
+        .put(
+            schema,
+            &s.owner,
+            "w1",
+            json!({"definition": def, "ifVersion": 1}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    assert_eq!(
+        err["detail"]["issues"],
+        json!([{"path": "/properties/due/format", "reason": "unknown_format", "detail": "uri"}])
+    );
+    let body = json!({"definition": dated(), "ifVersion": 1});
+    let (status, _) = s.put(schema, &s.owner, "w2", body).await;
+    assert_eq!(status, StatusCode::OK);
+    let layer = json!({"properties": {"due": {"format": "date-time"}}});
+    let (status, err) = s
+        .put(
+            "/api/v1/schemas/demo/plans/p1/extra",
+            &s.owner,
+            "w3",
+            json!({"definition": layer, "ifVersion": 0}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    assert_eq!(
+        err["detail"]["issues"][0]["reason"], "format_conflict",
+        "{err}"
+    );
+}

@@ -2,7 +2,7 @@ use serde_json::Value;
 
 use super::def::{issue_at, token};
 use super::merge::{contains, incompatible};
-use super::{DataSchema, FieldDef, SchemaDef, merge};
+use super::{DataSchema, FieldDef, Format, SchemaDef, merge};
 use crate::error::{Error, Incompatibility, IncompatibleReason};
 
 /// Checks that `new` is a compatible change of `old` within one layer. Only
@@ -45,21 +45,18 @@ fn compat_issues(old: &SchemaDef, new: &SchemaDef) -> Vec<Incompatibility> {
             ));
             continue;
         }
-        match (&before.enum_values, &after.enum_values) {
-            (None, Some(_)) => issues.push(issue_at(
-                format!("{path}/enum"),
-                IncompatibleReason::EnumNarrowed,
-            )),
-            (Some(a), Some(b)) if !a.iter().all(|v| contains(b, v)) => issues.push(issue_at(
-                format!("{path}/enum"),
-                IncompatibleReason::EnumNarrowed,
-            )),
-            (Some(_), None) => issues.push(issue_at(
-                format!("{path}/enum"),
-                IncompatibleReason::ChangeNotAllowed("enum".into()),
-            )),
-            _ => {}
-        }
+        options_issues(
+            (&before.enum_values, before.format),
+            (&after.enum_values, after.format),
+            &path,
+            &mut issues,
+        );
+        options_issues(
+            (&before.items.enum_values, before.items.format),
+            (&after.items.enum_values, after.items.format),
+            &format!("{path}/items"),
+            &mut issues,
+        );
         for (key, a, b) in [
             ("maxItems", before.max_items, after.max_items),
             ("maxLength", before.max_length, after.max_length),
@@ -98,6 +95,32 @@ fn compat_issues(old: &SchemaDef, new: &SchemaDef) -> Vec<Incompatibility> {
     issues
 }
 
+/// An `enum` may only grow and a `format` may not change, on a field or its `items`.
+fn options_issues(
+    (old_enum, old_format): (&Option<Vec<Value>>, Option<Format>),
+    (new_enum, new_format): (&Option<Vec<Value>>, Option<Format>),
+    path: &str,
+    issues: &mut Vec<Incompatibility>,
+) {
+    let reason = match (old_enum, new_enum) {
+        (None, Some(_)) => Some(IncompatibleReason::EnumNarrowed),
+        (Some(a), Some(b)) if !a.iter().all(|v| contains(b, v)) => {
+            Some(IncompatibleReason::EnumNarrowed)
+        }
+        (Some(_), None) => Some(IncompatibleReason::ChangeNotAllowed("enum".into())),
+        _ => None,
+    };
+    if let Some(reason) = reason {
+        issues.push(issue_at(format!("{path}/enum"), reason));
+    }
+    if old_format != new_format {
+        issues.push(issue_at(
+            format!("{path}/format"),
+            IncompatibleReason::ChangeNotAllowed("format".into()),
+        ));
+    }
+}
+
 /// Checks a later change of a plan's extension by comparing the merged
 /// schemas before and after, so a plan cannot narrow a project field it did
 /// not override before. Returns the new merged schema. `old` is expected to
@@ -127,6 +150,8 @@ impl DataSchema {
                 let def = FieldDef {
                     ty: Some(f.ty),
                     enum_values: f.enum_values.clone(),
+                    format: f.format,
+                    items: f.items.clone(),
                     max_length: f.max_length,
                     max_items: f.max_items,
                     title: f.title.clone(),
@@ -219,8 +244,8 @@ fn strip_display_text(def: &mut SchemaDef) {
     }
 }
 
-/// Checks a plan's first extension of a project schema. It may narrow `enum`
-/// or add `required`, but every card the schema applies to (`(code, value)`,
+/// Checks a plan's first extension of a project schema. It may narrow `enum`,
+/// set a `format` or add `required`, but every card the schema applies to (`(code, value)`,
 /// `None` when the card has no live value) must satisfy the merged schema.
 pub fn check_initial_extension(
     name: &str,

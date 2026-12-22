@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::schema::{FieldType, Role};
+use crate::schema::{FieldType, Format, Role};
 
 /// A rejected write or schema change. Each variant maps to one API error code.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +72,10 @@ pub enum FieldReason {
         expected: FieldType,
     },
     NotInEnum,
+    /// A string that is not a value of the field's `format`.
+    BadFormat {
+        expected: Format,
+    },
     TooLong {
         max: u64,
     },
@@ -102,13 +106,17 @@ pub enum IncompatibleReason {
     ReservedName,
     /// A field without a type, or a type outside the subset.
     BadType,
-    /// A keyword that does not apply to the field's type.
+    /// A keyword that does not apply to the field's type, or to a field with a `format`.
     KeywordNotForType(String),
-    /// An `enum` value that does not match the field's type.
+    /// An `enum` value that does not match the field's type or `format`.
     BadEnumValue,
     /// A keyword only the project layer may set (`title`, `description`).
     KeywordNotForLayer(String),
     UnknownRole(String),
+    /// A `format` outside the supported ones.
+    UnknownFormat(String),
+    /// The project and plan layers give one field different formats.
+    FormatConflict,
     RoleTypeMismatch {
         role: Role,
         expected: FieldType,

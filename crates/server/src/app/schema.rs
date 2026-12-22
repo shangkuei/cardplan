@@ -120,12 +120,21 @@ pub fn data_json(schema: &DataSchema) -> Value {
     for (name, f) in &schema.fields {
         let mut field = type_json(f.ty);
         let obj = field.as_object_mut().expect("type_json gives an object");
+        if let Some(items) = obj.get_mut("items").and_then(Value::as_object_mut) {
+            if let Some(values) = &f.items.enum_values {
+                items.insert("enum".to_owned(), Value::from(values.clone()));
+            }
+            if let Some(format) = f.items.format {
+                items.insert("format".to_owned(), format.as_str().into());
+            }
+        }
         let mut set = |key: &str, value: Option<Value>| {
             if let Some(v) = value {
                 obj.insert(key.to_owned(), v);
             }
         };
         set("enum", f.enum_values.clone().map(Value::from));
+        set("format", f.format.map(|x| x.as_str().into()));
         set("maxLength", f.max_length.map(Value::from));
         set("maxItems", f.max_items.map(Value::from));
         set("title", f.title.clone().map(Value::from));
@@ -295,6 +304,8 @@ fn reason_json(reason: &IncompatibleReason) -> Value {
         R::BadEnumValue => ("bad_enum_value", None),
         R::KeywordNotForLayer(k) => ("keyword_not_for_layer", Some(k.as_str().into())),
         R::UnknownRole(r) => ("unknown_role", Some(r.as_str().into())),
+        R::UnknownFormat(f) => ("unknown_format", Some(f.as_str().into())),
+        R::FormatConflict => ("format_conflict", None),
         R::RoleTypeMismatch { role, .. } => ("role_type_mismatch", Some(role.as_str().into())),
         R::DuplicateRole(role) => ("duplicate_role", Some(role.as_str().into())),
         R::RoleConflict => ("role_conflict", None),

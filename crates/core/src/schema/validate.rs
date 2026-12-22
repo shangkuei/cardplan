@@ -2,11 +2,36 @@ use serde_json::{Map, Value};
 
 use super::def::{scalar_matches, token};
 use super::merge::contains;
-use super::{DataSchema, FieldType};
+use super::{DataSchema, FieldType, Format};
 use crate::error::{Error, FieldError, FieldReason};
 
 impl DataSchema {
-    /// Validates the value a write sends for this schema, at JSON Pointer `path`.
+    /// The value a write sends for this schema as the card stores it: each `date-time`
+    /// becomes UTC, and everything else, also what does not fit its field, stays as
+    /// sent for [`DataSchema::validate_request`] to judge.
+    pub fn stored_form(&self, value: &Value) -> Value {
+        let mut value = value.clone();
+        let Some(obj) = value.as_object_mut() else {
+            return value;
+        };
+        for (key, v) in obj {
+            let Some(field) = self.fields.get(key) else {
+                continue;
+            };
+            match v {
+                Value::Array(items) => {
+                    for item in items {
+                        normalize(field.items.format, item);
+                    }
+                }
+                v => normalize(field.format, v),
+            }
+        }
+        value
+    }
+
+    /// Validates the value a write sends for this schema, at JSON Pointer `path`,
+    /// in its [`DataSchema::stored_form`].
     /// `null`, `{}` and an object of only `null`s clear the schema and are
     /// accepted here; whether the
     /// card may be left without it is checked on the result with
@@ -65,10 +90,10 @@ impl DataSchema {
                         errors.push(error(at, FieldReason::WrongType { expected: field.ty }));
                         continue;
                     }
-                    if let Some(values) = &field.enum_values
-                        && !contains(values, value)
+                    if let Some(reason) =
+                        option_error(field.enum_values.as_ref(), field.format, value)
                     {
-                        errors.push(error(at.clone(), FieldReason::NotInEnum));
+                        errors.push(error(at.clone(), reason));
                     }
                     if let (Some(max), Some(s)) = (field.max_length, value.as_str())
                         && s.chars().count() as u64 > max
@@ -89,6 +114,10 @@ impl DataSchema {
                                     expected: FieldType::Scalar(s),
                                 },
                             ));
+                        } else if let Some(reason) =
+                            option_error(field.items.enum_values.as_ref(), field.items.format, item)
+                        {
+                            errors.push(error(format!("{at}/{i}"), reason));
                         }
                     }
                     if let Some(max) = field.max_items
@@ -109,6 +138,30 @@ impl DataSchema {
         }
         errors
     }
+}
+
+fn normalize(format: Option<Format>, value: &mut Value) {
+    if let (Some(format), Some(text)) = (format, value.as_str())
+        && let Some(stored) = format.normalize(text)
+    {
+        *value = Value::String(stored);
+    }
+}
+
+/// Why a value of the right type is not one the `enum` and `format` allow.
+fn option_error(
+    enum_values: Option<&Vec<Value>>,
+    format: Option<Format>,
+    value: &Value,
+) -> Option<FieldReason> {
+    if let (Some(expected), Some(text)) = (format, value.as_str())
+        && !expected.is_stored(text)
+    {
+        return Some(FieldReason::BadFormat { expected });
+    }
+    enum_values
+        .is_some_and(|values| !contains(values, value))
+        .then_some(FieldReason::NotInEnum)
 }
 
 fn error(path: String, reason: FieldReason) -> FieldError {
