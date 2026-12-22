@@ -237,12 +237,33 @@ impl Plugins {
         builtin_schema(name).is_some() || self.has(name)
     }
 
-    /// Refuses to clear a plugin's field that the server would keep.
-    fn check_unset(&self, plugin: &str, field: &str) -> Result<(), Failure> {
+    /// Whether `unset` names every value of the plugin `name` that a request may write
+    /// and the card holds, so that clearing them clears the group.
+    fn emptied(&self, name: &str, current: &Current, unset: &[(&str, &str)]) -> bool {
+        let Some(fields) = self.0.get(name) else {
+            return false;
+        };
+        let held = current.fields.get(name).and_then(Value::as_object);
+        let mut held = held
+            .into_iter()
+            .flatten()
+            .filter(|(f, v)| {
+                !v.is_null()
+                    && fields
+                        .get(*f)
+                        .is_some_and(|def| def["x-server-managed"] != true)
+            })
+            .peekable();
+        held.peek().is_some() && held.all(|(f, _)| unset.contains(&(name, f)))
+    }
+
+    /// Refuses to clear a plugin's field that the server would keep. `whole` when the
+    /// edit clears the plugin's whole group, required fields too.
+    fn check_unset(&self, plugin: &str, field: &str, whole: bool) -> Result<(), Failure> {
         let why = match self.0.get(plugin).and_then(|fields| fields.get(field)) {
             None => return Err(Failure::Local(format!("{plugin} has no field {field}"))),
             Some(f) if f["x-server-managed"] == true => "is set by the server",
-            Some(f) if f["nullable"] != true => "cannot be cleared",
+            Some(f) if f["nullable"] != true && !whole => "cannot be cleared",
             Some(_) => return Ok(()),
         };
         Err(Failure::Local(format!("{plugin}.{field} {why}")))
@@ -345,7 +366,12 @@ fn from_flags(
             return Err(Failure::Local(format!("{path} is both set and unset")));
         }
         if plugins.has(schema) {
-            plugins.check_unset(schema, field)?;
+            let whole = !set.contains_key(*schema) && plugins.emptied(schema, &current, &unsets);
+            plugins.check_unset(schema, field, whole)?;
+            if whole {
+                fields.insert((*schema).to_owned(), Value::Null);
+                continue;
+            }
         }
         if plugins.merges(schema) {
             fields.entry(*schema).or_insert_with(|| json!({}))[*field] = Value::Null;
@@ -557,7 +583,8 @@ fn links_projection(values: &mut Map<String, Value>) -> Result<(), Failure> {
 /// The PATCH that turns `original` (a [`projection`]) into `edited`; `None` when they
 /// are the same. A built-in schema or a plugin sends the fields that changed, `null` for a
 /// field left out, and a plugin left out is `null` itself; links send their whole list
-/// (`[]` when left out); a data schema is sent whole, `{}` when left out. Every key sent carries the original's version.
+/// (`[]` when left out); a data schema is sent whole, `{}` when left out. Every key sent
+/// carries the original's version.
 fn patch(
     original: &Value,
     edited: &Value,

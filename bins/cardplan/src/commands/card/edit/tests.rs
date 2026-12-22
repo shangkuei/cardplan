@@ -799,3 +799,28 @@ fn a_plugin_the_card_holds_nothing_of_starts_at_version_zero() {
     let run = edit_with(&server(), &["card", "edit", "C4"], Some(card));
     assert_eq!(sent(run), expected);
 }
+
+#[test]
+fn unsetting_all_a_plugin_holds_clears_it_whole() {
+    let all = ["--unset", "sprint.key", "--unset", "sprint.goal"];
+    let cleared = |args: &[&str]| body_of(&flags(&planned(), args).unwrap());
+    let expected = json!({"fields": {"sprint": null}, "ifVersion": {"sprint": 2}});
+    assert_eq!(cleared(&all), expected);
+    // A field the card holds no value of may be named too.
+    assert_eq!(
+        cleared(&[&all[..], &["--unset", "sprint.size"]].concat()),
+        expected
+    );
+    let moved = cleared(&[&all[..], &["--set", "type.name=op"]].concat());
+    assert_eq!(moved["fields"]["sprint"], Value::Null);
+    // Not while a value is set, nor with a field the server sets.
+    let refused = |more: &[&str]| local_error(flags(&planned(), &[&all[..], more].concat()));
+    assert_eq!(
+        refused(&["--set", "sprint.size=3"]),
+        "sprint.key cannot be cleared"
+    );
+    assert_eq!(
+        refused(&["--unset", "sprint.moved"]),
+        "sprint.moved is set by the server"
+    );
+}
