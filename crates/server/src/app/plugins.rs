@@ -67,6 +67,7 @@ impl Stored {
             RegistryError::LinkRead(n) => {
                 format!("plugin {n} reads the link graph, which only the links module may")
             }
+            RegistryError::Unversioned(n) => format!("plugin {n} has a schema with no version"),
         }
     }
 }

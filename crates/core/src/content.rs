@@ -437,12 +437,12 @@ pub fn edit(
             continue;
         }
         let path = format!("/fields/{}", token(name));
-        // Clearing data the card holds is how a type change drops it.
         // A plugin's fields merge, so only `null` clears them.
         let empty = match registry.plugin(name) {
             Some(_) => value.is_null(),
             None => no_value(value),
         };
+        // Clearing data the card holds is how a type change drops it.
         let clears = empty && (old_applied.contains(&name.as_str()) || card.live(name).is_some());
         if !new_applied.contains(&name.as_str()) && !clears {
             return Err(invalid(path, FieldReason::Unknown));

@@ -160,7 +160,12 @@ fn a_new_card_takes_the_fields_of_a_listed_plugin() {
     assert_eq!(decided.card.fields["sprint"], json!({"_v": 1, "key": "s1"}));
     assert_eq!(decided.versions["sprint"], 1);
     // A card may lack the data, whatever fields the plugin requires.
-    for none in [json!({}), json!({"sprint": null}), json!({"sprint": {}})] {
+    for none in [
+        json!({}),
+        json!({"sprint": null}),
+        json!({"sprint": {}}),
+        json!({"sprint": {"goal": null}}),
+    ] {
         let card = new_card("code", none).unwrap().card;
         assert!(!card.fields.contains_key("sprint"));
     }
@@ -255,6 +260,8 @@ fn null_clears_the_data_and_the_version_goes_on() {
     let cleared = change(&planned(), json!({"sprint": null})).unwrap();
     assert_eq!(cleared.card.fields["sprint"], json!({"_v": 2}));
     let again = change(&cleared.card, json!({"sprint": null})).unwrap();
+    assert!(again.versions.is_empty());
+    let again = change(&cleared.card, json!({"sprint": {"goal": null}})).unwrap();
     assert!(again.versions.is_empty());
     // The required field is asked for again.
     let (path, _) = refused(change(&cleared.card, json!({"sprint": {"goal": "x"}})));

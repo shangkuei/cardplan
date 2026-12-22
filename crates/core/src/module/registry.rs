@@ -36,6 +36,8 @@ pub enum RegistryError {
     IndexPathOutsideNamespace { module: String, path: String },
     /// A plugin that asks for a read of the link graph.
     LinkRead(String),
+    /// A plugin whose schema carries no version: its data could not be edited.
+    Unversioned(String),
 }
 
 /// A stored data schema, as the registry checks plugin names against it: its name
@@ -105,6 +107,12 @@ impl Registry {
             }
             if plugin.schema().is_some_and(|s| s.name != name) {
                 errors.push(RegistryError::SchemaNotOwn(name.into()));
+            }
+            if plugin
+                .schema()
+                .is_some_and(|s| s.name == name && !s.versioned)
+            {
+                errors.push(RegistryError::Unversioned(name.into()));
             }
             for b in plugin.behaviours() {
                 if behaviours.insert(*b, name).is_some() {

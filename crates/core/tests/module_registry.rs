@@ -1,6 +1,6 @@
 use cardplan_core::module::{
-    BUILTIN_ORDER, Behaviour, CardModule, DECISION_ON_DONE, Operation, PR_ON_REVIEW, ReadSpec,
-    Registry, RegistryError, StoredSchema,
+    BUILTIN_ORDER, Behaviour, CardModule, DECISION_ON_DONE, ModuleSchema, Operation, PR_ON_REVIEW,
+    ReadSpec, Registry, RegistryError, StoredSchema,
 };
 use serde_json::Map;
 
@@ -306,4 +306,26 @@ fn a_plugin_may_read_the_plan_but_not_the_link_graph() {
             Some(vec![RegistryError::LinkRead("reader".into())])
         );
     }
+}
+
+#[test]
+fn a_plugins_schema_must_be_versioned() {
+    struct Loose;
+    static LOOSE: ModuleSchema = ModuleSchema {
+        name: "loose",
+        versioned: false,
+        fields: &[],
+    };
+    impl CardModule for Loose {
+        fn name(&self) -> &'static str {
+            "loose"
+        }
+        fn schema(&self) -> Option<&ModuleSchema> {
+            Some(&LOOSE)
+        }
+    }
+    assert_eq!(
+        Registry::new(vec![Box::new(Loose)], &[]).err(),
+        Some(vec![RegistryError::Unversioned("loose".into())])
+    );
 }
