@@ -2,8 +2,8 @@ use serde_json::Value;
 
 use super::schema::same_fields;
 use super::{
-    CardChange, CardHead, CardModule, DECISION_ON_DONE, Effect, IndexRow, Operation, Registry,
-    Reject, Snapshot,
+    CardHead, CardModule, DECISION_ON_DONE, Effect, IndexRow, Operation, ReadSpec, Registry,
+    Reject, Write, WriteContext,
 };
 use crate::card::Card;
 use crate::error::Error;
@@ -57,40 +57,55 @@ impl Registry {
     /// the index rows. The first refusal in that order wins.
     pub fn run(
         &self,
-        snap: &Snapshot<'_>,
-        change: &CardChange,
+        write: &Write<'_>,
         mut draft: Card,
-        data: &[&DataSchema],
         gates: impl FnOnce() -> Result<(), Reject>,
     ) -> Result<Decided, HookError> {
-        let reads = self.reads(change.op, &change.new);
-        if snap.links.is_none() && reads.iter().any(|r| r.is_link_graph()) {
-            return Err(HookError::Bug(
-                "the snapshot lacks the link graph the modules asked for".into(),
-            ));
+        let (old, new) = (CardHead::of(write.stored), CardHead::of(&draft));
+        for spec in self.reads(write.op) {
+            let present = match spec {
+                ReadSpec::PlanSettings => write.plan.is_some(),
+                ReadSpec::PlanDecisions => write.decisions.is_some(),
+                ReadSpec::LinkTargets | ReadSpec::LinkReachable | ReadSpec::LinkSources => {
+                    write.links.is_some()
+                }
+            };
+            if !present {
+                return Err(HookError::Bug(format!(
+                    "the write lacks the {spec:?} read a module asked for"
+                )));
+            }
         }
-        let on: Vec<String> = change
-            .new
+        let on: &[String] = new
             .type_name
             .as_deref()
-            .and_then(|t| snap.types.get(t))
-            .map(|d| d.behaviours.clone())
+            .and_then(|t| write.types.get(t))
+            .map(|d| d.behaviours.as_slice())
             .unwrap_or_default();
+        let modules: Vec<(&dyn CardModule, Vec<&str>)> =
+            self.modules().map(|m| (m, self.active(m, on))).collect();
 
-        for module in self.modules() {
-            module.check(snap, change, &self.active(module, &on))?;
+        let before = draft.clone();
+        let candidate = context(write, &before, &old, &new);
+        for (module, behaviours) in &modules {
+            module.check(&WriteContext {
+                behaviours,
+                ..candidate
+            })?;
         }
         gates()?;
 
         let mut asked = Vec::new();
-        for module in self.modules() {
-            let active = self.active(module, &on);
-            for effect in module.on_change(snap, change, &active)? {
-                asked.push((module, active.contains(&DECISION_ON_DONE), effect));
+        for (module, behaviours) in &modules {
+            let ctx = WriteContext {
+                behaviours,
+                ..candidate
+            };
+            for effect in module.on_change(&ctx)? {
+                asked.push((*module, behaviours.contains(&DECISION_ON_DONE), effect));
             }
         }
-        let before = draft.clone();
-        let effects = apply(snap, change, &mut draft, asked)?;
+        let effects = apply(&candidate, &mut draft, asked)?;
         for (schema, fields) in CHECKED {
             if !same_fields(
                 before.fields.get(*schema),
@@ -103,10 +118,14 @@ impl Registry {
             }
         }
 
-        for module in self.modules() {
-            module.validate(snap, &draft)?;
+        // The head holds only the title and checked fields, so `new` still fits the draft.
+        let last = context(write, &draft, &old, &new);
+        for (module, behaviours) in &modules {
+            module.validate(&WriteContext { behaviours, ..last })?;
         }
-        for schema in data {
+        // Archiving leaves the data alone: a value an old schema let in does not stop it.
+        let keeps_data = matches!(write.op, Operation::Archive | Operation::Unarchive);
+        for schema in write.data.iter().filter(|_| !keeps_data) {
             let path = format!("/fields/{}", schema.name);
             schema
                 .validate_value(draft.live(&schema.name), &path)
@@ -129,7 +148,7 @@ impl Registry {
                 index_rows.push(row);
             }
         }
-        for schema in data {
+        for schema in write.data {
             index_rows.extend(data_rows(schema, draft.live(&schema.name)));
         }
         Ok(Decided {
@@ -140,21 +159,44 @@ impl Registry {
     }
 }
 
+/// The context of `write` for `card`, before any module's behaviours are set.
+fn context<'a>(
+    write: &Write<'a>,
+    card: &'a Card,
+    old: &'a CardHead,
+    new: &'a CardHead,
+) -> WriteContext<'a> {
+    WriteContext {
+        op: write.op,
+        source: write.source,
+        force: write.force,
+        pr_in_request: write.pr_in_request,
+        stored: write.stored,
+        card,
+        old,
+        new,
+        behaviours: &[],
+        writer: write.writer,
+        workflow: write.workflow,
+        types: write.types,
+        data: write.data,
+        plan: write.plan,
+        decisions: write.decisions,
+        links: write.links,
+    }
+}
+
 /// Applies own-field changes to `draft` and returns the other effects,
 /// refusing any a module has no right to.
 fn apply(
-    snap: &Snapshot<'_>,
-    change: &CardChange,
+    ctx: &WriteContext<'_>,
     draft: &mut Card,
     asked: Vec<(&dyn CardModule, bool, Effect)>,
 ) -> Result<Vec<Effect>, HookError> {
     let done = |head: &CardHead| {
-        head.state
-            .as_deref()
-            .and_then(|s| snap.workflow.class_of(s))
-            == Some(StateClass::Done)
+        head.state.as_deref().and_then(|s| ctx.workflow.class_of(s)) == Some(StateClass::Done)
     };
-    let (was_done, is_done) = (done(&change.old), done(&change.new));
+    let (was_done, is_done) = (done(ctx.old), done(ctx.new));
     let mut decided = false;
     let mut out = Vec::new();
     for (module, decides, effect) in asked {
@@ -183,7 +225,7 @@ fn apply(
                 decided = true;
             }
             Effect::AddInbox { .. } => {
-                if change.op != Operation::Status {
+                if ctx.op != Operation::Status {
                     return Err(HookError::Bug(format!(
                         "{name} added an inbox item outside a status write"
                     )));
@@ -225,7 +267,7 @@ mod tests {
 
     use super::*;
     use crate::module::schema::{LIFECYCLE, PLAN, TYPE, WORKFLOW};
-    use crate::module::{ModuleSchema, Source, TypeConfig};
+    use crate::module::{Caller, ModuleSchema, Source, TypeConfig, Writer};
     use crate::workflow::Workflow;
 
     /// A module in a built-in's place that sets fields in `on_change`.
@@ -238,13 +280,35 @@ mod tests {
         fn schema(&self) -> Option<&ModuleSchema> {
             Some(self.1)
         }
-        fn on_change(
-            &self,
-            _: &Snapshot<'_>,
-            _: &CardChange,
-            _: &[&str],
-        ) -> Result<Vec<Effect>, Reject> {
+        fn on_change(&self, _: &WriteContext<'_>) -> Result<Vec<Effect>, Reject> {
             Ok(vec![Effect::SetOwnFields(self.2.clone())])
+        }
+    }
+
+    fn write<'a>(
+        op: Operation,
+        stored: &'a Card,
+        workflow: &'a Workflow,
+        types: &'a TypeConfig,
+    ) -> Write<'a> {
+        Write {
+            op,
+            source: Source::Normal,
+            force: false,
+            pr_in_request: false,
+            stored,
+            writer: Writer {
+                caller: Caller::Owner,
+                actor: "owner",
+                now: "2026-12-01T00:00:00.000Z",
+                write_id: "w1",
+            },
+            workflow,
+            types,
+            data: &[],
+            plan: None,
+            decisions: None,
+            links: None,
         }
     }
 
@@ -259,22 +323,8 @@ mod tests {
         );
         let workflow = Workflow::deferrable();
         let types = TypeConfig::default();
-        let snap = Snapshot {
-            card: &card,
-            workflow: &workflow,
-            types: &types,
-            plan: None,
-            links: None,
-        };
-        let change = CardChange {
-            op: Operation::Content,
-            source: Source::Normal,
-            force: false,
-            pr_in_request: false,
-            old: CardHead::of(&card),
-            new: CardHead::of(&card),
-        };
-        registry.run(&snap, &change, card.clone(), &[], || Ok(()))
+        let write = write(Operation::Content, &card, &workflow, &types);
+        registry.run(&write, card.clone(), || Ok(()))
     }
 
     #[test]
@@ -318,12 +368,7 @@ mod tests {
         fn behaviours(&self) -> &'static [&'static str] {
             if self.1 { &[DECISION_ON_DONE] } else { &[] }
         }
-        fn on_change(
-            &self,
-            _: &Snapshot<'_>,
-            _: &CardChange,
-            _: &[&str],
-        ) -> Result<Vec<Effect>, Reject> {
+        fn on_change(&self, _: &WriteContext<'_>) -> Result<Vec<Effect>, Reject> {
             Ok(self.0.clone())
         }
     }
@@ -334,36 +379,25 @@ mod tests {
 
     fn decide_as(module: Decider, ty: &str, from: &str, to: &str) -> Result<Decided, HookError> {
         let registry = Registry::from_modules(vec![Box::new(module)]);
-        let head = |state: &str| CardHead {
-            title: "t".into(),
-            type_name: Some(ty.into()),
-            state: Some(state.into()),
-            note: Some("n".into()),
-            pr: None,
+        let card = |state: &str| {
+            let mut card = Card::new(1, "C1", "t");
+            card.fields
+                .insert("type".into(), json!({"_v": 1, "name": ty}));
+            card.fields.insert(
+                "workflow".into(),
+                json!({"_v": 1, "state": state, "note": "n"}),
+            );
+            card
         };
-        let card = Card::new(1, "C1", "t");
+        let stored = card(from);
         let workflow = Workflow::deferrable();
         let types = TypeConfig::parse(
             &json!({"types": {"decide": {"behaviours": ["decision_on_done"]}, "plain": {}}}),
             &[],
         )
         .unwrap();
-        let snap = Snapshot {
-            card: &card,
-            workflow: &workflow,
-            types: &types,
-            plan: None,
-            links: None,
-        };
-        let change = CardChange {
-            op: Operation::Status,
-            source: Source::Normal,
-            force: false,
-            pr_in_request: false,
-            old: head(from),
-            new: head(to),
-        };
-        registry.run(&snap, &change, card.clone(), &[], || Ok(()))
+        let write = write(Operation::Status, &stored, &workflow, &types);
+        registry.run(&write, card(to), || Ok(()))
     }
 
     #[test]

@@ -3,10 +3,9 @@ use serde_json::Value;
 use super::links::Links;
 use super::schema::{AUDIT, LIFECYCLE, PLAN, TYPE, WORKFLOW};
 use super::{
-    CardChange, CardHead, CardModule, DECISION_ON_DONE, Effect, IndexRow, ModuleSchema, Operation,
-    PR_ON_REVIEW, ReadSpec, Reject, Snapshot, Source,
+    CardHead, CardModule, DECISION_ON_DONE, Effect, IndexRow, ModuleSchema, Operation,
+    PR_ON_REVIEW, ReadSpec, Reject, Source, WriteContext,
 };
-use crate::card::Card;
 use crate::workflow::StateClass;
 
 /// The built-in modules in hook order.
@@ -54,17 +53,17 @@ impl CardModule for Plan {
     fn index_paths(&self) -> &'static [&'static str] {
         &["plan.lane", "plan.phase"]
     }
-    fn reads(&self, op: Operation, _card: &CardHead) -> Vec<ReadSpec> {
+    fn reads(&self, op: Operation) -> Vec<ReadSpec> {
         match op {
             Operation::Create | Operation::Content => vec![ReadSpec::PlanSettings],
             _ => vec![],
         }
     }
-    fn validate(&self, snap: &Snapshot<'_>, card: &Card) -> Result<(), Reject> {
-        let (Some(settings), Some(value)) = (snap.plan, card.live("plan")) else {
+    fn validate(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {
+        let (Some(settings), Some(value)) = (ctx.plan, ctx.card.live("plan")) else {
             return Ok(());
         };
-        let old = snap.card.live("plan");
+        let old = ctx.stored.live("plan");
         for (field, allowed) in [("lane", &settings.lanes), ("phase", &settings.phases)] {
             // A value the write leaves alone stays valid after the plan drops it.
             let unchanged = old.and_then(|o| o.get(field)) == value.get(field);
@@ -91,11 +90,11 @@ impl CardModule for Type {
     fn schema(&self) -> Option<&ModuleSchema> {
         Some(&TYPE)
     }
-    fn validate(&self, snap: &Snapshot<'_>, card: &Card) -> Result<(), Reject> {
-        let name = CardHead::of(card).type_name;
-        let unchanged = name.is_some() && name == CardHead::of(snap.card).type_name;
+    fn validate(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {
+        let name = ctx.new.type_name.as_deref();
+        let unchanged = name.is_some() && name == ctx.old.type_name.as_deref();
         match name {
-            Some(name) if unchanged || snap.types.get(&name).is_some() => Ok(()),
+            Some(name) if unchanged || ctx.types.get(name).is_some() => Ok(()),
             _ => Err(invalid("type", "/fields/type/name".into())),
         }
     }
@@ -113,18 +112,13 @@ impl CardModule for WorkflowModule {
     fn behaviours(&self) -> &'static [&'static str] {
         &[PR_ON_REVIEW]
     }
-    fn check(
-        &self,
-        _snap: &Snapshot<'_>,
-        change: &CardChange,
-        active: &[&str],
-    ) -> Result<(), Reject> {
-        let applies = active.contains(&PR_ON_REVIEW)
-            && change.op == Operation::Status
-            && change.source == Source::Normal
-            && !change.force
-            && (change.new.state != change.old.state || change.pr_in_request);
-        if applies && change.new.state.as_deref() == Some(REVIEW_STATE) && change.new.pr.is_none() {
+    fn check(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {
+        let applies = ctx.behaviours.contains(&PR_ON_REVIEW)
+            && ctx.op == Operation::Status
+            && ctx.source == Source::Normal
+            && !ctx.force
+            && (ctx.new.state != ctx.old.state || ctx.pr_in_request);
+        if applies && ctx.new.state.as_deref() == Some(REVIEW_STATE) && ctx.new.pr.is_none() {
             return Err(Reject::new("workflow", "pr_required"));
         }
         Ok(())
@@ -168,34 +162,26 @@ impl CardModule for Decision {
     fn behaviours(&self) -> &'static [&'static str] {
         &[DECISION_ON_DONE]
     }
-    fn on_change(
-        &self,
-        snap: &Snapshot<'_>,
-        change: &CardChange,
-        active: &[&str],
-    ) -> Result<Vec<Effect>, Reject> {
-        if !active.contains(&DECISION_ON_DONE) {
+    fn on_change(&self, ctx: &WriteContext<'_>) -> Result<Vec<Effect>, Reject> {
+        if !ctx.behaviours.contains(&DECISION_ON_DONE) {
             return Ok(vec![]);
         }
         let done = |head: &CardHead| {
-            head.state
-                .as_deref()
-                .and_then(|s| snap.workflow.class_of(s))
-                == Some(StateClass::Done)
+            head.state.as_deref().and_then(|s| ctx.workflow.class_of(s)) == Some(StateClass::Done)
         };
-        match (done(&change.old), done(&change.new)) {
+        match (done(ctx.old), done(ctx.new)) {
             (false, true) => {
-                let note = change.new.note.as_deref().unwrap_or("");
+                let note = ctx.new.note.as_deref().unwrap_or("");
                 if note.trim().is_empty() {
                     return Err(Reject::new("decision", "decision_empty"));
                 }
                 Ok(vec![Effect::RecordDecision {
-                    title: change.new.title.clone(),
+                    title: ctx.new.title.clone(),
                     body: note.to_owned(),
                 }])
             }
             (true, false) => Ok(vec![Effect::ReopenDecisions]),
-            (true, true) if change.old.note != change.new.note => {
+            (true, true) if ctx.old.note != ctx.new.note => {
                 Err(Reject::new("decision", "decision_locked"))
             }
             _ => Ok(vec![]),

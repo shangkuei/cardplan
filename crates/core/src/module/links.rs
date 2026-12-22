@@ -3,7 +3,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde_json::Value;
 
 use super::schema::LINKS;
-use super::{CardHead, CardModule, IndexRow, ModuleSchema, Operation, ReadSpec, Reject, Snapshot};
+use super::{
+    CardHead, CardModule, IndexRow, ModuleSchema, Operation, ReadSpec, Reject, WriteContext,
+};
 use crate::card::Card;
 use crate::readiness::LinkTarget;
 use crate::workflow::{StateClass, Workflow};
@@ -206,7 +208,7 @@ impl CardModule for Links {
     fn index_paths(&self) -> &'static [&'static str] {
         &["links.start", "links.finish"]
     }
-    fn reads(&self, op: Operation, _card: &CardHead) -> Vec<ReadSpec> {
+    fn reads(&self, op: Operation) -> Vec<ReadSpec> {
         use ReadSpec::{LinkReachable, LinkSources, LinkTargets};
         match op {
             Operation::Create | Operation::Links => vec![LinkTargets, LinkReachable],
@@ -219,17 +221,17 @@ impl CardModule for Links {
             Operation::Merge => vec![],
         }
     }
-    fn validate(&self, snap: &Snapshot<'_>, card: &Card) -> Result<(), Reject> {
+    fn validate(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {
         // Every write path goes through the schema; a draft built some other
         // way must not slip items past the rules below.
-        if let Some(i) = raw_items(card.live("links"))
+        if let Some(i) = raw_items(ctx.card.live("links"))
             .iter()
             .position(|item| parse_item(item).is_none())
         {
             return Err(reject("field_invalid").with_detail(format!("/fields/links/items/{i}")));
         }
-        match snap.links {
-            Some(graph) => check(snap, graph, card),
+        match ctx.links {
+            Some(graph) => check(ctx, graph),
             // The registry refuses a missing graph for every operation that
             // asks for one; the others cannot break a link rule.
             None => Ok(()),
@@ -255,8 +257,9 @@ fn reject(code: &'static str) -> Reject {
 }
 
 /// The link rules on the card about to be committed.
-fn check(snap: &Snapshot<'_>, graph: &LinkGraph, card: &Card) -> Result<(), Reject> {
-    let old = links_of(snap.card);
+fn check(ctx: &WriteContext<'_>, graph: &LinkGraph) -> Result<(), Reject> {
+    let card = ctx.card;
+    let old = links_of(ctx.stored);
     let new = links_of(card);
     let added: Vec<(usize, Link)> = new
         .iter()
@@ -301,13 +304,13 @@ fn check(snap: &Snapshot<'_>, graph: &LinkGraph, card: &Card) -> Result<(), Reje
         }
     }
 
-    check_finish_targets(snap, graph, card, &new, &added_links)?;
+    check_finish_targets(ctx, graph, &new, &added_links)?;
 
     // A card that becomes visible and unfinished cannot wait on an archived
     // card that is not closed.
     let (before, after) = (
-        Status::of(snap.workflow, snap.card),
-        Status::of(snap.workflow, card),
+        Status::of(ctx.workflow, ctx.stored),
+        Status::of(ctx.workflow, card),
     );
     if after.visible_unfinished() && !before.visible_unfinished() {
         let stuck: Vec<LinkedCard> = ends(&new)
@@ -341,21 +344,20 @@ fn check(snap: &Snapshot<'_>, graph: &LinkGraph, card: &Card) -> Result<(), Reje
 /// New finish links, and on a type change every finish link out and in,
 /// must fit the source type's `finish_targets`.
 fn check_finish_targets(
-    snap: &Snapshot<'_>,
+    ctx: &WriteContext<'_>,
     graph: &LinkGraph,
-    card: &Card,
     new: &[Link],
     added: &[Link],
 ) -> Result<(), Reject> {
-    let ty = CardHead::of(card).type_name;
-    let changed = ty != CardHead::of(snap.card).type_name;
+    let ty = &ctx.new.type_name;
+    let changed = *ty != ctx.old.type_name;
     let fits = |allowed: Option<&Vec<String>>, target: Option<&String>| match allowed {
         None => true,
         Some(list) => target.is_some_and(|t| list.contains(t)),
     };
     let allowed = ty
         .as_deref()
-        .and_then(|t| snap.types.get(t))
+        .and_then(|t| ctx.types.get(t))
         .and_then(|d| d.finish_targets.as_ref());
 
     let out: Vec<Link> = if changed {
@@ -375,7 +377,7 @@ fn check_finish_targets(
             graph
                 .incoming
                 .iter()
-                .filter(|e| e.to == card.id && e.kind == LinkKind::Finish)
+                .filter(|e| e.to == ctx.card.id && e.kind == LinkKind::Finish)
                 .filter_map(|e| graph.end(e.from))
                 .filter(|s| !fits(s.finish_targets.as_ref(), ty.as_ref()))
                 .map(|s| s.linked(LinkKind::Finish)),

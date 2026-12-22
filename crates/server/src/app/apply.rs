@@ -686,7 +686,7 @@ impl ApplyLogic<'_> {
         value: &Value,
         out: &mut Out,
     ) -> Result<(), Reject> {
-        let stored = &work.plan_decisions;
+        let stored = work.plan_decisions.as_deref().unwrap_or_default();
         let mut next_id = work
             .next_decision_id
             .ok_or_else(|| bug("no next decision id"))?;
@@ -994,7 +994,7 @@ impl WriteLogic for ApplyLogic<'_> {
         }
         if let Some(v) = f.get("cards") {
             let project = request.route.project.as_deref().unwrap_or_default();
-            let added = cards::cards(self.registry, &work, plan, project, v, &mut out)?;
+            let added = cards::cards(self.registry, &work, request, plan, project, v, &mut out)?;
             work.cards.extend(added);
         }
         if let Some(v) = f.get("milestones") {

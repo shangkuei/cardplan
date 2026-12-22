@@ -7,8 +7,9 @@ use serde_json::{Map, Value};
 use crate::card::{Card, VERSION_KEY};
 use crate::error::{Error, FieldError, FieldReason};
 use crate::module::{
-    CardChange, CardHead, DECISION_ON_DONE, HookError, IndexRow, LinkGraph, LinkKind, Operation,
-    PlanSettings, Registry, Reject, Snapshot, Source, TypeConfig, builtin_schema,
+    Caller, CardHead, DECISION_ON_DONE, HookError, IndexRow, LinkGraph, LinkKind, Operation,
+    PlanDecision, PlanSettings, Registry, Reject, Source, TypeConfig, Write, Writer,
+    builtin_schema,
 };
 use crate::schema::{DataSchema, token};
 use crate::workflow::{StateClass, Workflow};
@@ -31,8 +32,8 @@ pub struct CreateRequest {
 /// Everything [`create`] looks at.
 #[derive(Debug, Clone, Copy)]
 pub struct CreateInput<'a> {
-    /// Whether the caller is the owner; only the owner writes content.
-    pub owner: bool,
+    /// Only the owner writes content.
+    pub writer: Writer<'a>,
     pub project_id: i64,
     pub plan_id: i64,
     /// The plan's workflow.
@@ -41,6 +42,8 @@ pub struct CreateInput<'a> {
     pub types: &'a TypeConfig,
     /// The plan's lanes and phases.
     pub plan: &'a PlanSettings,
+    /// The plan's current decisions, when a module asked for them.
+    pub decisions: Option<&'a [PlanDecision]>,
     /// The cards the request links to, as [`LinkGraph::ends`] (cards of other projects
     /// left out), and the edges reachable from them.
     pub links: &'a LinkGraph,
@@ -161,7 +164,7 @@ fn build(
     id: i64,
     imported: Option<&Imported>,
 ) -> Result<ContentDecision, ContentError> {
-    if !input.owner {
+    if input.writer.caller != Caller::Owner {
         return Err(ContentError::OutOfScope);
     }
     let invalid = |path: String, reason| {
@@ -293,14 +296,7 @@ fn build(
         .collect();
 
     let before = Card::new(0, "", "");
-    let snap = Snapshot {
-        card: &before,
-        workflow: input.workflow,
-        types: input.types,
-        plan: Some(input.plan),
-        links: Some(input.links),
-    };
-    let change = CardChange {
+    let write = Write {
         op: Operation::Create,
         source: if imported.is_some() {
             Source::Import
@@ -309,10 +305,16 @@ fn build(
         },
         force: false,
         pr_in_request: false,
-        old: CardHead::of(&before),
-        new: CardHead::of(&draft),
+        stored: &before,
+        writer: input.writer,
+        workflow: input.workflow,
+        types: input.types,
+        data: &data,
+        plan: Some(input.plan),
+        decisions: input.decisions,
+        links: Some(input.links),
     };
-    let decided = registry.run(&snap, &change, draft, &data, || Ok(()))?;
+    let decided = registry.run(&write, draft, || Ok(()))?;
     // No module asks for effects when a card is created. An import gives a card its
     // source state at once; the server's snapshot mapping writes no type with the
     // decision-on-done behaviour, so no imported card reaches this either.
@@ -345,14 +347,16 @@ pub struct EditRequest {
 /// Everything [`edit`] looks at besides the card.
 #[derive(Debug, Clone, Copy)]
 pub struct EditInput<'a> {
-    /// Whether the caller is the owner; only the owner writes content.
-    pub owner: bool,
+    /// Only the owner writes content.
+    pub writer: Writer<'a>,
     /// The workflow of the card's plan.
     pub workflow: &'a Workflow,
     /// The effective type settings of the card's plan.
     pub types: &'a TypeConfig,
     /// The plan's lanes and phases.
     pub plan: &'a PlanSettings,
+    /// The plan's current decisions, when a module asked for them.
+    pub decisions: Option<&'a [PlanDecision]>,
     /// The cards the card links to before and after the write and the sources of its
     /// incoming links, the edges reachable from the new targets, and the incoming edges.
     pub links: &'a LinkGraph,
@@ -388,7 +392,7 @@ pub fn edit(
     card: &Card,
     request: &EditRequest,
 ) -> Result<ContentDecision, ContentError> {
-    if !input.owner {
+    if input.writer.caller != Caller::Owner {
         return Err(ContentError::OutOfScope);
     }
     let invalid = |path: String, reason| {
@@ -534,29 +538,28 @@ pub fn edit(
         .iter()
         .filter(|s| new_applied.contains(&s.name.as_str()))
         .collect();
-    let snap = Snapshot {
-        card,
-        workflow: input.workflow,
-        types: input.types,
-        plan: Some(input.plan),
-        links: Some(input.links),
-    };
     let op = match merge {
         _ if type_changed => Operation::ChangeType,
         Some(Merge::Into) => Operation::Merge,
         Some(Merge::Out) => Operation::Unmerge,
         None => Operation::Content,
     };
-    let change = CardChange {
+    let write = Write {
         op,
         source: Source::Normal,
         // Force only means something when it let an active card merge.
         force: forced && op == Operation::Merge,
         pr_in_request: false,
-        old: CardHead::of(card),
-        new: CardHead::of(&draft),
+        stored: card,
+        writer: input.writer,
+        workflow: input.workflow,
+        types: input.types,
+        data: &data,
+        plan: Some(input.plan),
+        decisions: input.decisions,
+        links: Some(input.links),
     };
-    let decided = registry.run(&snap, &change, draft, &data, || Ok(()))?;
+    let decided = registry.run(&write, draft, || Ok(()))?;
     if !decided.effects.is_empty() {
         return Err(ContentError::Bug(
             "a module asked for effects on a content edit".into(),
@@ -733,20 +736,22 @@ fn release(card: &Card, draft: &mut Card, initial: Option<&str>) -> Result<(), C
 /// Everything [`archive`] looks at besides the card.
 #[derive(Debug, Clone, Copy)]
 pub struct ArchiveInput<'a> {
-    /// Whether the caller is the owner; only the owner archives.
-    pub owner: bool,
+    /// Only the owner archives. The write's time is stored as `lifecycle.archived_at`.
+    pub writer: Writer<'a>,
     /// The workflow of the card's plan.
     pub workflow: &'a Workflow,
     /// The effective type settings of the card's plan.
     pub types: &'a TypeConfig,
     /// The plan's lanes and phases.
     pub plan: &'a PlanSettings,
+    /// The plan's current decisions, when a module asked for them.
+    pub decisions: Option<&'a [PlanDecision]>,
     /// The side the links module reads: the sources of incoming links with the incoming
     /// edges when archiving, the card's link targets when unarchiving. Empty for a card
     /// that is done or merged, since it stays closed and no link rule applies.
     pub links: &'a LinkGraph,
-    /// The write's time, stored as `lifecycle.archived_at`.
-    pub now: &'a str,
+    /// The plan's merged data schemas, at least those the card's type applies.
+    pub schemas: &'a [DataSchema],
 }
 
 /// An archive or unarchive request.
@@ -773,7 +778,7 @@ pub fn archive(
     card: &Card,
     request: &ArchiveRequest,
 ) -> Result<ContentDecision, ContentError> {
-    if !input.owner {
+    if input.writer.caller != Caller::Owner {
         return Err(ContentError::OutOfScope);
     }
     let applied: Vec<&str> = CardHead::of(card)
@@ -815,7 +820,7 @@ pub fn archive(
         )));
     }
     let at = if request.archived {
-        Value::from(input.now)
+        Value::from(input.writer.now)
     } else {
         Value::Null
     };
@@ -828,27 +833,31 @@ pub fn archive(
         let initial = (!request.archived).then(|| input.workflow.initial());
         release(card, &mut draft, initial)?;
     }
-    let snap = Snapshot {
-        card,
-        workflow: input.workflow,
-        types: input.types,
-        plan: Some(input.plan),
-        links: Some(input.links),
-    };
+    let data: Vec<&DataSchema> = input
+        .schemas
+        .iter()
+        .filter(|s| applied.contains(&s.name.as_str()))
+        .collect();
     let op = if request.archived {
         Operation::Archive
     } else {
         Operation::Unarchive
     };
-    let change = CardChange {
+    let write = Write {
         op,
         source: Source::Normal,
         force: forced,
         pr_in_request: false,
-        old: CardHead::of(card),
-        new: CardHead::of(&draft),
+        stored: card,
+        writer: input.writer,
+        workflow: input.workflow,
+        types: input.types,
+        data: &data,
+        plan: Some(input.plan),
+        decisions: input.decisions,
+        links: Some(input.links),
     };
-    let decided = registry.run(&snap, &change, draft, &[], || Ok(()))?;
+    let decided = registry.run(&write, draft, || Ok(()))?;
     if !decided.effects.is_empty() {
         return Err(ContentError::Bug(
             "a module asked for effects on an archive".into(),

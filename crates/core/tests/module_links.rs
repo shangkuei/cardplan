@@ -1,9 +1,9 @@
 use cardplan_core::card::Card;
 use cardplan_core::error::{Error, FieldError, FieldReason};
 use cardplan_core::module::{
-    Blocked, CardChange, CardHead, Decided, Edge, HookError, IndexRow, Link, LinkEnd, LinkGraph,
-    LinkKind, LinkedCard, Operation, ReadSpec, Registry, Reject, Snapshot, Source, TypeConfig,
-    blocks, builtin_schema, gates_open, links_of, write_builtin,
+    Blocked, Caller, Decided, Edge, HookError, IndexRow, Link, LinkEnd, LinkGraph, LinkKind,
+    LinkedCard, Operation, PlanSettings, ReadSpec, Registry, Reject, Source, TypeConfig, Write,
+    Writer, blocks, builtin_schema, gates_open, links_of, write_builtin,
 };
 use cardplan_core::schema::{FieldType, ScalarType};
 use cardplan_core::workflow::{StateClass, Workflow};
@@ -86,22 +86,26 @@ fn run(
     let registry = Registry::new(vec![], &[]).unwrap();
     let workflow = Workflow::deferrable();
     let types = types();
-    let snap = Snapshot {
-        card: old,
-        workflow: &workflow,
-        types: &types,
-        plan: None,
-        links: graph,
-    };
-    let change = CardChange {
+    let write = Write {
         op,
         source: Source::Normal,
         force: false,
         pr_in_request: false,
-        old: CardHead::of(old),
-        new: CardHead::of(&new),
+        stored: old,
+        writer: Writer {
+            caller: Caller::Owner,
+            actor: "owner",
+            now: "t",
+            write_id: "w1",
+        },
+        workflow: &workflow,
+        types: &types,
+        data: &[],
+        plan: Some(&PlanSettings::default()),
+        decisions: None,
+        links: graph,
     };
-    registry.run(&snap, &change, new, &[], || Ok(()))
+    registry.run(&write, new, || Ok(()))
 }
 
 fn rejected(result: Result<Decided, HookError>) -> Reject {
@@ -612,8 +616,7 @@ fn archiving_an_unfinished_card_that_others_wait_on_is_refused() {
 #[test]
 fn the_links_module_asks_for_the_graph_it_checks() {
     let registry = Registry::new(vec![], &[]).unwrap();
-    let head = CardHead::of(&card("plain", "todo", &[]));
-    let reads = |op| registry.reads(op, &head);
+    let reads = |op| registry.reads(op);
     assert_eq!(
         reads(Operation::Links),
         [ReadSpec::LinkTargets, ReadSpec::LinkReachable]

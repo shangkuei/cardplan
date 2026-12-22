@@ -1,5 +1,6 @@
 //! Adding a card to a plan: the core decision run inside the store's transaction.
 
+use super::hooks::{decisions_of, reads_decisions, writer_of};
 use super::project::valid_title;
 use super::schema::undefined_refusal;
 use super::status::{
@@ -13,7 +14,7 @@ use crate::store::{
 };
 use cardplan_core::content::{self, ContentError, CreateInput, CreateRequest};
 use cardplan_core::error::FieldReason;
-use cardplan_core::module::{LinkGraph, PlanSettings, Registry};
+use cardplan_core::module::{LinkGraph, Operation, PlanSettings, Registry};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -187,14 +188,16 @@ impl CreateLogic<'_> {
             lanes: snapshot.lanes.clone(),
             phases: snapshot.phases.clone(),
         };
+        let decisions = decisions_of(snapshot);
         let input = CreateInput {
             // Sessions were refused above; the core checks again.
-            owner: base.auth.scope != Scope::Session,
+            writer: writer_of(snapshot, request),
             project_id,
             plan_id,
             workflow: &workflow,
             types: &types,
             plan: &plan,
+            decisions: decisions.as_deref(),
             links: &links,
             schemas: &schemas,
         };
@@ -304,6 +307,7 @@ impl WriteLogic for CreateLogic<'_> {
             return ReadPlan::default();
         };
         ReadPlan {
+            plan_decisions: reads_decisions(self.registry, &[Operation::Create]),
             codes: target_codes(&body.fields)
                 .unwrap_or_default()
                 .into_iter()

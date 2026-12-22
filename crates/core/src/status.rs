@@ -7,9 +7,9 @@ use serde_json::{Map, Value};
 use crate::card::Card;
 use crate::error::{Error, FieldError, FieldReason};
 use crate::module::{
-    CardChange, CardHead, Effect, HookError, InboxKind, IndexRow, LinkEnd, LinkGraph, LinkKind,
-    LinkedCard, Operation, PlanSettings, ReadSpec, Registry, Reject, Snapshot, Source, TypeConfig,
-    builtin_schema, gates_open, links_of,
+    Caller, CardHead, Effect, HookError, InboxKind, IndexRow, LinkEnd, LinkGraph, LinkKind,
+    LinkedCard, Operation, PlanDecision, PlanSettings, ReadSpec, Registry, Reject, Source,
+    TypeConfig, Write, Writer, builtin_schema, gates_open, links_of,
 };
 use crate::readiness::{CardStatus, LinkTarget, check_ready, readiness};
 use crate::schema::DataSchema;
@@ -21,17 +21,9 @@ const WORKFLOW_KEY: &str = "workflow";
 /// module's refusal with the same code.
 const READINESS: &str = "core:readiness";
 
-/// Who sends the write. Web writes act as the owner.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Caller {
-    Owner,
-    Session,
-}
-
 /// The authorization the caller resolved for this write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Auth {
-    pub caller: Caller,
     /// `false` for a revoked, expired or unknown token.
     pub token_valid: bool,
     /// Whether the token reaches the route's project.
@@ -86,6 +78,7 @@ pub struct StatusReads {
 #[derive(Debug, Clone, Copy)]
 pub struct StatusInput<'a> {
     pub auth: &'a Auth,
+    pub writer: Writer<'a>,
     /// The card as stored, or `None` when the route's code names no card.
     pub card: Option<&'a Card>,
     /// The workflow of the card's plan.
@@ -96,12 +89,12 @@ pub struct StatusInput<'a> {
     pub links: &'a LinkGraph,
     /// Present when [`plan_reads`] asked for [`ReadSpec::PlanSettings`].
     pub plan: Option<&'a PlanSettings>,
+    /// Present when [`plan_reads`] asked for [`ReadSpec::PlanDecisions`].
+    pub decisions: Option<&'a [PlanDecision]>,
     /// The merged data schemas the card's type applies, for validation and
     /// the card's full set of index rows.
     pub data: &'a [&'a DataSchema],
     pub claims: &'a ClaimKeys,
-    /// The server time of the write, UTC with milliseconds.
-    pub now: &'a str,
 }
 
 /// What an accepted write records on its event.
@@ -202,17 +195,13 @@ impl StatusError {
 }
 
 /// What the store must load for this write, given the stored card.
-pub fn plan_reads(
-    registry: &Registry,
-    card: Option<&Card>,
-    request: &StatusRequest,
-) -> StatusReads {
+pub fn plan_reads(registry: &Registry, card: Option<&Card>) -> StatusReads {
     let Some(card) = card else {
         return StatusReads::default();
     };
     let cards: BTreeSet<i64> = links_of(card).iter().map(|l| l.to).collect();
     StatusReads {
-        specs: registry.reads(Operation::Status, &candidate(card, request)),
+        specs: registry.reads(Operation::Status),
         cards: cards.into_iter().collect(),
     }
 }
@@ -229,7 +218,7 @@ pub fn decide(
     request: &StatusRequest,
 ) -> Result<StatusDecision, StatusError> {
     let auth = input.auth;
-    let session = auth.caller == Caller::Session;
+    let session = input.writer.caller == Caller::Session;
     if !auth.token_valid {
         return Err(StatusError::TokenInvalid);
     }
@@ -317,32 +306,18 @@ pub fn decide(
         vec![]
     };
 
-    for spec in registry.reads(Operation::Status, &CardHead::of(&draft)) {
-        let present = match spec {
-            ReadSpec::PlanSettings => input.plan.is_some(),
-            // The snapshot has no place for these yet.
-            ReadSpec::PlanDecisions => false,
-            _ => true,
-        };
-        if !present {
-            return Err(StatusError::Bug(format!(
-                "the snapshot lacks the {spec:?} read a module asked for"
-            )));
-        }
-    }
-    let change = CardChange {
+    let write = Write {
         op: Operation::Status,
         source: Source::Normal,
         force,
         pr_in_request: request.pr.is_some(),
-        old: old.clone(),
-        new: CardHead::of(&draft),
-    };
-    let snap = Snapshot {
-        card,
+        stored: card,
+        writer: input.writer,
         workflow,
         types: input.types,
+        data: input.data,
         plan: input.plan,
+        decisions: input.decisions,
         links: Some(input.links),
     };
     let readiness_and_gates = || {
@@ -371,7 +346,7 @@ pub fn decide(
         Ok(())
     };
     let decided = registry
-        .run(&snap, &change, draft, input.data, readiness_and_gates)
+        .run(&write, draft, readiness_and_gates)
         .map_err(|e| match e {
             HookError::Reject(r) => match r.code {
                 "not_ready" if r.module == READINESS => StatusError::NotReady { cards: r.cards },
@@ -483,35 +458,22 @@ pub fn import(
         .write(&mut draft, &value, true)
         .map_err(|e| StatusError::Invalid(request_paths(e)))?;
 
-    for spec in registry.reads(Operation::Status, &CardHead::of(&draft)) {
-        let present = match spec {
-            ReadSpec::PlanSettings => input.plan.is_some(),
-            ReadSpec::PlanDecisions => false,
-            _ => true,
-        };
-        if !present {
-            return Err(StatusError::Bug(format!(
-                "the snapshot lacks the {spec:?} read a module asked for"
-            )));
-        }
-    }
-    let change = CardChange {
+    let write = Write {
         op: Operation::Status,
         source: Source::Import,
         force: false,
         pr_in_request: false,
-        old,
-        new: CardHead::of(&draft),
-    };
-    let snap = Snapshot {
-        card,
+        stored: card,
+        writer: input.writer,
         workflow: input.workflow,
         types: input.types,
+        data: input.data,
         plan: input.plan,
+        decisions: input.decisions,
         links: Some(input.links),
     };
     let decided = registry
-        .run(&snap, &change, draft, input.data, || Ok(()))
+        .run(&write, draft, || Ok(()))
         .map_err(|e| match e {
             HookError::Reject(r) => StatusError::Rejected(r),
             HookError::Invalid(e) => StatusError::Invalid(e),
@@ -616,7 +578,7 @@ fn write_workflow(
             "claim_hash".into(),
             Value::from(input.claims.issue_hash.as_str()),
         );
-        value.insert("claimed_at".into(), Value::from(input.now));
+        value.insert("claimed_at".into(), Value::from(input.writer.now));
     } else if leaves {
         value.insert("claim_hash".into(), Value::Null);
         value.insert("claimed_at".into(), Value::Null);
@@ -645,21 +607,6 @@ fn request_paths(error: Error) -> Error {
         ),
         other => other,
     }
-}
-
-/// The head after the request is applied, before any check.
-fn candidate(card: &Card, request: &StatusRequest) -> CardHead {
-    let mut head = CardHead::of(card);
-    if let Some(to) = &request.to {
-        head.state = Some(to.clone());
-    }
-    if let Some(note) = &request.note {
-        head.note = Some(note.clone());
-    }
-    if let Some(pr) = request.pr {
-        head.pr = pr;
-    }
-    head
 }
 
 fn plan_of(card: &Card) -> Option<i64> {

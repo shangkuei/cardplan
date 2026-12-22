@@ -1,5 +1,6 @@
 //! Status and note writes: the core decision run inside the store's transaction.
 
+use super::hooks::{decisions_of, writer_of};
 use super::schema::undefined_refusal;
 use super::secret::{claim_hash, hex};
 use super::write::App;
@@ -11,11 +12,11 @@ use cardplan_core::card::Card;
 use cardplan_core::error::{Error, FieldReason};
 use cardplan_core::module::{
     self, DECISION_ON_DONE, Effect, InboxKind, LinkEnd, LinkGraph, LinkKind, LinkedCard,
-    NOTE_MAX_LENGTH, ReadSpec, Registry, TypeConfig,
+    NOTE_MAX_LENGTH, PlanSettings, ReadSpec, Registry, TypeConfig,
 };
 use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
 use cardplan_core::status::{
-    self, Auth, Caller, ClaimKeys, StatusDecision, StatusError, StatusInput, StatusRequest,
+    self, Auth, ClaimKeys, StatusDecision, StatusError, StatusInput, StatusRequest,
 };
 use cardplan_core::workflow::{StateClass, StateDef, TransitionDef, Workflow, WorkflowDef};
 use serde_json::{Map, Value, json};
@@ -467,9 +468,6 @@ fn refusal(
     })
 }
 
-/// The core read specs this write fills from its snapshot.
-const FILLED: [ReadSpec; 2] = [ReadSpec::LinkTargets, ReadSpec::LinkSources];
-
 struct StatusLogic<'a> {
     registry: &'a Registry,
     issue_id: String,
@@ -517,19 +515,12 @@ impl StatusLogic<'_> {
         }
         // The store authorized the token and the project before the snapshot was read.
         let auth = Auth {
-            caller: match base.auth.scope {
-                Scope::Session => Caller::Session,
-                Scope::Owner | Scope::Web => Caller::Owner,
-            },
             token_valid: true,
             project_in_scope: true,
             plans: base.auth.plans.clone(),
         };
         let card = card_of(head)?;
-        let reads = status::plan_reads(self.registry, Some(&card), &body.request);
-        if let Some(spec) = reads.specs.iter().find(|s| !FILLED.contains(s)) {
-            return Err(format!("the status write cannot fill {spec:?}"));
-        }
+        let reads = status::plan_reads(self.registry, Some(&card));
         let rows: Vec<&SchemaRow> = base.schemas.iter().chain(&snapshot.schemas).collect();
         let workflow = workflow_of(snapshot)?;
         let types = types_of(&rows, Some(head.plan_id))?;
@@ -573,16 +564,25 @@ impl StatusLogic<'_> {
             issue_id: self.issue_id.clone(),
             issue_hash: self.issue_hash.clone(),
         };
+        let plan = PlanSettings {
+            lanes: snapshot.lanes.clone(),
+            phases: snapshot.phases.clone(),
+        };
+        let decisions = decisions_of(snapshot);
         let input = StatusInput {
             auth: &auth,
+            writer: writer_of(snapshot, request),
             card: Some(&card),
             workflow: &workflow,
             types: &types,
             links: &links,
-            plan: None,
+            plan: reads
+                .specs
+                .contains(&ReadSpec::PlanSettings)
+                .then_some(&plan),
+            decisions: decisions.as_deref(),
             data: &data,
             claims: &claims,
-            now: &base.auth.now,
         };
         let decided = match status::decide(self.registry, &input, &body.request) {
             Ok(decided) => decided,
@@ -740,7 +740,7 @@ impl WriteLogic for StatusLogic<'_> {
     fn plan_reads(&self, base: &Base, request: &WriteRequest) -> ReadPlan {
         // A body that does not parse reads nothing: decide parses it again first and
         // refuses it before it needs any of the reads.
-        let (Some(head), Ok(body)) = (base.card.as_ref(), parse(&request.body)) else {
+        let (Some(head), Ok(_)) = (base.card.as_ref(), parse(&request.body)) else {
             return ReadPlan::default();
         };
         let Ok(card) = card_of(head) else {
@@ -749,11 +749,13 @@ impl WriteLogic for StatusLogic<'_> {
         if base.plan_archived {
             return ReadPlan::default();
         }
-        let reads = status::plan_reads(self.registry, Some(&card), &body.request);
+        let reads = status::plan_reads(self.registry, Some(&card));
         let sources = reads.specs.contains(&ReadSpec::LinkSources);
         ReadPlan {
             cards: reads.cards,
             incoming: if sources { vec![head.id] } else { vec![] },
+            plan_settings: reads.specs.contains(&ReadSpec::PlanSettings),
+            plan_decisions: reads.specs.contains(&ReadSpec::PlanDecisions),
             card_plans: true,
             workflow: true,
             decisions: true,

@@ -6,6 +6,7 @@
 
 use super::super::changes;
 use super::super::create::{refusal, valid_code};
+use super::super::hooks::{decisions_of, writer_of};
 use super::super::plan::reject;
 use super::super::project::{MAX_TITLE_CHARS, valid_title};
 use super::super::reservation::{number, valid_namespace};
@@ -16,7 +17,9 @@ use super::super::status::{
 };
 use super::{Out, invalid, list, object, under};
 use crate::store::index::card_ref;
-use crate::store::{CardHead, CardRef, Change, EventRow, PlanDetail, Reject, SchemaRow, Snapshot};
+use crate::store::{
+    CardHead, CardRef, Change, EventRow, PlanDetail, Reject, SchemaRow, Snapshot, WriteRequest,
+};
 use cardplan_core::card::{Card, TITLE_KEY};
 use cardplan_core::content::{
     self, ContentError, CreateInput, CreateRequest, EditInput, EditRequest, MergeTarget,
@@ -55,6 +58,7 @@ struct Sent {
 pub(super) fn cards(
     registry: &Registry,
     work: &Snapshot,
+    request: &WriteRequest,
     plan: &PlanDetail,
     project: &str,
     value: &Value,
@@ -229,6 +233,8 @@ pub(super) fn cards(
         lanes: work.lanes.clone(),
         phases: work.phases.clone(),
     };
+    let decisions = decisions_of(work);
+    let writer = writer_of(work, request);
     let initial = workflow.initial().to_owned();
     let initial_class = workflow
         .class_of(&initial)
@@ -401,12 +407,13 @@ pub(super) fn cards(
         let (decided, old_title_v) = match &card.stored {
             None => {
                 let input = CreateInput {
-                    owner: true,
+                    writer,
                     project_id,
                     plan_id: plan.row.id,
                     workflow: &workflow,
                     types: &types,
                     plan: &settings,
+                    decisions: decisions.as_deref(),
                     links: &links,
                     schemas: &schemas,
                 };
@@ -423,10 +430,11 @@ pub(super) fn cards(
                     Some(to) => {
                         let versions = created.card.versions();
                         let input = EditInput {
-                            owner: true,
+                            writer,
                             workflow: &workflow,
                             types: &types,
                             plan: &settings,
+                            decisions: decisions.as_deref(),
                             links: &links,
                             schemas: &schemas,
                             decision_history: false,
@@ -469,10 +477,11 @@ pub(super) fn cards(
                     if_version.insert(TITLE_KEY.to_owned(), current.title_v);
                 }
                 let input = EditInput {
-                    owner: true,
+                    writer,
                     workflow: &workflow,
                     types: &types,
                     plan: &settings,
+                    decisions: decisions.as_deref(),
                     links: &links,
                     schemas: &schemas,
                     // Only a card's own decisions lock its type, not its status history.

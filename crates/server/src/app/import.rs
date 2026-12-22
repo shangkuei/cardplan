@@ -1,6 +1,7 @@
 //! Importing an artifact plan snapshot into an empty project, in one write.
 
 use super::decision::body_of;
+use super::hooks::writer_of;
 use super::plan::{MAX_LONG_TEXT, long_text, sections_of, short_text};
 use super::project::{valid_slug, valid_title};
 use super::schema::TYPE;
@@ -12,7 +13,7 @@ use crate::store::{
 };
 use cardplan_core::content::{self, ContentError, CreateInput, CreateRequest, Imported};
 use cardplan_core::import::{self, CardImport, Import, PlanImport};
-use cardplan_core::module::{self, LinkEnd, LinkGraph, Registry, TypeConfig};
+use cardplan_core::module::{self, LinkEnd, LinkGraph, Registry, TypeConfig, Writer};
 use cardplan_core::schema::DataSchema;
 use cardplan_core::workflow::Workflow;
 use serde_json::{Map, Value, json};
@@ -310,7 +311,11 @@ fn end_of(id: i64, card: &CardImport, workflow: &Workflow) -> Result<LinkEnd, St
 }
 
 impl ImportLogic<'_> {
-    fn decide_inner(&self, snapshot: &Snapshot) -> Result<Result<Decision, Reject>, String> {
+    fn decide_inner(
+        &self,
+        snapshot: &Snapshot,
+        request: &WriteRequest,
+    ) -> Result<Result<Decision, Reject>, String> {
         let base = &snapshot.base;
         if base.auth.scope == Scope::Session {
             return Ok(Err(reject(403, "out_of_scope", Value::Null)));
@@ -333,12 +338,13 @@ impl ImportLogic<'_> {
                 }),
             )));
         }
-        self.changes(snapshot, project_id, import)
+        self.changes(snapshot, writer_of(snapshot, request), project_id, import)
     }
 
     fn changes(
         &self,
         snapshot: &Snapshot,
+        writer: Writer<'_>,
         project_id: i64,
         import: &Import,
     ) -> Result<Result<Decision, Reject>, String> {
@@ -453,12 +459,14 @@ impl ImportLogic<'_> {
                 phases: plan.phases.iter().map(|s| s.key.clone()).collect(),
             };
             let input = CreateInput {
-                owner: true,
+                writer,
                 project_id,
                 plan_id,
                 workflow: &workflow,
                 types,
                 plan: &settings,
+                // The project is empty: no decision is stored yet.
+                decisions: Some(&[]),
                 links: &graph,
                 schemas,
             };
@@ -713,7 +721,8 @@ impl WriteLogic for ImportLogic<'_> {
         }
     }
 
-    fn decide(&self, snapshot: &Snapshot, _: &WriteRequest) -> Result<Decision, Reject> {
-        self.decide_inner(snapshot).unwrap_or_else(|m| Err(bug(m)))
+    fn decide(&self, snapshot: &Snapshot, request: &WriteRequest) -> Result<Decision, Reject> {
+        self.decide_inner(snapshot, request)
+            .unwrap_or_else(|m| Err(bug(m)))
     }
 }

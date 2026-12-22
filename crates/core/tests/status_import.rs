@@ -2,10 +2,10 @@
 //! transition, readiness, gate or PR checks.
 
 use cardplan_core::card::Card;
-use cardplan_core::module::{Effect, LinkEnd, LinkGraph, Registry, TypeConfig};
+use cardplan_core::module::{Caller, Effect, LinkEnd, LinkGraph, Registry, TypeConfig, Writer};
 use cardplan_core::schema::DataSchema;
 use cardplan_core::status::{
-    Auth, Caller, ClaimKeys, ImportedStatus, StatusDecision, StatusError, StatusInput, import,
+    Auth, ClaimKeys, ImportedStatus, StatusDecision, StatusError, StatusInput, import,
 };
 use cardplan_core::workflow::{StateClass, Workflow};
 use serde_json::json;
@@ -58,7 +58,6 @@ fn run(card: &Card, to: &str, note: &str) -> Result<StatusDecision, StatusError>
         ..LinkGraph::default()
     };
     let auth = Auth {
-        caller: Caller::Owner,
         token_valid: true,
         project_in_scope: true,
         plans: None,
@@ -75,10 +74,16 @@ fn run(card: &Card, to: &str, note: &str) -> Result<StatusDecision, StatusError>
         workflow: &workflow,
         types: &types,
         links: &links,
+        writer: Writer {
+            caller: Caller::Owner,
+            actor: "owner",
+            now: "2026-12-13T08:00:00.000Z",
+            write_id: "w1",
+        },
         plan: None,
+        decisions: None,
         data: &data,
         claims: &claims,
-        now: "2026-12-13T08:00:00.000Z",
     };
     let status = ImportedStatus {
         to: to.into(),

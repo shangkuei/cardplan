@@ -1,6 +1,7 @@
 //! `POST /api/v1/import/artifact/{project}?statusOnly=1&plan=PLAN`: the states and notes
 //! of a plan's cards from an artifact snapshot, written into cards that are untouched.
 
+use super::super::hooks::{decisions_of, reads_decisions, writer_of};
 use super::super::schema::undefined_refusal;
 use super::super::status::{
     bug, card_of, data_schemas, end_of, error_detail, field_invalid, indexed_paths, types_of,
@@ -13,11 +14,11 @@ use crate::store::{
     Scope, Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
 };
 use cardplan_core::import::{self, Import, PlanImport};
-use cardplan_core::module::{Edge, Effect, InboxKind, LinkGraph, LinkKind, Registry};
-use cardplan_core::schema::DataSchema;
-use cardplan_core::status::{
-    self, Auth, Caller, ClaimKeys, ImportedStatus, StatusError, StatusInput,
+use cardplan_core::module::{
+    Edge, Effect, InboxKind, LinkGraph, LinkKind, Operation, PlanSettings, Registry,
 };
+use cardplan_core::schema::DataSchema;
+use cardplan_core::status::{self, Auth, ClaimKeys, ImportedStatus, StatusError, StatusInput};
 use serde_json::{Map, Value, json};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -78,7 +79,11 @@ fn check(registry: &Registry, request: &WriteRequest) -> Result<(Import, usize),
 }
 
 impl StatusOnly<'_> {
-    fn decide_inner(&self, snapshot: &Snapshot) -> Result<Result<Decision, Reject>, String> {
+    fn decide_inner(
+        &self,
+        snapshot: &Snapshot,
+        request: &WriteRequest,
+    ) -> Result<Result<Decision, Reject>, String> {
         let base = &snapshot.base;
         if base.auth.scope == Scope::Session {
             return Ok(Err(reject(403, "out_of_scope", Value::Null)));
@@ -185,7 +190,6 @@ impl StatusOnly<'_> {
             incoming,
         };
         let auth = Auth {
-            caller: Caller::Owner,
             token_valid: true,
             project_in_scope: true,
             plans: None,
@@ -196,6 +200,11 @@ impl StatusOnly<'_> {
             issue_id: String::new(),
             issue_hash: String::new(),
         };
+        let settings = PlanSettings {
+            lanes: snapshot.lanes.clone(),
+            phases: snapshot.phases.clone(),
+        };
+        let decisions = decisions_of(snapshot);
         let mut changes = Vec::new();
         let mut refusals = Vec::new();
         let (mut written, mut events) = (0, 0_usize);
@@ -235,14 +244,15 @@ impl StatusOnly<'_> {
             let data: Vec<&DataSchema> = schemas.iter().collect();
             let input = StatusInput {
                 auth: &auth,
+                writer: writer_of(snapshot, request),
                 card: Some(&stored),
                 workflow: &workflow,
                 types: &types,
                 links: &links,
-                plan: None,
+                plan: Some(&settings),
+                decisions: decisions.as_deref(),
                 data: &data,
                 claims: &claims,
-                now: &base.auth.now,
             };
             let source = ImportedStatus {
                 to: to.clone(),
@@ -424,11 +434,14 @@ impl WriteLogic for StatusOnly<'_> {
             workflow: true,
             decisions: true,
             plan_history: true,
+            plan_settings: true,
+            plan_decisions: reads_decisions(self.registry, &[Operation::Status]),
             ..ReadPlan::default()
         }
     }
 
-    fn decide(&self, snapshot: &Snapshot, _: &WriteRequest) -> Result<Decision, Reject> {
-        self.decide_inner(snapshot).unwrap_or_else(|m| Err(bug(m)))
+    fn decide(&self, snapshot: &Snapshot, request: &WriteRequest) -> Result<Decision, Reject> {
+        self.decide_inner(snapshot, request)
+            .unwrap_or_else(|m| Err(bug(m)))
     }
 }

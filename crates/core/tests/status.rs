@@ -3,13 +3,12 @@ use std::collections::BTreeMap;
 use cardplan_core::card::Card;
 use cardplan_core::error::{Error, FieldReason};
 use cardplan_core::module::{
-    CardHead, CardModule, Effect, InboxKind, IndexRow, LinkEnd, LinkGraph, LinkKind, LinkedCard,
-    Operation, PlanSettings, ReadSpec, Registry, TypeConfig,
+    Caller, CardModule, Effect, InboxKind, IndexRow, LinkEnd, LinkGraph, LinkKind, LinkedCard,
+    Operation, PlanSettings, ReadSpec, Registry, TypeConfig, Writer,
 };
 use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
 use cardplan_core::status::{
-    Auth, Caller, ClaimKeys, StatusDecision, StatusError, StatusInput, StatusRequest, decide,
-    plan_reads,
+    Auth, ClaimKeys, StatusDecision, StatusError, StatusInput, StatusRequest, decide, plan_reads,
 };
 use cardplan_core::workflow::{StateClass, Workflow};
 use serde_json::{Value, json};
@@ -85,6 +84,7 @@ struct World {
     types: TypeConfig,
     links: LinkGraph,
     auth: Auth,
+    caller: Caller,
     keys: ClaimKeys,
     data: Vec<DataSchema>,
 }
@@ -101,6 +101,7 @@ impl World {
             types: types(),
             links: LinkGraph::default(),
             auth: session(),
+            caller: Caller::Session,
             keys: ClaimKeys {
                 presented: Some("held".into()),
                 issue_id: "claim-new".into(),
@@ -111,10 +112,7 @@ impl World {
     }
 
     fn owner(mut self) -> World {
-        self.auth = Auth {
-            caller: Caller::Owner,
-            ..session()
-        };
+        self.caller = Caller::Owner;
         self.keys.presented = None;
         self
     }
@@ -137,14 +135,20 @@ impl World {
         let data: Vec<&DataSchema> = self.data.iter().collect();
         let input = StatusInput {
             auth: &self.auth,
+            writer: Writer {
+                caller: self.caller,
+                actor: "agent",
+                now: NOW,
+                write_id: "w1",
+            },
             card: self.card.as_ref(),
             workflow: &self.workflow,
             types: &self.types,
             links: &self.links,
             plan,
+            decisions: None,
             data: &data,
             claims: &self.keys,
-            now: NOW,
         };
         decide(registry, &input, request)
     }
@@ -159,7 +163,6 @@ impl World {
 
 fn session() -> Auth {
     Auth {
-        caller: Caller::Session,
         token_valid: true,
         project_in_scope: true,
         plans: None,
@@ -432,9 +435,7 @@ impl CardModule for Refuser {
     }
     fn check(
         &self,
-        _: &cardplan_core::module::Snapshot<'_>,
-        _: &cardplan_core::module::CardChange,
-        _: &[&str],
+        _: &cardplan_core::module::WriteContext<'_>,
     ) -> Result<(), cardplan_core::module::Reject> {
         Err(cardplan_core::module::Reject::new("refuser", self.0))
     }
@@ -958,7 +959,7 @@ fn plan_reads_asks_for_the_link_ends_of_the_card() {
     link(&mut c, 3, Start);
     link(&mut c, 2, Finish);
     link(&mut c, 3, Finish);
-    let reads = plan_reads(&registry, Some(&c), &to("doing"));
+    let reads = plan_reads(&registry, Some(&c));
     assert_eq!(reads.cards, vec![2, 3]);
     assert!(reads.specs.contains(&ReadSpec::LinkTargets));
     assert!(reads.specs.contains(&ReadSpec::LinkSources));
@@ -967,7 +968,7 @@ fn plan_reads_asks_for_the_link_ends_of_the_card() {
 #[test]
 fn plan_reads_reads_nothing_for_a_missing_card() {
     let registry = Registry::new(vec![], &[]).unwrap();
-    let reads = plan_reads(&registry, None, &to("doing"));
+    let reads = plan_reads(&registry, None);
     assert!(reads.cards.is_empty());
     assert!(reads.specs.is_empty());
 }
@@ -999,7 +1000,7 @@ impl CardModule for PlanReader {
     fn name(&self) -> &'static str {
         "reader"
     }
-    fn reads(&self, op: Operation, _card: &CardHead) -> Vec<ReadSpec> {
+    fn reads(&self, op: Operation) -> Vec<ReadSpec> {
         if op == Operation::Status {
             vec![self.0]
         } else {
@@ -1012,7 +1013,7 @@ impl CardModule for PlanReader {
 fn plan_settings_a_module_asks_for_must_be_in_the_snapshot() {
     let registry = Registry::new(vec![Box::new(PlanReader(ReadSpec::PlanSettings))], &[]).unwrap();
     let world = World::new(claimed("plain", "doing"));
-    let reads = plan_reads(&registry, world.card.as_ref(), &to("review"));
+    let reads = plan_reads(&registry, world.card.as_ref());
     assert!(reads.specs.contains(&ReadSpec::PlanSettings));
     assert!(matches!(
         world.run_in(&registry, None, &to("review")),

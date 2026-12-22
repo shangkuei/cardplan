@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::{CardHead, CardModule, Operation, ReadSpec, TypeConfig, builtin, valid_name};
+use super::{CardModule, Operation, ReadSpec, TypeConfig, builtin, valid_name};
 use crate::card::VERSION_KEY;
 use crate::schema::RESERVED_NAMES;
 
@@ -34,6 +34,8 @@ pub enum RegistryError {
     SchemaNotOwn(String),
     /// An index path not under the module's own `<name>.` namespace.
     IndexPathOutsideNamespace { module: String, path: String },
+    /// A plugin that asks for a read of the link graph.
+    LinkRead(String),
     /// A type turns on a behaviour no module provides.
     UnknownBehaviour {
         type_name: String,
@@ -123,6 +125,10 @@ impl Registry {
                     });
                 }
             }
+            let asked = Operation::ALL.iter().flat_map(|op| plugin.reads(*op));
+            if asked.into_iter().any(ReadSpec::is_link_graph) {
+                errors.push(RegistryError::LinkRead(name.into()));
+            }
             modules.push(plugin);
         }
         if errors.is_empty() {
@@ -192,9 +198,9 @@ impl Registry {
     }
 
     /// What every module asks to read for this write, without repeats.
-    pub fn reads(&self, op: Operation, card: &CardHead) -> Vec<ReadSpec> {
+    pub fn reads(&self, op: Operation) -> Vec<ReadSpec> {
         let mut out = Vec::new();
-        for spec in self.modules().flat_map(|m| m.reads(op, card)) {
+        for spec in self.modules().flat_map(|m| m.reads(op)) {
             if !out.contains(&spec) {
                 out.push(spec);
             }

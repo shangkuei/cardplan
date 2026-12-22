@@ -135,6 +135,7 @@ fn added(
     let ord = snapshot
         .plan_decisions
         .iter()
+        .flatten()
         .map(|d| d.ord)
         .max()
         .unwrap_or(0)
@@ -188,7 +189,13 @@ impl WriteLogic for SupersedeLogic {
         let plan = plan_of(snapshot)?;
         let stored: &PlanDecision = self
             .id
-            .and_then(|id| snapshot.plan_decisions.iter().find(|d| d.id == id))
+            .and_then(|id| {
+                snapshot
+                    .plan_decisions
+                    .iter()
+                    .flatten()
+                    .find(|d| d.id == id)
+            })
             .ok_or_else(not_found)?;
         let b = body(
             request,
@@ -276,7 +283,13 @@ fn named<'a>(
 ) -> Result<&'a PlanDecision, Reject> {
     value
         .as_i64()
-        .and_then(|id| snapshot.plan_decisions.iter().find(|d| d.id == id))
+        .and_then(|id| {
+            snapshot
+                .plan_decisions
+                .iter()
+                .flatten()
+                .find(|d| d.id == id)
+        })
         .filter(|d| d.id != stored.id)
         .ok_or_else(|| {
             invalid(
@@ -289,11 +302,17 @@ fn named<'a>(
 /// Refuses `by` as the successor of `stored` when `by`'s own chain of successors leads
 /// back to `stored`.
 fn no_loop(snapshot: &Snapshot, stored: &PlanDecision, by: &PlanDecision) -> Result<(), Reject> {
-    let find = |id: i64| snapshot.plan_decisions.iter().find(|d| d.id == id);
+    let find = |id: i64| {
+        snapshot
+            .plan_decisions
+            .iter()
+            .flatten()
+            .find(|d| d.id == id)
+    };
     // Each step moves to a decision of the plan, so a chain longer than the plan's
     // decisions has a loop of its own; stop there.
     let mut next = by.superseded_by;
-    for _ in 0..snapshot.plan_decisions.len() {
+    for _ in 0..snapshot.plan_decisions.iter().flatten().count() {
         match next {
             Some(id) if id == stored.id => {
                 return Err(invalid(
