@@ -844,15 +844,21 @@ async fn the_code_of_a_stored_card_moves_into_its_fields() {
 }
 
 #[tokio::test]
-async fn a_data_schema_named_code_stops_the_move_and_keeps_its_data() {
+async fn a_data_schema_or_field_named_code_stops_the_move() {
     for sql in [
         "INSERT INTO schema_def (project_id, name, body, updated_at)
            VALUES (1, 'code', '{\"properties\": {}}', 't');",
+        "INSERT INTO schema_def (project_id, plan_id, name, body, updated_at)
+           VALUES (1, 1, 'extra', '{\"properties\": {\"code\": {\"type\": \"string\"}}}', 't');",
         "UPDATE card SET fields = json_set(fields, '$.code', json('{\"_v\": 2, \"x\": 1}'))
            WHERE id = 2;",
     ] {
         let (pool, moved) = move_codes(&format!("{OLD_CARDS}{sql}")).await;
-        assert!(moved.is_err());
+        let err = moved.unwrap_err().to_string();
+        assert!(
+            err.contains("no_data_schema_or_field_may_be_named_code"),
+            "{err}"
+        );
         let code: String = sqlx::query_scalar("SELECT code FROM card WHERE id = 2")
             .fetch_one(&pool)
             .await

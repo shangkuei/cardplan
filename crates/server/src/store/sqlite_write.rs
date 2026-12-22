@@ -1193,7 +1193,10 @@ async fn write(
                 admin("add cards")?;
                 let fields = &stamp(fields, None, auth, identity)?;
                 // Checked before the insert too, so another project's keys are never hit.
-                in_project(new_project(fields), &format!("new card {title:?}"))?;
+                in_project(
+                    new_project(fields),
+                    &format!("new card {}", fields["code"]["value"]),
+                )?;
                 let row = q!("insert_card")
                     .bind(id)
                     .bind(title)
