@@ -262,9 +262,8 @@ impl Plugins {
         let writable = |d: &Value| d["x-server-managed"] != true;
         let all = held.clone().all(|(f, d)| !writable(d) || unset(f));
         let required = held.any(|(f, d)| writable(d) && d["nullable"] != true && unset(f));
-        let retyped = set
-            .get("type")
-            .is_some_and(|t| t["name"] != current.fields["type"]["name"]);
+        let old = current.fields.get("type").and_then(|t| t.get("name"));
+        let retyped = set.get("type").is_some_and(|t| t.get("name") != old);
         all && !set.contains_key(name) && (required || retyped)
     }
 
@@ -380,7 +379,9 @@ fn from_flags(
             if plugins.check_unset(schema, field)? && !whole {
                 let why = match current.holds(schema, field) {
                     true => {
-                        format!("{path} is required; unset every field of {schema} to clear it")
+                        format!(
+                            "{path} is required; unset every value the card holds of {schema} to clear it"
+                        )
                     }
                     false => format!("{} holds no {path}", card.full()),
                 };

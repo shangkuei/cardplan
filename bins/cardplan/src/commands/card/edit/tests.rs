@@ -751,7 +751,7 @@ fn flags_send_only_the_named_fields_of_a_plugin() {
     for (args, why) in [
         (
             ["--unset", "sprint.key"],
-            "sprint.key is required; unset every field of sprint to clear it",
+            "sprint.key is required; unset every value the card holds of sprint to clear it",
         ),
         (
             ["--unset", "sprint.moved"],
@@ -820,7 +820,7 @@ fn unsetting_all_a_plugin_holds_clears_it_whole() {
     let refused = |more: &[&str]| local_error(flags(&planned(), &[&all[..], more].concat()));
     assert_eq!(
         refused(&["--set", "sprint.size=3"]),
-        "sprint.key is required; unset every field of sprint to clear it"
+        "sprint.key is required; unset every value the card holds of sprint to clear it"
     );
     assert_eq!(
         refused(&["--unset", "sprint.moved"]),
@@ -862,4 +862,24 @@ fn a_plugin_cleared_whole_takes_only_the_version_read() {
     );
     let refused = local_error(given("sprint=3"));
     assert!(refused.contains("sprint is at version 2"), "{refused}");
+}
+
+#[test]
+fn a_card_read_without_a_type_can_be_given_one() {
+    let mut server = planned();
+    let fields = server.answers[0].1["card"]["fields"].as_object_mut();
+    fields.unwrap().remove("type");
+    let args = [
+        "--unset",
+        "sprint.key",
+        "--unset",
+        "sprint.goal",
+        "--set",
+        "type.name=op",
+    ];
+    let sent = body_of(&flags(&server, &args).unwrap());
+    assert_eq!(
+        sent["fields"],
+        json!({"type": {"name": "op"}, "sprint": null})
+    );
 }
