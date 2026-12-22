@@ -2,13 +2,13 @@ use serde_json::Value;
 
 use super::schema::same_fields;
 use super::{
-    Behaviour, CardHead, CardModule, DECISION_ON_DONE, Effect, IndexRow, Operation, ReadSpec,
-    Registry, Reject, Write, WriteContext,
+    Behaviour, CardHead, CardModule, DECISION_ON_DONE, Effect, IndexRow, Operation,
+    RECORD_DECISION, ReadSpec, Registry, Reject, Source, Write, WriteContext,
 };
 use crate::card::Card;
 use crate::error::Error;
 use crate::schema::DataSchema;
-use crate::workflow::StateClass;
+use crate::workflow::{RuleDef, StateClass};
 
 /// The outcome of the hooks: the card to commit, the effects the store
 /// applies besides the card, and the card's index rows.
@@ -83,30 +83,48 @@ impl Registry {
         let used = |m: &dyn CardModule| {
             self.plugin(m.name()).is_none() || def.is_some_and(|d| d.uses(m.name()))
         };
-        let checking: Vec<(&dyn CardModule, Vec<&Behaviour>)> = self
+        let rules = rules_for(write, &old, &new);
+        // A stored rule whose plugin is gone must not be skipped in silence.
+        if let Some(r) = rules.iter().find(|r| self.rule_provider(&r.rule).is_none()) {
+            return Err(HookError::Bug(format!(
+                "no module provides the workflow rule {}",
+                r.rule
+            )));
+        }
+        let checking: Vec<(&dyn CardModule, Vec<&Behaviour>, Vec<&RuleDef>)> = self
             .modules()
-            .filter(|m| used(*m) || m.every_type())
-            .map(|m| (m, if used(m) { self.active(m, on) } else { vec![] }))
+            .map(|m| {
+                let own = |r: &&RuleDef| m.rules().contains(&r.rule.as_str());
+                let own: Vec<&RuleDef> = rules.iter().copied().filter(own).collect();
+                (m, if used(m) { self.active(m, on) } else { vec![] }, own)
+            })
+            // A workflow's rule holds whatever the card's type lists.
+            .filter(|(m, _, rules)| used(*m) || m.every_type() || !rules.is_empty())
             .collect();
 
         let before = draft.clone();
         let candidate = context(write, &before, &old, &new);
-        for (module, behaviours) in &checking {
+        for (module, behaviours, rules) in &checking {
             module.check(&WriteContext {
                 behaviours,
+                rules,
                 ..candidate
             })?;
         }
         gates()?;
 
+        let records = write.workflow.has_state_rule(RECORD_DECISION);
         let mut asked = Vec::new();
-        for (module, behaviours) in checking.iter().filter(|(m, _)| used(*m)) {
+        for (module, behaviours, rules) in checking.iter().filter(|(m, _, _)| used(*m)) {
             let ctx = WriteContext {
                 behaviours,
+                rules,
                 ..candidate
             };
             for effect in module.on_change(&ctx)? {
-                asked.push((*module, ctx.behaviour(DECISION_ON_DONE).is_some(), effect));
+                let by_rule = records && module.rules().contains(&RECORD_DECISION);
+                let decides = by_rule || ctx.behaviour(DECISION_ON_DONE).is_some();
+                asked.push((*module, decides, effect));
             }
         }
         let effects = apply(&candidate, &mut draft, asked)?;
@@ -124,8 +142,12 @@ impl Registry {
 
         // The head holds only the title and checked fields, so `new` still fits the draft.
         let last = context(write, &draft, &old, &new);
-        for (module, behaviours) in &checking {
-            module.validate(&WriteContext { behaviours, ..last })?;
+        for (module, behaviours, rules) in &checking {
+            module.validate(&WriteContext {
+                behaviours,
+                rules,
+                ..last
+            })?;
         }
         // Archiving leaves the data alone: a value an old schema let in does not stop it.
         let keeps_data = matches!(write.op, Operation::Archive | Operation::Unarchive);
@@ -163,7 +185,22 @@ impl Registry {
     }
 }
 
-/// The context of `write` for `card`, before any module's behaviours are set.
+/// The workflow rules a write must meet, whichever module provides them: see
+/// [`WriteContext::rules`].
+fn rules_for<'a>(write: &Write<'a>, old: &CardHead, new: &CardHead) -> Vec<&'a RuleDef> {
+    let (Operation::Status, Some(to)) = (write.op, new.state.as_deref()) else {
+        return vec![];
+    };
+    let workflow = write.workflow;
+    let state = workflow.state(to).map(|s| &s.rules);
+    let taken = (old.state.as_deref())
+        .filter(|_| write.source == Source::Normal)
+        .and_then(|from| workflow.transition(from, to))
+        .map(|t| &t.rules);
+    state.into_iter().chain(taken).flatten().collect()
+}
+
+/// The context of `write` for `card`, before any module's behaviours and rules are set.
 fn context<'a>(
     write: &Write<'a>,
     card: &'a Card,
@@ -174,12 +211,13 @@ fn context<'a>(
         op: write.op,
         source: write.source,
         force: write.force,
-        pr_in_request: write.pr_in_request,
+        sent: write.sent,
         stored: write.stored,
         card,
         old,
         new,
         behaviours: &[],
+        rules: &[],
         writer: write.writer,
         workflow: write.workflow,
         types: write.types,
@@ -271,7 +309,7 @@ mod tests {
 
     use super::*;
     use crate::module::schema::{LIFECYCLE, PLAN, TYPE, WORKFLOW};
-    use crate::module::{Caller, ModuleSchema, Source, TypeConfig, Writer};
+    use crate::module::{Caller, ModuleSchema, TypeConfig, Writer};
     use crate::workflow::Workflow;
 
     /// A module in a built-in's place that sets fields in `on_change`.
@@ -299,7 +337,7 @@ mod tests {
             op,
             source: Source::Normal,
             force: false,
-            pr_in_request: false,
+            sent: &[],
             stored,
             writer: Writer {
                 caller: Caller::Owner,

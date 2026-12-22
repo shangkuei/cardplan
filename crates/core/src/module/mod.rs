@@ -9,12 +9,13 @@ use serde_json::{Map, Value};
 
 use crate::card::Card;
 use crate::schema::DataSchema;
-use crate::workflow::Workflow;
+use crate::workflow::{RuleDef, StateDef, TransitionDef, Workflow};
 
+pub(crate) use builtin::{NOTE_FIELD, PR_FIELD};
 pub use links::{
     Blocked, Edge, Link, LinkEnd, LinkGraph, LinkKind, LinkedCard, blocks, gates_open, links_of,
 };
-pub use registry::{BUILTIN_ORDER, Registry, RegistryError, StoredSchema};
+pub use registry::{BUILTIN_ORDER, Registry, RegistryError, RuleIssue, StoredSchema};
 pub use run::{Decided, HookError};
 pub use schema::{ModuleField, ModuleSchema, ModuleType, builtin_schema, write_builtin};
 pub use type_config::{
@@ -27,6 +28,20 @@ pub use type_config::{
 pub const PR_ON_REVIEW: &str = "pr_on_review";
 /// The behaviour that turns a finished card's note into a plan decision.
 pub const DECISION_ON_DONE: &str = "decision_on_done";
+
+/// The workflow rule that requires a card field, named by the setting `field`
+/// (`<schema>.<field>`), to have a value; with `this_write`, the write itself must send it.
+pub const REQUIRE_FIELD: &str = "require_field";
+/// The workflow rule, on done states only, that turns a finished card's note into a plan
+/// decision and reopens it when the card leaves the done class.
+pub const RECORD_DECISION: &str = "record_decision";
+
+/// Where a workflow rule is written.
+#[derive(Debug, Clone, Copy)]
+pub enum RulePlace<'a> {
+    State(&'a StateDef),
+    Transition(&'a TransitionDef),
+}
 
 /// A card module: a built-in schema, a behaviour-only module or a plugin.
 /// Modules are pure: no clock, no randomness and no I/O.
@@ -62,6 +77,24 @@ pub trait CardModule: Send + Sync + 'static {
         settings: &Map<String, Value>,
     ) -> Result<(), SettingsIssue> {
         known_settings(settings, &[])
+    }
+
+    /// The workflow rules this module provides; a plugin's are named `<plugin>.<name>`.
+    /// `check` and `validate` run where one applies, though the card's type may not list
+    /// the plugin.
+    fn rules(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Checks one of this module's rules where a workflow puts it: its settings, and
+    /// whether it may stand there. An issue with an empty key is about the rule itself.
+    fn check_rule(
+        &self,
+        rule: &RuleDef,
+        _place: RulePlace<'_>,
+        _workflow: &Workflow,
+    ) -> Result<(), SettingsIssue> {
+        known_settings(&rule.settings, &[])
     }
 
     /// The `card_index` paths this module writes, each under `<name>.`.
@@ -259,8 +292,8 @@ pub struct Write<'a> {
     pub source: Source,
     /// The owner's `--force`.
     pub force: bool,
-    /// Whether the request carries `pr` (a number or `null`).
-    pub pr_in_request: bool,
+    /// The card fields a status request sends, `null` included, as `<schema>.<field>`.
+    pub sent: &'a [&'a str],
     /// The card as stored; on create, a card with no fields.
     pub stored: &'a Card,
     pub writer: Writer<'a>,
@@ -281,15 +314,15 @@ pub struct Write<'a> {
 }
 
 /// A write as a module's hooks see it. Every module gets the same values except
-/// `behaviours`, and every hook the same except `card`.
+/// `behaviours` and `rules`, and every hook the same except `card`.
 #[derive(Debug, Clone, Copy)]
 pub struct WriteContext<'a> {
     pub op: Operation,
     pub source: Source,
     /// The owner's `--force`.
     pub force: bool,
-    /// Whether the request carries `pr` (a number or `null`).
-    pub pr_in_request: bool,
+    /// The card fields a status request sends, `null` included, as `<schema>.<field>`.
+    pub sent: &'a [&'a str],
     /// The card as stored; on create, a card with no fields.
     pub stored: &'a Card,
     /// The whole card with the request applied; in `validate`, the card about to be
@@ -301,6 +334,10 @@ pub struct WriteContext<'a> {
     pub new: &'a CardHead,
     /// The behaviours of this module the card's type turns on, with their settings.
     pub behaviours: &'a [&'a Behaviour],
+    /// This module's workflow rules for this write, besides the behaviours. Only a status
+    /// write has any: the rules of the state it leaves the card in, entered or not, then
+    /// those of the transition it takes. An import takes no transition.
+    pub rules: &'a [&'a RuleDef],
     pub writer: Writer<'a>,
     /// The workflow of the card's plan.
     pub workflow: &'a Workflow,
@@ -323,6 +360,11 @@ impl<'a> WriteContext<'a> {
     pub fn behaviour(&self, name: &str) -> Option<&'a Behaviour> {
         self.behaviours.iter().copied().find(|b| b.name == name)
     }
+
+    /// Whether the write moves the card to another state.
+    pub fn moves(&self) -> bool {
+        self.new.state != self.old.state
+    }
 }
 
 /// Refuses the first of `settings` whose key is not in `keys`.
@@ -331,7 +373,7 @@ pub fn known_settings(settings: &Map<String, Value>, keys: &[&str]) -> Result<()
         None => Ok(()),
         Some(key) => Err(SettingsIssue {
             key: key.clone(),
-            detail: "not a setting of this behaviour".into(),
+            detail: "not a known setting".into(),
         }),
     }
 }

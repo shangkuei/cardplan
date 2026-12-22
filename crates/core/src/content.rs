@@ -8,8 +8,8 @@ use crate::card::{Card, VERSION_KEY};
 use crate::error::{Error, FieldError, FieldReason};
 use crate::module::{
     Caller, CardHead, DECISION_ON_DONE, HookError, IndexRow, LinkGraph, LinkKind, Operation,
-    PlanDecision, PlanSettings, Registry, Reject, Source, TypeConfig, Write, Writer,
-    builtin_schema,
+    PlanDecision, PlanSettings, RECORD_DECISION, Registry, Reject, Source, TypeConfig, Write,
+    Writer, builtin_schema,
 };
 use crate::schema::{DataSchema, token};
 use crate::workflow::{StateClass, Workflow};
@@ -306,7 +306,7 @@ fn build(
             Source::Normal
         },
         force: false,
-        pr_in_request: false,
+        sent: &[],
         stored: &before,
         writer: input.writer,
         workflow: input.workflow,
@@ -319,7 +319,8 @@ fn build(
     let decided = registry.run(&write, draft, || Ok(()))?;
     // No module asks for effects when a card is created. An import gives a card its
     // source state at once; the server's snapshot mapping writes no type with the
-    // decision-on-done behaviour, so no imported card reaches this either.
+    // decision-on-done behaviour and no stored workflow has the `record_decision` rule,
+    // so no imported card reaches this either.
     if !decided.effects.is_empty() {
         return Err(ContentError::Bug(
             "a module asked for effects on create".into(),
@@ -567,7 +568,7 @@ pub fn edit(
         source: Source::Normal,
         // Force only means something when it let an active card merge.
         force: forced && op == Operation::Merge,
-        pr_in_request: false,
+        sent: &[],
         stored: card,
         writer: input.writer,
         workflow: input.workflow,
@@ -610,12 +611,7 @@ fn check_type_change(input: &EditInput<'_>, card: &Card, draft: &Card) -> Result
     if !open || input.decision_history {
         return Err(locked());
     }
-    let records = |c: &Card| {
-        CardHead::of(c)
-            .type_name
-            .and_then(|t| input.types.get(&t))
-            .is_some_and(|d| d.turns_on(DECISION_ON_DONE))
-    };
+    let records = |c: &Card| records_decision(input, c);
     let pointed_at = input
         .links
         .incoming
@@ -629,6 +625,15 @@ fn check_type_change(input: &EditInput<'_>, card: &Card, draft: &Card) -> Result
         return Err(locked());
     }
     Ok(())
+}
+
+/// Whether finishing `card` records a decision, by its workflow's rule or its type.
+fn records_decision(input: &EditInput<'_>, card: &Card) -> bool {
+    input.workflow.has_state_rule(RECORD_DECISION)
+        || CardHead::of(card)
+            .type_name
+            .and_then(|t| input.types.get(&t))
+            .is_some_and(|d| d.turns_on(DECISION_ON_DONE))
 }
 
 /// How a write changes the card's merge.
@@ -691,11 +696,7 @@ fn check_merge(
             if to == card.id || chain_reaches(input.merge_chain, to, card.id) {
                 return Err(invalid());
             }
-            let records = CardHead::of(draft)
-                .type_name
-                .and_then(|t| input.types.get(&t))
-                .is_some_and(|d| d.turns_on(DECISION_ON_DONE));
-            if records {
+            if records_decision(input, draft) {
                 return Err(invalid());
             }
             if target.plan_archived {
@@ -865,7 +866,7 @@ pub fn archive(
         op,
         source: Source::Normal,
         force: forced,
-        pr_in_request: false,
+        sent: &[],
         stored: card,
         writer: input.writer,
         workflow: input.workflow,

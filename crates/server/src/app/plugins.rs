@@ -52,6 +52,9 @@ impl Stored {
             RegistryError::DuplicateBehaviour(b) => {
                 format!("two modules provide the behaviour {b}")
             }
+            RegistryError::RuleOutsideNamespace { module, rule } => {
+                format!("plugin {module} provides the workflow rule {rule}, not {module}.<name>")
+            }
             RegistryError::SchemaNameClash(n) => format!(
                 "plugin {n} is named like the data schema {n} (in {})",
                 self.places(n, None)

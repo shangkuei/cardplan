@@ -8,8 +8,8 @@ use crate::card::Card;
 use crate::error::{Error, FieldError, FieldReason};
 use crate::module::{
     Caller, CardHead, Effect, HookError, InboxKind, IndexRow, LinkEnd, LinkGraph, LinkKind,
-    LinkedCard, Operation, PlanDecision, PlanSettings, ReadSpec, Registry, Reject, Source,
-    TypeConfig, Write, Writer, builtin_schema, gates_open, links_of,
+    LinkedCard, NOTE_FIELD, Operation, PR_FIELD, PlanDecision, PlanSettings, ReadSpec, Registry,
+    Reject, Source, TypeConfig, Write, Writer, builtin_schema, gates_open, links_of,
 };
 use crate::readiness::{CardStatus, LinkTarget, check_ready, readiness};
 use crate::schema::DataSchema;
@@ -306,11 +306,18 @@ pub fn decide(
         vec![]
     };
 
+    let sent: Vec<&str> = [
+        (request.pr.is_some(), PR_FIELD),
+        (request.note.is_some(), NOTE_FIELD),
+    ]
+    .into_iter()
+    .filter_map(|(sent, field)| sent.then_some(field))
+    .collect();
     let write = Write {
         op: Operation::Status,
         source: Source::Normal,
         force,
-        pr_in_request: request.pr.is_some(),
+        sent: &sent,
         stored: card,
         writer: input.writer,
         workflow,
@@ -462,7 +469,7 @@ pub fn import(
         op: Operation::Status,
         source: Source::Import,
         force: false,
-        pr_in_request: false,
+        sent: &[],
         stored: card,
         writer: input.writer,
         workflow: input.workflow,
