@@ -238,7 +238,8 @@ pub fn map(snapshot: &Value, plugins: &[&str]) -> Result<Import, Vec<Issue>> {
     if !cx.issues.is_empty() {
         return Err(cx.issues);
     }
-    let mapped: Vec<PlanImport> = mapped.into_iter().map(|(_, p)| p).collect();
+    let mut mapped: Vec<PlanImport> = mapped.into_iter().map(|(_, p)| p).collect();
+    database::follow_pr_workflow(&mut mapped);
     let (types, definition) = database::settings(&schema, &mapped);
     // The data schema's field names must not be the server's plugins' names either.
     if let Err(e) = SchemaDef::parse(&definition, Layer::Project, plugins) {

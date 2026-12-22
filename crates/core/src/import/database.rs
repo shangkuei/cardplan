@@ -11,7 +11,7 @@ use crate::workflow::Workflow;
 pub(super) const MERGED_INTO: &str = "mergedInto";
 
 /// The card kinds the source uses: the type each becomes, the shared opening text it
-/// starts with, and whether it asks for a pull request on review.
+/// starts with, and whether sessions handle it, with a pull request in review.
 const KINDS: [(&str, &str, bool); 6] = [
     ("code", "preamble", true),
     ("op", "op_preamble", false),
@@ -48,18 +48,33 @@ const DROPPED: [&str; 2] = ["status", "updatedAt"];
 /// Card keys the mapping reads itself.
 const CORE: [&str; 6] = ["title", "kind", "category", "phase", "deps", MERGED_INTO];
 
+/// Gives the types sessions handle a workflow that needs a PR, in the same states as the
+/// rest. The type settings are the project's, so every plan gets it, with cards of the
+/// type or not.
+pub(super) fn follow_pr_workflow(plans: &mut [PlanImport]) {
+    for (kind, _, session) in KINDS {
+        if !session || !plans.iter().any(|p| has_type(p, kind)) {
+            continue;
+        }
+        for plan in plans.iter_mut() {
+            let types = &mut plan.workflows.types;
+            types.insert(kind.to_owned(), Workflow::deferrable_pr());
+        }
+    }
+}
+
+fn has_type(plan: &PlanImport, kind: &str) -> bool {
+    plan.cards.iter().any(|c| c.type_name == kind)
+}
+
 /// The type settings and the data schema definition.
 pub(super) fn settings(schema: &str, plans: &[PlanImport]) -> (Value, Value) {
-    let used: BTreeSet<&str> = plans
-        .iter()
-        .flat_map(|p| p.cards.iter().map(|c| c.type_name.as_str()))
-        .collect();
     let types: Map<String, Value> = KINDS
         .iter()
-        .filter(|(kind, ..)| used.contains(kind))
-        .map(|(kind, preamble, pr)| {
+        .filter(|(kind, ..)| plans.iter().any(|p| has_type(p, kind)))
+        .map(|(kind, preamble, session)| {
             let mut def = json!({"schemas": [schema], "preamble": preamble});
-            if *pr {
+            if *session {
                 def["handled_by"] = json!("session");
             }
             ((*kind).to_owned(), def)
@@ -91,13 +106,6 @@ pub(super) fn plan(cx: &mut Cx, obj: &Map<String, Value>, at: &str, plan: &mut P
         let status = statuses.remove(&doc.id);
         if let Some(card) = card(cx, i, &at, &doc, status, &plan.slug) {
             plan.cards.push(card);
-        }
-    }
-    // Its session work needs a PR, in the same states as the rest.
-    for (kind, _, session) in KINDS {
-        if session && plan.cards.iter().any(|c| c.type_name == kind) {
-            let types = &mut plan.workflows.types;
-            types.insert(kind.to_owned(), Workflow::deferrable_pr());
         }
     }
     // The page shows its cards by code; that order is the source order.

@@ -442,7 +442,7 @@ mod tests {
         assert!(decide(vec![Effect::ReopenDecisions], "done", "review").is_ok());
         // Only the module that provides the rule, and only in a workflow with it.
         for (provides, workflow) in [
-            (false, Workflow::deferrable()),
+            (false, Workflow::deferrable_decide()),
             (true, Workflow::deferrable()),
         ] {
             let module = Decider(vec![record.clone()], provides);

@@ -221,8 +221,8 @@ impl TypeConfig {
     }
 
     /// Checks a change of one layer of type settings from these to `new`. A type
-    /// that has cards stays, and keeps every plugin it lists and every schema it applies; a schema it adds must fit the values its cards
-    /// already hold
+    /// that has cards stays, and keeps every plugin it lists and every schema it
+    /// applies; a schema it adds must fit the values its cards already hold
     /// (`nonconforming(type, schema)` names the cards that don't, and the refusal
     /// lists them). A changed `finish_targets` must still hold every existing
     /// finish link out of the type that the old targets held. A type with cards

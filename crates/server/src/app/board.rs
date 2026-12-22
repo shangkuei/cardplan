@@ -90,8 +90,8 @@ struct Sweep {
     others: HashMap<i64, HashMap<i64, CardHead>>,
     readable: HashMap<String, Option<Vec<i64>>>,
     lanes: HashMap<i64, HashMap<String, i64>>,
-    /// Who handles the cards, by plan and type; a plan whose type settings do not parse has no entry,
-    /// and neither has a type its settings do not define.
+    /// Who handles the cards, by plan and type; a plan whose type settings do not parse has
+    /// no entry, and neither has a type its settings do not define.
     handled_by: HashMap<i64, HashMap<String, HandledBy>>,
 }
 

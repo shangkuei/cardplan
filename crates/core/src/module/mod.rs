@@ -293,7 +293,8 @@ pub struct Write<'a> {
     pub links: Option<&'a LinkGraph>,
 }
 
-/// A write as a module's hooks see it. Every module gets the same values except `rules`, and every hook the same except `card`.
+/// A write as a module's hooks see it. Every module gets the same values except `rules`,
+/// and every hook the same except `card`.
 #[derive(Debug, Clone, Copy)]
 pub struct WriteContext<'a> {
     pub op: Operation,

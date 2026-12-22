@@ -202,7 +202,7 @@ async fn behaviours_of_types_become_workflows_and_who_handles_them() {
                             (3, 1, 'p3', 'custom'), (4, 2, 'x', 'merge')) p
               WHERE w.name = p.column4;
            INSERT INTO plan_workflow (plan_id, type, workflow_id)
-             SELECT 2, 'kept', id FROM workflow WHERE name = 'deferrable';
+             SELECT 2, 'kept', id FROM workflow WHERE name = 'merge';
            INSERT INTO schema_def (project_id, plan_id, name, body, updated_at) VALUES
              (1, NULL, 'type', '{"types": {
                "code": {"schemas": ["extra"], "behaviours": ["pr_on_review"]},
@@ -227,18 +227,24 @@ async fn behaviours_of_types_become_workflows_and_who_handles_them() {
         .iter()
         .map(|(plan, ty, name)| (*plan, ty.as_str(), name.as_str()))
         .collect();
-    // No built-in is `merge` with decisions, and a custom workflow has no counterpart.
+    // A type without cards takes a workflow with its rule where no built-in has the same
+    // states too: plan 1's `decide` and all of plan 3.
     assert_eq!(
         rows,
         [
             (1, "a-b.c", "merge-pr"),
             (1, "code", "merge-pr"),
+            (1, "decide", "deferrable-decide"),
             (1, "kept", "merge-pr"),
             (1, "local", "merge-pr"),
             (2, "a-b.c", "deferrable-pr"),
             (2, "code", "deferrable-pr"),
             (2, "decide", "deferrable-decide"),
-            (2, "kept", "deferrable"),
+            (2, "kept", "merge-pr"),
+            (3, "a-b.c", "deferrable-pr"),
+            (3, "code", "deferrable-pr"),
+            (3, "decide", "deferrable-decide"),
+            (3, "kept", "deferrable-pr"),
         ]
     );
     let bodies: Vec<String> = sqlx::query_scalar("SELECT body FROM schema_def ORDER BY id")
@@ -263,6 +269,53 @@ async fn behaviours_of_types_become_workflows_and_who_handles_them() {
             json!({"types": 3}),
         ]
     );
+}
+
+#[tokio::test]
+async fn a_type_whose_behaviours_no_built_in_workflow_keeps_stops_the_migration() {
+    for (workflow, ty, behaviours, fails) in [
+        ("merge", "decide", r#"["decision_on_done"]"#, true),
+        ("custom", "code", r#"["pr_on_review"]"#, true),
+        (
+            "deferrable",
+            "code",
+            r#"["pr_on_review", "decision_on_done"]"#,
+            true,
+        ),
+        ("deferrable", "default", r#"["pr_on_review"]"#, true),
+        ("deferrable", "decide", r#"["decision_on_done"]"#, false),
+        ("merge", "code", "[]", false),
+    ] {
+        let (store, migration) = before("0009_rules_replace_behaviours.sql").await;
+        let stored = format!(
+            r#"INSERT INTO workflow (id, name) VALUES (9, 'custom');
+               INSERT INTO project (id, slug, name, created_at) VALUES (1, 'demo', 'Demo', 't');
+               INSERT INTO plan (id, project_id, slug, title, workflow_id, created_at, updated_at)
+                 SELECT 1, 1, 'p1', 'P1', id, 't', 't' FROM workflow WHERE name = '{workflow}';
+               INSERT INTO schema_def (project_id, plan_id, name, body, updated_at) VALUES
+                 (1, NULL, 'type', '{{"types": {{"{ty}": {{"behaviours": {behaviours}}}}}}}', 't');
+               INSERT INTO card (id, code, title, fields) VALUES
+                 (1, 'A1', 'A1', '{{"plan": {{"_v": 1, "project_id": 1, "plan_id": 1}},
+                   "type": {{"_v": 1, "name": "{ty}"}}, "workflow": {{"_v": 1, "state": "todo"}},
+                   "lifecycle": {{"_v": 1}}, "links": {{"_v": 1, "items": []}},
+                   "audit": {{"updated_at": "t"}}}}');"#
+        );
+        exec(&store, &stored).await;
+        let done = sqlx::raw_sql(sqlx::AssertSqlSafe(migration))
+            .execute(store.pool())
+            .await;
+        assert_eq!(
+            done.is_err(),
+            fails,
+            "{workflow} {ty} {behaviours}: {done:?}"
+        );
+        if let Err(e) = done {
+            assert!(
+                e.to_string().contains("workflow_with_the_same_rules"),
+                "{e}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

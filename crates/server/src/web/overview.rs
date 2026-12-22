@@ -51,7 +51,6 @@ struct PlanLine {
     project: String,
     slug: String,
     title: String,
-    /// `None` when its project's schemas could not be read (logged).
     stats: Counts,
 }
 

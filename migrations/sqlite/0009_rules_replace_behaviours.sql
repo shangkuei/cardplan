@@ -1,17 +1,47 @@
--- Workflow rules replace the behaviours of type settings. A type with a behaviour follows
--- the built-in workflow with the same rule, in every plan that gives it no other, and
--- `handled_by` keeps who does its work.
-INSERT OR IGNORE INTO plan_workflow (plan_id, type, workflow_id)
-  SELECT p.id, t.key, ruled.id
-    FROM schema_def d
-    JOIN plan p ON p.project_id = d.project_id AND (d.plan_id IS NULL OR d.plan_id = p.id)
-    JOIN workflow plain ON plain.id = p.workflow_id,
-         json_each(d.body, '$.types') t,
-         json_each(d.body, t.fullkey || '.behaviours') b
-    JOIN workflow ruled ON ruled.name = plain.name ||
-         CASE CASE b.type WHEN 'object' THEN json_extract(b.value, '$.name') ELSE b.value END
-           WHEN 'pr_on_review' THEN '-pr' WHEN 'decision_on_done' THEN '-decide' END
-   WHERE d.name = 'type';
+-- Workflow rules replace the behaviours of type settings. In every plan, a type with a
+-- behaviour moves to the built-in workflow that adds the same rule to the one it follows,
+-- and `handled_by` keeps who does its work.
+--
+-- Where no built-in has the same states and the rule, a type without cards takes one with
+-- the rule. With cards, with both behaviours, or named `default` (the key of the plan's
+-- own workflow), nothing stored could keep the rule, so the migration fails on the
+-- NOT NULL column and changes nothing.
+CREATE TABLE type_with_behaviours (
+  plan_id                      INTEGER NOT NULL,
+  type                         TEXT    NOT NULL,
+  workflow_with_the_same_rules INTEGER NOT NULL
+) STRICT;
+
+INSERT INTO type_with_behaviours
+  SELECT o.plan_id, o.type, (
+         SELECT id FROM workflow WHERE name = CASE
+           WHEN o.type = 'default' OR (o.pr AND o.decides) THEN NULL
+           WHEN o.pr AND w.name IN ('merge', 'merge-pr') THEN 'merge-pr'
+           WHEN o.pr AND w.name IN ('deferrable', 'deferrable-pr') THEN 'deferrable-pr'
+           WHEN o.decides AND w.name IN ('deferrable', 'deferrable-decide') THEN 'deferrable-decide'
+           WHEN EXISTS (SELECT 1 FROM card c WHERE c.plan_id = o.plan_id AND c.type = o.type) THEN NULL
+           WHEN o.pr THEN 'deferrable-pr'
+           ELSE 'deferrable-decide' END)
+    FROM (SELECT b.plan_id, b.type, b.workflow_id,
+                 max(b.name = 'pr_on_review') AS pr, max(b.name = 'decision_on_done') AS decides
+            FROM (SELECT p.id AS plan_id, t.key AS type,
+                         coalesce(m.workflow_id, p.workflow_id) AS workflow_id,
+                         CASE e.type WHEN 'object' THEN json_extract(e.value, '$.name')
+                                     ELSE e.value END AS name
+                    FROM schema_def d
+                    JOIN plan p ON p.project_id = d.project_id
+                               AND (d.plan_id IS NULL OR d.plan_id = p.id)
+                    JOIN json_each(d.body, '$.types') t
+                    JOIN json_each(d.body, t.fullkey || '.behaviours') e
+                    LEFT JOIN plan_workflow m ON m.plan_id = p.id AND m.type = t.key
+                   WHERE d.name = 'type') b
+           WHERE b.name IN ('pr_on_review', 'decision_on_done')
+           GROUP BY b.plan_id, b.type) o
+    JOIN workflow w ON w.id = o.workflow_id;
+
+INSERT OR REPLACE INTO plan_workflow (plan_id, type, workflow_id)
+  SELECT plan_id, type, workflow_with_the_same_rules FROM type_with_behaviours;
+DROP TABLE type_with_behaviours;
 
 UPDATE schema_def
    SET body = json_set(body, '$.types', json((

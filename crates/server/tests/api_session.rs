@@ -13,9 +13,9 @@ use tower::ServiceExt;
 
 const A1: &str = "/api/v1/cards/demo/A1";
 
-/// The fixture with roles on `extra`, the `preamble` on `code`, a pull
-/// request in review for `code`, preambles on p1, and in p1: A0 (`review`), A2 (waits on A1 and A0), A3 (waits on
-/// A1 only), D1 (type `decide`, a finish link from A1 to it, decided), plus a start link
+/// The fixture with roles on `extra`, the `preamble` on `code`, a pull request in review for
+/// `code`, preambles on p1, and in p1: A0 (`review`), A2 (waits on A1 and A0), A3 (waits
+/// on A1 only), D1 (type `decide`, a finish link from A1 to it, decided), plus a start link
 /// from B2 (p2) to A1, two decisions of p1 and reservations of A1.
 async fn setup() -> Server {
     let s = server().await;

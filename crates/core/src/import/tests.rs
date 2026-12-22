@@ -196,6 +196,19 @@ fn lanes_and_decisions_the_export_took_from_the_page_are_kept() {
 }
 
 #[test]
+fn a_plan_without_code_cards_gets_their_workflow_too() {
+    let mut snapshot = database();
+    let mut second = snapshot["plans"][0].clone();
+    second["slug"] = json!("second");
+    second["collections"] = json!({"cards": [], "status": []});
+    snapshot["plans"].as_array_mut().unwrap().push(second);
+    let import = ok(&snapshot);
+    for plan in &import.plans {
+        assert_eq!(plan.workflows.of(Some("code")).name(), "deferrable-pr");
+    }
+}
+
+#[test]
 fn the_database_settings_parse_as_type_settings_and_a_data_schema() {
     let import = ok(&database());
     let types = TypeConfig::parse(&import.types, &[]).expect("type settings");
