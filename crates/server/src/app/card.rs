@@ -437,12 +437,14 @@ async fn index_value<S: ReadStore>(
     else {
         return not_indexed();
     };
-    let scalar = match def.ty {
-        FieldType::Scalar(t) | FieldType::Array(t) => t,
+    let (scalar, format) = match def.ty {
+        FieldType::Scalar(t) => (t, def.format),
+        FieldType::Array(t) => (t, def.items.format),
     };
     let at = format!("?f.{path}");
     let value = match scalar {
-        ScalarType::String => Some(raw.to_owned()),
+        // A time in another offset finds the moment it names.
+        ScalarType::String => format.map_or_else(|| Some(raw.to_owned()), |f| f.normalize(raw)),
         ScalarType::Boolean => matches!(raw, "true" | "false").then(|| raw.to_owned()),
         // JSON parsing allows spaces around a number; a filter value does not.
         ScalarType::Integer | ScalarType::Number if raw.trim() != raw => None,
@@ -462,7 +464,10 @@ async fn index_value<S: ReadStore>(
         Some(v) => Ok(Some(v)),
         None => Err(invalid(
             &at,
-            &format!("expected a value of type {}", def.ty),
+            &match format {
+                Some(f) => format!("expected a value of format {}", f.as_str()),
+                None => format!("expected a value of type {}", def.ty),
+            },
         )),
     })
 }

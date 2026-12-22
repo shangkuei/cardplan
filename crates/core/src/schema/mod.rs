@@ -5,11 +5,13 @@ mod validate;
 
 use std::fmt;
 
+use crate::import::time;
+
 pub use compat::{
     check_compatible_change, check_initial_extension, check_plan_change, check_project_change,
 };
 pub(crate) use def::token;
-pub use def::{FieldDef, Layer, SchemaDef, check_field_name, check_schema_name};
+pub use def::{FieldDef, Layer, Options, SchemaDef, check_field_name, check_schema_name};
 pub use merge::{DataSchema, Field, check_type_roles, merge};
 
 /// The `ifVersion` key of the card title, which belongs to no schema.
@@ -72,6 +74,46 @@ impl fmt::Display for FieldType {
             Self::Scalar(s) => f.write_str(s.as_str()),
             Self::Array(s) => write!(f, "array<{}>", s.as_str()),
         }
+    }
+}
+
+/// What a string holds beyond being text, the `format` keyword.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Format {
+    /// A calendar day, `YYYY-MM-DD`.
+    Date,
+    /// A moment, kept in the one form the store's own times have (UTC, milliseconds).
+    DateTime,
+}
+
+impl Format {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "date" => Self::Date,
+            "date-time" => Self::DateTime,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Date => "date",
+            Self::DateTime => "date-time",
+        }
+    }
+
+    /// `text` in the form a card stores: a date as it is, a date-time of any offset as
+    /// UTC. `None` when it is not a value of this format.
+    pub fn normalize(self, text: &str) -> Option<String> {
+        match self {
+            Self::Date => time::is_date(text).then(|| text.to_owned()),
+            Self::DateTime => time::normalize(text),
+        }
+    }
+
+    /// Whether `text` is a value of this format in the form a card stores.
+    pub fn is_stored(self, text: &str) -> bool {
+        self.normalize(text).as_deref() == Some(text)
     }
 }
 

@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use super::def::{check_keywords, issue_at, scalar_matches, token};
-use super::{FieldDef, FieldType, Role, SchemaDef};
+use super::def::{check_keywords, issue_at, option_fits, token};
+use super::{FieldDef, FieldType, Format, Options, Role, ScalarType, SchemaDef};
 use crate::error::{Error, Incompatibility, IncompatibleReason};
 
 /// A data schema after merging the project layer with a plan's extension.
@@ -21,6 +21,9 @@ pub struct DataSchema {
 pub struct Field {
     pub ty: FieldType,
     pub enum_values: Option<Vec<Value>>,
+    pub format: Option<Format>,
+    /// What each element of an array must meet.
+    pub items: Options,
     pub max_length: Option<u64>,
     pub max_items: Option<u64>,
     pub title: Option<String>,
@@ -80,6 +83,8 @@ pub fn merge(
             Field {
                 ty,
                 enum_values: def.enum_values,
+                format: def.format,
+                items: def.items,
                 max_length: def.max_length,
                 max_items: def.max_items,
                 title: def.title,
@@ -135,28 +140,27 @@ fn merge_field(
         ));
         return None;
     }
-    // Check the plan's own values before intersecting hides them.
-    if let (Some(FieldType::Scalar(ty)), Some(values)) = (p.ty, &q.enum_values) {
-        let before = issues.len();
-        for (i, v) in values.iter().enumerate() {
-            if !scalar_matches(ty, v) {
-                issues.push(issue_at(
-                    format!("{path}/enum/{i}"),
-                    IncompatibleReason::BadEnumValue,
-                ));
-            }
-        }
-        if issues.len() > before {
-            return None;
-        }
-    }
-    let enum_values = match (&p.enum_values, &q.enum_values) {
-        (Some(a), Some(b)) => {
-            // An empty intersection is reported by `check_keywords`.
-            let both: Vec<Value> = a.iter().filter(|v| contains(b, v)).cloned().collect();
-            Some(both)
-        }
-        (a, b) => a.clone().or_else(|| b.clone()),
+    let (scalar, element) = match p.ty {
+        Some(FieldType::Scalar(s)) => (Some(s), None),
+        Some(FieldType::Array(s)) => (None, Some(s)),
+        None => (None, None),
+    };
+    let own = merge_options(
+        scalar,
+        (&p.enum_values, p.format),
+        (&q.enum_values, q.format),
+        path,
+        issues,
+    );
+    let items = merge_options(
+        element,
+        (&p.items.enum_values, p.items.format),
+        (&q.items.enum_values, q.items.format),
+        &format!("{path}/items"),
+        issues,
+    );
+    let (Some(own), Some(items)) = (own, items) else {
+        return None;
     };
     let role = match (p.role, q.role) {
         (Some(a), Some(b)) if a != b => {
@@ -170,7 +174,9 @@ fn merge_field(
     };
     Some(FieldDef {
         ty: p.ty,
-        enum_values,
+        enum_values: own.enum_values,
+        format: own.format,
+        items,
         max_length: min_limit(p.max_length, q.max_length),
         max_items: min_limit(p.max_items, q.max_items),
         // Only the project layer sets display text.
@@ -178,6 +184,54 @@ fn merge_field(
         description: p.description.clone(),
         indexed: p.indexed || q.indexed,
         role,
+    })
+}
+
+/// Merges the `enum` and `format` two layers give one value of type `ty`, or `None`
+/// with an issue when they clash.
+fn merge_options(
+    ty: Option<ScalarType>,
+    (p_enum, p_format): (&Option<Vec<Value>>, Option<Format>),
+    (q_enum, q_format): (&Option<Vec<Value>>, Option<Format>),
+    path: &str,
+    issues: &mut Vec<Incompatibility>,
+) -> Option<Options> {
+    let format = match (p_format, q_format) {
+        (Some(a), Some(b)) if a != b => {
+            issues.push(issue_at(
+                format!("{path}/format"),
+                IncompatibleReason::FormatConflict,
+            ));
+            return None;
+        }
+        (a, b) => a.or(b),
+    };
+    // Check the plan's own values before intersecting hides them.
+    if let (Some(ty), Some(values)) = (ty, q_enum) {
+        let before = issues.len();
+        for (i, v) in values.iter().enumerate() {
+            if !option_fits(ty, format, v) {
+                issues.push(issue_at(
+                    format!("{path}/enum/{i}"),
+                    IncompatibleReason::BadEnumValue,
+                ));
+            }
+        }
+        if issues.len() > before {
+            return None;
+        }
+    }
+    let enum_values = match (p_enum, q_enum) {
+        (Some(a), Some(b)) => {
+            // An empty intersection is reported by `check_keywords`.
+            let both: Vec<Value> = a.iter().filter(|v| contains(b, v)).cloned().collect();
+            Some(both)
+        }
+        (a, b) => a.clone().or_else(|| b.clone()),
+    };
+    Some(Options {
+        enum_values,
+        format,
     })
 }
 

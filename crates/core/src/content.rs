@@ -271,6 +271,7 @@ fn build(
             .iter()
             .find(|s| s.name == *name)
             .ok_or_else(|| ContentError::Bug(format!("schema {name} is applied but not given")))?;
+        let value = &schema.stored_form(value);
         schema
             .validate_request(value, &path)
             .map_err(ContentError::Invalid)?;
@@ -468,7 +469,9 @@ pub fn edit(
             continue;
         }
         let path = format!("/fields/{}", token(name));
-        if let Some(schema) = input.schemas.iter().find(|s| s.name == *name) {
+        let schema = input.schemas.iter().find(|s| s.name == *name);
+        let value = &schema.map_or_else(|| value.clone(), |s| s.stored_form(value));
+        if let Some(schema) = schema {
             schema
                 .validate_request(value, &path)
                 .map_err(ContentError::Invalid)?;

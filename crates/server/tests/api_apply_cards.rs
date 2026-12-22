@@ -1212,3 +1212,46 @@ async fn a_type_listing_an_undefined_schema_refuses_its_cards_by_code() {
     }
     assert_eq!(s.events().await.len(), events);
 }
+
+#[tokio::test]
+async fn a_file_with_another_offset_applies_again_after_its_own_apply() {
+    let s = server().await;
+    let (status, body) = s
+        .put(
+            "/api/v1/schemas/demo/extra",
+            &s.owner,
+            "s1",
+            json!({"definition": {"properties": {
+                "model": {"type": "string"},
+                "at": {"type": "string", "format": "date-time"}
+            }}, "ifVersion": 1}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let file = |extra: &str| {
+        format!(
+            "cards:
+  - code: A1
+    title: One
+    versions: {{title: 1, extra: 1, links: 1}}
+    fields:
+      extra: {{at: '2026-12-31T18:00:00+08:00'}}
+{extra}"
+        )
+    };
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w1"), &file("")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let a1 = card(&s, "A1").await;
+    assert_eq!(a1["fields"]["extra"]["at"], "2026-12-31T10:00:00.000Z");
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w2"), &file("")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"]["cards"]["changed"], json!([]));
+    // A refusal the core makes later (a cycle) is not turned into a conflict on the
+    // time, which is as stored.
+    let cycle = "      links: {items: [{to: N1, kind: start}]}
+  - {code: N1, title: New, fields: {type: {name: code}, links: {items: [{to: A1, kind: start}]}}}
+";
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w3"), &file(cycle)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "link_cycle", "{body}");
+}

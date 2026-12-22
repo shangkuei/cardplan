@@ -1,6 +1,6 @@
 use cardplan_core::error::{Error, IncompatibleReason};
 use cardplan_core::schema::{
-    FieldType, Layer, Role, ScalarType, SchemaDef, check_field_name, check_schema_name,
+    FieldType, Format, Layer, Role, ScalarType, SchemaDef, check_field_name, check_schema_name,
 };
 use serde_json::json;
 
@@ -438,6 +438,100 @@ fn schema_title_and_description_must_be_strings() {
         vec![
             ("/description".into(), IncompatibleReason::Malformed),
             ("/title".into(), IncompatibleReason::Malformed),
+        ]
+    );
+}
+
+#[test]
+fn array_items_take_an_enum_and_strings_take_a_format() {
+    let def = SchemaDef::parse(
+        &json!({"properties": {
+            "due": {"type": "string", "format": "date"},
+            "at": {"type": "string", "format": "date-time"},
+            "tags": {"type": "array", "items": {"type": "string", "enum": ["bug", "docs"]}},
+            "days": {"type": "array", "items": {"type": "string", "format": "date"}}
+        }}),
+        Layer::Project,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(def.properties["due"].format, Some(Format::Date));
+    assert_eq!(def.properties["at"].format, Some(Format::DateTime));
+    assert_eq!(
+        def.properties["tags"].items.enum_values,
+        Some(vec![json!("bug"), json!("docs")])
+    );
+    assert_eq!(def.properties["tags"].enum_values, None);
+    assert_eq!(def.properties["days"].items.format, Some(Format::Date));
+}
+
+#[test]
+fn formats_and_item_options_must_fit_the_field() {
+    let err = SchemaDef::parse(
+        &json!({"properties": {
+            "a": {"type": "string", "format": "uri"},
+            "b": {"type": "string", "format": 1},
+            "c": {"type": "integer", "format": "date"},
+            "d": {"type": "array", "items": {"type": "string"}, "format": "date"},
+            "e": {"type": "array", "items": {"type": "integer", "format": "date"}},
+            "f": {"type": "array", "items": {"type": "integer", "enum": [1, "x"]}},
+            "g": {"type": "array", "items": {"type": "string", "enum": []}},
+            "h": {"type": "array", "items": {"type": "string", "enum": "x"}},
+            "i": {"type": "string", "format": "date", "enum": ["2026-12-31", "soon"]},
+            "j": {"type": "array", "items": {"type": "string", "format": "date", "enum": ["soon"]}},
+            "k": {"type": "string", "items": {"enum": ["x"]}}
+        }}),
+        Layer::Project,
+        &[],
+    )
+    .unwrap_err();
+    use IncompatibleReason as R;
+    let at = |path: &str, reason| (format!("/properties/{path}"), reason);
+    assert_eq!(
+        reasons(err),
+        vec![
+            at("a/format", R::UnknownFormat("uri".into())),
+            at("b/format", R::Malformed),
+            at("c/format", R::KeywordNotForType("format".into())),
+            at("d/format", R::KeywordNotForType("format".into())),
+            at("e/items/format", R::KeywordNotForType("format".into())),
+            at("f/items/enum/1", R::BadEnumValue),
+            at("g/items/enum", R::EmptyEnum),
+            at("h/items/enum", R::Malformed),
+            at("i/enum/1", R::BadEnumValue),
+            at("j/items/enum/0", R::BadEnumValue),
+            at("k/items", R::UnsupportedKeyword("items".into())),
+        ]
+    );
+}
+
+#[test]
+fn a_plan_field_may_write_items_without_types() {
+    let schema = json!({"properties": {"tags": {"items": {"enum": ["bug"]}}}});
+    let plan = SchemaDef::parse(&schema, Layer::Plan, &[]).unwrap();
+    assert_eq!(plan.properties["tags"].ty, None);
+    assert_eq!(
+        plan.properties["tags"].items.enum_values,
+        Some(vec![json!("bug")])
+    );
+
+    let err = SchemaDef::parse(
+        &json!({"properties": {
+            "a": {"items": {"type": "string", "enum": ["bug"]}},
+            "b": {"items": ["bug"]}
+        }}),
+        Layer::Plan,
+        &[],
+    )
+    .unwrap_err();
+    assert_eq!(
+        reasons(err),
+        vec![
+            (
+                "/properties/a/items/type".into(),
+                IncompatibleReason::UnsupportedKeyword("type".into())
+            ),
+            ("/properties/b/items".into(), IncompatibleReason::Malformed),
         ]
     );
 }

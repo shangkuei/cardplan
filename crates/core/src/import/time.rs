@@ -82,6 +82,11 @@ pub fn normalize(text: &str) -> Option<String> {
     ))
 }
 
+/// Whether `text` is a day that exists, written `YYYY-MM-DD`.
+pub fn is_date(text: &str) -> bool {
+    text.len() == 10 && normalize(&format!("{text}T00:00:00Z")).is_some()
+}
+
 fn leap(year: i64) -> bool {
     year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
 }

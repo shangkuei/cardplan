@@ -506,3 +506,128 @@ fn a_new_project_schema_with_existing_plan_extensions_is_refused() {
         )]
     );
 }
+
+#[test]
+fn item_options_only_grow_and_a_format_never_changes() {
+    use IncompatibleReason as R;
+    let list = |items: Value| json!({"type": "array", "items": items});
+    let options = |values: Value| list(json!({"type": "string", "enum": values}));
+    let plain = || list(json!({"type": "string"}));
+    let date = || json!({"type": "string", "format": "date"});
+    let text = || json!({"type": "string"});
+    let change = |old: Value, new: Value| {
+        check_compatible_change(
+            &project(json!({"properties": {"f": old}})),
+            &project(json!({"properties": {"f": new}})),
+        )
+    };
+    assert!(change(options(json!(["a"])), options(json!(["b", "a"]))).is_ok());
+    assert!(change(date(), date()).is_ok());
+    for (old, new, path, reason) in [
+        (
+            options(json!(["a", "b"])),
+            options(json!(["a"])),
+            "items/enum",
+            R::EnumNarrowed,
+        ),
+        (
+            plain(),
+            options(json!(["a"])),
+            "items/enum",
+            R::EnumNarrowed,
+        ),
+        (
+            options(json!(["a"])),
+            plain(),
+            "items/enum",
+            R::ChangeNotAllowed("enum".into()),
+        ),
+        (
+            text(),
+            date(),
+            "format",
+            R::ChangeNotAllowed("format".into()),
+        ),
+        (
+            date(),
+            text(),
+            "format",
+            R::ChangeNotAllowed("format".into()),
+        ),
+        (
+            date(),
+            json!({"type": "string", "format": "date-time"}),
+            "format",
+            R::ChangeNotAllowed("format".into()),
+        ),
+        (
+            plain(),
+            list(date()),
+            "items/format",
+            R::ChangeNotAllowed("format".into()),
+        ),
+    ] {
+        assert_eq!(
+            single(change(old.clone(), new.clone()).unwrap_err()),
+            (format!("/properties/f/{path}"), reason),
+            "{old} -> {new}"
+        );
+    }
+}
+
+#[test]
+fn a_first_extension_may_add_a_format_or_item_options_that_cards_fit() {
+    let p = project(json!({"properties": {
+        "due": {"type": "string"},
+        "tags": {"type": "array", "items": {"type": "string"}}
+    }}));
+    let ext = plan(json!({"properties": {
+        "due": {"format": "date"},
+        "tags": {"items": {"enum": ["bug"]}}
+    }}));
+    let fits = json!({"due": "2026-12-31", "tags": ["bug"], "_v": 1});
+    let bad_due = json!({"due": "next week"});
+    let bad_tag = json!({"tags": ["bug", "other"]});
+    assert!(
+        check_initial_extension("extra", &p, &ext, &[("K1", Some(&fits)), ("K2", None)]).is_ok()
+    );
+    let got = check_initial_extension(
+        "extra",
+        &p,
+        &ext,
+        &[
+            ("K1", Some(&fits)),
+            ("K2", Some(&bad_due)),
+            ("K3", Some(&bad_tag)),
+        ],
+    );
+    assert_eq!(
+        single(got.unwrap_err()).1,
+        IncompatibleReason::CardsDoNotConform(vec!["K2".into(), "K3".into()])
+    );
+    // Once the plan has an extension, neither may be added to a field.
+    let empty = plan(json!({"properties": {}}));
+    let paths: Vec<_> = reasons(check_plan_change("extra", &p, &empty, &ext).unwrap_err())
+        .into_iter()
+        .map(|(_, path, _)| path)
+        .collect();
+    assert_eq!(
+        paths,
+        ["/properties/due/format", "/properties/tags/items/enum"]
+    );
+}
+
+#[test]
+fn a_project_may_not_put_a_format_on_a_field_a_plan_defines() {
+    let old = project(json!({"properties": {}}));
+    let new = project(json!({"properties": {"due": {"type": "string", "format": "date"}}}));
+    let ext = plan(json!({"properties": {"due": {"type": "string"}}}));
+    assert_eq!(
+        reasons(check_project_change("extra", Some(&old), &new, &[("p1", &ext)]).unwrap_err()),
+        vec![(
+            Some("p1".into()),
+            "/properties/due/format".into(),
+            IncompatibleReason::ChangeNotAllowed("format".into())
+        )]
+    );
+}

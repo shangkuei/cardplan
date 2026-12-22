@@ -1,6 +1,6 @@
 use cardplan_core::error::{Error, IncompatibleReason};
 use cardplan_core::schema::{
-    FieldType, Layer, Role, ScalarType, SchemaDef, check_type_roles, merge,
+    FieldType, Format, Layer, Role, ScalarType, SchemaDef, check_type_roles, merge,
 };
 use serde_json::{Value, json};
 
@@ -271,4 +271,103 @@ fn a_project_field_without_a_type_is_refused_not_dropped() {
         single(merge("extra", Some(&p), None).unwrap_err()),
         ("/properties/a".into(), IncompatibleReason::MissingType)
     );
+}
+
+#[test]
+fn item_options_intersect_and_a_format_comes_from_either_layer() {
+    let p = project(json!({"properties": {
+        "tags": {"type": "array", "items": {"type": "string", "enum": ["a", "b", "c"]}},
+        "open": {"type": "array", "items": {"type": "string"}},
+        "days": {"type": "array", "items": {"type": "string"}},
+        "due": {"type": "string", "format": "date"},
+        "at": {"type": "string"}
+    }}));
+    let q = plan(json!({"properties": {
+        "tags": {"items": {"enum": ["c", "a", "z"]}},
+        "open": {"items": {"enum": ["x"]}},
+        "days": {"items": {"format": "date"}},
+        "due": {"format": "date", "x-indexed": true},
+        "at": {"format": "date-time"}
+    }}));
+    let merged = merge("extra", Some(&p), Some(&q)).unwrap();
+    let field = |name: &str| &merged.fields[name];
+    assert_eq!(
+        field("tags").items.enum_values,
+        Some(vec![json!("a"), json!("c")])
+    );
+    assert_eq!(field("open").items.enum_values, Some(vec![json!("x")]));
+    assert_eq!(field("days").items.format, Some(Format::Date));
+    assert_eq!(field("due").format, Some(Format::Date));
+    assert_eq!(field("at").format, Some(Format::DateTime));
+}
+
+#[test]
+fn layers_that_disagree_on_items_or_format_do_not_merge() {
+    use IncompatibleReason as R;
+    let p = project(json!({"properties": {
+        "tags": {"type": "array", "items": {"type": "string", "enum": ["a"]}},
+        "days": {"type": "array", "items": {"type": "string", "format": "date"}},
+        "due": {"type": "string", "format": "date"},
+        "pick": {"type": "string", "enum": ["2026-12-31", "soon"]},
+        "text": {"type": "string"},
+        "n": {"type": "integer"}
+    }}));
+    for (field, layer, path, reason) in [
+        (
+            "tags",
+            json!({"items": {"enum": ["b"]}}),
+            "items/enum",
+            R::EmptyEnum,
+        ),
+        (
+            "tags",
+            json!({"items": {"enum": [1]}}),
+            "items/enum/0",
+            R::BadEnumValue,
+        ),
+        (
+            "tags",
+            json!({"enum": ["a"]}),
+            "enum",
+            R::KeywordNotForType("enum".into()),
+        ),
+        (
+            "days",
+            json!({"items": {"format": "date-time"}}),
+            "items/format",
+            R::FormatConflict,
+        ),
+        (
+            "days",
+            json!({"items": {"enum": ["soon"]}}),
+            "items/enum/0",
+            R::BadEnumValue,
+        ),
+        (
+            "due",
+            json!({"format": "date-time"}),
+            "format",
+            R::FormatConflict,
+        ),
+        ("pick", json!({"format": "date"}), "enum/1", R::BadEnumValue),
+        (
+            "text",
+            json!({"items": {"enum": ["a"]}}),
+            "items",
+            R::KeywordNotForType("items".into()),
+        ),
+        (
+            "n",
+            json!({"format": "date"}),
+            "format",
+            R::KeywordNotForType("format".into()),
+        ),
+    ] {
+        let q = plan(json!({"properties": {field: layer}}));
+        assert_eq!(
+            single(merge("extra", Some(&p), Some(&q)).unwrap_err()),
+            (format!("/properties/{field}/{path}"), reason),
+            "{layer}"
+        );
+    }
 }
