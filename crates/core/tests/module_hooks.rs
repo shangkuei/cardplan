@@ -165,6 +165,54 @@ fn pr_required_applies_only_to_types_with_the_behaviour() {
 }
 
 #[test]
+fn a_pr_is_required_from_the_stage_on_in_every_workflow() {
+    let run = |workflow: &Workflow, on: Value, from: &str, to: &str| {
+        let types = json!({"types": {"code": {"behaviours": [on]}}});
+        let case = Case {
+            workflow: workflow.clone(),
+            types: TypeConfig::parse(&types, &[]).unwrap(),
+            ..Case::status()
+        };
+        case.run(
+            &card("code", from, None, None),
+            card("code", to, None, None),
+        )
+    };
+    let at = |stage: &str| json!({"name": "pr_on_review", "settings": {"stage": stage}});
+    for workflow in Workflow::builtins() {
+        let done = workflow.done_state();
+        for on in [json!("pr_on_review"), at("review")] {
+            run(&workflow, on.clone(), "todo", "doing").unwrap();
+            let entering = run(&workflow, on.clone(), "doing", "review");
+            assert_eq!(rejected(entering), "pr_required");
+            // A card already in review without a PR, by force or a changed type.
+            let finishing = run(&workflow, on, "review", done);
+            assert_eq!(rejected(finishing), "pr_required");
+        }
+        run(&workflow, at("done"), "doing", "review").unwrap();
+        let finishing = run(&workflow, at("done"), "review", done);
+        assert_eq!(rejected(finishing), "pr_required");
+    }
+
+    // The mark decides, not the name `review`.
+    let marking = |marked: &str| {
+        let mut def = Workflow::merge().to_def();
+        for s in &mut def.states {
+            s.review = s.key == marked;
+        }
+        Workflow::new(def).unwrap()
+    };
+    let other = marking("doing");
+    let entering = run(&other, json!("pr_on_review"), "todo", "doing");
+    assert_eq!(rejected(entering), "pr_required");
+    for workflow in [other, marking("none")] {
+        run(&workflow, json!("pr_on_review"), "doing", "review").unwrap();
+        let finishing = run(&workflow, json!("pr_on_review"), "review", "merged");
+        assert_eq!(rejected(finishing), "pr_required");
+    }
+}
+
+#[test]
 fn pr_required_is_skipped_by_force_import_and_other_operations() {
     let old = card("code", "doing", None, None);
     for case in [
@@ -768,7 +816,8 @@ impl Watcher {
             "count": [count(ctx.stored), count(ctx.card)],
             "states": [ctx.old.state, ctx.new.state],
             "data": ctx.data.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
-            "behaviours": ctx.behaviours,
+            "behaviours": ctx.behaviours.iter().map(|b| b.to_json()).collect::<Vec<_>>(),
+            "loud": ctx.behaviour("watch").map(|b| b.settings["loud"].clone()),
             "decisions": ctx.decisions.unwrap().iter().map(|d| d.ord).collect::<Vec<_>>(),
         });
         self.0.lock().unwrap().push(seen.to_string());
@@ -800,7 +849,8 @@ fn every_write_hook_sees_the_same_context() {
         .insert("extra".into(), json!({"_v": 2, "count": 2}));
     let case = Case {
         types: TypeConfig::parse(
-            &json!({"types": {"code": {"behaviours": ["pr_on_review", "watch"]}}}),
+            &json!({"types": {"code": {"behaviours": [
+                "pr_on_review", {"name": "watch", "settings": {"loud": true}}]}}}),
             &[],
         )
         .unwrap(),
@@ -829,7 +879,8 @@ fn every_write_hook_sees_the_same_context() {
             "count": [1, count],
             "states": ["todo", "doing"],
             "data": ["info"],
-            "behaviours": ["watch"],
+            "behaviours": [{"name": "watch", "settings": {"loud": true}}],
+            "loud": true,
             "decisions": [4],
         })
     };

@@ -269,6 +269,7 @@ pub(super) fn workflow_from(rows: &WorkflowRows) -> Result<Workflow, String> {
             key: s.key.clone(),
             label: s.label.clone(),
             class,
+            review: s.review,
         });
     }
     Workflow::new(WorkflowDef {
@@ -310,7 +311,7 @@ pub(super) fn end_with(
         .and_then(StateClass::parse)
         .ok_or_else(|| format!("card {} has no state class", head.id))?;
     let def = types.get(&head.type_name);
-    let records = def.is_some_and(|d| d.behaviours.iter().any(|b| b == DECISION_ON_DONE));
+    let records = def.is_some_and(|d| d.turns_on(DECISION_ON_DONE));
     let merged = head
         .fields
         .pointer("/lifecycle/merged_into")

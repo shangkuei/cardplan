@@ -5,7 +5,7 @@ mod run;
 mod schema;
 mod type_config;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::card::Card;
 use crate::schema::DataSchema;
@@ -17,9 +17,13 @@ pub use links::{
 pub use registry::{BUILTIN_ORDER, Registry, RegistryError, StoredSchema};
 pub use run::{Decided, HookError};
 pub use schema::{ModuleField, ModuleSchema, ModuleType, builtin_schema, write_builtin};
-pub use type_config::{FinishLink, Preamble, TypeConfig, TypeDef, TypeUse};
+pub use type_config::{
+    Behaviour, FinishLink, Preamble, SettingsIssue, TypeConfig, TypeDef, TypeUse,
+};
 
-/// The behaviour that requires a PR before a card enters `review`.
+/// The behaviour that requires a PR from the stage its `stage` setting names on: the
+/// workflow's review states and the done class (`review`, when it is not set), or the done
+/// class only (`done`).
 pub const PR_ON_REVIEW: &str = "pr_on_review";
 /// The behaviour that turns a finished card's note into a plan decision.
 pub const DECISION_ON_DONE: &str = "decision_on_done";
@@ -38,6 +42,16 @@ pub trait CardModule: Send + Sync + 'static {
     /// The behaviours this module provides, which type settings can turn on.
     fn behaviours(&self) -> &'static [&'static str] {
         &[]
+    }
+
+    /// Checks the settings a type gives one of this module's behaviours. A module that
+    /// takes none leaves this alone.
+    fn check_settings(
+        &self,
+        _behaviour: &str,
+        settings: &Map<String, Value>,
+    ) -> Result<(), SettingsIssue> {
+        known_settings(settings, &[])
     }
 
     /// The `card_index` paths this module writes, each under `<name>.`.
@@ -273,8 +287,8 @@ pub struct WriteContext<'a> {
     pub old: &'a CardHead,
     /// The head of `card`.
     pub new: &'a CardHead,
-    /// The behaviours of this module the card's type turns on.
-    pub behaviours: &'a [&'a str],
+    /// The behaviours of this module the card's type turns on, with their settings.
+    pub behaviours: &'a [&'a Behaviour],
     pub writer: Writer<'a>,
     /// The workflow of the card's plan.
     pub workflow: &'a Workflow,
@@ -290,6 +304,24 @@ pub struct WriteContext<'a> {
     /// The links around the card, for the links module only: it holds what that module's
     /// rules need for this write, so it may be empty or partial.
     pub links: Option<&'a LinkGraph>,
+}
+
+impl<'a> WriteContext<'a> {
+    /// This module's behaviour `name`, when the card's type turns it on.
+    pub fn behaviour(&self, name: &str) -> Option<&'a Behaviour> {
+        self.behaviours.iter().copied().find(|b| b.name == name)
+    }
+}
+
+/// Refuses the first of `settings` whose key is not in `keys`.
+pub fn known_settings(settings: &Map<String, Value>, keys: &[&str]) -> Result<(), SettingsIssue> {
+    match settings.keys().find(|k| !keys.contains(&k.as_str())) {
+        None => Ok(()),
+        Some(key) => Err(SettingsIssue {
+            key: key.clone(),
+            detail: "not a setting of this behaviour".into(),
+        }),
+    }
 }
 
 /// The most characters a workflow note, and each `todo` or `ask` item, may hold.

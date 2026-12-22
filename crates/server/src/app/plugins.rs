@@ -67,10 +67,6 @@ impl Stored {
             RegistryError::LinkRead(n) => {
                 format!("plugin {n} reads the link graph, which only the links module may")
             }
-            RegistryError::UnknownBehaviour {
-                type_name,
-                behaviour,
-            } => format!("type {type_name} turns on {behaviour}, which no module provides"),
         }
     }
 }

@@ -8,6 +8,7 @@ fn state(key: &str, class: StateClass) -> StateDef {
         key: key.to_owned(),
         label: key.to_owned(),
         class,
+        review: false,
     }
 }
 
@@ -362,4 +363,22 @@ fn rejects_a_duplicate_transition() {
             to: "doing".to_owned()
         })
     );
+}
+
+#[test]
+fn a_workflow_marks_its_review_states_and_only_active_ones() {
+    for workflow in Workflow::builtins() {
+        let keys = workflow.states().iter().map(|s| s.key.as_str());
+        let review: Vec<_> = keys.filter(|k| workflow.in_review(k)).collect();
+        assert_eq!(review, ["review"]);
+        assert!(!workflow.in_review("nowhere"));
+    }
+    for key in ["todo", "merged"] {
+        let mut def = Workflow::merge().to_def();
+        def.states.iter_mut().find(|s| s.key == key).unwrap().review = true;
+        assert_eq!(
+            Workflow::new(def).unwrap_err(),
+            WorkflowError::ReviewNotActive(key.into())
+        );
+    }
 }

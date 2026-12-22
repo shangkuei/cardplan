@@ -113,6 +113,8 @@ pub struct StateRow {
     pub class: String,
     /// Whether new cards start here.
     pub initial: bool,
+    /// Whether this is a review state.
+    pub review: bool,
 }
 
 /// A workflow transition as stored.

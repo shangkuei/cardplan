@@ -95,6 +95,52 @@ async fn an_owner_adds_types_at_both_layers() {
 }
 
 #[tokio::test]
+async fn a_behaviour_setting_is_listed_and_applies_to_the_types_cards() {
+    let s = server().await;
+    let on = json!([{"name": "pr_on_review", "settings": {"stage": "done"}}]);
+    let mut types = seeded();
+    types["task"] = json!({"behaviours": on});
+    types["plain"] = json!({"behaviours": ["pr_on_review"]});
+    let (status, answer) = s.put_types("type", "w1", types, 1).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (_, list) = s.get("/api/v1/schemas/demo/plans/p1", &s.owner).await;
+    let listed = list["schemas"].as_array().unwrap().iter();
+    let config = listed.clone().find(|e| e["kind"] == "config").unwrap();
+    let types = &config["definition"]["types"];
+    assert_eq!(types["task"]["behaviours"], on);
+    assert_eq!(types["plain"]["behaviours"], json!(["pr_on_review"]));
+
+    let post = async |path: &str, key: &str, body: Value| {
+        let path = format!("/api/v1/{path}");
+        s.send("POST", &path, Some(&s.owner), Some(key), Some(body))
+            .await
+    };
+    let new = json!({"code": "T1", "title": "T", "fields": {"type": {"name": "task"}}});
+    let (status, answer) = post("plans/demo/p1/cards", "w2", new).await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    let to = |state: &str, pr: Value, version: u64| json!({"to": state, "pr": pr, "ifVersion": {"workflow": version}});
+    for (key, state, version) in [("w3", "doing", 1), ("w4", "review", 2)] {
+        let body = to(state, json!(null), version);
+        let (status, answer) = post("cards/demo/T1/status", key, body).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+    let finish = |pr: Value| to("merged", pr, 3);
+    let (status, err) = post("cards/demo/T1/status", "w5", finish(json!(null))).await;
+    assert_eq!(
+        (status, &err["code"]),
+        (StatusCode::UNPROCESSABLE_ENTITY, &json!("pr_required")),
+        "{err}"
+    );
+    let (status, answer) = post("cards/demo/T1/status", "w6", finish(json!(12))).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    let (_, card) = s.get("/api/v1/cards/demo/T1", &s.owner).await;
+    assert_eq!(card["behaviours"], json!(["pr_on_review"]));
+    let (_, prime) = s.get("/api/v1/cards/demo/T1/prime", &s.owner).await;
+    assert_eq!(prime["behaviours"], json!(["pr_on_review"]));
+}
+
+#[tokio::test]
 async fn layers_never_share_a_type_name() {
     let s = server().await;
     let (status, err) = s
@@ -151,6 +197,11 @@ async fn settings_name_only_known_schemas_and_behaviours() {
             json!({"code": {"schemas": ["extra"], "behaviours": ["fly"]}, "op": {}}),
             "unknown_behaviour",
             "/types/code/behaviours/0",
+        ),
+        (
+            json!({"x": {"behaviours": [{"name": "pr_on_review", "settings": {"when": "x"}}]}}),
+            "bad_setting",
+            "/types/x/behaviours/0/settings/when",
         ),
         (
             json!({"code": {"schemas": "extra"}}),

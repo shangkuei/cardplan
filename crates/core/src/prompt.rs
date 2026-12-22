@@ -207,6 +207,7 @@ in this environment). Only touch card {REF}. In order:
   4. Only after I explicitly say to merge and the squash commit is read back
      from main:
      cardplan status {REF} {DONE_STATE} --note \"已合併 PR #N\"
+     If it is refused as pr_required, run it again with --pr N.
 ",
     inbox_flags!(),
     "Never merge the PR yourself unless I say so.
