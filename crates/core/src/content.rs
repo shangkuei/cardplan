@@ -12,7 +12,7 @@ use crate::module::{
     Writer, builtin_schema,
 };
 use crate::schema::{DataSchema, token};
-use crate::workflow::{StateClass, Workflow};
+use crate::workflow::{PlanWorkflows, StateClass, Workflow};
 
 const WORKFLOW_KEY: &str = "workflow";
 
@@ -36,8 +36,8 @@ pub struct CreateInput<'a> {
     pub writer: Writer<'a>,
     pub project_id: i64,
     pub plan_id: i64,
-    /// The plan's workflow.
-    pub workflow: &'a Workflow,
+    /// The plan's workflows; the type picks the one the card follows.
+    pub workflows: &'a PlanWorkflows,
     /// The plan's effective type settings.
     pub types: &'a TypeConfig,
     /// The plan's lanes and phases.
@@ -212,7 +212,9 @@ fn build(
         .or_insert_with(|| serde_json::json!({ VERSION_KEY: 1 }));
     plan["project_id"] = Value::from(input.project_id);
     plan["plan_id"] = Value::from(input.plan_id);
-    let mut workflow = serde_json::json!({ VERSION_KEY: 1, "state": input.workflow.initial() });
+    let type_name = CardHead::of(&draft).type_name;
+    let follows = input.workflows.of(type_name.as_deref());
+    let mut workflow = serde_json::json!({ VERSION_KEY: 1, "state": follows.initial() });
     let mut lifecycle = serde_json::json!({ VERSION_KEY: 1 });
     if let Some(imported) = imported {
         let chars = imported.note.chars().count();
@@ -235,7 +237,7 @@ fn build(
             ));
         }
         if let Some(state) = &imported.state {
-            if input.workflow.class_of(state).is_none() {
+            if follows.class_of(state).is_none() {
                 return Err(invalid(
                     "/fields/workflow/state".into(),
                     FieldReason::NotInEnum,
@@ -253,10 +255,7 @@ fn build(
     draft.fields.insert("workflow".into(), workflow);
     draft.fields.insert("lifecycle".into(), lifecycle);
 
-    let def = CardHead::of(&draft)
-        .type_name
-        .as_deref()
-        .and_then(|t| input.types.get(t));
+    let def = type_name.as_deref().and_then(|t| input.types.get(t));
     let applied: Vec<&str> = def.map(|d| d.field_keys()).unwrap_or_default();
     // With no known type the type module refuses the card: data is not looked at first.
     for (name, value) in request.fields.iter().filter(|_| def.is_some()) {
@@ -309,7 +308,8 @@ fn build(
         sent: &[],
         stored: &before,
         writer: input.writer,
-        workflow: input.workflow,
+        workflow: follows,
+        stored_workflow: follows,
         types: input.types,
         data: &data,
         plan: Some(input.plan),
@@ -353,8 +353,8 @@ pub struct EditRequest {
 pub struct EditInput<'a> {
     /// Only the owner writes content.
     pub writer: Writer<'a>,
-    /// The workflow of the card's plan.
-    pub workflow: &'a Workflow,
+    /// The plan's workflows; the card's type picks the one it follows.
+    pub workflows: &'a PlanWorkflows,
     /// The effective type settings of the card's plan.
     pub types: &'a TypeConfig,
     /// The plan's lanes and phases.
@@ -460,9 +460,10 @@ pub fn edit(
     if request.title.is_some() {
         named.insert(crate::card::TITLE_KEY.to_owned());
     }
-    // A merge or unmerge can move the workflow too: a workflow version sent with it is
-    // checked.
-    if request.fields.contains_key("lifecycle") && request.if_version.contains_key(WORKFLOW_KEY) {
+    // A merge, an unmerge or a new type can move the workflow too: a workflow version sent
+    // with it is checked.
+    let moves = ["lifecycle", "type"].iter().any(|n| request.fields.contains_key(*n));
+    if moves && request.if_version.contains_key(WORKFLOW_KEY) {
         named.insert(WORKFLOW_KEY.to_owned());
     }
     card.check_if_version(&new_applied, &named, &request.if_version)
@@ -531,9 +532,18 @@ pub fn edit(
             .map_err(ContentError::Invalid)?;
     }
 
+    let from = input.workflows.of(old_type.as_deref());
+    let follows = input.workflows.of(new_type.as_deref());
     let type_changed = CardHead::of(&draft).type_name != old_type;
     if type_changed {
         check_type_change(input, card, &draft)?;
+        // Only an open card gets here. It keeps its state where the new workflow has it in
+        // the same class, else it starts again.
+        let state = CardHead::of(card).state;
+        let kept = state.is_some_and(|s| follows.class_of(&s) == from.class_of(&s));
+        if !kept {
+            release(card, &mut draft, Some(follows.initial()))?;
+        }
         // What the new type no longer applies must be cleared in the same request.
         // Any data the card still holds counts, also what no type applies any more.
         if let Some(name) = draft.fields.keys().find(|n| {
@@ -571,7 +581,8 @@ pub fn edit(
         sent: &[],
         stored: card,
         writer: input.writer,
-        workflow: input.workflow,
+        workflow: follows,
+        stored_workflow: from,
         types: input.types,
         data: &data,
         plan: Some(input.plan),
@@ -606,7 +617,7 @@ fn check_type_change(input: &EditInput<'_>, card: &Card, draft: &Card) -> Result
     let locked = || ContentError::Rejected(Reject::new("type", "type_locked"));
     let open = CardHead::of(card)
         .state
-        .and_then(|s| input.workflow.class_of(&s))
+        .and_then(|s| workflow_of(input, card).class_of(&s))
         == Some(StateClass::Open);
     if !open || input.decision_history {
         return Err(locked());
@@ -629,11 +640,17 @@ fn check_type_change(input: &EditInput<'_>, card: &Card, draft: &Card) -> Result
 
 /// Whether finishing `card` records a decision, by its workflow's rule or its type.
 fn records_decision(input: &EditInput<'_>, card: &Card) -> bool {
-    input.workflow.has_state_rule(RECORD_DECISION)
+    workflow_of(input, card).has_state_rule(RECORD_DECISION)
         || CardHead::of(card)
             .type_name
             .and_then(|t| input.types.get(&t))
             .is_some_and(|d| d.turns_on(DECISION_ON_DONE))
+}
+
+/// The workflow `card` follows by its type.
+fn workflow_of<'a>(input: &EditInput<'a>, card: &Card) -> &'a Workflow {
+    let type_name = CardHead::of(card).type_name;
+    input.workflows.of(type_name.as_deref())
 }
 
 /// How a write changes the card's merge.
@@ -684,7 +701,7 @@ fn check_merge(
     // A card merged before holds no claim: moving it to another target needs no force.
     let active = CardHead::of(card)
         .state
-        .and_then(|s| input.workflow.class_of(&s))
+        .and_then(|s| workflow_of(input, card).class_of(&s))
         == Some(StateClass::Active)
         && !(merge_of(card).is_some() && new.is_some());
     let merge = match new {
@@ -722,7 +739,7 @@ fn check_merge(
         None => Merge::Out,
     };
     if active {
-        let initial = (merge == Merge::Out).then(|| input.workflow.initial());
+        let initial = (merge == Merge::Out).then(|| workflow_of(input, draft).initial());
         release(card, draft, initial)?;
     }
     Ok(Some((merge, active && merge == Merge::Into)))
@@ -870,6 +887,7 @@ pub fn archive(
         stored: card,
         writer: input.writer,
         workflow: input.workflow,
+        stored_workflow: input.workflow,
         types: input.types,
         data: &data,
         plan: Some(input.plan),

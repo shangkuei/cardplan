@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 
 use crate::card::Card;
 use crate::schema::DataSchema;
-use crate::workflow::{RuleDef, StateDef, TransitionDef, Workflow};
+use crate::workflow::{RuleDef, StateClass, StateDef, TransitionDef, Workflow};
 
 pub(crate) use builtin::{NOTE_FIELD, PR_FIELD};
 pub use links::{
@@ -297,8 +297,11 @@ pub struct Write<'a> {
     /// The card as stored; on create, a card with no fields.
     pub stored: &'a Card,
     pub writer: Writer<'a>,
-    /// The workflow of the card's plan.
+    /// The workflow of the card's type, as the write leaves it.
     pub workflow: &'a Workflow,
+    /// The workflow of the stored card: another one when the write changes the type to one
+    /// with its own.
+    pub stored_workflow: &'a Workflow,
     /// The effective type settings of the card's plan.
     pub types: &'a TypeConfig,
     /// The merged data schemas the card's type applies.
@@ -339,8 +342,11 @@ pub struct WriteContext<'a> {
     /// those of the transition it takes. An import takes no transition.
     pub rules: &'a [&'a RuleDef],
     pub writer: Writer<'a>,
-    /// The workflow of the card's plan.
+    /// The workflow of the card's type, as the write leaves it.
     pub workflow: &'a Workflow,
+    /// The workflow of the stored card: another one when the write changes the type to one
+    /// with its own.
+    pub stored_workflow: &'a Workflow,
     /// The effective type settings of the card's plan.
     pub types: &'a TypeConfig,
     /// The merged data schemas the card's type applies.
@@ -361,10 +367,24 @@ impl<'a> WriteContext<'a> {
         self.behaviours.iter().copied().find(|b| b.name == name)
     }
 
+    /// Whether the stored card was in a done state.
+    pub fn was_done(&self) -> bool {
+        done(self.old, self.stored_workflow)
+    }
+
+    /// Whether the write leaves the card in a done state.
+    pub fn is_done(&self) -> bool {
+        done(self.new, self.workflow)
+    }
+
     /// Whether the write moves the card to another state.
     pub fn moves(&self) -> bool {
         self.new.state != self.old.state
     }
+}
+
+fn done(head: &CardHead, workflow: &Workflow) -> bool {
+    head.state.as_deref().and_then(|s| workflow.class_of(s)) == Some(StateClass::Done)
 }
 
 /// Refuses the first of `settings` whose key is not in `keys`.

@@ -94,6 +94,7 @@ impl Case {
                 write_id: "w1",
             },
             workflow: &self.workflow,
+            stored_workflow: &self.workflow,
             types: &self.types,
             data,
             plan: self.plan.as_ref(),

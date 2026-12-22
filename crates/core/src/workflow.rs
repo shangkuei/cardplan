@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
 use serde_json::{Map, Value};
@@ -526,6 +526,32 @@ impl Workflow {
                 from: from.to_owned(),
                 to: to.to_owned(),
             })
+        }
+    }
+}
+
+/// The workflows of a plan: the default, and those of the card types that name their own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanWorkflows {
+    pub default: Workflow,
+    pub types: BTreeMap<String, Workflow>,
+}
+
+impl PlanWorkflows {
+    /// The workflow cards of `type_name` follow; the default for no type.
+    pub fn of(&self, type_name: Option<&str>) -> &Workflow {
+        type_name
+            .and_then(|t| self.types.get(t))
+            .unwrap_or(&self.default)
+    }
+}
+
+impl From<Workflow> for PlanWorkflows {
+    /// Every type follows `default`.
+    fn from(default: Workflow) -> Self {
+        Self {
+            default,
+            types: BTreeMap::new(),
         }
     }
 }

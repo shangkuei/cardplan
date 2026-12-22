@@ -3,7 +3,7 @@ use serde_json::{Map, Value};
 use super::links::Links;
 use super::schema::{AUDIT, LIFECYCLE, PLAN, TYPE, WORKFLOW};
 use super::{
-    CardHead, CardModule, DECISION_ON_DONE, Effect, IndexRow, ModuleSchema, Operation,
+    CardModule, DECISION_ON_DONE, Effect, IndexRow, ModuleSchema, Operation,
     PR_ON_REVIEW, RECORD_DECISION, REQUIRE_FIELD, ReadSpec, Reject, RulePlace, SettingsIssue,
     Source, WriteContext, builtin_schema, known_settings, valid_name,
 };
@@ -305,10 +305,7 @@ impl CardModule for Decision {
         if !by_rule && ctx.behaviour(DECISION_ON_DONE).is_none() {
             return Ok(vec![]);
         }
-        let done = |head: &CardHead| {
-            head.state.as_deref().and_then(|s| ctx.workflow.class_of(s)) == Some(StateClass::Done)
-        };
-        match (done(ctx.old), done(ctx.new)) {
+        match (ctx.was_done(), ctx.is_done()) {
             (false, true) => {
                 let note = ctx.new.note.as_deref().unwrap_or("");
                 if note.trim().is_empty() {
