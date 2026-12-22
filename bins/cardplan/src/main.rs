@@ -1,10 +1,16 @@
 //! cardplan: one CLI for every card plan. A thin client of the REST API.
 
+// `print!` and its kin panic when a pipe is closed: use `out!`, `outln!` and `errln!`.
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
+// First, so its macros reach the modules below.
+#[macro_use]
+mod output;
+
 mod cli;
 mod client;
 mod commands;
 mod editor;
-mod output;
 mod settings;
 mod state;
 mod target;

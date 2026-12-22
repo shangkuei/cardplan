@@ -21,9 +21,9 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
         Command::Use { project } => {
             let slug = target::project(Some(project), None)?;
             let path = env.save_project(&slug)?;
-            println!("Default project is now {slug} ({})", path.display());
+            outln!("Default project is now {slug} ({})", path.display());
             if let Some(other) = env.var("CARDPLAN_PROJECT").filter(|p| *p != slug) {
-                eprintln!("warning: CARDPLAN_PROJECT={other} is set and still overrides it");
+                errln!("warning: CARDPLAN_PROJECT={other} is set and still overrides it");
             }
             Ok(())
         }
@@ -66,7 +66,7 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 if cli.json {
                     output::json(&json!({ "removed": removed }));
                 } else {
-                    println!(
+                    outln!(
                         "Removed {removed} state file(s) kept for {}",
                         settings.server.as_str()
                     );
@@ -81,12 +81,12 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 let (primed, warnings) =
                     session::prime(api, &local.card(&card), &card, env.var("CARDPLAN_CLAIM"))?;
                 for warning in warnings {
-                    eprintln!("warning: {warning}");
+                    errln!("warning: {warning}");
                 }
                 if cli.json {
                     output::json(&primed);
                 } else {
-                    print!("{}", session::prime_text(&primed));
+                    out!("{}", session::prime_text(&primed));
                 }
                 return Ok(());
             }
@@ -98,14 +98,14 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                     if cli.json {
                         output::json(&json!({ "ref": card.full(), "copied": true }));
                     } else {
-                        eprintln!("Copied the prompt of {} to the clipboard", card.full());
+                        errln!("Copied the prompt of {} to the clipboard", card.full());
                     }
                 } else if cli.json {
                     output::json(&json!({ "ref": card.full(), "prompt": text }));
                 } else if std::io::stdout().is_terminal() {
-                    print!("{}", session::printable(&text));
+                    out!("{}", session::printable(&text));
                 } else {
-                    print!("{text}");
+                    out!("{text}");
                 }
                 return Ok(());
             }
@@ -115,9 +115,9 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 if cli.json {
                     output::json(&json!({ "plan": plan.full(), "yaml": text }));
                 } else if std::io::stdout().is_terminal() {
-                    print!("{}", session::printable(&text));
+                    out!("{}", session::printable(&text));
                 } else {
-                    print!("{text}");
+                    out!("{text}");
                 }
                 return Ok(());
             }
@@ -130,7 +130,7 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 let answer = match resolved.prepared.send(api, &BodyFiles::default()) {
                     Err(Failure::Unknown) => {
                         // The rerun sends the file again, so it must hold the same bytes.
-                        eprintln!("Keep the snapshot file unchanged until that rerun has answered");
+                        errln!("Keep the snapshot file unchanged until that rerun has answered");
                         return Err(Failure::Unknown);
                     }
                     answer => answer?,
@@ -150,7 +150,7 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 if cli.json {
                     output::json(&import::json(&answer, shown));
                 } else {
-                    print!("{}", import::text(&answer, shown));
+                    out!("{}", import::text(&answer, shown));
                 }
                 let Some((checks, failure)) = verified else {
                     return Err(Failure::Local(
@@ -159,7 +159,7 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 };
                 if let Some(failure) = failure {
                     // The same write id replays the server's answer and checks again.
-                    eprintln!(
+                    errln!(
                         "The import was written, but some of its cards could not be read back to check them. To check again (the server answers from its receipt and writes nothing more):\n  {}",
                         write::rerun_line(
                             api.server().as_str(),
@@ -188,7 +188,7 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 if cli.json {
                     output::json(&answer);
                 } else {
-                    print!("{}", self::plan::check_text(&plan, &answer));
+                    out!("{}", self::plan::check_text(&plan, &answer));
                 }
                 return Ok(());
             }
@@ -206,7 +206,7 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                         report::Reported::Sent(v) | report::Reported::Replayed(v) => v,
                     });
                 } else {
-                    print!("{}", report::text(&reported, report.op, &report.card));
+                    out!("{}", report::text(&reported, report.op, &report.card));
                 }
                 return match reported {
                     report::Reported::Sent(_) => Ok(()),
@@ -231,7 +231,7 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 if cli.json {
                     output::json(&view.json);
                 } else {
-                    print!("{}", view.text);
+                    out!("{}", view.text);
                 }
                 return Ok(());
             }
@@ -246,7 +246,7 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 if cli.json {
                     output::json(&listed);
                 } else {
-                    print!("{}", read.table(&listed));
+                    out!("{}", read.table(&listed));
                 }
                 return Ok(());
             }
@@ -261,7 +261,7 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                     if cli.json {
                         output::json(&json!({ "changed": false }));
                     } else {
-                        println!("No changes to {what}; nothing was sent");
+                        outln!("No changes to {what}; nothing was sent");
                     }
                     return Ok(());
                 }
@@ -280,11 +280,11 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                 match &response {
                     Ok(_) => crate::editor::remove(file),
                     // The rerun line sends the saved request; the edit is only a copy.
-                    Err(Failure::Unknown) => eprintln!(
+                    Err(Failure::Unknown) => errln!(
                         "Your edit is also kept in {}; delete it once the rerun has answered",
                         file.display()
                     ),
-                    Err(_) => eprintln!(
+                    Err(_) => errln!(
                         "Your edit is kept in {}: run {} again and copy your changes over, then delete the file",
                         file.display(),
                         prepared.write.command()
@@ -295,7 +295,7 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
             if cli.json {
                 output::json(&response);
             } else {
-                println!("{}", done_line(command, &response, default));
+                outln!("{}", done_line(command, &response, default));
             }
             Ok(())
         }
@@ -400,7 +400,7 @@ fn login(env: &Env, settings: &Settings) -> Result<(), Failure> {
     let token = read_token()?;
     let client = Client::with_token(&settings.server, token.clone(), settings)?;
     let path = check_and_save(env, settings, token, &client)?;
-    println!(
+    outln!(
         "Logged in to {}; credentials saved in {}",
         settings.server.as_str(),
         path.display()

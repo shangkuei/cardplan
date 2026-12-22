@@ -79,7 +79,8 @@ pub enum Command {
     Prompt {
         /// PROJECT/CODE, or CODE in the default project.
         card: CardArg,
-        /// Put the prompt on the clipboard instead of printing it.
+        /// Put the prompt on the clipboard instead of printing it, cleaned as on a
+        /// terminal: CRLF read as LF, and hidden characters shown as `?`.
         #[arg(long)]
         copy: bool,
     },
@@ -87,7 +88,8 @@ pub enum Command {
     /// then by how many cards each would unlock.
     Next {
         /// Only the cards for you (types without the PR-on-review behaviour) or for an
-        /// agent (types with it).
+        /// agent (types with it). A card whose type its plan's type settings do not
+        /// define is for neither: only `next` without --who lists it.
         #[arg(long, value_enum)]
         who: Option<Who>,
         /// Only the cards of this phase.

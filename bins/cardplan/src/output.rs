@@ -3,10 +3,48 @@
 
 use crate::client::Failure;
 use serde_json::Value;
+use std::fmt::Arguments;
+use std::io::{ErrorKind, Write};
+
+/// `print!`, except that a closed pipe is not an error (see [`emit`]).
+macro_rules! out {
+    ($($arg:tt)*) => { $crate::output::stdout(format_args!($($arg)*)) };
+}
+
+/// `println!`, except that a closed pipe is not an error (see [`emit`]).
+macro_rules! outln {
+    ($($arg:tt)*) => { $crate::output::stdout(format_args!("{}\n", format_args!($($arg)*))) };
+}
+
+/// `eprintln!`, except that a closed pipe is not an error (see [`emit`]).
+macro_rules! errln {
+    ($($arg:tt)*) => { $crate::output::stderr(format_args!("{}\n", format_args!($($arg)*))) };
+}
+
+/// Prints on stdout; for `out!` and `outln!`.
+pub fn stdout(text: Arguments) {
+    emit(&mut std::io::stdout().lock(), "stdout", text);
+}
+
+/// Prints on stderr; for `errln!`.
+pub fn stderr(text: Arguments) {
+    emit(&mut std::io::stderr().lock(), "stderr", text);
+}
+
+/// Writes `text` to `to`. A closed pipe, as `cardplan … | head -1` leaves, is not an
+/// error: the reader has what it wanted, and the command goes on to its own exit code
+/// (a write may have been applied, or must still be kept). Any other error panics, as
+/// `print!` does.
+fn emit(to: &mut impl Write, name: &str, text: Arguments) {
+    match to.write_fmt(text).and_then(|()| to.flush()) {
+        Err(e) if e.kind() != ErrorKind::BrokenPipe => panic!("failed printing to {name}: {e}"),
+        _ => {}
+    }
+}
 
 /// Prints `value` as pretty JSON.
 pub fn json(value: &Value) {
-    println!(
+    outln!(
         "{}",
         serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
     );
@@ -272,23 +310,23 @@ pub fn table(headers: &[&str], rows: &[Vec<String>]) -> String {
 /// Prints a failure on stderr. An unknown outcome has already printed its rerun line.
 pub fn failure(failure: &Failure) {
     match failure {
-        Failure::Local(message) => eprintln!("error: {message}"),
+        Failure::Local(message) => errln!("error: {message}"),
         Failure::Api { status, body } => {
             let code = body.get("code").and_then(Value::as_str).unwrap_or("error");
             let message = body.get("message").and_then(Value::as_str).unwrap_or("");
-            eprintln!("error: {status} {code}: {message}");
+            errln!("error: {status} {code}: {message}");
             if (300..400).contains(status) {
-                eprintln!(
+                errln!(
                     "the server answered with a redirect, which the CLI does not follow; check the server address (https://, or a path prefix)"
                 );
             }
             for key in ["detail", "current"] {
                 if let Some(v) = body.get(key) {
-                    eprintln!("{key}: {v}");
+                    errln!("{key}: {v}");
                 }
             }
             if body.get("code").is_none() && !body.is_null() {
-                eprintln!("{}", cell(body));
+                errln!("{}", cell(body));
             }
         }
         Failure::Unknown | Failure::Replayed => {}
@@ -298,6 +336,38 @@ pub fn failure(failure: &Failure) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A writer whose every write fails.
+    struct Failing(ErrorKind);
+
+    impl Write for Failing {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(self.0.into())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_closed_pipe_is_not_an_error() {
+        emit(
+            &mut Failing(ErrorKind::BrokenPipe),
+            "stdout",
+            format_args!("x"),
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "failed printing to stdout")]
+    fn any_other_print_error_still_stops_the_command() {
+        emit(
+            &mut Failing(ErrorKind::StorageFull),
+            "stdout",
+            format_args!("x"),
+        );
+    }
 
     #[test]
     fn a_table_pads_each_column_to_its_widest_cell() {

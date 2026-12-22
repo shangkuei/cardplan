@@ -182,7 +182,7 @@ pub fn send(
             if settled {
                 let _ = std::fs::remove_file(path);
             } else {
-                eprintln!(
+                errln!(
                     "The write may have been applied by an earlier attempt, so the request body stays in {}. To send it again:\n  {}",
                     path.display(),
                     rerun_line(api.server().as_str(), write, write_id, Some(path))
@@ -198,7 +198,7 @@ pub fn send(
         write.media.content_type(),
     ) {
         Answer::Unknown { reason } => {
-            eprintln!(
+            errln!(
                 "The write's outcome is unknown ({reason}). Run this exact line again with the same token; if the server already applied it, it answers with the original result and writes nothing more:\n  {}",
                 rerun_line(api.server().as_str(), write, write_id, file.as_deref())
             );
