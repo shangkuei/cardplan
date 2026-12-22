@@ -398,6 +398,9 @@ fn reason_of(reason: &FieldReason) -> Value {
             json!({"reason": "wrong_type", "expected": expected.to_string()})
         }
         FieldReason::NotInEnum => json!({"reason": "not_in_enum"}),
+        FieldReason::BadFormat { expected } => {
+            json!({"reason": "bad_format", "expected": expected.as_str()})
+        }
         FieldReason::TooLong { max } => json!({"reason": "too_long", "max": max}),
         FieldReason::TooManyItems { max } => json!({"reason": "too_many_items", "max": max}),
     }

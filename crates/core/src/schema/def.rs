@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
-use super::{FieldType, RESERVED_NAMES, Role, ScalarType};
+use super::{FieldType, Format, RESERVED_NAMES, Role, ScalarType};
 use crate::error::{Error, Incompatibility, IncompatibleReason};
 
 /// Which layer a definition belongs to. A plan layer only extends the
@@ -22,11 +22,22 @@ pub struct SchemaDef {
     pub required: BTreeSet<String>,
 }
 
+/// What limits a value beyond its type: a field's own keywords, or those in the
+/// `items` of an array, which each element must meet.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Options {
+    pub enum_values: Option<Vec<Value>>,
+    pub format: Option<Format>,
+}
+
 /// One field as a layer writes it; unset keywords are `None`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FieldDef {
     pub ty: Option<FieldType>,
     pub enum_values: Option<Vec<Value>>,
+    pub format: Option<Format>,
+    /// The `enum` and `format` inside an array's `items`.
+    pub items: Options,
     pub max_length: Option<u64>,
     pub max_items: Option<u64>,
     pub title: Option<String>,
@@ -175,7 +186,7 @@ fn parse_field(
     let at = |key: &str| format!("{path}/{}", token(key));
     let mut bad_type = false;
     if let Some(ty) = obj.get("type") {
-        field.ty = parse_type(ty, obj.get("items"), path, issues);
+        field.ty = parse_type(ty, obj.get("items"), path, &mut field.items, issues);
         bad_type = field.ty.is_none();
     } else if layer == Layer::Project {
         issues.push(issue_at(path.into(), IncompatibleReason::MissingType));
@@ -184,10 +195,14 @@ fn parse_field(
         match key.as_str() {
             "type" => {}
             "items" if obj.get("type").is_some_and(|t| t == "array") => {}
-            "enum" => match value.as_array() {
-                Some(values) => field.enum_values = Some(values.clone()),
+            // A plan layer may leave the types out and write only what it changes.
+            "items" if layer == Layer::Plan && !obj.contains_key("type") => match value.as_object()
+            {
+                Some(items) => field.items = parse_items(items, &at(key), issues),
                 None => issues.push(issue_at(at(key), IncompatibleReason::Malformed)),
             },
+            "enum" => field.enum_values = parse_enum(value, at(key), issues),
+            "format" => field.format = parse_format(value, at(key), issues),
             "maxLength" | "maxItems" => match value.as_u64() {
                 Some(n) if key == "maxLength" => field.max_length = Some(n),
                 Some(n) => field.max_items = Some(n),
@@ -227,6 +242,90 @@ fn parse_field(
     field
 }
 
+fn parse_enum(
+    value: &Value,
+    path: String,
+    issues: &mut Vec<Incompatibility>,
+) -> Option<Vec<Value>> {
+    let values = value.as_array().cloned();
+    if values.is_none() {
+        issues.push(issue_at(path, IncompatibleReason::Malformed));
+    }
+    values
+}
+
+fn parse_format(value: &Value, path: String, issues: &mut Vec<Incompatibility>) -> Option<Format> {
+    let format = value.as_str().and_then(Format::parse);
+    if format.is_none() {
+        let reason = value.as_str().map_or(IncompatibleReason::Malformed, |s| {
+            IncompatibleReason::UnknownFormat(s.to_owned())
+        });
+        issues.push(issue_at(path, reason));
+    }
+    format
+}
+
+/// The keywords in `items` besides the element type, which the caller reads.
+fn parse_items(
+    items: &Map<String, Value>,
+    path: &str,
+    issues: &mut Vec<Incompatibility>,
+) -> Options {
+    let mut options = Options::default();
+    for (key, value) in items {
+        let at = format!("{path}/{}", token(key));
+        match key.as_str() {
+            "enum" => options.enum_values = parse_enum(value, at, issues),
+            "format" => options.format = parse_format(value, at, issues),
+            _ => issues.push(issue_at(
+                at,
+                IncompatibleReason::UnsupportedKeyword(key.clone()),
+            )),
+        }
+    }
+    options
+}
+
+/// Whether `v` may be an option of a field of type `ty` with this `format`.
+pub(crate) fn option_fits(ty: ScalarType, format: Option<Format>, v: &Value) -> bool {
+    scalar_matches(ty, v)
+        && match (format, v.as_str()) {
+            (Some(f), Some(s)) => f.is_stored(s),
+            _ => true,
+        }
+}
+
+/// Checks an `enum` and a `format` against the scalar type they limit.
+fn check_options(
+    ty: ScalarType,
+    enum_values: Option<&Vec<Value>>,
+    format: Option<Format>,
+    path: &str,
+    issues: &mut Vec<Incompatibility>,
+) {
+    if format.is_some() && ty != ScalarType::String {
+        issues.push(issue_at(
+            format!("{path}/format"),
+            IncompatibleReason::KeywordNotForType("format".into()),
+        ));
+    }
+    let Some(values) = enum_values else { return };
+    if values.is_empty() {
+        issues.push(issue_at(
+            format!("{path}/enum"),
+            IncompatibleReason::EmptyEnum,
+        ));
+    }
+    for (i, v) in values.iter().enumerate() {
+        if !option_fits(ty, format, v) {
+            issues.push(issue_at(
+                format!("{path}/enum/{i}"),
+                IncompatibleReason::BadEnumValue,
+            ));
+        }
+    }
+}
+
 /// Checks the keywords a field sets against its type, when the field has one.
 /// Plan layer fields without a type are checked after merging.
 pub(crate) fn check_keywords(field: &FieldDef, path: &str, issues: &mut Vec<Incompatibility>) {
@@ -237,28 +336,37 @@ pub(crate) fn check_keywords(field: &FieldDef, path: &str, issues: &mut Vec<Inco
         FieldType::Array(_) => None,
     };
     let not_for = |key: &str| issue_at(at(key), IncompatibleReason::KeywordNotForType(key.into()));
-    if field.max_length.is_some() && scalar != Some(ScalarType::String) {
+    // A format sets the length of what is stored, so a limit could only make the field
+    // impossible to fill.
+    if field.max_length.is_some() && (scalar != Some(ScalarType::String) || field.format.is_some())
+    {
         issues.push(not_for("maxLength"));
     }
     if field.max_items.is_some() && scalar.is_some() {
         issues.push(not_for("maxItems"));
     }
-    if let Some(values) = &field.enum_values {
-        match scalar {
-            None => issues.push(not_for("enum")),
-            Some(_) if values.is_empty() => {
-                issues.push(issue_at(at("enum"), IncompatibleReason::EmptyEnum));
+    match ty {
+        FieldType::Scalar(s) => {
+            check_options(s, field.enum_values.as_ref(), field.format, path, issues);
+            if field.items != Options::default() {
+                issues.push(not_for("items"));
             }
-            Some(s) => {
-                for (i, v) in values.iter().enumerate() {
-                    if !scalar_matches(s, v) {
-                        issues.push(issue_at(
-                            format!("{path}/enum/{i}"),
-                            IncompatibleReason::BadEnumValue,
-                        ));
-                    }
-                }
+        }
+        FieldType::Array(s) => {
+            if field.enum_values.is_some() {
+                issues.push(not_for("enum"));
             }
+            if field.format.is_some() {
+                issues.push(not_for("format"));
+            }
+            let items = &field.items;
+            check_options(
+                s,
+                items.enum_values.as_ref(),
+                items.format,
+                &at("items"),
+                issues,
+            );
         }
     }
     if let Some(role) = field.role
@@ -278,6 +386,7 @@ fn parse_type(
     ty: &Value,
     items: Option<&Value>,
     path: &str,
+    options: &mut Options,
     issues: &mut Vec<Incompatibility>,
 ) -> Option<FieldType> {
     let type_path = format!("{path}/type");
@@ -288,12 +397,9 @@ fn parse_type(
                 issues.push(issue_at(items_path, IncompatibleReason::BadType));
                 return None;
             };
-            for key in items.keys().filter(|k| *k != "type") {
-                issues.push(issue_at(
-                    format!("{items_path}/{}", token(key)),
-                    IncompatibleReason::UnsupportedKeyword(key.clone()),
-                ));
-            }
+            let mut keywords = items.clone();
+            keywords.remove("type");
+            *options = parse_items(&keywords, &items_path, issues);
             match items
                 .get("type")
                 .and_then(Value::as_str)

@@ -513,7 +513,15 @@ pub(super) fn cards(
                             .collect(),
                         Err(_) => read
                             .keys()
-                            .filter(|k| *k == TITLE_KEY || differs(&current, k, &card.fields[*k]))
+                            .filter(|k| {
+                                *k == TITLE_KEY || {
+                                    let sent = &card.fields[*k];
+                                    let schema = schemas.iter().find(|s| s.name == **k);
+                                    let sent = schema
+                                        .map_or_else(|| sent.clone(), |s| s.stored_form(sent));
+                                    differs(&current, k, &sent)
+                                }
+                            })
                             .collect(),
                     };
                     let mut stale = false;

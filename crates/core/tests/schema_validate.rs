@@ -1,5 +1,5 @@
 use cardplan_core::error::{Error, FieldReason};
-use cardplan_core::schema::{DataSchema, FieldType, Layer, ScalarType, SchemaDef, merge};
+use cardplan_core::schema::{DataSchema, FieldType, Format, Layer, ScalarType, SchemaDef, merge};
 use serde_json::{Value, json};
 
 fn schema() -> DataSchema {
@@ -263,4 +263,154 @@ fn a_null_clear_still_refuses_unknown_keys_and_versions() {
             ("/fields/extra/modle".into(), FieldReason::Unknown),
         ]
     );
+}
+
+fn dated() -> DataSchema {
+    let def = SchemaDef::parse(
+        &json!({"properties": {
+            "due": {"type": "string", "format": "date"},
+            "at": {"type": "string", "format": "date-time"},
+            "times": {"type": "array", "items": {"type": "string", "format": "date-time"}},
+            "pick": {"type": "string", "format": "date", "enum": ["2026-12-31"]},
+            "days": {"type": "array", "items": {"type": "string", "format": "date"}},
+            "tags": {"type": "array", "items": {"type": "string", "enum": ["bug", "docs"]}, "maxItems": 2},
+            "sizes": {"type": "array", "items": {"type": "integer", "enum": [1, 2]}}
+        }}),
+        Layer::Project,
+        &[],
+    )
+    .unwrap();
+    merge("extra", Some(&def), None).unwrap()
+}
+
+#[test]
+fn a_date_must_exist_and_have_the_one_form() {
+    let check = |field: &str, text: &str| dated().validate_request(&json!({ field: text }), "/f");
+    for ok in [
+        "2026-12-31",
+        "2028-02-29",
+        "2000-02-29",
+        "0000-01-01",
+        "9999-12-31",
+    ] {
+        assert!(check("due", ok).is_ok(), "{ok}");
+    }
+    for bad in [
+        "",
+        "2026-02-29",
+        "1900-02-29",
+        "2026-13-01",
+        "2026-00-10",
+        "2026-04-31",
+        "2026-04-00",
+        "2026-4-1",
+        "2026/12/31",
+        "20261231",
+        " 2026-12-31",
+        "2026-12-31 ",
+        "12026-12-31",
+        "+026-12-31",
+        "2026-12-31T00:00:00.000Z",
+        "２026-12-31",
+        "next week",
+    ] {
+        assert_eq!(
+            errors(check("due", bad)),
+            [(
+                "/f/due".into(),
+                FieldReason::BadFormat {
+                    expected: Format::Date
+                }
+            )],
+            "{bad:?}"
+        );
+    }
+    for ok in ["2026-12-31T10:00:00.000Z", "2028-02-29T23:59:59.999Z"] {
+        assert!(check("at", ok).is_ok(), "{ok}");
+    }
+    for bad in [
+        "",
+        "2026-12-31",
+        "2026-12-31T10:00:00Z",
+        "2026-12-31T10:00:00.0000Z",
+        "2026-12-31T18:00:00.000+08:00",
+        "2026-12-31T10:00:00.000+00:00",
+        "2026-12-31t10:00:00.000z",
+        "2026-12-31 10:00:00.000Z",
+        "2026-12-31T24:00:00.000Z",
+        "2026-12-31T23:59:60.000Z",
+        "2026-02-30T10:00:00.000Z",
+    ] {
+        assert_eq!(
+            errors(check("at", bad)),
+            [(
+                "/f/at".into(),
+                FieldReason::BadFormat {
+                    expected: Format::DateTime
+                }
+            )],
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn array_elements_are_checked_against_options_and_format() {
+    let ok = json!({"tags": ["docs", "docs"], "sizes": [1.0, 2], "days": ["2026-12-31"],
+                    "pick": "2026-12-31"});
+    assert!(dated().validate_request(&ok, "/f").is_ok());
+    assert!(dated().validate_request(&json!({"tags": []}), "/f").is_ok());
+
+    let value = json!({"tags": ["bug", "x", 1], "sizes": [3], "days": ["2026-12-31", "soon"],
+                       "pick": "soon", "due": 5});
+    let string = FieldReason::WrongType {
+        expected: FieldType::Scalar(ScalarType::String),
+    };
+    let date = FieldReason::BadFormat {
+        expected: Format::Date,
+    };
+    let mut got = errors(dated().validate_value(Some(&value), "/f"));
+    got.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        got,
+        vec![
+            ("/f/days/1".into(), date.clone()),
+            ("/f/due".into(), string.clone()),
+            ("/f/pick".into(), date),
+            ("/f/sizes/0".into(), FieldReason::NotInEnum),
+            ("/f/tags".into(), FieldReason::TooManyItems { max: 2 }),
+            ("/f/tags/1".into(), FieldReason::NotInEnum),
+            ("/f/tags/2".into(), string),
+        ]
+    );
+}
+
+#[test]
+fn a_date_time_of_any_offset_is_stored_as_utc() {
+    let sent = json!({"at": "2026-12-31T18:00:00+08:00", "due": "2026-12-31", "tags": ["bug"],
+                      "count": null});
+    let stored = dated().stored_form(&sent);
+    assert_eq!(
+        stored,
+        json!({"at": "2026-12-31T10:00:00.000Z", "due": "2026-12-31", "tags": ["bug"],
+               "count": null})
+    );
+    assert_eq!(dated().stored_form(&stored), stored);
+    let times = json!({"times": ["2026-12-31T18:00:00+08:00", "2026-12-31T10:00:00.1239Z", 1]});
+    assert_eq!(
+        dated().stored_form(&times),
+        json!({"times": ["2026-12-31T10:00:00.000Z", "2026-12-31T10:00:00.123Z", 1]})
+    );
+    // What is no value of the format stays as sent, for validation to refuse.
+    for text in [
+        "2026-12-31T18:00:00",
+        "2026-12-31T10:00:00.1234567890Z",
+        "2026-02-30T18:00:00+08:00",
+        "soon",
+    ] {
+        let sent = json!({ "at": text });
+        assert_eq!(dated().stored_form(&sent), sent);
+        assert!(dated().validate_request(&sent, "/f").is_err());
+    }
+    assert_eq!(dated().stored_form(&Value::Null), Value::Null);
 }
