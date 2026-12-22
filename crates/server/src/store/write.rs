@@ -503,7 +503,7 @@ pub enum CardRef {
 /// One business change, written as SQL by the store.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
-    /// Insert a card. `indexed` lists the x-indexed data field paths for its type. The
+    /// Insert a card. `indexed` lists the indexed data and plugin field paths of its type. The
     /// store fills `audit` (imports keep the times and authors they carry). The card must
     /// belong to the route's project.
     InsertCard {
@@ -516,7 +516,7 @@ pub enum Change {
         title: String,
         /// All fields.
         fields: Value,
-        /// x-indexed data field paths.
+        /// Indexed data and plugin field paths.
         indexed: Vec<String>,
     },
     /// Replace a card's fields, and its title when given (with the new title version).
@@ -529,7 +529,7 @@ pub enum Change {
         title: Option<(String, i64)>,
         /// All fields.
         fields: Value,
-        /// x-indexed data field paths.
+        /// Indexed data and plugin field paths.
         indexed: Vec<String>,
     },
     /// Append an event.
@@ -559,11 +559,11 @@ pub enum Change {
         version: i64,
     },
     /// Rewrite the derived index rows of these cards from their stored fields, with these
-    /// x-indexed data field paths.
+    /// Indexed data and plugin field paths.
     Reindex {
         /// Card ids.
         ids: Vec<i64>,
-        /// x-indexed data field paths.
+        /// Indexed data and plugin field paths.
         indexed: Vec<String>,
     },
     /// Insert a plan into the route's project. Only owners and web writes may add plans.
