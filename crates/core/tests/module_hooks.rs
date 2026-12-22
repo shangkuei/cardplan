@@ -193,6 +193,23 @@ fn a_pr_is_required_from_the_stage_on_in_every_workflow() {
         let finishing = run(&workflow, at("done"), "review", done);
         assert_eq!(rejected(finishing), "pr_required");
     }
+
+    // The mark decides, not the name `review`.
+    let marking = |marked: &str| {
+        let mut def = Workflow::merge().to_def();
+        for s in &mut def.states {
+            s.review = s.key == marked;
+        }
+        Workflow::new(def).unwrap()
+    };
+    let other = marking("doing");
+    let entering = run(&other, json!("pr_on_review"), "todo", "doing");
+    assert_eq!(rejected(entering), "pr_required");
+    for workflow in [other, marking("none")] {
+        run(&workflow, json!("pr_on_review"), "doing", "review").unwrap();
+        let finishing = run(&workflow, json!("pr_on_review"), "review", "merged");
+        assert_eq!(rejected(finishing), "pr_required");
+    }
 }
 
 #[test]
