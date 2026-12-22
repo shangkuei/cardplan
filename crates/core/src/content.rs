@@ -386,7 +386,7 @@ pub struct MergeTarget {
 const NOT_EDITABLE: [&str; 2] = ["workflow", "audit"];
 
 /// Decides a content edit of `card`: the owner only; the keys the request names must be
-/// in `ifVersion` and match, then the title, built-in and data schemas are written, a
+/// in `ifVersion` and match, then the title, built-in, plugin and data values are written, a
 /// type change and a merge or unmerge are checked (`force` lets an active card merge),
 /// and the modules check the result.
 pub fn edit(
@@ -475,11 +475,11 @@ pub fn edit(
                 .map_err(ContentError::Invalid)?;
         }
     }
+    let listed = new_type.as_deref().and_then(|t| input.types.get(t));
     for (name, value) in &request.fields {
         if builtin_schema(name).is_some() {
             continue;
         }
-        let listed = new_type.as_deref().and_then(|t| input.types.get(t));
         if registry.plugin(name).is_some() || listed.is_some_and(|d| d.uses(name)) {
             write_plugin(registry, &mut draft, name, value)?;
             continue;
@@ -906,8 +906,9 @@ fn chain_reaches(chain: &[(i64, i64)], from: i64, to: i64) -> bool {
     false
 }
 
-/// Writes a request's value for the plugin `name`; one that owns no schema, or that this
-/// server lacks, has no fields to write.
+/// Writes a request's value for the plugin `name`. One that owns no schema, or that this
+/// server lacks, has no fields to write, but data the card still holds under its name can
+/// be cleared.
 fn write_plugin(
     registry: &Registry,
     draft: &mut Card,
@@ -915,6 +916,11 @@ fn write_plugin(
     value: &Value,
 ) -> Result<(), ContentError> {
     let Some(schema) = registry.plugin(name).and_then(|m| m.schema()) else {
+        if value.is_null() && draft.live(name).is_some() {
+            return draft
+                .write_data_schema(name, value)
+                .map_err(ContentError::Invalid);
+        }
         return Err(ContentError::Invalid(Error::FieldInvalid(vec![
             FieldError {
                 path: format!("/fields/{}", token(name)),

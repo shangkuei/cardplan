@@ -187,3 +187,45 @@ async fn a_plan_file_writes_the_plugins_fields() {
         assert_eq!(err["code"], expected, "{sprint}: {err}");
     }
 }
+
+#[tokio::test]
+async fn a_plan_file_clears_the_plugins_data_when_the_type_drops_it() {
+    let s = planned().await;
+    let apply = "/api/v1/plans/demo/p1/apply";
+    let set = json!({"fields": {"sprint": {"key": "s1"}}, "ifVersion": {"sprint": 0}});
+    assert_eq!(patch(&s, "w1", set).await.0, StatusCode::OK);
+    let file = |fields: &str| format!("cards:\n  - {{code: A1, fields: {{{fields}}}}}\n");
+    let (_, err) = s
+        .post_text(
+            apply,
+            &s.owner,
+            Some("w2"),
+            &file("type: {name: op}, extra: null"),
+        )
+        .await;
+    assert_eq!(err["code"], "field_invalid", "{err}");
+    let clear = file("type: {name: op}, extra: null, sprint: null");
+    let (status, answer) = s.post_text(apply, &s.owner, Some("w3"), &clear).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(sprint_of(&s, "A1").await, json!([null, 2]));
+}
+
+#[tokio::test]
+async fn project_types_in_a_plan_file_compare_their_plugins() {
+    let s = planned().await;
+    for (key, modules, status) in [
+        ("w1", "[sprint]", StatusCode::OK),
+        ("w2", "[]", StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        let file = format!(
+            "project_schemas:\n  type: {{version: 2, body: {{types: {{code: {{schemas: [extra], behaviours: [], modules: {modules}}}}}}}}}\n"
+        );
+        let (got, answer) = s
+            .post_text("/api/v1/plans/demo/p1/apply", &s.owner, Some(key), &file)
+            .await;
+        assert_eq!(got, status, "{answer}");
+        if status != StatusCode::OK {
+            assert_eq!(answer["code"], "schema_mismatch", "{answer}");
+        }
+    }
+}

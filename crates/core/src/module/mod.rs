@@ -105,7 +105,9 @@ pub trait CardModule: Send + Sync + 'static {
 /// A change a module asks for. The store turns these into writes.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
-    /// Fields of the module's own schema, merged field by field.
+    /// Fields of the module's own schema, merged field by field. A card may hold no data
+    /// of a plugin its type lists: the result must still have every field the schema
+    /// requires, so a plugin that only stamps such data looks at the card first.
     SetOwnFields(Value),
     /// Records a decision and supersedes the card's current one.
     RecordDecision { title: String, body: String },
