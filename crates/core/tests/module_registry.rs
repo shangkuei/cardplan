@@ -411,3 +411,126 @@ fn a_plugins_fields_have_plain_types_and_names_a_path_can_hold() {
         )
     );
 }
+
+static SIZES: ModuleSchema = ModuleSchema {
+    name: "sizes",
+    versioned: true,
+    fields: &[
+        ModuleField {
+            name: "days",
+            ty: ModuleType::Plain(FieldType::Scalar(ScalarType::Integer)),
+            nullable: true,
+            server_managed: false,
+            max_length: None,
+        },
+        ModuleField {
+            name: "text",
+            ty: ModuleType::Plain(FieldType::Scalar(ScalarType::String)),
+            nullable: true,
+            server_managed: false,
+            max_length: None,
+        },
+    ],
+};
+
+/// The plugin `sizes`: the roles it defines (all integers), provides and needs.
+struct Roles(
+    &'static [(&'static str, FieldType)],
+    &'static [(&'static str, &'static str)],
+    &'static [&'static str],
+);
+
+impl CardModule for Roles {
+    fn name(&self) -> &'static str {
+        "sizes"
+    }
+    fn schema(&self) -> Option<&ModuleSchema> {
+        Some(&SIZES)
+    }
+    fn roles(&self) -> &'static [(&'static str, FieldType)] {
+        self.0
+    }
+    fn provides(&self) -> &'static [(&'static str, &'static str)] {
+        self.1
+    }
+    fn needs(&self) -> &'static [&'static str] {
+        self.2
+    }
+}
+
+#[test]
+fn checks_the_roles_a_plugin_defines_provides_and_needs() {
+    const INTEGER: FieldType = FieldType::Scalar(ScalarType::Integer);
+    const SIZE: (&str, FieldType) = ("sizes.size", INTEGER);
+    let errors = |plugin: Roles| {
+        let made = Registry::new(vec![Box::new(plugin)], &[]);
+        made.err().unwrap_or_default()
+    };
+    let (module, name) = ("sizes".to_owned(), |role: &str| role.to_owned());
+    let outside = |role: &str| RegistryError::RoleOutsideNamespace {
+        module: module.clone(),
+        role: name(role),
+    };
+    let twice = |role: &str| RegistryError::RoleTwice {
+        module: module.clone(),
+        role: name(role),
+    };
+    let unknown = |role: &str| RegistryError::UnknownRole {
+        module: module.clone(),
+        role: name(role),
+    };
+    let not_a_field = |role: &str, field: &str| RegistryError::RoleNotAField {
+        module: module.clone(),
+        role: name(role),
+        field: name(field),
+    };
+
+    let good = Roles(
+        &[SIZE],
+        &[("sizes.size", "days"), ("summary", "text")],
+        &["sizes.size", "prompt"],
+    );
+    assert_eq!(errors(good), []);
+    let bad = Roles(
+        &[("size", INTEGER), ("other.size", INTEGER), SIZE, SIZE],
+        &[],
+        &[],
+    );
+    assert_eq!(
+        errors(bad),
+        [outside("size"), outside("other.size"), twice("sizes.size")]
+    );
+    let bad = Roles(&[], &[("sizes.size", "days")], &["other.size", "owner"]);
+    assert_eq!(
+        errors(bad),
+        ["sizes.size", "other.size", "owner"].map(unknown)
+    );
+    let bad = Roles(
+        &[SIZE],
+        &[
+            ("sizes.size", "text"),
+            ("sizes.size", "gone"),
+            ("summary", "days"),
+        ],
+        &[],
+    );
+    assert_eq!(
+        errors(bad),
+        [
+            not_a_field("sizes.size", "text"),
+            not_a_field("sizes.size", "gone"),
+            not_a_field("summary", "days")
+        ]
+    );
+    // One role on two fields, and two roles on one field.
+    let bad = Roles(
+        &[SIZE, ("sizes.more", INTEGER)],
+        &[
+            ("sizes.size", "days"),
+            ("sizes.more", "days"),
+            ("sizes.size", "days"),
+        ],
+        &[],
+    );
+    assert_eq!(errors(bad), [twice("sizes.more"), twice("sizes.size")]);
+}

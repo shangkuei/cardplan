@@ -157,7 +157,7 @@ impl DataSchema {
                     title: f.title.clone(),
                     description: f.description.clone(),
                     indexed: f.indexed,
-                    role: f.role,
+                    role: f.role.clone(),
                 };
                 (name.clone(), def)
             })

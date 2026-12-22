@@ -5,7 +5,7 @@ use super::status::{card_of, data_schemas, types_of};
 use crate::store::{Change, Reject, SchemaRow, Snapshot};
 use cardplan_core::error::Error;
 use cardplan_core::module::{FinishLink, Registry, TypeConfig, TypeUse};
-use cardplan_core::schema::{DataSchema, check_type_roles};
+use cardplan_core::schema::DataSchema;
 use serde_json::Value;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
@@ -175,7 +175,8 @@ pub(super) fn decide(
         return refuse(e);
     }
 
-    // Each role at most once per type, in every scope the layer reaches.
+    // Each role at most once per type, and each one a plugin needs, in every scope the
+    // layer reaches.
     let scopes: Vec<Option<i64>> = match plan {
         Some(p) => vec![Some(p)],
         None => std::iter::once(None)
@@ -186,13 +187,13 @@ pub(super) fn decide(
         let types = types_of(&after, scope)?;
         let was = types_of(&rows, scope)?;
         for (name, def) in types.iter() {
-            // A type whose schema list stays keeps the roles it had.
-            if was.get(name).is_some_and(|w| w.schemas == def.schemas) {
+            // A type whose schemas and modules stay keeps the roles it had.
+            if (was.get(name)).is_some_and(|w| w.schemas == def.schemas && w.modules == def.modules)
+            {
                 continue;
             }
             let merged = data_schemas(&after, scope, &defined(&after, &def.schemas))?;
-            let refs: Vec<&DataSchema> = merged.iter().collect();
-            if let Err(e) = check_type_roles(&refs) {
+            if let Err(e) = registry.check_roles(name, def, &merged) {
                 return refuse(with_plan(e, scope));
             }
         }

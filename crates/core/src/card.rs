@@ -206,7 +206,7 @@ impl Card {
         for schema in schemas {
             let value = self.live(&schema.name);
             for (name, field) in &schema.fields {
-                let Some(role) = field.role else { continue };
+                let Some(role) = &field.role else { continue };
                 if !taken.insert(role) {
                     continue;
                 }
@@ -220,7 +220,7 @@ impl Card {
                     _ => false,
                 };
                 if !empty {
-                    out.insert(role, v.clone());
+                    out.insert(role.clone(), v.clone());
                 }
             }
         }

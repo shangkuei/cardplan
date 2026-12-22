@@ -66,8 +66,8 @@ pub fn merge(
         if issues.len() > before {
             continue;
         }
-        if let Some(role) = def.role
-            && !roles.insert(role)
+        if let Some(role) = def.role.clone()
+            && !roles.insert(role.clone())
         {
             issues.push(issue_at(
                 format!("{path}/x-role"),
@@ -162,7 +162,7 @@ fn merge_field(
     let (Some(own), Some(items)) = (own, items) else {
         return None;
     };
-    let role = match (p.role, q.role) {
+    let role = match (p.role.clone(), q.role.clone()) {
         (Some(a), Some(b)) if a != b => {
             issues.push(issue_at(
                 format!("{path}/x-role"),
@@ -275,7 +275,7 @@ pub fn check_type_roles(schemas: &[&DataSchema]) -> Result<(), Error> {
     let mut issues = Vec::new();
     for schema in schemas {
         for (field_name, field) in &schema.fields {
-            if let Some(role) = field.role
+            if let Some(role) = field.role.as_ref()
                 && !seen.insert(role)
             {
                 issues.push(issue_at(
@@ -284,7 +284,7 @@ pub fn check_type_roles(schemas: &[&DataSchema]) -> Result<(), Error> {
                         token(&schema.name),
                         token(field_name)
                     ),
-                    IncompatibleReason::DuplicateRole(role),
+                    IncompatibleReason::DuplicateRole(role.clone()),
                 ));
             }
         }

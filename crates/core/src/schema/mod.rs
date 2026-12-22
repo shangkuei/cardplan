@@ -123,7 +123,7 @@ impl Format {
 }
 
 /// What the engine reads a custom field as. Each role has a fixed type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Role {
     Prompt,
     TitleEn,
@@ -135,9 +135,13 @@ pub enum Role {
     Asks,
     Model,
     Effort,
+    /// A role a plugin defines, by its name `<plugin>.<name>`. The registry knows whether
+    /// the plugin is there and what type the role has.
+    Plugin(String),
 }
 
 impl Role {
+    /// The built-in roles.
     pub const ALL: [Role; 10] = [
         Role::Prompt,
         Role::TitleEn,
@@ -152,10 +156,15 @@ impl Role {
     ];
 
     pub fn parse(s: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|r| r.as_str() == s)
+        let of_plugin = || {
+            let (plugin, name) = s.split_once('.')?;
+            (valid_name(plugin) && valid_name(name)).then(|| Role::Plugin(s.to_owned()))
+        };
+        let mut built_in = Self::ALL.into_iter();
+        built_in.find(|r| r.as_str() == s).or_else(of_plugin)
     }
 
-    pub fn as_str(self) -> &'static str {
+    pub fn as_str(&self) -> &str {
         match self {
             Role::Prompt => "prompt",
             Role::TitleEn => "title_en",
@@ -167,14 +176,17 @@ impl Role {
             Role::Asks => "asks",
             Role::Model => "model",
             Role::Effort => "effort",
+            Role::Plugin(name) => name,
         }
     }
 
-    /// The only field type this role may be put on.
-    pub fn field_type(self) -> FieldType {
+    /// The only field type a built-in role may be put on; `None` for a plugin's, whose
+    /// type the plugin defines.
+    pub fn field_type(&self) -> Option<FieldType> {
         match self {
-            Role::Settled | Role::Asks | Role::Refs => FieldType::Array(ScalarType::String),
-            _ => FieldType::Scalar(ScalarType::String),
+            Role::Settled | Role::Asks | Role::Refs => Some(FieldType::Array(ScalarType::String)),
+            Role::Plugin(_) => None,
+            _ => Some(FieldType::Scalar(ScalarType::String)),
         }
     }
 }
@@ -183,4 +195,11 @@ impl fmt::Display for Role {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
+}
+
+/// Module, type and role names: `[a-z][a-z0-9_]*`.
+pub(crate) fn valid_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }

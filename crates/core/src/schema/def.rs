@@ -137,8 +137,8 @@ fn parse_schema(
                     continue;
                 }
                 let field = parse_field(field, &path, layer, issues);
-                if let Some(role) = field.role
-                    && !roles.insert(role)
+                if let Some(role) = field.role.clone()
+                    && !roles.insert(role.clone())
                 {
                     issues.push(issue_at(
                         format!("{path}/x-role"),
@@ -369,15 +369,13 @@ pub(crate) fn check_keywords(field: &FieldDef, path: &str, issues: &mut Vec<Inco
             );
         }
     }
-    if let Some(role) = field.role
-        && role.field_type() != ty
+    if let Some(role) = field.role.clone()
+        && let Some(expected) = role.field_type()
+        && expected != ty
     {
         issues.push(issue_at(
             at("x-role"),
-            IncompatibleReason::RoleTypeMismatch {
-                role,
-                expected: role.field_type(),
-            },
+            IncompatibleReason::RoleTypeMismatch { role, expected },
         ));
     }
 }
