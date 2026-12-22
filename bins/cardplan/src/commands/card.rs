@@ -328,7 +328,8 @@ fn assignment(arg: &str) -> Result<(&str, &str), String> {
     Ok((path, value))
 }
 
-/// What a field holds, from the built-in schemas or the plan's merged data schemas.
+/// What a field holds, from the built-in schemas or the plan's merged data schemas and
+/// plugins.
 fn field_type(
     schema: &str,
     field: &str,
@@ -361,12 +362,17 @@ fn field_type(
         .as_array()
         .ok_or_else(not_cardplan)?
         .iter()
-        .find(|s| s["name"] == schema && s["kind"] == "data")
+        .find(|s| s["name"] == schema && (s["kind"] == "data" || s["kind"] == "plugin"))
         .map(|s| &s["definition"]["properties"][field])
         .filter(|d| d.is_object())
         .ok_or_else(|| {
             Failure::Local(format!("the plan's schemas have no field {schema}.{field}"))
         })?;
+    if definition["x-server-managed"] == true {
+        return Err(Failure::Local(format!(
+            "{schema}.{field} is set by the server"
+        )));
+    }
     let scalar = |v: &Value| v.as_str().and_then(ScalarType::parse);
     match definition["type"].as_str() {
         Some("array") => scalar(&definition["items"]["type"]).map(FieldType::Array),

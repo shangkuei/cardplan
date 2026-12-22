@@ -477,7 +477,7 @@ fn the_editor_takes_no_versions_and_no_hidden_links() {
 
     let mut hidden = primed();
     hidden["card"]["fields"]["links"]["items"] = json!([{"hidden": true, "kind": "start"}]);
-    let server = Server::new(vec![(PRIME, hidden)]);
+    let server = Server::new(vec![(PRIME, hidden), (SCHEMAS, merged())]);
     let run = edit_with(&server, &["card", "edit", "C4"], Some(projected()));
     let Err(Failure::Local(m)) = run.result else {
         panic!("a hidden link is refused")
@@ -491,7 +491,7 @@ fn a_link_to_no_card_shows_and_can_be_deleted() {
     let mut dangling = primed();
     dangling["card"]["fields"]["links"]["items"] =
         json!([{"to": null, "kind": "start"}, {"to": "C3", "kind": "finish"}]);
-    let server = || Server::new(vec![(PRIME, dangling.clone())]);
+    let server = || Server::new(vec![(PRIME, dangling.clone()), (SCHEMAS, merged())]);
     let mut original = projected();
     original["fields"]["links"]["items"] =
         json!([{"to": null, "kind": "start"}, {"to": "C3", "kind": "finish"}]);
@@ -573,7 +573,7 @@ fn bad_flags_are_refused_before_any_read() {
 fn an_answer_without_the_plan_is_not_cardplans() {
     let mut odd = primed();
     odd["plan"] = Value::Null;
-    let server = Server::new(vec![(PRIME, odd)]);
+    let server = Server::new(vec![(PRIME, odd), (SCHEMAS, merged())]);
     let m = local_error(flags(&server, &["--title=t"]));
     assert!(m.contains("not cardplan's answer"), "{m}");
 }
@@ -585,7 +585,7 @@ fn a_card_without_links_shows_an_empty_list() {
         .as_object_mut()
         .unwrap()
         .remove("links");
-    let server = Server::new(vec![(PRIME, bare)]);
+    let server = Server::new(vec![(PRIME, bare), (SCHEMAS, merged())]);
     let mut expected = projected();
     expected["fields"]["links"] = json!({"items": []});
     let run = edit_with(&server, &["card", "edit", "C4"], Some(expected.clone()));
@@ -657,7 +657,7 @@ fn no_editor_is_refused_before_any_read() {
 fn a_data_schema_shown_as_null_is_left_out() {
     let mut odd = primed();
     odd["card"]["fields"]["demo"] = Value::Null;
-    let server = Server::new(vec![(PRIME, odd)]);
+    let server = Server::new(vec![(PRIME, odd), (SCHEMAS, merged())]);
     let mut expected = projected();
     expected["fields"].as_object_mut().unwrap().remove("demo");
     let run = edit_with(&server, &["card", "edit", "C4"], Some(expected.clone()));
@@ -712,4 +712,90 @@ fn a_given_version_stands_in_for_one_that_cannot_be_read() {
     assert!(m.contains("pass --if-version plan=V"), "{m}");
     let p = flags(&server, &["--set=plan.order=4", "--if-version=plan=2"]).unwrap();
     assert_eq!(body_of(&p)["ifVersion"], json!({"plan": 2}));
+}
+
+/// [`Server::card`], for a card that holds data of the plugin `sprint`.
+fn planned() -> Server {
+    let mut answer = primed();
+    answer["card"]["fields"]["sprint"] =
+        json!({"_v": 2, "key": "s1", "goal": "ship", "moved": "doing"});
+    answer["versions"]["sprint"] = json!(2);
+    let mut schemas = merged();
+    let sprint = json!({"name": "sprint", "kind": "plugin", "definition": {
+    "type": "object", "properties": {
+        "key": {"type": "string"},
+        "goal": {"type": "string", "nullable": true},
+        "size": {"type": "integer", "nullable": true},
+        "moved": {"type": "string", "nullable": true, "x-server-managed": true}
+    }}});
+    schemas["schemas"].as_array_mut().unwrap().push(sprint);
+    Server::new(vec![(PRIME, answer), (SCHEMAS, schemas)])
+}
+
+#[test]
+fn flags_send_only_the_named_fields_of_a_plugin() {
+    let p = flags(
+        &planned(),
+        &["--set", "sprint.size=3", "--unset", "sprint.goal"],
+    );
+    assert_eq!(
+        body_of(&p.unwrap()),
+        json!({"fields": {"sprint": {"size": 3, "goal": null}}, "ifVersion": {"sprint": 2}})
+    );
+    // They merge, so another version may be given, as for a built-in.
+    let p = flags(
+        &planned(),
+        &["--unset", "sprint.goal", "--if-version", "sprint=1"],
+    );
+    assert_eq!(body_of(&p.unwrap())["ifVersion"], json!({"sprint": 1}));
+    for (args, why) in [
+        (["--unset", "sprint.key"], "sprint.key cannot be cleared"),
+        (
+            ["--unset", "sprint.moved"],
+            "sprint.moved is set by the server",
+        ),
+        (
+            ["--set", "sprint.moved=x"],
+            "sprint.moved is set by the server",
+        ),
+        (["--unset", "sprint.nope"], "sprint has no field nope"),
+    ] {
+        assert_eq!(local_error(flags(&planned(), &args)), why);
+    }
+}
+
+#[test]
+fn the_editor_shows_a_plugins_writable_fields_and_sends_the_changes() {
+    let shown = edit_with(&planned(), &["card", "edit", "C4"], Some(json!({}))).shown;
+    let shown = shown.unwrap();
+    assert_eq!(
+        shown["fields"]["sprint"],
+        json!({"key": "s1", "goal": "ship", "size": null})
+    );
+    let edited = |change: &dyn Fn(&mut Map<String, Value>)| {
+        let mut card = shown.clone();
+        change(card["fields"].as_object_mut().unwrap());
+        sent(edit_with(&planned(), &["card", "edit", "C4"], Some(card)))
+    };
+    let body = |sprint: Value| json!({"fields": {"sprint": sprint}, "ifVersion": {"sprint": 2}});
+    // A changed field, one left out, and the whole group left out.
+    let changed = edited(&|f| f["sprint"] = json!({"key": "s2", "size": null}));
+    assert_eq!(changed, body(json!({"key": "s2", "goal": null})));
+    let gone = edited(&|f| {
+        f.remove("sprint");
+    });
+    assert_eq!(gone, body(Value::Null));
+}
+
+#[test]
+fn a_plugin_the_card_holds_nothing_of_starts_at_version_zero() {
+    let schemas = planned().answers.remove(1);
+    let server = || Server::new(vec![(PRIME, primed()), schemas.clone()]);
+    let expected = json!({"fields": {"sprint": {"key": "s1"}}, "ifVersion": {"sprint": 0}});
+    let p = flags(&server(), &["--set", "sprint.key=s1"]);
+    assert_eq!(body_of(&p.unwrap()), expected);
+    let mut card = projected();
+    card["fields"]["sprint"] = json!({"key": "s1"});
+    let run = edit_with(&server(), &["card", "edit", "C4"], Some(card));
+    assert_eq!(sent(run), expected);
 }

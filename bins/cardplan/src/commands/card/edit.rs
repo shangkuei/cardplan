@@ -1,8 +1,9 @@
 //! `card edit`: a content PATCH, from flags or from the card edited in `$EDITOR`.
 //!
-//! Built-in schemas merge field by field on the server (`null` clears a field, a list
-//! replaces the list), data schemas are replaced whole (`{}` clears one), so the PATCH
-//! sends a data schema whole: the card's values with the edit applied.
+//! Built-in schemas and plugins merge field by field on the server (`null` clears a
+//! field, a list replaces the list; `null` for a whole plugin clears its data). Data
+//! schemas are replaced whole (`{}` clears one), so the PATCH sends a data schema whole:
+//! the card's values with the edit applied.
 
 use super::{card_path, check_sets, not_cardplan, set_fields};
 use crate::cli::{CardCommand, Command};
@@ -95,10 +96,18 @@ pub fn prepare(
             }
             editor.ready()?;
             let current = Current::read(get, &card)?;
-            let original = projection(&current)?;
+            let plugins = Plugins::of(&get(&current.schemas_path())?)?;
+            let original = projection(&current, &plugins)?;
             let saved = editor.edit(&original)?;
             // `patch` refuses only with `Failure::Local`; the file's fate follows it.
-            let patched = match patch(&original, &saved.value, &current, &card.code, *force) {
+            let patched = match patch(
+                &original,
+                &saved.value,
+                &current,
+                &plugins,
+                &card.code,
+                *force,
+            ) {
                 // Nothing to keep when the editor changed nothing.
                 Err(Failure::Local(m)) if saved.value == original => {
                     editor::remove(&saved.file);
@@ -169,6 +178,15 @@ impl Current {
         })
     }
 
+    /// Where the merged schemas of the card's plan are listed.
+    fn schemas_path(&self) -> String {
+        PlanRef {
+            project: self.project.clone(),
+            plan: self.plan.clone(),
+        }
+        .schemas_path()
+    }
+
     /// The version of `key` the PATCH sends: a schema the card has never written is 0.
     fn version(&self, key: &str) -> Result<u64, Failure> {
         match self.versions.get(key) {
@@ -190,6 +208,44 @@ impl Current {
         };
         values.remove("_v");
         Ok(values)
+    }
+}
+
+/// The plugins the plan's schema listing shows: their fields by name.
+struct Plugins(BTreeMap<String, Map<String, Value>>);
+
+impl Plugins {
+    fn of(listing: &Value) -> Result<Plugins, Failure> {
+        let listed = listing["schemas"].as_array().ok_or_else(not_cardplan)?;
+        let mut plugins = BTreeMap::new();
+        for schema in listed.iter().filter(|s| s["kind"] == "plugin") {
+            let fields = schema["definition"]["properties"].as_object();
+            let (Some(name), Some(fields)) = (schema["name"].as_str(), fields) else {
+                return Err(not_cardplan());
+            };
+            plugins.insert(name.to_owned(), fields.clone());
+        }
+        Ok(Plugins(plugins))
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.0.contains_key(name)
+    }
+
+    /// Whether the server merges the fields of `name`: a built-in or a plugin.
+    fn merges(&self, name: &str) -> bool {
+        builtin_schema(name).is_some() || self.has(name)
+    }
+
+    /// Refuses to clear a plugin's field that the server would keep.
+    fn check_unset(&self, plugin: &str, field: &str) -> Result<(), Failure> {
+        let why = match self.0.get(plugin).and_then(|fields| fields.get(field)) {
+            None => return Err(Failure::Local(format!("{plugin} has no field {field}"))),
+            Some(f) if f["x-server-managed"] == true => "is set by the server",
+            Some(f) if f["nullable"] != true => "cannot be cleared",
+            Some(_) => return Ok(()),
+        };
+        Err(Failure::Local(format!("{plugin}.{field} {why}")))
     }
 }
 
@@ -267,15 +323,20 @@ fn from_flags(
         if let Some(s) = &schemas {
             return Ok(Value::clone(s));
         }
-        let plan = PlanRef {
-            project: current.project.clone(),
-            plan: current.plan.clone(),
-        };
-        let s = get(&plan.schemas_path())?;
+        let s = get(&current.schemas_path())?;
         schemas = Some(s.clone());
         Ok(s)
     };
     let set = set_fields(edit.set, &mut merged, false)?;
+    // Only an edit beyond the built-in schemas needs to know the plugins.
+    let mut named = unsets
+        .iter()
+        .map(|(s, _)| *s)
+        .chain(set.keys().map(|s| &s[..]));
+    let plugins = match named.all(|s| builtin_schema(s).is_some()) {
+        true => Plugins(BTreeMap::new()),
+        false => Plugins::of(&merged()?)?,
+    };
 
     let mut fields = Map::new();
     for (schema, field) in &unsets {
@@ -283,7 +344,10 @@ fn from_flags(
         if set.get(*schema).is_some_and(|s| s.get(*field).is_some()) {
             return Err(Failure::Local(format!("{path} is both set and unset")));
         }
-        if builtin_schema(schema).is_some() {
+        if plugins.has(schema) {
+            plugins.check_unset(schema, field)?;
+        }
+        if plugins.merges(schema) {
             fields.entry(*schema).or_insert_with(|| json!({}))[*field] = Value::Null;
             continue;
         }
@@ -301,7 +365,7 @@ fn from_flags(
         let Value::Object(values) = values else {
             unreachable!("set_fields groups by schema")
         };
-        if builtin_schema(&schema).is_none() && !fields.contains_key(&schema) {
+        if !plugins.merges(&schema) && !fields.contains_key(&schema) {
             let held = current.data(&schema)?;
             fields.insert(schema.clone(), Value::Object(held));
         }
@@ -326,7 +390,7 @@ fn from_flags(
             // A data schema goes whole, built from the values read: a version other than
             // the one read with them would let the server take those values over a newer
             // write.
-            Some(v) if whole(&key) => {
+            Some(v) if key != "title" && !plugins.merges(&key) => {
                 let read = current.version(&key)?;
                 if *v != read {
                     return Err(Failure::Local(format!(
@@ -355,11 +419,6 @@ fn from_flags(
         b.insert("force".into(), Value::Bool(true));
     }
     Ok(body(&Value::Object(b)))
-}
-
-/// Whether the PATCH sends `key` whole: a data schema, not the title or a built-in.
-fn whole(key: &str) -> bool {
-    key != "title" && builtin_schema(key).is_none()
 }
 
 /// Refuses an edit of a schema that `card edit` does not write through `--set` or
@@ -412,15 +471,16 @@ fn unset_path(arg: &str) -> Result<(&str, &str), Failure> {
 
 /// The card as the editor shows it: the title and the fields a PATCH writes, without
 /// versions, the card's place (`plan.project_id`, `plan.plan_id`),
-/// `lifecycle.archived_at`, the workflow or audit. A nullable built-in field shows even
-/// when the card holds no value, so it can be filled in.
-fn projection(current: &Current) -> Result<Value, Failure> {
+/// `lifecycle.archived_at`, the workflow, audit or the fields of a plugin that the server
+/// sets. A nullable field of a built-in, or of a plugin the card holds data of, shows even
+/// when it has no value, so it can be filled in.
+fn projection(current: &Current, plugins: &Plugins) -> Result<Value, Failure> {
     let mut fields = Map::new();
     for (name, value) in &current.fields {
         if SERVER_KEPT.contains(&name.as_str()) {
             continue;
         }
-        // A data schema with no values, as `Current::data` reads it.
+        // A data schema or a plugin with no values, as `Current::data` reads it.
         if value.is_null() && builtin_schema(name).is_none() {
             continue;
         }
@@ -439,6 +499,13 @@ fn projection(current: &Current) -> Result<Value, Failure> {
             }
             if name == "links" {
                 links_projection(&mut values)?;
+            }
+        }
+        for (field, def) in plugins.0.get(name).into_iter().flatten() {
+            if def["x-server-managed"] == true {
+                values.remove(field);
+            } else if def["nullable"] == true {
+                values.entry(field).or_insert(Value::Null);
             }
         }
         fields.insert(name.clone(), Value::Object(values));
@@ -488,13 +555,14 @@ fn links_projection(values: &mut Map<String, Value>) -> Result<(), Failure> {
 }
 
 /// The PATCH that turns `original` (a [`projection`]) into `edited`; `None` when they
-/// are the same. A built-in schema sends the fields that changed, `null` for a field
-/// left out; links send their whole list (`[]` when left out); a data schema is sent
-/// whole, `{}` when left out. Every key sent carries the original's version.
+/// are the same. A built-in schema or a plugin sends the fields that changed, `null` for a
+/// field left out, and a plugin left out is `null` itself; links send their whole list
+/// (`[]` when left out); a data schema is sent whole, `{}` when left out. Every key sent carries the original's version.
 fn patch(
     original: &Value,
     edited: &Value,
     current: &Current,
+    plugins: &Plugins,
     code: &str,
     force: bool,
 ) -> Result<Option<Value>, Failure> {
@@ -542,7 +610,9 @@ fn patch(
         if old == new {
             continue;
         }
-        let sent = match (name.as_str(), builtin_schema(name)) {
+        let sent = match (name.as_str(), plugins.merges(name)) {
+            // Its server-set fields go with the rest.
+            (_, true) if new.is_none() && plugins.has(name) => Value::Null,
             ("links", _) => {
                 let items = match new {
                     // Deleting links clears them.
@@ -573,7 +643,7 @@ fn patch(
                 }
                 json!({ "items": items })
             }
-            (_, Some(_)) => {
+            (_, true) => {
                 let empty = Map::new();
                 let old = old.and_then(Value::as_object).unwrap_or(&empty);
                 let new = match new {
@@ -597,7 +667,7 @@ fn patch(
                 }
                 Value::Object(changed)
             }
-            (_, None) => match new {
+            (_, false) => match new {
                 None => json!({}),
                 Some(v @ Value::Object(_)) => v.clone(),
                 Some(_) => return Err(bad(&format!("has {name} that is not an object"))),
