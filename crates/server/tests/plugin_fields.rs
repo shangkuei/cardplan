@@ -3,7 +3,9 @@
 mod common;
 
 use axum::http::StatusCode;
-use cardplan_core::module::{CardModule, ModuleField, ModuleSchema, ModuleType};
+use cardplan_core::module::{
+    CardModule, Effect, ModuleField, ModuleSchema, ModuleType, Reject, WriteContext,
+};
 use cardplan_core::schema::{FieldType, ScalarType};
 use common::{Server, server_with};
 use serde_json::{Value, json};
@@ -35,6 +37,34 @@ impl CardModule for Sprint {
     }
     fn behaviours(&self) -> &'static [&'static str] {
         &["carry_over"]
+    }
+}
+
+/// A plugin that stamps its own group on every write.
+struct Stamps;
+
+static STAMPS: ModuleSchema = ModuleSchema {
+    name: "stamps",
+    versioned: true,
+    fields: &[
+        field("key", true),
+        ModuleField {
+            server_managed: true,
+            ..field("by", true)
+        },
+    ],
+};
+
+impl CardModule for Stamps {
+    fn name(&self) -> &'static str {
+        "stamps"
+    }
+    fn schema(&self) -> Option<&ModuleSchema> {
+        Some(&STAMPS)
+    }
+    fn on_change(&self, ctx: &WriteContext<'_>) -> Result<Vec<Effect>, Reject> {
+        let by = json!({"by": ctx.writer.write_id});
+        Ok(vec![Effect::SetOwnFields(by)])
     }
 }
 
@@ -171,6 +201,10 @@ async fn a_plan_file_writes_the_plugins_fields() {
     let made = json!([{"key": "s1", "goal": "ship"}, 1]);
     assert_eq!(sprint_of(&s, "A1").await, made);
     assert_eq!(sprint_of(&s, "T1").await, json!([{"key": "s1"}, 1]));
+    // The same file again finds everything as it left it.
+    let (status, answer) = s.post_text(apply, &s.owner, Some("w1b"), file).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(sprint_of(&s, "A1").await, made);
 
     // A stale file whose write is refused for another reason: a sent field that differs
     // answers the conflict; one that holds what is stored is no change of the file's.
@@ -186,6 +220,37 @@ async fn a_plan_file_writes_the_plugins_fields() {
         let (_, err) = s.post_text(apply, &s.owner, Some(key), &file).await;
         assert_eq!(err["code"], expected, "{sprint}: {err}");
     }
+}
+
+#[tokio::test]
+async fn a_plan_file_answers_for_its_own_changes_not_the_plugins() {
+    let s = server_with(vec![Box::new(Stamps)]).await;
+    let listed = types(json!({"schemas": ["extra"], "modules": ["stamps"]}));
+    let body = json!({"definition": listed, "ifVersion": 1});
+    assert_eq!(s.put(TYPES, &s.owner, "t0", body).await.0, StatusCode::OK);
+    let set = json!({"fields": {"stamps": {"key": "s1"}}, "ifVersion": {"stamps": 0}});
+    assert_eq!(patch(&s, "w1", set).await.0, StatusCode::OK);
+    let (_, card) = s.get(CARD, &s.owner).await;
+    let title = &card["versions"]["title"];
+
+    // Another write stamps the card after the file was made.
+    let other = json!({"fields": {"plan": {"order": 9}}, "ifVersion": {"plan": 1}});
+    let (status, answer) = patch(&s, "w2", other).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let file = |key: &str, new: &str| {
+        format!(
+            "cards:\n  - {{code: A1, title: {new}, fields: {{stamps: {{key: {key}}}}}, versions: {{stamps: 1, title: {title}}}}}\n"
+        )
+    };
+    let apply = "/api/v1/plans/demo/p1/apply";
+    let (_, err) = s
+        .post_text(apply, &s.owner, Some("w3"), &file("s2", "New"))
+        .await;
+    assert_eq!(err["code"], "version_conflict", "{err}");
+    let (status, answer) = s
+        .post_text(apply, &s.owner, Some("w4"), &file("s1", "New"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
 }
 
 #[tokio::test]

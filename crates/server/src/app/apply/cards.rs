@@ -506,24 +506,23 @@ pub(super) fn cards(
                 // version check (links, merges, type rules).
                 if let Some(file) = &card.versions {
                     let read = request.if_version.clone();
+                    let changes = |k: &str| {
+                        let sent = &card.fields[k];
+                        let schema = schemas.iter().find(|s| s.name == k);
+                        let sent = schema.map_or_else(|| sent.clone(), |s| s.stored_form(sent));
+                        let merges = builtin_schema(k).is_some() || registry.plugin(k).is_some();
+                        differs(&current, k, &sent, merges)
+                    };
                     let checked: Vec<&String> = match &first {
                         Ok(decided) => read
                             .keys()
                             .filter(|k| decided.versions.contains_key(*k))
+                            // A plugin may change its own group though the entry does not.
+                            .filter(|k| registry.plugin(k).is_none() || changes(k))
                             .collect(),
                         Err(_) => read
                             .keys()
-                            .filter(|k| {
-                                *k == TITLE_KEY || {
-                                    let sent = &card.fields[*k];
-                                    let schema = schemas.iter().find(|s| s.name == **k);
-                                    let sent = schema
-                                        .map_or_else(|| sent.clone(), |s| s.stored_form(sent));
-                                    let merges =
-                                        builtin_schema(k).is_some() || registry.plugin(k).is_some();
-                                    differs(&current, k, &sent, merges)
-                                }
-                            })
+                            .filter(|k| *k == TITLE_KEY || changes(k))
                             .collect(),
                     };
                     let mut stale = false;
