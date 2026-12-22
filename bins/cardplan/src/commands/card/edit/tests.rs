@@ -843,8 +843,13 @@ fn a_plugins_server_set_values_go_only_with_the_whole_group() {
     let retype = ["--unset", "sprint.goal", "--set", "type.name=op"];
     assert_eq!(sprint(&stamped, &unset), json!({"goal": null}));
     assert_eq!(sprint(&stamped, &retype), Value::Null);
+    // Naming the type the card has changes nothing.
+    let same = ["--unset", "sprint.goal", "--set", "type.name=code"];
+    assert_eq!(sprint(&stamped, &same), json!({"goal": null}));
     let only_stamps = holding(json!({"_v": 2, "moved": "doing"}));
     assert_eq!(sprint(&only_stamps, &retype), Value::Null);
+    let refused = local_error(flags(&only_stamps, &["--unset", "sprint.key"]));
+    assert!(refused.ends_with("holds no sprint.key"), "{refused}");
 }
 
 #[test]

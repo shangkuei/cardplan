@@ -199,6 +199,12 @@ impl Current {
         }
     }
 
+    /// Whether the card holds a value of `name.field`.
+    fn holds(&self, name: &str, field: &str) -> bool {
+        let value = self.fields.get(name).and_then(|g| g.get(field));
+        value.is_some_and(|v| !v.is_null())
+    }
+
     /// The values of the data schema `name` the card holds, without its version.
     fn data(&self, name: &str) -> Result<Map<String, Value>, Failure> {
         let mut values = match self.fields.get(name) {
@@ -251,30 +257,24 @@ impl Plugins {
         let Some(fields) = self.0.get(name) else {
             return false;
         };
-        let server = |f: &str| fields.get(f).is_none_or(|d| d["x-server-managed"] == true);
-        let held = current.fields.get(name).and_then(Value::as_object);
-        let all = held
-            .into_iter()
-            .flatten()
-            .all(|(f, v)| v.is_null() || server(f) || unset.contains(&(name, f)));
-        let required = unset
-            .iter()
-            .any(|(s, f)| *s == name && fields.get(*f).is_some_and(|d| d["nullable"] != true));
-        all && !set.contains_key(name) && (required || set.contains_key("type"))
+        let unset = |f: &str| unset.contains(&(name, f));
+        let mut held = fields.iter().filter(|(f, _)| current.holds(name, f));
+        let writable = |d: &Value| d["x-server-managed"] != true;
+        let all = held.clone().all(|(f, d)| !writable(d) || unset(f));
+        let required = held.any(|(f, d)| writable(d) && d["nullable"] != true && unset(f));
+        let retyped = set
+            .get("type")
+            .is_some_and(|t| t["name"] != current.fields["type"]["name"]);
+        all && !set.contains_key(name) && (required || retyped)
     }
 
-    /// Refuses to clear a plugin's field that the server would keep. `whole` when the
-    /// edit clears the plugin's whole group, required fields too.
-    fn check_unset(&self, plugin: &str, field: &str, whole: bool) -> Result<(), Failure> {
+    /// Refuses to clear a plugin's field that a request may not write. Returns whether
+    /// the field is required.
+    fn check_unset(&self, plugin: &str, field: &str) -> Result<bool, Failure> {
         let why = match self.0.get(plugin).and_then(|fields| fields.get(field)) {
             None => return Err(Failure::Local(format!("{plugin} has no field {field}"))),
             Some(f) if f["x-server-managed"] == true => "is set by the server",
-            Some(f) if f["nullable"] != true && !whole => {
-                return Err(Failure::Local(format!(
-                    "{plugin}.{field} is required; unset every field of {plugin} to clear it"
-                )));
-            }
-            Some(_) => return Ok(()),
+            Some(f) => return Ok(f["nullable"] != true),
         };
         Err(Failure::Local(format!("{plugin}.{field} {why}")))
     }
@@ -377,7 +377,15 @@ fn from_flags(
         }
         if plugins.has(schema) {
             let whole = plugins.cleared(schema, &current, &unsets, &set);
-            plugins.check_unset(schema, field, whole)?;
+            if plugins.check_unset(schema, field)? && !whole {
+                let why = match current.holds(schema, field) {
+                    true => {
+                        format!("{path} is required; unset every field of {schema} to clear it")
+                    }
+                    false => format!("{} holds no {path}", card.full()),
+                };
+                return Err(Failure::Local(why));
+            }
             if whole {
                 fields.insert((*schema).to_owned(), Value::Null);
                 continue;
