@@ -193,6 +193,13 @@ async fn a_data_schema_field_provides_a_plugins_role() {
     assert_eq!(answer["code"], "cap.too_big", "{answer}");
 
     assert_eq!(put_days(EXTRA, "d4", "integer", None, 2).await, OK);
+    // Until then no write of the type settings passes, even one that changes neither list.
+    let missing = json!({
+        "path": "/types/code/modules/0", "reason": "role_not_provided", "detail": "cap.size",
+    });
+    let mut other = types(json!(["cap"]));
+    other["types"]["code"]["preamble"] = json!("preamble");
+    assert_eq!(put(&s, TYPES, "t4", other, 2).await, refused(missing));
     let both = put(&s, TYPES, "t3", types(json!(["cap", "points"])), 2).await;
     assert_eq!(both, OK);
 }

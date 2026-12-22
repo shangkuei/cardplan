@@ -64,7 +64,7 @@ pub trait CardModule: Send + Sync + 'static {
     }
 
     /// The roles a plugin defines, each named `<plugin>.<name>`, with the type of the fields
-    /// that may have it.
+    /// that may have it. A role keeps its type for good, as data schemas may hold it.
     fn roles(&self) -> &'static [(&'static str, FieldType)] {
         &[]
     }
