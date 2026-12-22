@@ -4,6 +4,7 @@
 //! Merges follow the merge rules over the final state's merges; numbers follow the
 //! reservation rules, and the ones a file leaves out are kept.
 
+use super::super::changes;
 use super::super::create::{refusal, valid_code};
 use super::super::plan::reject;
 use super::super::project::{MAX_TITLE_CHARS, valid_title};
@@ -602,6 +603,7 @@ pub(super) fn cards(
                     if !content::same_merge(from, to) {
                         p["merged_into"] = json!({ "from": from, "to": to });
                     }
+                    changes::record(p, &current, &decided.card);
                 }
                 event.card = Some(CardRef::Id(stored.id));
                 let title = (decided.card.title_v != old_title_v)

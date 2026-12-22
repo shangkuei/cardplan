@@ -1,5 +1,6 @@
 //! Editing a card's content: the core decision run inside the store's transaction.
 
+use super::changes;
 use super::create::{refusal, target_codes};
 use super::project::valid_title;
 use super::schema::undefined_refusal_of;
@@ -409,6 +410,7 @@ impl EditLogic<'_> {
         if !content::same_merge(from, to) {
             payload["merged_into"] = json!({ "from": from, "to": to });
         }
+        changes::record(&mut payload, &card, &decided.card);
         // An unmerge can move the card back to the start.
         let state = |c: &Card| {
             c.live("workflow")

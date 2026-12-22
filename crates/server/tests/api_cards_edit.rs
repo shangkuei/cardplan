@@ -87,7 +87,12 @@ async fn the_owner_edits_title_data_plan_and_links() {
     assert_eq!(
         payload,
         json!({"op": "edit", "links": {
-            "added": [{"to": 6, "kind": "start"}, {"to": 2, "kind": "finish"}], "removed": []}})
+        "added": [{"to": 6, "kind": "start"}, {"to": 2, "kind": "finish"}], "removed": []},
+        "changes": [
+            {"path": "title", "from": "A1", "to": "Renamed"},
+            {"path": "extra.model", "from": "m1", "to": "m2"},
+            {"path": "plan.lane", "from": null, "to": "l1"}
+        ]})
     );
 
     // The same write id replays; a write that changes nothing writes no event.
@@ -448,6 +453,146 @@ async fn a_null_title_is_refused_and_a_reorder_writes_no_links_payload() {
     let (status, answer) = patch(&s, A1, &s.owner, "r2", links(swapped, 2)).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(s.payloads().await.pop().unwrap(), json!({"op": "edit"}));
+}
+
+/// The `changes` of the last event.
+async fn last_changes(s: &Server) -> Value {
+    s.payloads().await.pop().unwrap()["changes"].take()
+}
+
+#[tokio::test]
+async fn an_edit_records_only_the_fields_it_changes() {
+    let s = setup().await;
+    // `model` is sent as stored; `size` is new.
+    sqlx::query(
+        r#"UPDATE schema_def SET body = '{"properties": {"model": {"type": "string"},
+             "size": {"type": "integer"}, "tags": {"type": "array", "items": {"type": "string"}}}}'
+           WHERE name = 'extra'"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let body = json!({"title": "A1", "fields": {"extra": {"model": "m1", "size": 3, "tags": ["x"]}},
+                      "ifVersion": {"title": 1, "extra": 1}});
+    let (status, answer) = patch(&s, A1, &s.owner, "c1", body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        last_changes(&s).await,
+        json!([
+            {"path": "extra.size", "from": null, "to": 3},
+            {"path": "extra.tags", "from": null, "to": ["x"]}
+        ])
+    );
+    // A field left out of a data schema goes, since the schema is replaced whole.
+    let body = json!({"fields": {"extra": {"size": 4, "tags": ["x"]}}, "ifVersion": {"extra": 2}});
+    let (status, answer) = patch(&s, A1, &s.owner, "c2", body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        last_changes(&s).await,
+        json!([
+            {"path": "extra.model", "from": "m1", "to": null},
+            {"path": "extra.size", "from": 3, "to": 4}
+        ])
+    );
+    // Cleared, then written again over what is left of it.
+    let body = json!({"fields": {"extra": null}, "ifVersion": {"extra": 3}});
+    let (status, answer) = patch(&s, A1, &s.owner, "c3", body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        last_changes(&s).await,
+        json!([
+            {"path": "extra.size", "from": 4, "to": null},
+            {"path": "extra.tags", "from": ["x"], "to": null}
+        ])
+    );
+    let body = json!({"fields": {"extra": {"model": "m3"}}, "ifVersion": {"extra": 4}});
+    let (status, answer) = patch(&s, A1, &s.owner, "c4", body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        last_changes(&s).await,
+        json!([{"path": "extra.model", "from": null, "to": "m3"}])
+    );
+}
+
+#[tokio::test]
+async fn a_type_change_records_the_type_and_the_data_it_drops() {
+    let s = setup().await;
+    let body = json!({"fields": {"type": {"name": "noted"}, "extra": null, "note": {"text": "t"}},
+                      "ifVersion": {"type": 1, "extra": 1, "note": 0}});
+    let (status, answer) = patch(&s, A1, &s.owner, "t1", body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        last_changes(&s).await,
+        json!([
+            {"path": "extra.model", "from": "m1", "to": null},
+            {"path": "note.text", "from": null, "to": "t"},
+            {"path": "type.name", "from": "code", "to": "noted"}
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_long_text_is_recorded_as_its_length_and_hash() {
+    let s = setup().await;
+    sqlx::query(
+        r#"UPDATE schema_def SET body = '{"properties": {"model": {"type": "string"},
+             "tags": {"type": "array", "items": {"type": "string"}}}}' WHERE name = 'extra'"#,
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let write = async |key: &str, text: &str, v: u64| {
+        let body = json!({"fields": {"extra": {"model": text}}, "ifVersion": {"extra": v}});
+        let (status, answer) = patch(&s, A1, &s.owner, key, body).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        last_changes(&s).await
+    };
+    // Characters are counted, not bytes: 200 of them stay as written.
+    let fits = "字".repeat(200);
+    assert_eq!(
+        write("l1", &fits, 1).await,
+        json!([{"path": "extra.model", "from": "m1", "to": fits}])
+    );
+    let long = "a".repeat(201);
+    let short_form = json!({"chars": 201,
+        "sha256": "a92efd82109373e58f9a2056dee01e807e216ce6075f7051207c0a9f7d666e50"});
+    assert_eq!(
+        write("l2", &long, 2).await,
+        json!([{"path": "extra.model", "from": fits, "to": short_form}])
+    );
+    assert_eq!(
+        write("l3", "m1", 3).await,
+        json!([{"path": "extra.model", "from": short_form, "to": "m1"}])
+    );
+    // In a list, each long item on its own.
+    let body = json!({"fields": {"extra": {"model": "m1", "tags": ["x", long]}},
+                      "ifVersion": {"extra": 4}});
+    let (status, answer) = patch(&s, A1, &s.owner, "l4", body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        last_changes(&s).await,
+        json!([{"path": "extra.tags", "from": null, "to": ["x", short_form]}])
+    );
+}
+
+#[tokio::test]
+async fn a_merge_that_clears_a_claim_does_not_record_the_workflow() {
+    let s = setup().await;
+    sqlx::query(
+        "UPDATE card SET fields = json_set(fields, '$.workflow.state', 'doing',
+           '$.workflow.claim_hash', 'secret-hash') WHERE id = 1",
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let mut body = merge(json!("A2"), 1);
+    body["force"] = json!(true);
+    let (status, answer) = patch(&s, A1, &s.owner, "u1", body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        s.payloads().await.pop().unwrap(),
+        json!({"op": "edit", "merged_into": {"from": null, "to": 6}})
+    );
 }
 
 fn merge(to: Value, v: u64) -> Value {
