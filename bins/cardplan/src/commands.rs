@@ -222,7 +222,10 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                         Some(view) => Some(view),
                         None => match rows::view(command, default, &mut get)? {
                             Some(view) => Some(view),
-                            None => session::view(command, &mut get)?,
+                            None => match group::view(command, &mut get)? {
+                                Some(view) => Some(view),
+                                None => session::view(command, &mut get)?,
+                            },
                         },
                     },
                 },
@@ -511,6 +514,9 @@ pub fn prepare(
     if let Some(prepared) = rows::prepare(command, default, get)? {
         return Ok(prepared);
     }
+    if let Some(prepared) = group::prepare(command, default, get)? {
+        return Ok(prepared);
+    }
     let prepared = match command {
         Command::Project(ProjectCommand::Add {
             slug,
@@ -632,6 +638,7 @@ pub fn prepare(
         Command::Decision(_) | Command::Milestone(_) | Command::Finding(_) => {
             unreachable!("rows::prepare and rows::view handle these")
         }
+        Command::Group(_) => unreachable!("group::prepare and group::view handle these"),
         Command::Inbox { command: Some(_) } => unreachable!("session::prepare handles it"),
         Command::Reserve(_) => unreachable!("reserve::prepare handles it"),
         Command::Login
@@ -737,6 +744,9 @@ fn done_line(command: &Command, response: &Value, default: Option<&str>) -> Stri
     if let Some(line) = rows::done_line(command, response, default) {
         return line;
     }
+    if let Some(line) = group::done_line(command, response) {
+        return line;
+    }
     match command {
         Command::Plan(PlanCommand::Ls { .. } | PlanCommand::Show { .. })
         | Command::Schema(SchemaCommand::Ls { .. })
@@ -744,8 +754,9 @@ fn done_line(command: &Command, response: &Value, default: Option<&str>) -> Stri
         | Command::Link(_)
         | Command::Decision(_)
         | Command::Milestone(_)
-        | Command::Finding(_) => {
-            unreachable!("run handles reads first, and card and rows lines their writes")
+        | Command::Finding(_)
+        | Command::Group(_) => {
+            unreachable!("run handles reads first, and card, rows and group lines their writes")
         }
         Command::Project(_) => format!("Added project {}", output::cell(&response["slug"])),
         Command::Apply(a) => plan::applied_line(&a.plan, response, default),
@@ -783,6 +794,7 @@ fn done_line(command: &Command, response: &Value, default: Option<&str>) -> Stri
 }
 
 mod card;
+mod group;
 mod import;
 mod plan;
 mod report;
