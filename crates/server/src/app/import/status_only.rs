@@ -1,7 +1,7 @@
 //! `POST /api/v1/import/artifact/{project}?statusOnly=1&plan=PLAN`: the states and notes
 //! of a plan's cards from an artifact snapshot, written into cards that are untouched.
 
-use super::super::hooks::{decisions_of, writer_of};
+use super::super::hooks::{decisions_of, reads_decisions, writer_of};
 use super::super::schema::undefined_refusal;
 use super::super::status::{
     bug, card_of, data_schemas, end_of, error_detail, field_invalid, indexed_paths, types_of,
@@ -14,7 +14,9 @@ use crate::store::{
     Scope, Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
 };
 use cardplan_core::import::{self, Import, PlanImport};
-use cardplan_core::module::{Edge, Effect, InboxKind, LinkGraph, LinkKind, PlanSettings, Registry};
+use cardplan_core::module::{
+    Edge, Effect, InboxKind, LinkGraph, LinkKind, Operation, PlanSettings, Registry,
+};
 use cardplan_core::schema::DataSchema;
 use cardplan_core::status::{self, Auth, ClaimKeys, ImportedStatus, StatusError, StatusInput};
 use serde_json::{Map, Value, json};
@@ -432,9 +434,8 @@ impl WriteLogic for StatusOnly<'_> {
             workflow: true,
             decisions: true,
             plan_history: true,
-            // Every card may ask for a read of its own; one read of each serves them all.
             plan_settings: true,
-            plan_decisions: true,
+            plan_decisions: reads_decisions(self.registry, &[Operation::Status]),
             ..ReadPlan::default()
         }
     }

@@ -151,10 +151,20 @@ async fn hooks_see_a_session_and_a_plan_file_as_their_writers() {
     assert_eq!(*seen.lock().unwrap(), [expected]);
     seen.lock().unwrap().clear();
 
-    let file = "cards:\n  - {code: T1, title: From a file, fields: {type: {name: op}}}\n";
+    let file = "cards:
+  - {code: A1, title: Renamed, versions: {title: 1}}
+  - {code: T1, title: From a file, fields: {type: {name: op}}}
+  - {code: T2, title: Merged, fields: {type: {name: op}, lifecycle: {merged_into: A1}}}
+";
     let (status, answer) = s
         .post_text("/api/v1/plans/demo/p1/apply", &s.owner, Some("w2"), file)
         .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    assert_eq!(*seen.lock().unwrap(), [saw("Create", "T1", "w2", &[])]);
+    let expected = [
+        saw("Content", "A1", "w2", &["extra"]),
+        saw("Create", "T1", "w2", &[]),
+        saw("Create", "T2", "w2", &[]),
+        saw("Merge", "T2", "w2", &[]),
+    ];
+    assert_eq!(*seen.lock().unwrap(), expected);
 }
