@@ -209,7 +209,7 @@ async fn behaviours_of_types_become_workflows_and_who_handles_them() {
                "a-b.c": {"behaviours": [{"name": "pr_on_review", "settings": {"stage": "review"}}]},
                "decide": {"behaviours": ["decision_on_done"], "preamble": "preamble"},
                "kept": {"behaviours": ["pr_on_review"]},
-               "op": {"schemas": []}, "bad": 3}}', 't'),
+               "none": {"behaviours": null}, "op": {"schemas": []}, "bad": 3}}', 't'),
              (1, 1, 'type', '{"types": {"local": {"behaviours": ["pr_on_review"]}}}', 't'),
              (1, NULL, 'extra', '{"properties": {"behaviours": {"type": "string"}}}', 't'),
              (2, NULL, 'type', '{"types": 3}', 't');"#,
@@ -269,6 +269,7 @@ async fn behaviours_of_types_become_workflows_and_who_handles_them() {
                 "a-b.c": {"handled_by": "session"},
                 "decide": {"preamble": "preamble", "handled_by": "owner"},
                 "kept": {"handled_by": "session"},
+                "none": {"handled_by": "owner"},
                 "op": {"schemas": [], "handled_by": "owner"}, "bad": 3}}),
             json!({"types": {"local": {"handled_by": "session"}}}),
             json!({"properties": {"behaviours": {"type": "string"}}}),
@@ -280,11 +281,14 @@ async fn behaviours_of_types_become_workflows_and_who_handles_them() {
 #[tokio::test]
 async fn a_type_whose_behaviours_no_built_in_workflow_keeps_stops_the_migration() {
     let (pr, decides) = (r#"["pr_on_review"]"#, r#"["decision_on_done"]"#);
+    let at_done = r#"[{"name": "pr_on_review", "settings": {"stage": "done"}}]"#;
     let both = r#"["pr_on_review", "decision_on_done"]"#;
     for (workflow, ty, behaviours, with_card, fails) in [
         ("merge", "decide", decides, true, true),
         ("custom", "code", pr, true, true),
         ("deferrable", "code", both, false, true),
+        ("deferrable", "code", at_done, false, true),
+        ("deferrable", "code", r#"["carry_over"]"#, false, true),
         ("deferrable", "default", pr, false, true),
         ("deferrable-decide", "code", pr, false, true),
         ("merge-pr", "decide", decides, false, true),

@@ -4,9 +4,10 @@
 --
 -- Where no built-in has the same states and the rule, a type without cards whose workflow
 -- has no rules takes one with the rule. Any other type would lose a rule: one with cards,
--- with both behaviours, whose workflow has other rules, or named `default` (the key of
--- the plan's own workflow). For these the migration fails on the NOT NULL column and
--- changes nothing; the SELECT below names them.
+-- with both behaviours or one no built-in has (a plugin's, or a PR asked for only when
+-- done), whose workflow has other rules, or named `default` (the key of the plan's own
+-- workflow). For these the migration fails on the NOT NULL column and changes nothing;
+-- the SELECT below names them.
 CREATE TABLE type_with_behaviours (
   plan_id                      INTEGER NOT NULL,
   type                         TEXT    NOT NULL,
@@ -16,7 +17,7 @@ CREATE TABLE type_with_behaviours (
 INSERT INTO type_with_behaviours
   SELECT o.plan_id, o.type, (
          SELECT id FROM workflow WHERE name = CASE
-           WHEN o.type = 'default' OR (o.pr AND o.decides) THEN NULL
+           WHEN o.type = 'default' OR o.other OR (o.pr AND o.decides) THEN NULL
            WHEN o.pr AND w.name IN ('merge', 'merge-pr') THEN 'merge-pr'
            WHEN o.pr AND w.name IN ('deferrable', 'deferrable-pr') THEN 'deferrable-pr'
            WHEN o.decides AND w.name IN ('deferrable', 'deferrable-decide') THEN 'deferrable-decide'
@@ -28,11 +29,14 @@ INSERT INTO type_with_behaviours
            WHEN o.pr THEN 'deferrable-pr'
            ELSE 'deferrable-decide' END)
     FROM (SELECT b.plan_id, b.type, b.workflow_id,
-                 max(b.name = 'pr_on_review') AS pr, max(b.name = 'decision_on_done') AS decides
+                 max(b.name = 'pr_on_review') AS pr, max(b.name = 'decision_on_done') AS decides,
+                 max(b.name NOT IN ('pr_on_review', 'decision_on_done') OR b.stage = 'done') AS other
             FROM (SELECT p.id AS plan_id, t.key AS type,
                          coalesce(m.workflow_id, p.workflow_id) AS workflow_id,
                          CASE e.type WHEN 'object' THEN json_extract(e.value, '$.name')
-                                     ELSE e.value END AS name
+                                     ELSE e.value END AS name,
+                         CASE e.type WHEN 'object' THEN json_extract(e.value, '$.settings.stage')
+                                     ELSE '' END AS stage
                     FROM schema_def d
                     JOIN plan p ON p.project_id = d.project_id
                                AND (d.plan_id IS NULL OR d.plan_id = p.id)
@@ -40,7 +44,7 @@ INSERT INTO type_with_behaviours
                     JOIN json_each(d.body, t.fullkey || '.behaviours') e
                     LEFT JOIN plan_workflow m ON m.plan_id = p.id AND m.type = t.key
                    WHERE d.name = 'type') b
-           WHERE b.name IN ('pr_on_review', 'decision_on_done')
+           WHERE b.name IS NOT NULL
            GROUP BY b.plan_id, b.type) o
     JOIN workflow w ON w.id = o.workflow_id;
 
