@@ -646,6 +646,10 @@ async fn unique_keys_map_to_named_constraints() {
             Constraint::FindingOrdTaken,
         ),
         (
+            "INSERT INTO card_group (dimension, key, title, ord) VALUES ('cycle', 'k', 'K', 1), ('cycle', 'k', 'K', 2)",
+            Constraint::GroupKeyTaken,
+        ),
+        (
             "INSERT INTO card (id, code, title, fields) VALUES (50, 'Q', 'Q',
                '{\"plan\":{\"project_id\":1,\"plan_id\":1},\"type\":{\"name\":\"c\"},\"workflow\":{\"state\":\"todo\"},\"lifecycle\":{},\"audit\":{\"updated_at\":\"t\"}}');
              INSERT INTO reservation VALUES ('n', 'a', 'A', 50, 't', NULL), ('n', 'a', 'A', 50, 't', NULL)",

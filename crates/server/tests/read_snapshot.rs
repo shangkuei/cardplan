@@ -6,8 +6,8 @@ mod common;
 use cardplan_core::module::Registry;
 use cardplan_server::app::{card, prime, token};
 use cardplan_server::store::{
-    CardEvent, CardHead, Edge, InboxRow, IndexRow, PlanDecision, PlanDetail, PlanFinding,
-    PlanMilestone, PlanRow, ProjectRow, ProjectSchemas, ReadStore, Reads, RecentEvent,
+    CardEvent, CardGroup, CardHead, Edge, InboxRow, IndexRow, PlanDecision, PlanDetail,
+    PlanFinding, PlanMilestone, PlanRow, ProjectRow, ProjectSchemas, ReadStore, Reads, RecentEvent,
     ReservationRow, SqliteRead, SqliteStore, StoreError, TokenRow, WorkflowRows,
 };
 use common::server;
@@ -138,6 +138,9 @@ impl ReadStore for Interleaving {
     }
     async fn plan_milestones(&self, plan: i64) -> Result<Vec<PlanMilestone>, StoreError> {
         self.inner.plan_milestones(plan).await
+    }
+    async fn groups(&self) -> Result<Vec<CardGroup>, StoreError> {
+        self.inner.groups().await
     }
     async fn plan_findings(&self, plan: i64) -> Result<Vec<PlanFinding>, StoreError> {
         self.inner.plan_findings(plan).await
