@@ -159,6 +159,8 @@ pub enum IncompatibleReason {
     LinksDoNotConform(Vec<String>),
     /// A type's `modules` names a plugin that is not registered.
     UnknownModule(String),
+    /// A type lists a plugin that requires this one, without listing it.
+    ModuleNotListed(String),
     /// A type that has cards no longer lists this plugin.
     ModuleRemoved(String),
 }

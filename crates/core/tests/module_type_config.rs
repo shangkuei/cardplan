@@ -593,6 +593,33 @@ fn modules_must_be_registered_plugins() {
     assert!(list.iter().all(|i| i.plan.as_deref() == Some("7")));
 }
 
+/// A plugin that requires `loud` and a built-in module.
+struct Echo;
+
+impl CardModule for Echo {
+    fn name(&self) -> &'static str {
+        "echo"
+    }
+    fn requires(&self) -> &'static [&'static str] {
+        &["workflow", "loud"]
+    }
+}
+
+#[test]
+fn a_type_lists_what_its_plugins_require() {
+    let registry = Registry::new(vec![Box::new(Echo), Box::new(Loud)], &[]).unwrap();
+    let ok = json!({"types": {"a": {"modules": ["echo", "loud"]}, "b": {"modules": ["loud"]}}});
+    config(ok).check_modules(None, &registry).unwrap();
+    let bad = config(json!({"types": {"a": {"modules": ["echo"]}}}));
+    assert_eq!(
+        reasons(bad.check_modules(None, &registry).unwrap_err()),
+        [(
+            "/types/a/modules/0".to_owned(),
+            IncompatibleReason::ModuleNotListed("loud".into())
+        )]
+    );
+}
+
 #[test]
 fn modules_are_a_list_of_distinct_names() {
     for (value, path) in [

@@ -85,6 +85,12 @@ impl Stored {
                     "plugin {module} follows card references at {path}, which is not an indexed card reference field of its own"
                 )
             }
+            RegistryError::RequirementMissing { module, requires } => {
+                format!("plugin {module} requires {requires}, which this server does not have")
+            }
+            RegistryError::RequirementCycle(names) => {
+                format!("plugins require each other: {}", names.join(", "))
+            }
             RegistryError::Unversioned(n) => format!("plugin {n} has a schema with no version"),
         }
     }
