@@ -1,5 +1,5 @@
 use cardplan_core::module::Caller;
-use cardplan_core::workflow::Workflow;
+use cardplan_core::workflow::{RuleDef, Workflow};
 use cardplan_server::store::{
     AdminStore, CardHead, Edge, ReadStore, Reads, SqliteStore, StoreError, index_rows,
 };
@@ -104,12 +104,19 @@ async fn migrations_run_from_empty_with_all_tables_and_no_pragma() {
     assert!(!store.migrate().await.unwrap());
 }
 
+fn rules(stored: &str) -> Vec<RuleDef> {
+    let list: Vec<Value> = serde_json::from_str(stored).unwrap();
+    list.iter()
+        .map(|r| RuleDef::from_json(r).unwrap())
+        .collect()
+}
+
 #[tokio::test]
 async fn seeded_workflows_match_the_core_builtins() {
     let store = store_at(&temp_db()).await;
     for wf in Workflow::builtins() {
-        let states: Vec<(String, String, String, bool, bool)> = sqlx::query(
-            "SELECT s.key, s.label, s.class, s.is_initial, s.is_review FROM workflow_state s
+        let states: Vec<(String, String, String, bool, bool, Vec<RuleDef>)> = sqlx::query(
+            "SELECT s.key, s.label, s.class, s.is_initial, s.is_review, s.rules FROM workflow_state s
                JOIN workflow w ON w.id = s.workflow_id WHERE w.name = ?1 ORDER BY s.ord",
         )
         .bind(wf.name())
@@ -117,7 +124,7 @@ async fn seeded_workflows_match_the_core_builtins() {
         .await
         .unwrap()
         .iter()
-        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4)))
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), rules(r.get(5))))
         .collect();
         let want: Vec<_> = wf
             .states()
@@ -130,12 +137,13 @@ async fn seeded_workflows_match_the_core_builtins() {
                     s.class.as_str().to_owned(),
                     initial,
                     s.review,
+                    s.rules.clone(),
                 )
             })
             .collect();
         assert_eq!(states, want, "{}", wf.name());
-        let mut moves: Vec<(String, String, bool)> = sqlx::query(
-            "SELECT t.from_key, t.to_key, t.session_ok FROM workflow_transition t
+        let mut moves: Vec<(String, String, bool, bool)> = sqlx::query(
+            "SELECT t.from_key, t.to_key, t.session_ok, t.owner_ok FROM workflow_transition t
                JOIN workflow w ON w.id = t.workflow_id WHERE w.name = ?1",
         )
         .bind(wf.name())
@@ -143,7 +151,7 @@ async fn seeded_workflows_match_the_core_builtins() {
         .await
         .unwrap()
         .iter()
-        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
         .collect();
         let mut want: Vec<_> = wf
             .transitions()
@@ -153,6 +161,7 @@ async fn seeded_workflows_match_the_core_builtins() {
                     t.from.clone(),
                     t.to.clone(),
                     t.by.contains(&Caller::Session),
+                    t.by.contains(&Caller::Owner),
                 )
             })
             .collect();

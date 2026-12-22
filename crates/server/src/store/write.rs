@@ -115,17 +115,23 @@ pub struct StateRow {
     pub initial: bool,
     /// Whether this is a review state.
     pub review: bool,
+    /// Its rules, a JSON list.
+    pub rules: String,
 }
 
 /// A workflow transition as stored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransitionRow {
-    /// From state.
+    /// From state, or `*` for any other state.
     pub from: String,
     /// To state.
     pub to: String,
     /// Whether a session may take it.
     pub session_ok: bool,
+    /// Whether the owner may take it without force.
+    pub owner_ok: bool,
+    /// Its rules, a JSON list.
+    pub rules: String,
 }
 
 /// The workflow of a plan as stored.

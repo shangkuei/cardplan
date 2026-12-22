@@ -451,6 +451,42 @@ fn record_decision_stands_on_every_done_state_and_nowhere_else() {
     );
 }
 
+#[test]
+fn a_rule_is_written_as_its_name_next_to_its_settings() {
+    let written = json!({"rule": "require_field", "field": "workflow.pr"});
+    assert_eq!(RuleDef::from_json(&written), Some(require("workflow.pr")));
+    for bad in [json!("record_decision"), json!({}), json!({"rule": 1})] {
+        assert_eq!(RuleDef::from_json(&bad), None);
+    }
+}
+
+// --- the built-in workflows with rules ---
+
+#[test]
+fn the_rules_of_the_builtins_are_valid() {
+    for workflow in Workflow::builtins() {
+        registry().check_rules(&workflow).unwrap();
+    }
+}
+
+#[test]
+fn the_pr_workflows_need_a_pr_from_review_on_and_the_decide_one_a_note() {
+    for (workflow, done) in [
+        (Workflow::merge_pr(), "merged"),
+        (Workflow::deferrable_pr(), "done"),
+    ] {
+        for (from, to_) in [("doing", "review"), ("review", done)] {
+            let result = write(&workflow, &card(from, json!({})), &to(to_));
+            assert_eq!(missing(result), "workflow.pr");
+            write(&workflow, &card(from, json!({"pr": 1})), &to(to_)).unwrap();
+        }
+        write(&workflow, &card("todo", json!({})), &to("doing")).unwrap();
+    }
+    let decide = Workflow::deferrable_decide();
+    let result = write(&decide, &card("review", json!({})), &to("done"));
+    assert_eq!(result.unwrap_err().code(), "decision_empty");
+}
+
 // --- rules of plugins ---
 
 /// A plugin that provides `rules` and refuses every write one of them applies to.

@@ -380,7 +380,7 @@ impl ProjectLogic {
         let slug = slug(&b)?;
         let title = title(&b, "title")?.ok_or_else(|| invalid("/title", "required"))?;
         let workflow = required(&b, "workflow")?;
-        if !Workflow::builtins().iter().any(|w| w.name() == workflow) {
+        if !Workflow::for_plans().any(|w| w.name() == workflow) {
             return Err(invalid("/workflow", "no such workflow"));
         }
         let id = snapshot
