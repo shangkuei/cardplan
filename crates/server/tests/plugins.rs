@@ -3,6 +3,7 @@ mod common;
 
 use axum::http::StatusCode;
 use cardplan_core::module::{CardModule, RegistryError};
+use cardplan_core::schema::{FieldType, ScalarType};
 use cardplan_server::app::plugins::{self, PluginError};
 use cardplan_server::store::Reads;
 use common::{extra, seeded, server_with};
@@ -131,6 +132,45 @@ async fn start_says_which_requirements_cannot_be_met() {
         err.to_string(),
         "plugins cannot be registered:\n  - plugin alpha requires nope, which this server does \
          not have\n  - plugins require each other: alpha, beta"
+    );
+}
+
+/// A plugin that gets its roles wrong in every way.
+struct Misroled;
+
+impl CardModule for Misroled {
+    fn name(&self) -> &'static str {
+        "odd"
+    }
+    fn roles(&self) -> &'static [(&'static str, FieldType)] {
+        const TEXT: FieldType = FieldType::Scalar(ScalarType::String);
+        &[("size", TEXT), ("odd.a", TEXT), ("odd.a", TEXT)]
+    }
+    fn provides(&self) -> &'static [(&'static str, &'static str)] {
+        &[("odd.a", "text")]
+    }
+    fn needs(&self) -> &'static [&'static str] {
+        &["owner"]
+    }
+}
+
+#[tokio::test]
+async fn start_says_which_roles_are_wrong() {
+    let (store, _) = seeded().await;
+    let err = plugins::registry(&store.read().await.unwrap(), vec![Box::new(Misroled)])
+        .await
+        .err()
+        .expect("refused");
+    let message = err.to_string();
+    let lines: Vec<&str> = message.lines().skip(1).collect();
+    assert_eq!(
+        lines,
+        [
+            "  - plugin odd defines the role size, not odd.<name>",
+            "  - plugin odd defines or provides the role odd.a twice, or gives its field two roles",
+            "  - plugin odd provides the role odd.a with text, which is not a field of its schema of the role's type",
+            "  - plugin odd uses the role owner, which is not built in and no plugin defines",
+        ]
     );
 }
 

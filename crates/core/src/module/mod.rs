@@ -77,7 +77,9 @@ pub trait CardModule: Send + Sync + 'static {
     }
 
     /// The roles a plugin reads with [`WriteContext::role`], whoever provides them. Type
-    /// settings that list it are refused when nothing in the type does.
+    /// settings that list it are refused when nothing in the type does. A data schema may
+    /// still give a role up later, and settings stored before the plugin came to need a role
+    /// are not checked again, so the role can be without a value then.
     fn needs(&self) -> &'static [&'static str] {
         &[]
     }
@@ -440,7 +442,8 @@ impl<'a> WriteContext<'a> {
     }
 
     /// The value `card` (this write's `stored` or `card`) has for `role`, whichever field
-    /// of its new type provides it; `None` when it is empty.
+    /// of its new type provides it; `None` when that is empty, when nothing provides the
+    /// role, and for a name that is no role.
     pub fn role(&self, card: &Card, role: &str) -> Option<Value> {
         card.roles(self.roles).remove(&Role::parse(role)?)
     }

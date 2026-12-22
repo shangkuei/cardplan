@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{BUILTIN_ORDER, CardModule, ModuleType, Registry, RegistryError, TypeDef, valid_name};
 use crate::error::{Error, Incompatibility, IncompatibleReason};
-use crate::schema::{DataSchema, Field, FieldType, Options, Role, check_type_roles, token};
+use crate::schema::{
+    DataSchema, Field, FieldType, Options, Role, SchemaDef, check_type_roles, token,
+};
 
 impl Registry {
     /// The type of the fields that may hold `role`: a built-in one, or one a plugin here
@@ -36,20 +38,27 @@ impl Registry {
             .collect()
     }
 
-    /// Checks the roles of the type `name`, whose settings are `def` and whose merged data
-    /// schemas are `schemas`: each has at most one provider, and each that a listed plugin
-    /// needs has one.
+    /// Checks that each role of a type has at most one provider. `def` are the type's
+    /// settings and `schemas` its merged data schemas.
+    pub fn check_role_providers(&self, def: &TypeDef, schemas: &[DataSchema]) -> Result<(), Error> {
+        let modules = self.role_schemas(def);
+        check_type_roles(&schemas.iter().chain(&modules).collect::<Vec<_>>())
+    }
+
+    /// [`Registry::check_role_providers`] for the type `name`, and that each role a listed
+    /// plugin needs has a provider. For writes of type settings only: a data schema may give
+    /// up a role, or a needed role could never move from one provider to another.
     pub fn check_roles(
         &self,
         name: &str,
         def: &TypeDef,
         schemas: &[DataSchema],
     ) -> Result<(), Error> {
+        self.check_role_providers(def, schemas)?;
         let modules = self.role_schemas(def);
-        let all: Vec<&DataSchema> = schemas.iter().chain(&modules).collect();
-        check_type_roles(&all)?;
-        let provided: BTreeSet<&str> = all
+        let provided: BTreeSet<&str> = schemas
             .iter()
+            .chain(&modules)
             .flat_map(|s| s.fields.values())
             .filter_map(|f| f.role.as_ref().map(Role::as_str))
             .collect();
@@ -67,16 +76,22 @@ impl Registry {
         refuse(issues)
     }
 
-    /// Checks the plugin roles that `schema` puts on its fields: a plugin here defines
-    /// each, for fields of that type. The built-in roles are checked when it is parsed.
-    pub fn check_plugin_roles(&self, schema: &DataSchema) -> Result<(), Error> {
+    /// Checks the plugin roles that the layer `written` puts on its fields: a plugin here
+    /// defines each, for fields of the type they have in `merged`. The built-in roles are
+    /// checked when a layer is parsed.
+    pub fn check_plugin_roles(
+        &self,
+        written: &SchemaDef,
+        merged: &DataSchema,
+    ) -> Result<(), Error> {
         let mut issues = Vec::new();
-        for (name, field) in &schema.fields {
+        for (name, field) in &written.properties {
             let Some(role @ Role::Plugin(_)) = &field.role else {
                 continue;
             };
+            let ty = merged.fields.get(name).map(|f| f.ty);
             let reason = match self.role_type(role) {
-                Some(ty) if ty == field.ty => continue,
+                Some(expected) if Some(expected) == ty => continue,
                 Some(expected) => IncompatibleReason::RoleTypeMismatch {
                     role: role.clone(),
                     expected,

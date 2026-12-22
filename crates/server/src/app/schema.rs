@@ -476,7 +476,7 @@ impl PutLogic<'_> {
         // were checked when written, and against the plugins at start.
         let parse_incoming = |v: &Value, layer| SchemaDef::parse(v, layer, &plugins);
         let parse_stored = |v: &Value, layer| SchemaDef::parse(v, layer, &[]);
-        match plan_id {
+        let written = match plan_id {
             None => {
                 let new = match parse_incoming(&body.definition, Layer::Project) {
                     Ok(def) => def,
@@ -499,6 +499,7 @@ impl PutLogic<'_> {
                 if let Err(e) = check_project_change(&self.name, old.as_ref(), &new, &exts) {
                     return refuse(e);
                 }
+                new
             }
             Some(plan) => {
                 let new = match parse_incoming(&body.definition, Layer::Plan) {
@@ -541,8 +542,9 @@ impl PutLogic<'_> {
                 if let Err(e) = checked {
                     return refuse(with_plan(e, Some(plan)));
                 }
+                new
             }
-        }
+        };
 
         // The rows as they will be, for the checks that span types and cards.
         let version = current + 1;
@@ -565,20 +567,18 @@ impl PutLogic<'_> {
                 .chain(plans.iter().map(|(id, _)| Some(*id)))
                 .collect(),
         };
-        let written = data_schemas(&after, plan_id, std::slice::from_ref(&self.name))?;
-        for schema in &written {
-            if let Err(e) = self.registry.check_plugin_roles(schema) {
-                return Ok(Err(refused(with_plan(e, plan_id), plans)));
-            }
+        let merged = data_schemas(&after, plan_id, std::slice::from_ref(&self.name))?;
+        if let Err(e) = self.registry.check_plugin_roles(&written, &merged[0]) {
+            return Ok(Err(refused(with_plan(e, plan_id), plans)));
         }
         for scope in &scopes {
             let types = types_of(&after, *scope)?;
-            for (name, def) in types.iter() {
+            for (_, def) in types.iter() {
                 if !def.schemas.contains(&self.name) {
                     continue;
                 }
                 let merged = data_schemas(&after, *scope, &defined(&after, &def.schemas))?;
-                if let Err(e) = self.registry.check_roles(name, def, &merged) {
+                if let Err(e) = self.registry.check_role_providers(def, &merged) {
                     return Ok(Err(refused(with_plan(e, *scope), plans)));
                 }
             }

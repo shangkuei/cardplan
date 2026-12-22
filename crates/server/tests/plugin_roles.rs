@@ -141,8 +141,22 @@ async fn a_module_provides_a_role_to_another_and_to_the_reads() {
         prime["roles"],
         json!({"cap.size": 8, "prompt": "Do {CODE}"})
     );
-    let (_, _, text) = s.get_raw(&format!("{CARD}/prompt"), &s.owner).await;
-    assert_eq!(String::from_utf8(text).unwrap(), "Do A1");
+    let prompt = async || {
+        let (_, _, text) = s.get_raw(&format!("{CARD}/prompt"), &s.owner).await;
+        String::from_utf8(text).unwrap()
+    };
+    assert_eq!(prompt().await, "Do A1");
+
+    // An empty value counts as none.
+    let edit =
+        json!({"fields": {"points": {"count": null, "task": ""}}, "ifVersion": {"points": 1}});
+    let (status, answer) = s
+        .send("PATCH", CARD, Some(&s.owner), Some("e3"), Some(edit))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (_, prime) = s.get(&format!("{CARD}/prime"), &s.owner).await;
+    assert_eq!(prime["roles"], json!({}));
+    assert_eq!(prompt().await, "");
 }
 
 #[tokio::test]
@@ -166,25 +180,21 @@ async fn a_data_schema_field_provides_a_plugins_role() {
     );
     assert_eq!(put(&s, TYPES, "t1", types(json!(["cap"])), 1).await, OK);
 
-    // A second provider, and taking the only one away.
+    // A second provider is refused, so the first gives the role up before another takes it.
     let twice = json!({
         "path": "/points/properties/count/x-role", "reason": "duplicate_role", "detail": "cap.size",
     });
     let both = put(&s, TYPES, "t2", types(json!(["cap", "points"])), 2).await;
     assert_eq!(both, refused(twice));
-    let missing = json!({
-        "path": "/types/code/modules/0", "reason": "role_not_provided", "detail": "cap.size",
-    });
-    assert_eq!(
-        put_days(EXTRA, "d4", "integer", None, 2).await,
-        refused(missing)
-    );
-
     let edit = json!({"fields": {"extra": {"model": "m1", "days": 9}}, "ifVersion": {"extra": 1}});
     let (_, answer) = s
         .send("PATCH", CARD, Some(&s.owner), Some("e1"), Some(edit))
         .await;
     assert_eq!(answer["code"], "cap.too_big", "{answer}");
+
+    assert_eq!(put_days(EXTRA, "d4", "integer", None, 2).await, OK);
+    let both = put(&s, TYPES, "t3", types(json!(["cap", "points"])), 2).await;
+    assert_eq!(both, OK);
 }
 
 #[tokio::test]
@@ -207,4 +217,26 @@ async fn a_plan_layer_puts_a_plugins_role_on_its_own_field_only_in_that_plan() {
     let (status, issues) = put(&s, TYPES, "t1", types(json!(["cap"])), 1).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(issues[0]["reason"], "role_not_provided", "{issues}");
+}
+
+#[tokio::test]
+async fn a_role_whose_plugin_is_gone_stops_only_the_layer_that_holds_it() {
+    let s = server_with(vec![]).await;
+    let body = days("integer", Some("cap.size")).to_string();
+    sqlx::query("UPDATE schema_def SET body = ? WHERE project_id = 1 AND name = 'extra'")
+        .bind(body)
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let layer = json!({"properties": {"note": {"type": "string"}}});
+    let created = (StatusCode::CREATED, Value::Null);
+    assert_eq!(put(&s, PLAN_EXTRA, "p1", layer, 0).await, created);
+    let gone = json!({
+        "path": "/properties/days/x-role", "reason": "unknown_role", "detail": "cap.size",
+    });
+    let same = days("integer", Some("cap.size"));
+    let mut more = same.clone();
+    more["properties"]["more"] = json!({"type": "string"});
+    assert_eq!(put(&s, EXTRA, "d1", more, 1).await, refused(gone));
+    assert_eq!(put(&s, EXTRA, "d2", days("integer", None), 1).await, OK);
 }
