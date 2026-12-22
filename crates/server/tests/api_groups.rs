@@ -330,6 +330,14 @@ async fn an_edit_changes_what_it_names() {
         (status, err["detail"]["path"].clone()),
         (StatusCode::UNPROCESSABLE_ENTITY, json!("/ends_on"))
     );
+    // A stale edit is told so first: its end may fit the start it read.
+    edit["ifVersion"] = json!({"group": 1});
+    let (status, err) = patch(&s, "22", "w2b", edit.clone()).await;
+    assert_eq!(
+        (status, err["code"].clone()),
+        (StatusCode::CONFLICT, json!("version_conflict"))
+    );
+    edit["ifVersion"] = json!({"group": 2});
     edit["starts_on"] = Value::Null;
     let (status, out) = patch(&s, "22", "w3", edit).await;
     assert_eq!((status, out), (StatusCode::OK, json!({"version": 3})));

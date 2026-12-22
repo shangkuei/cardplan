@@ -117,8 +117,8 @@ pub async fn edit<S: WriteStore>(
 pub struct AddLogic;
 
 /// Editing a group. Order: scope, the group (404 `not_found`), body, then
-/// `ifVersion.group` (required). `projects` replaces the whole list. A body that changes
-/// nothing changes nothing.
+/// `ifVersion.group` (required), then that the end is not before the start. `projects`
+/// replaces the whole list. A body that changes nothing changes nothing.
 pub struct EditLogic {
     /// The group's id, from the route.
     pub id: Option<i64>,
@@ -346,12 +346,18 @@ fn fields(
             dimension,
         }
     };
+    Ok(group)
+}
+
+/// Refuses an end before the start. An edit may send only one of the two, so this comes
+/// after the version check: against a changed group, the stale version is the answer.
+fn check_dates(group: &CardGroup) -> Result<(), Reject> {
     // Dates of this form compare as text.
     match (&group.starts_on, &group.ends_on) {
         (Some(from), Some(to)) if to < from => {
             Err(invalid("/ends_on", "expected a date not before starts_on"))
         }
-        _ => Ok(group),
+        _ => Ok(()),
     }
 }
 
@@ -381,6 +387,7 @@ impl WriteLogic for AddLogic {
         owner_only(snapshot)?;
         let b = body(request, &KEYS[..KEYS.len() - 1])?;
         let mut group = fields(snapshot, &b, None)?;
+        check_dates(&group)?;
         group.id = snapshot
             .next_group_id
             .ok_or_else(|| bug("no next group id"))?;
@@ -411,6 +418,7 @@ impl WriteLogic for EditLogic {
         let b = body(request, &KEYS)?;
         let group = fields(snapshot, &b, Some(stored))?;
         check_version_of("group", b.get("ifVersion"), stored.version, true)?;
+        check_dates(&group)?;
         let changed: Vec<&str> = [
             ("body", group.body != stored.body),
             ("closed", group.closed_at != stored.closed_at),
