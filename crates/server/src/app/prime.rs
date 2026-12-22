@@ -454,8 +454,8 @@ fn stay_done(workflow: &Workflow, state: &str, moves: Vec<String>, stuck: bool) 
 /// on others may not start, but may make the other moves. The caller checks the rest:
 /// whether a session holds an active card's claim, links that keep a done card done, and
 /// bad stored data (an unknown gate included), which leaves no move. Refusals that depend
-/// on the write's own content are not reflected: a move into the state `pr_on_review`
-/// names may need `pr` (`pr_required`), and a decision card's move into the done class may
+/// on the write's own content are not reflected: a move into a review state or the done
+/// class may need `pr` (`pr_required`), and a decision card's move into the done class may
 /// need a note (`decision_empty`).
 fn allowed_next(
     workflow: &Workflow,
@@ -585,6 +585,7 @@ mod tests {
             key: key.into(),
             label: key.into(),
             class,
+            review: false,
         };
         let move_ = |from: &str, to: &str| TransitionDef {
             from: from.into(),

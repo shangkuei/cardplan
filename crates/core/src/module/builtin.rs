@@ -6,7 +6,7 @@ use super::{
     CardHead, CardModule, DECISION_ON_DONE, Effect, IndexRow, ModuleSchema, Operation,
     PR_ON_REVIEW, ReadSpec, Reject, SettingsIssue, Source, WriteContext, known_settings,
 };
-use crate::workflow::{StateClass, Workflow};
+use crate::workflow::StateClass;
 
 /// The built-in modules in hook order.
 pub(super) fn modules() -> Vec<Box<dyn CardModule>> {
@@ -21,9 +21,12 @@ pub(super) fn modules() -> Vec<Box<dyn CardModule>> {
     ]
 }
 
-/// The setting of `pr_on_review` that names the state a card must have a PR in, and that
-/// state when it is not set.
-const PR_STATE: (&str, &str) = ("state", "review");
+/// The setting of `pr_on_review` that says from which stage on a card must have a PR, and
+/// its values: from the review states on (when it is not set), or only when done. Stages,
+/// not state names, so the check finds its states in every workflow.
+const PR_STAGE: &str = "stage";
+const FROM_REVIEW: &str = "review";
+const FROM_DONE: &str = "done";
 
 fn invalid(module: &'static str, path: String) -> Reject {
     Reject::new(module, "field_invalid").with_detail(path)
@@ -118,22 +121,12 @@ impl CardModule for WorkflowModule {
         _behaviour: &str,
         settings: &Map<String, Value>,
     ) -> Result<(), SettingsIssue> {
-        known_settings(settings, &[PR_STATE.0])?;
-        let Some(state) = settings.get(PR_STATE.0) else {
-            return Ok(());
-        };
-        // One type may serve plans of different workflows, so a state of any
-        // built-in one will do. A misspelt state would drop the check without a word.
-        let known = |state: &str| {
-            Workflow::builtins()
-                .iter()
-                .any(|w| w.class_of(state).is_some())
-        };
-        match state.as_str() {
-            Some(state) if known(state) => Ok(()),
+        known_settings(settings, &[PR_STAGE])?;
+        match settings.get(PR_STAGE).map(Value::as_str) {
+            None | Some(Some(FROM_REVIEW | FROM_DONE)) => Ok(()),
             _ => Err(SettingsIssue {
-                key: PR_STATE.0.into(),
-                detail: "expected a state of a built-in workflow".into(),
+                key: PR_STAGE.into(),
+                detail: "expected review or done".into(),
             }),
         }
     }
@@ -141,15 +134,16 @@ impl CardModule for WorkflowModule {
         let Some(on) = ctx.behaviour(PR_ON_REVIEW) else {
             return Ok(());
         };
-        let state = on.settings.get(PR_STATE.0).and_then(Value::as_str);
+        let from_done = on.settings.get(PR_STAGE).and_then(Value::as_str) == Some(FROM_DONE);
+        let needs_pr = |state: &str| {
+            ctx.workflow.class_of(state) == Some(StateClass::Done)
+                || !from_done && ctx.workflow.in_review(state)
+        };
         let applies = ctx.op == Operation::Status
             && ctx.source == Source::Normal
             && !ctx.force
             && (ctx.new.state != ctx.old.state || ctx.pr_in_request);
-        if applies
-            && ctx.new.state.as_deref() == Some(state.unwrap_or(PR_STATE.1))
-            && ctx.new.pr.is_none()
-        {
+        if applies && ctx.new.pr.is_none() && ctx.new.state.as_deref().is_some_and(needs_pr) {
             return Err(Reject::new("workflow", "pr_required"));
         }
         Ok(())

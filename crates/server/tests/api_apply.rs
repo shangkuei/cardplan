@@ -690,19 +690,19 @@ async fn project_types_compare_the_settings_of_their_behaviours() {
     };
     sqlx::query(
         r#"UPDATE schema_def SET body = '{"types": {"code": {"schemas": ["extra"], "behaviours":
-             ["decision_on_done", {"name": "pr_on_review", "settings": {"state": "doing"}}]}}}'
+             ["decision_on_done", {"name": "pr_on_review", "settings": {"stage": "done"}}]}}}'
            WHERE name = 'type' AND plan_id IS NULL"#,
     )
     .execute(s.store.pool())
     .await
     .unwrap();
     let same =
-        "{name: pr_on_review, settings: {state: doing}}, {name: decision_on_done, settings: {}}";
+        "{name: pr_on_review, settings: {stage: done}}, {name: decision_on_done, settings: {}}";
     let (status, body) = s.post_text(CHECK, &s.owner, None, &on(same)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     for other in [
         "decision_on_done, pr_on_review",
-        "decision_on_done, {name: pr_on_review, settings: {state: review}}",
+        "decision_on_done, {name: pr_on_review, settings: {stage: review}}",
     ] {
         let (status, body) = s.post_text(CHECK, &s.owner, None, &on(other)).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");

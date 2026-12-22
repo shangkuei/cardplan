@@ -46,6 +46,8 @@ pub struct StateDef {
     pub label: String,
     /// The class of the state.
     pub class: StateClass,
+    /// Whether the work is under review in this state. Only an active state may be one.
+    pub review: bool,
 }
 
 /// One allowed transition of a workflow.
@@ -87,6 +89,8 @@ pub enum WorkflowError {
     UnknownInitial(String),
     /// The initial state is not in the open class.
     InitialNotOpen(String),
+    /// A review state is not in the active class.
+    ReviewNotActive(String),
     /// No state is in the done class.
     NoDoneState,
     /// A transition names a state that does not exist.
@@ -110,6 +114,7 @@ impl fmt::Display for WorkflowError {
             Self::DuplicateState(k) => write!(f, "duplicate state {k:?}"),
             Self::UnknownInitial(k) => write!(f, "initial state {k:?} is not a state"),
             Self::InitialNotOpen(k) => write!(f, "initial state {k:?} is not in the open class"),
+            Self::ReviewNotActive(k) => write!(f, "review state {k:?} is not in the active class"),
             Self::NoDoneState => write!(f, "no state is in the done class"),
             Self::UnknownTransitionState(k) => write!(f, "transition names unknown state {k:?}"),
             Self::SelfTransition(k) => write!(f, "transition from {k:?} to itself"),
@@ -218,6 +223,9 @@ impl Workflow {
                 return Err(WorkflowError::InitialNotOpen(def.initial.clone()));
             }
             Some(_) => {}
+        }
+        if let Some(s) = (def.states.iter()).find(|s| s.review && s.class != StateClass::Active) {
+            return Err(WorkflowError::ReviewNotActive(s.key.clone()));
         }
         if !def.states.iter().any(|s| s.class == StateClass::Done) {
             return Err(WorkflowError::NoDoneState);
@@ -340,6 +348,11 @@ impl Workflow {
             .map(|s| s.class)
     }
 
+    /// Whether `key` is one of this workflow's review states.
+    pub fn in_review(&self, key: &str) -> bool {
+        self.def.states.iter().any(|s| s.key == key && s.review)
+    }
+
     /// Checks a status write from `from` to `to` for `actor`.
     ///
     /// Both keys must be states of this workflow, even with force. Writing the current
@@ -392,6 +405,7 @@ fn builtin(
                 key: key.to_owned(),
                 label: label.to_owned(),
                 class,
+                review: key == "review",
             })
             .collect(),
         initial: states[0].0.to_owned(),

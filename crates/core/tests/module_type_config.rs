@@ -550,7 +550,7 @@ fn behaviours_must_be_provided_and_take_their_settings() {
     let registry = Registry::new(vec![], &[]).unwrap();
     let ok = json!({"types": {
         "code": {"behaviours": ["pr_on_review"]},
-        "op": {"behaviours": [{"name": "pr_on_review", "settings": {"state": "merged"}}]},
+        "op": {"behaviours": [{"name": "pr_on_review", "settings": {"stage": "done"}}]},
         "decide": {"behaviours": [{"name": "decision_on_done", "settings": {}}]},
     }});
     config(ok).check_behaviours(None, &registry).unwrap();
@@ -558,8 +558,8 @@ fn behaviours_must_be_provided_and_take_their_settings() {
     let bad = config(json!({"types": {
         "a": {"behaviours": ["swim"]},
         "b": {"behaviours": ["pr_on_review", "fly"]},
-        "c": {"behaviours": [{"name": "pr_on_review", "settings": {"state": "reviews"}}]},
-        "d": {"behaviours": [{"name": "pr_on_review", "settings": {"state": 3}}]},
+        "c": {"behaviours": [{"name": "pr_on_review", "settings": {"stage": "merged"}}]},
+        "d": {"behaviours": [{"name": "pr_on_review", "settings": {"stage": 3}}]},
         "e": {"behaviours": [{"name": "pr_on_review", "settings": {"a/b": 1}}]},
         "f": {"behaviours": [{"name": "decision_on_done", "settings": {"state": "done"}}]},
     }}));
@@ -572,12 +572,12 @@ fn behaviours_must_be_provided_and_take_their_settings() {
             (at("a/behaviours/0"), unknown("swim")),
             (at("b/behaviours/1"), unknown("fly")),
             (
-                at("c/behaviours/0/settings/state"),
-                setting("expected a state of a built-in workflow")
+                at("c/behaviours/0/settings/stage"),
+                setting("expected review or done")
             ),
             (
-                at("d/behaviours/0/settings/state"),
-                setting("expected a state of a built-in workflow")
+                at("d/behaviours/0/settings/stage"),
+                setting("expected review or done")
             ),
             (
                 at("e/behaviours/0/settings/a~1b"),

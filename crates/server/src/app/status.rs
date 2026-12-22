@@ -269,6 +269,7 @@ pub(super) fn workflow_from(rows: &WorkflowRows) -> Result<Workflow, String> {
             key: s.key.clone(),
             label: s.label.clone(),
             class,
+            review: s.review,
         });
     }
     Workflow::new(WorkflowDef {

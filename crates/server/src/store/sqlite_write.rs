@@ -866,6 +866,7 @@ async fn workflow(tx: &mut SqliteConnection, plan: i64) -> Result<WorkflowRows, 
                 label: r.try_get(2)?,
                 class: r.try_get(3)?,
                 initial: r.try_get(4)?,
+                review: r.try_get(5)?,
             })
         })
         .collect::<Result<_, sqlx::Error>>()?;

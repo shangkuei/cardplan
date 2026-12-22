@@ -107,8 +107,8 @@ async fn migrations_run_from_empty_with_all_tables_and_no_pragma() {
 async fn seeded_workflows_match_the_core_builtins() {
     let store = store_at(&temp_db()).await;
     for wf in Workflow::builtins() {
-        let states: Vec<(String, String, String, bool)> = sqlx::query(
-            "SELECT s.key, s.label, s.class, s.is_initial FROM workflow_state s
+        let states: Vec<(String, String, String, bool, bool)> = sqlx::query(
+            "SELECT s.key, s.label, s.class, s.is_initial, s.is_review FROM workflow_state s
                JOIN workflow w ON w.id = s.workflow_id WHERE w.name = ?1 ORDER BY s.ord",
         )
         .bind(wf.name())
@@ -116,7 +116,7 @@ async fn seeded_workflows_match_the_core_builtins() {
         .await
         .unwrap()
         .iter()
-        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4)))
         .collect();
         let want: Vec<_> = wf
             .states()
@@ -128,6 +128,7 @@ async fn seeded_workflows_match_the_core_builtins() {
                     s.label.clone(),
                     s.class.as_str().to_owned(),
                     initial,
+                    s.review,
                 )
             })
             .collect();

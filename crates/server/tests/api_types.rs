@@ -97,7 +97,7 @@ async fn an_owner_adds_types_at_both_layers() {
 #[tokio::test]
 async fn a_behaviour_setting_is_listed_and_applies_to_the_types_cards() {
     let s = server().await;
-    let on = json!([{"name": "pr_on_review", "settings": {"state": "doing"}}]);
+    let on = json!([{"name": "pr_on_review", "settings": {"stage": "done"}}]);
     let mut types = seeded();
     types["task"] = json!({"behaviours": on});
     types["plain"] = json!({"behaviours": ["pr_on_review"]});
@@ -118,14 +118,20 @@ async fn a_behaviour_setting_is_listed_and_applies_to_the_types_cards() {
     let new = json!({"code": "T1", "title": "T", "fields": {"type": {"name": "task"}}});
     let (status, answer) = post("plans/demo/p1/cards", "w2", new).await;
     assert_eq!(status, StatusCode::CREATED, "{answer}");
-    let start = |pr: Value| json!({"to": "doing", "pr": pr, "ifVersion": {"workflow": 1}});
-    let (status, err) = post("cards/demo/T1/status", "w3", start(json!(null))).await;
+    let to = |state: &str, pr: Value, version: u64| json!({"to": state, "pr": pr, "ifVersion": {"workflow": version}});
+    for (key, state, version) in [("w3", "doing", 1), ("w4", "review", 2)] {
+        let body = to(state, json!(null), version);
+        let (status, answer) = post("cards/demo/T1/status", key, body).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+    let finish = |pr: Value| to("merged", pr, 3);
+    let (status, err) = post("cards/demo/T1/status", "w5", finish(json!(null))).await;
     assert_eq!(
         (status, &err["code"]),
         (StatusCode::UNPROCESSABLE_ENTITY, &json!("pr_required")),
         "{err}"
     );
-    let (status, answer) = post("cards/demo/T1/status", "w4", start(json!(12))).await;
+    let (status, answer) = post("cards/demo/T1/status", "w6", finish(json!(12))).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
 
     let (_, card) = s.get("/api/v1/cards/demo/T1", &s.owner).await;

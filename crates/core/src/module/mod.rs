@@ -21,8 +21,9 @@ pub use type_config::{
     Behaviour, FinishLink, Preamble, SettingsIssue, TypeConfig, TypeDef, TypeUse,
 };
 
-/// The behaviour that requires a PR before a card enters its `state` setting, `review`
-/// when that is not set.
+/// The behaviour that requires a PR from the stage its `stage` setting names on: the
+/// workflow's review states and the done class (`review`, when it is not set), or the done
+/// class only (`done`).
 pub const PR_ON_REVIEW: &str = "pr_on_review";
 /// The behaviour that turns a finished card's note into a plan decision.
 pub const DECISION_ON_DONE: &str = "decision_on_done";
@@ -257,8 +258,7 @@ pub struct Write<'a> {
     pub types: &'a TypeConfig,
     /// The merged data schemas the card's type applies.
     pub data: &'a [&'a DataSchema],
-    /// Present when a module asked for [`ReadSpec::PlanSettings`]. This and `decisions` may
-    /// also be there unasked on some writes: a module that needs one asks for it.
+    /// Present when a module asked for [`ReadSpec::PlanSettings`].
     pub plan: Option<&'a PlanSettings>,
     /// Present when a module asked for [`ReadSpec::PlanDecisions`]: the decisions stored
     /// before the write, without the ones it records itself.
@@ -296,8 +296,7 @@ pub struct WriteContext<'a> {
     pub types: &'a TypeConfig,
     /// The merged data schemas the card's type applies.
     pub data: &'a [&'a DataSchema],
-    /// Present when a module asked for [`ReadSpec::PlanSettings`]. This and `decisions` may
-    /// also be there unasked on some writes: a module that needs one asks for it.
+    /// Present when a module asked for [`ReadSpec::PlanSettings`].
     pub plan: Option<&'a PlanSettings>,
     /// Present when a module asked for [`ReadSpec::PlanDecisions`]: the decisions stored
     /// before the write, without the ones it records itself.

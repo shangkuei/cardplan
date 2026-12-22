@@ -165,36 +165,34 @@ fn pr_required_applies_only_to_types_with_the_behaviour() {
 }
 
 #[test]
-fn the_behaviours_state_setting_names_where_a_pr_is_required() {
-    let types = json!({"types": {"code": {"behaviours": [
-        {"name": "pr_on_review", "settings": {"state": "doing"}}]}}});
-    let run = |from: &str, to: &str, pr: Option<u64>| {
+fn a_pr_is_required_from_the_stage_on_in_every_workflow() {
+    let run = |workflow: &Workflow, on: Value, from: &str, to: &str| {
+        let types = json!({"types": {"code": {"behaviours": [on]}}});
         let case = Case {
+            workflow: workflow.clone(),
             types: TypeConfig::parse(&types, &[]).unwrap(),
             ..Case::status()
         };
-        case.run(&card("code", from, None, None), card("code", to, None, pr))
+        case.run(
+            &card("code", from, None, None),
+            card("code", to, None, None),
+        )
     };
-    assert_eq!(rejected(run("todo", "doing", None)), "pr_required");
-    run("todo", "doing", Some(12)).unwrap();
-    run("doing", "review", None).unwrap();
-}
-
-#[test]
-fn a_pr_state_the_plans_workflow_lacks_asks_for_no_pr() {
-    let types = json!({"types": {"code": {"behaviours": [
-        {"name": "pr_on_review", "settings": {"state": "merged"}}]}}});
-    let run = |workflow: Workflow, to: &str| {
-        let case = Case {
-            workflow,
-            types: TypeConfig::parse(&types, &[]).unwrap(),
-            ..Case::status()
-        };
-        let old = card("code", "review", None, None);
-        case.run(&old, card("code", to, None, None))
-    };
-    run(Workflow::deferrable(), "done").unwrap();
-    assert_eq!(rejected(run(Workflow::merge(), "merged")), "pr_required");
+    let at = |stage: &str| json!({"name": "pr_on_review", "settings": {"stage": stage}});
+    for workflow in Workflow::builtins() {
+        let done = workflow.done_state();
+        for on in [json!("pr_on_review"), at("review")] {
+            run(&workflow, on.clone(), "todo", "doing").unwrap();
+            let entering = run(&workflow, on.clone(), "doing", "review");
+            assert_eq!(rejected(entering), "pr_required");
+            // A card already in review without a PR, by force or a changed type.
+            let finishing = run(&workflow, on, "review", done);
+            assert_eq!(rejected(finishing), "pr_required");
+        }
+        run(&workflow, at("done"), "doing", "review").unwrap();
+        let finishing = run(&workflow, at("done"), "review", done);
+        assert_eq!(rejected(finishing), "pr_required");
+    }
 }
 
 #[test]
