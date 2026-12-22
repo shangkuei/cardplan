@@ -269,14 +269,18 @@ async fn a_plan_file_clears_the_plugins_data_when_the_type_drops_it() {
         )
         .await;
     assert_eq!(err["code"], "field_invalid", "{err}");
-    let clear = file("type: {name: op}, extra: null, sprint: null");
-    let (status, answer) = s.post_text(apply, &s.owner, Some("w3"), &clear).await;
+    // `T1` never held either.
+    let made = "cards:\n  - {code: T1, title: T, fields: {type: {name: code}}}\n";
+    let (status, answer) = s.post_text(apply, &s.owner, Some("w3"), made).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    assert_eq!(sprint_of(&s, "A1").await, json!([null, 2]));
-    // The same file again finds both cleared.
-    let (status, answer) = s.post_text(apply, &s.owner, Some("w4"), &clear).await;
-    assert_eq!(status, StatusCode::OK, "{answer}");
-    assert_eq!(sprint_of(&s, "A1").await, json!([null, 2]));
+    let fields = "fields: {type: {name: op}, extra: null, sprint: null}";
+    let clear = format!("cards:\n  - {{code: A1, {fields}}}\n  - {{code: T1, {fields}}}\n");
+    // The same file again finds everything cleared.
+    for key in ["w4", "w5"] {
+        let (status, answer) = s.post_text(apply, &s.owner, Some(key), &clear).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(sprint_of(&s, "A1").await, json!([null, 2]));
+    }
 }
 
 #[tokio::test]

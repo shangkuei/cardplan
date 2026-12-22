@@ -425,13 +425,11 @@ pub fn edit(
             FieldReason::ServerManaged,
         ));
     }
-    let applies = |ty: &Option<String>| -> Vec<&str> {
-        ty.as_deref()
-            .and_then(|t| input.types.get(t))
-            .map(|d| d.field_keys())
-            .unwrap_or_default()
-    };
-    let (old_applied, new_applied) = (applies(&old_type), applies(&new_type));
+    let new_applied = new_type
+        .as_deref()
+        .and_then(|t| input.types.get(t))
+        .map(|d| d.field_keys())
+        .unwrap_or_default();
     for (name, value) in &request.fields {
         if builtin_schema(name).is_some() {
             continue;
@@ -442,10 +440,16 @@ pub fn edit(
             Some(_) => value.is_null(),
             None => no_value(value),
         };
-        // Clearing data the card holds is how a type change drops it; clearing it again
-        // changes nothing.
-        let held = card.fields.contains_key(name);
-        let clears = empty && (old_applied.contains(&name.as_str()) || held);
+        // Clearing is how a type change drops data. It changes nothing where there is
+        // none, so it may be sent again: only a name no type lists is refused.
+        let known = || {
+            card.fields.contains_key(name)
+                || input
+                    .types
+                    .iter()
+                    .any(|(_, d)| d.field_keys().contains(&name.as_str()))
+        };
+        let clears = empty && known();
         if !new_applied.contains(&name.as_str()) && !clears {
             return Err(invalid(path, FieldReason::Unknown));
         }

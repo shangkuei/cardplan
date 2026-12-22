@@ -230,8 +230,15 @@ fn a_type_that_does_not_list_the_plugin_refuses_its_fields() {
     for value in [json!({"key": "s1"}), json!({}), json!(null)] {
         let fields = json!({ "sprint": value });
         assert_eq!(refused(new_card("plain", fields.clone())), expected);
-        assert_eq!(refused(change(&plain, fields)), expected);
+        if !value.is_null() {
+            assert_eq!(refused(change(&plain, fields)), expected);
+        }
     }
+    // An edit may clear what some type lists, held or not; no type lists `sprnt`.
+    let cleared = change(&plain, json!({"sprint": null})).unwrap().card;
+    assert_eq!(cleared.fields, plain.fields);
+    let misspelt = ("/fields/sprnt".to_owned(), FieldReason::Unknown);
+    assert_eq!(refused(change(&plain, json!({"sprnt": null}))), misspelt);
 }
 
 #[test]
