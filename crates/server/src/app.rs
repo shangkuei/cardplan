@@ -2,6 +2,7 @@ pub mod apply;
 pub mod archive;
 pub mod board;
 pub mod card;
+mod changes;
 pub mod create;
 pub mod decision;
 pub mod edit;

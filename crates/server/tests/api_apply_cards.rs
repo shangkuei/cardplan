@@ -50,6 +50,8 @@ async fn new_cards_and_their_links_do_not_depend_on_the_files_order() {
         let payloads = s.payloads().await;
         let applied: Vec<&Value> = payloads.iter().filter(|p| p["op"] == "apply").collect();
         assert_eq!(applied.len(), 2, "{payloads:?}");
+        // A new card's content is its starting point, not a change.
+        assert!(applied.iter().all(|p| p.get("changes").is_none()));
     }
     assert_eq!(results[0], results[1]);
 }
@@ -80,6 +82,13 @@ async fn an_exported_card_applies_back_with_no_change_and_edits_by_code() {
     let a1 = card(&s, "A1").await;
     assert_eq!(a1["title"], "Renamed");
     assert_eq!(a1["fields"]["extra"]["model"], "m2");
+    assert_eq!(
+        s.payloads().await.last().unwrap(),
+        &json!({"op": "apply", "changes": [
+            {"path": "title", "from": "A1", "to": "Renamed"},
+            {"path": "extra.model", "from": "m1", "to": "m2"}
+        ]})
+    );
     // Applied again, the same file changes nothing.
     let (status, body) = s.post_text(APPLY, &s.owner, Some("w3"), file).await;
     assert_eq!(status, StatusCode::OK, "{body}");
