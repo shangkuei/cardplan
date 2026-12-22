@@ -285,6 +285,7 @@ pub(super) fn cards(
                         title: card.title.clone().unwrap_or_default(),
                         title_v: 1,
                         fields: json!({
+                            "code": {"value": card.code},
                             "links": {"items": items.unwrap_or(Value::Array(vec![]))},
                             "workflow": {"state": follows.initial()},
                             "lifecycle": {"merged_into": card.merge.clone().unwrap_or(Value::Null)},
