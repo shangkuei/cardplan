@@ -281,7 +281,7 @@ impl WriteLogic for ArchiveLogic<'_> {
             Operation::Unarchive
         };
         ReadPlan {
-            plan_decisions: reads_decisions(self.registry, &[op], &CardHead::of(&card)),
+            plan_decisions: reads_decisions(self.registry, &[op]),
             cards,
             incoming,
             card_plans: true,

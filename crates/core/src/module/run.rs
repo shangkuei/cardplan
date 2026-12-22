@@ -62,7 +62,7 @@ impl Registry {
         gates: impl FnOnce() -> Result<(), Reject>,
     ) -> Result<Decided, HookError> {
         let (old, new) = (CardHead::of(write.stored), CardHead::of(&draft));
-        for spec in self.reads(write.op, &new) {
+        for spec in self.reads(write.op) {
             let present = match spec {
                 ReadSpec::PlanSettings => write.plan.is_some(),
                 ReadSpec::PlanDecisions => write.decisions.is_some(),

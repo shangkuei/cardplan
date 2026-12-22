@@ -1,6 +1,6 @@
 use cardplan_core::module::{
-    BUILTIN_ORDER, CardModule, DECISION_ON_DONE, PR_ON_REVIEW, Registry, RegistryError,
-    StoredSchema, TypeConfig,
+    BUILTIN_ORDER, CardModule, DECISION_ON_DONE, Operation, PR_ON_REVIEW, ReadSpec, Registry,
+    RegistryError, StoredSchema, TypeConfig,
 };
 use serde_json::json;
 
@@ -298,4 +298,36 @@ fn passes_each_module_only_its_own_active_behaviours() {
     assert_eq!(active("decision"), [DECISION_ON_DONE]);
     assert_eq!(active("extra"), ["shout"]);
     assert!(active("plan").is_empty());
+}
+
+/// A plugin that asks for `spec` when a card is merged.
+struct Reader(ReadSpec);
+
+impl CardModule for Reader {
+    fn name(&self) -> &'static str {
+        "reader"
+    }
+    fn reads(&self, op: Operation) -> Vec<ReadSpec> {
+        match op {
+            Operation::Merge => vec![self.0],
+            _ => vec![],
+        }
+    }
+}
+
+#[test]
+fn a_plugin_may_read_the_plan_but_not_the_link_graph() {
+    for spec in [ReadSpec::PlanSettings, ReadSpec::PlanDecisions] {
+        assert!(Registry::new(vec![Box::new(Reader(spec))], &[]).is_ok());
+    }
+    for spec in [
+        ReadSpec::LinkTargets,
+        ReadSpec::LinkReachable,
+        ReadSpec::LinkSources,
+    ] {
+        assert_eq!(
+            Registry::new(vec![Box::new(Reader(spec))], &[]).err(),
+            Some(vec![RegistryError::LinkRead("reader".into())])
+        );
+    }
 }

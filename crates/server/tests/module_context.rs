@@ -3,9 +3,7 @@
 mod common;
 
 use axum::http::StatusCode;
-use cardplan_core::module::{
-    Caller, CardHead, CardModule, Operation, ReadSpec, Reject, WriteContext,
-};
+use cardplan_core::module::{Caller, CardModule, Operation, ReadSpec, Reject, WriteContext};
 use common::{SESSION, Server, server_with};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -19,7 +17,7 @@ impl CardModule for Watcher {
     fn name(&self) -> &'static str {
         "watcher"
     }
-    fn reads(&self, _: Operation, _: &CardHead) -> Vec<ReadSpec> {
+    fn reads(&self, _: Operation) -> Vec<ReadSpec> {
         vec![ReadSpec::PlanSettings, ReadSpec::PlanDecisions]
     }
     fn validate(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {

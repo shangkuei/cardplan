@@ -53,7 +53,7 @@ impl CardModule for Plan {
     fn index_paths(&self) -> &'static [&'static str] {
         &["plan.lane", "plan.phase"]
     }
-    fn reads(&self, op: Operation, _card: &CardHead) -> Vec<ReadSpec> {
+    fn reads(&self, op: Operation) -> Vec<ReadSpec> {
         match op {
             Operation::Create | Operation::Content => vec![ReadSpec::PlanSettings],
             _ => vec![],

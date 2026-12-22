@@ -1,9 +1,9 @@
 use cardplan_core::card::Card;
 use cardplan_core::error::{Error, FieldError, FieldReason};
 use cardplan_core::module::{
-    Blocked, Caller, CardHead, Decided, Edge, HookError, IndexRow, Link, LinkEnd, LinkGraph,
-    LinkKind, LinkedCard, Operation, PlanSettings, ReadSpec, Registry, Reject, Source, TypeConfig,
-    Write, Writer, blocks, builtin_schema, gates_open, links_of, write_builtin,
+    Blocked, Caller, Decided, Edge, HookError, IndexRow, Link, LinkEnd, LinkGraph, LinkKind,
+    LinkedCard, Operation, PlanSettings, ReadSpec, Registry, Reject, Source, TypeConfig, Write,
+    Writer, blocks, builtin_schema, gates_open, links_of, write_builtin,
 };
 use cardplan_core::schema::{FieldType, ScalarType};
 use cardplan_core::workflow::{StateClass, Workflow};
@@ -616,8 +616,7 @@ fn archiving_an_unfinished_card_that_others_wait_on_is_refused() {
 #[test]
 fn the_links_module_asks_for_the_graph_it_checks() {
     let registry = Registry::new(vec![], &[]).unwrap();
-    let head = CardHead::of(&card("plain", "todo", &[]));
-    let reads = |op| registry.reads(op, &head);
+    let reads = |op| registry.reads(op);
     assert_eq!(
         reads(Operation::Links),
         [ReadSpec::LinkTargets, ReadSpec::LinkReachable]

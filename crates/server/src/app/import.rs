@@ -1,7 +1,7 @@
 //! Importing an artifact plan snapshot into an empty project, in one write.
 
 use super::decision::body_of;
-use super::hooks::{decisions_of, writer_of};
+use super::hooks::writer_of;
 use super::plan::{MAX_LONG_TEXT, long_text, sections_of, short_text};
 use super::project::{valid_slug, valid_title};
 use super::schema::TYPE;
@@ -431,7 +431,6 @@ impl ImportLogic<'_> {
             changes.extend(plan_changes(project_id, id, plan, &mut next_decision));
         }
 
-        let decisions = decisions_of(snapshot);
         let mut written = 0;
         let mut refusals = Vec::new();
         // The settings and schemas a card sees depend only on its plan and type.
@@ -466,7 +465,8 @@ impl ImportLogic<'_> {
                 workflow: &workflow,
                 types,
                 plan: &settings,
-                decisions: decisions.as_deref(),
+                // The project is empty: no decision is stored yet.
+                decisions: Some(&[]),
                 links: &graph,
                 schemas,
             };

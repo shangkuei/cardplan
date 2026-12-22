@@ -45,8 +45,9 @@ pub trait CardModule: Send + Sync + 'static {
         &[]
     }
 
-    /// Extra data this write needs beyond the base snapshot.
-    fn reads(&self, _op: Operation, _card: &CardHead) -> Vec<ReadSpec> {
+    /// Extra data every write of this kind needs, whatever the card. A plugin may not
+    /// ask for the link reads.
+    fn reads(&self, _op: Operation) -> Vec<ReadSpec> {
         vec![]
     }
 
@@ -126,6 +127,21 @@ pub enum Operation {
     ChangeType,
 }
 
+impl Operation {
+    /// Every operation.
+    pub(crate) const ALL: [Operation; 9] = [
+        Operation::Create,
+        Operation::Status,
+        Operation::Content,
+        Operation::Links,
+        Operation::Archive,
+        Operation::Unarchive,
+        Operation::Merge,
+        Operation::Unmerge,
+        Operation::ChangeType,
+    ];
+}
+
 /// Where a write comes from; both import paths are `Import`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -141,6 +157,17 @@ pub struct CardHead {
     pub state: Option<String>,
     pub note: Option<String>,
     pub pr: Option<i64>,
+}
+
+impl ReadSpec {
+    /// Whether the read is one of the link graph, which only the links module asks for:
+    /// a write may leave out the parts its rules do not look at.
+    pub(crate) fn is_link_graph(self) -> bool {
+        matches!(
+            self,
+            ReadSpec::LinkTargets | ReadSpec::LinkReachable | ReadSpec::LinkSources
+        )
+    }
 }
 
 impl CardHead {
@@ -218,9 +245,11 @@ pub struct Write<'a> {
     pub data: &'a [&'a DataSchema],
     /// Present when a module asked for [`ReadSpec::PlanSettings`].
     pub plan: Option<&'a PlanSettings>,
-    /// Present when a module asked for [`ReadSpec::PlanDecisions`].
+    /// Present when a module asked for [`ReadSpec::PlanDecisions`]: the decisions stored
+    /// before the write, without the ones it records itself.
     pub decisions: Option<&'a [PlanDecision]>,
-    /// Present when a module asked for a link read.
+    /// The links around the card, as far as the links module's own rules need them for
+    /// this write.
     pub links: Option<&'a LinkGraph>,
 }
 
@@ -254,9 +283,11 @@ pub struct WriteContext<'a> {
     pub data: &'a [&'a DataSchema],
     /// Present when a module asked for [`ReadSpec::PlanSettings`].
     pub plan: Option<&'a PlanSettings>,
-    /// Present when a module asked for [`ReadSpec::PlanDecisions`].
+    /// Present when a module asked for [`ReadSpec::PlanDecisions`]: the decisions stored
+    /// before the write, without the ones it records itself.
     pub decisions: Option<&'a [PlanDecision]>,
-    /// Present when a module asked for a link read.
+    /// The links around the card, as far as the links module's own rules need them for
+    /// this write.
     pub links: Option<&'a LinkGraph>,
 }
 

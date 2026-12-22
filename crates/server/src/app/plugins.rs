@@ -64,6 +64,9 @@ impl Stored {
             RegistryError::IndexPathOutsideNamespace { module, path } => {
                 format!("plugin {module} declares the index path {path} outside {module}.")
             }
+            RegistryError::LinkRead(n) => {
+                format!("plugin {n} reads the link graph, which only the links module may")
+            }
             RegistryError::UnknownBehaviour {
                 type_name,
                 behaviour,

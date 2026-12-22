@@ -195,17 +195,13 @@ impl StatusError {
 }
 
 /// What the store must load for this write, given the stored card.
-pub fn plan_reads(
-    registry: &Registry,
-    card: Option<&Card>,
-    request: &StatusRequest,
-) -> StatusReads {
+pub fn plan_reads(registry: &Registry, card: Option<&Card>) -> StatusReads {
     let Some(card) = card else {
         return StatusReads::default();
     };
     let cards: BTreeSet<i64> = links_of(card).iter().map(|l| l.to).collect();
     StatusReads {
-        specs: registry.reads(Operation::Status, &candidate(card, request)),
+        specs: registry.reads(Operation::Status),
         cards: cards.into_iter().collect(),
     }
 }
@@ -611,21 +607,6 @@ fn request_paths(error: Error) -> Error {
         ),
         other => other,
     }
-}
-
-/// The head after the request is applied, before any check.
-fn candidate(card: &Card, request: &StatusRequest) -> CardHead {
-    let mut head = CardHead::of(card);
-    if let Some(to) = &request.to {
-        head.state = Some(to.clone());
-    }
-    if let Some(note) = &request.note {
-        head.note = Some(note.clone());
-    }
-    if let Some(pr) = request.pr {
-        head.pr = pr;
-    }
-    head
 }
 
 fn plan_of(card: &Card) -> Option<i64> {

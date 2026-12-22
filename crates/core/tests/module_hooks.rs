@@ -3,9 +3,9 @@ use std::sync::{Arc, Mutex};
 use cardplan_core::card::Card;
 use cardplan_core::error::Error;
 use cardplan_core::module::{
-    Caller, CardHead, CardModule, Decided, Effect, HookError, IndexRow, LinkGraph, ModuleField,
-    ModuleSchema, ModuleType, Operation, PlanDecision, PlanSettings, ReadSpec, Registry, Reject,
-    Source, TypeConfig, Write, WriteContext, Writer,
+    Caller, CardModule, Decided, Effect, HookError, IndexRow, LinkGraph, ModuleField, ModuleSchema,
+    ModuleType, Operation, PlanDecision, PlanSettings, ReadSpec, Registry, Reject, Source,
+    TypeConfig, Write, WriteContext, Writer,
 };
 use cardplan_core::schema::{FieldType, Layer, ScalarType, SchemaDef, merge};
 use cardplan_core::workflow::Workflow;
@@ -403,13 +403,12 @@ fn indexed_data_fields_get_one_row_per_value() {
 #[test]
 fn modules_ask_for_bounded_reads() {
     let registry = Registry::new(vec![], &[]).unwrap();
-    let head = CardHead::of(&card("decide", "review", None, None));
     assert_eq!(
-        registry.reads(Operation::Status, &head),
+        registry.reads(Operation::Status),
         [ReadSpec::LinkTargets, ReadSpec::LinkSources]
     );
     assert_eq!(
-        registry.reads(Operation::Content, &head),
+        registry.reads(Operation::Content),
         [
             ReadSpec::PlanSettings,
             ReadSpec::LinkTargets,
@@ -418,7 +417,7 @@ fn modules_ask_for_bounded_reads() {
         ]
     );
     assert_eq!(
-        registry.reads(Operation::Create, &head),
+        registry.reads(Operation::Create),
         [
             ReadSpec::PlanSettings,
             ReadSpec::LinkTargets,
@@ -742,7 +741,7 @@ impl CardModule for Watcher {
     fn behaviours(&self) -> &'static [&'static str] {
         &["watch"]
     }
-    fn reads(&self, _: Operation, _: &CardHead) -> Vec<ReadSpec> {
+    fn reads(&self, _: Operation) -> Vec<ReadSpec> {
         vec![ReadSpec::PlanDecisions]
     }
     fn check(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {

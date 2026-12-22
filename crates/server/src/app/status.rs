@@ -517,10 +517,7 @@ impl StatusLogic<'_> {
             plans: base.auth.plans.clone(),
         };
         let card = card_of(head)?;
-        let reads = status::plan_reads(self.registry, Some(&card), &body.request);
-        if reads.specs.contains(&ReadSpec::LinkReachable) {
-            return Err("the status write does not read LinkReachable".into());
-        }
+        let reads = status::plan_reads(self.registry, Some(&card));
         let rows: Vec<&SchemaRow> = base.schemas.iter().chain(&snapshot.schemas).collect();
         let workflow = workflow_of(snapshot)?;
         let types = types_of(&rows, Some(head.plan_id))?;
@@ -740,7 +737,7 @@ impl WriteLogic for StatusLogic<'_> {
     fn plan_reads(&self, base: &Base, request: &WriteRequest) -> ReadPlan {
         // A body that does not parse reads nothing: decide parses it again first and
         // refuses it before it needs any of the reads.
-        let (Some(head), Ok(body)) = (base.card.as_ref(), parse(&request.body)) else {
+        let (Some(head), Ok(_)) = (base.card.as_ref(), parse(&request.body)) else {
             return ReadPlan::default();
         };
         let Ok(card) = card_of(head) else {
@@ -749,7 +746,7 @@ impl WriteLogic for StatusLogic<'_> {
         if base.plan_archived {
             return ReadPlan::default();
         }
-        let reads = status::plan_reads(self.registry, Some(&card), &body.request);
+        let reads = status::plan_reads(self.registry, Some(&card));
         let sources = reads.specs.contains(&ReadSpec::LinkSources);
         ReadPlan {
             cards: reads.cards,

@@ -14,7 +14,7 @@ use crate::store::{
 };
 use cardplan_core::content::{self, ContentError, CreateInput, CreateRequest};
 use cardplan_core::error::FieldReason;
-use cardplan_core::module::{self, LinkGraph, Operation, PlanSettings, Registry};
+use cardplan_core::module::{LinkGraph, Operation, PlanSettings, Registry};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -115,7 +115,7 @@ pub(super) fn target_codes(fields: &Map<String, Value>) -> Result<Vec<(usize, St
 }
 
 /// The type the body names, if it names one as text.
-pub(super) fn type_name(fields: &Map<String, Value>) -> Option<&str> {
+fn type_name(fields: &Map<String, Value>) -> Option<&str> {
     fields.get("type")?.get("name")?.as_str()
 }
 
@@ -306,16 +306,8 @@ impl WriteLogic for CreateLogic<'_> {
         let Ok(body) = parse(&request.body) else {
             return ReadPlan::default();
         };
-        let head = module::CardHead {
-            title: body.title,
-            type_name: type_name(&body.fields).map(str::to_owned),
-            state: None,
-            note: None,
-            pr: None,
-        };
-        let decisions = reads_decisions(self.registry, &[Operation::Create], &head);
         ReadPlan {
-            plan_decisions: decisions,
+            plan_decisions: reads_decisions(self.registry, &[Operation::Create]),
             codes: target_codes(&body.fields)
                 .unwrap_or_default()
                 .into_iter()

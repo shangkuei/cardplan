@@ -686,7 +686,7 @@ impl ApplyLogic<'_> {
         value: &Value,
         out: &mut Out,
     ) -> Result<(), Reject> {
-        let stored = &work.plan_decisions;
+        let stored = work.plan_decisions.as_deref().unwrap_or_default();
         let mut next_id = work
             .next_decision_id
             .ok_or_else(|| bug("no next decision id"))?;

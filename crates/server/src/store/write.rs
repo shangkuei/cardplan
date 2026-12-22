@@ -392,7 +392,7 @@ pub struct Snapshot {
     pub plan_use: PlanUse,
     /// Every decision of the route card's plan (or the route's plan), superseded ones
     /// included, by number, when asked for.
-    pub plan_decisions: Vec<PlanDecision>,
+    pub plan_decisions: Option<Vec<PlanDecision>>,
     /// The id the next inserted decision gets, when the plan's decisions were asked for.
     pub next_decision_id: Option<i64>,
     /// Every milestone of the route's plan, when asked for.

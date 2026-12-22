@@ -520,7 +520,7 @@ async fn decide(
     }
     let (plan_decisions, next_decision_id) = match (home_plan, plan.plan_decisions) {
         (Some(id), true) => (
-            plan_decisions(tx, id).await.map_err(Failure::Store)?,
+            Some(plan_decisions(tx, id).await.map_err(Failure::Store)?),
             Some(
                 q!("next_decision_id")
                     .fetch_one(&mut *tx)
@@ -529,7 +529,7 @@ async fn decide(
             ),
         ),
         (_, false) if plan.next_decision_id => (
-            Vec::new(),
+            None,
             Some(
                 q!("next_decision_id")
                     .fetch_one(&mut *tx)
@@ -537,7 +537,7 @@ async fn decide(
                     .try_get(0)?,
             ),
         ),
-        _ => (Vec::new(), None),
+        _ => (None, None),
     };
     let (plan_milestones, next_milestone_id) = match (base.plan, plan.plan_milestones) {
         (Some(id), true) => (

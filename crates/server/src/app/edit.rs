@@ -1,7 +1,7 @@
 //! Editing a card's content: the core decision run inside the store's transaction.
 
 use super::changes;
-use super::create::{refusal, target_codes, type_name};
+use super::create::{refusal, target_codes};
 use super::hooks::{decisions_of, reads_decisions, writer_of};
 use super::project::valid_title;
 use super::schema::undefined_refusal_of;
@@ -17,9 +17,7 @@ use crate::store::{
 use cardplan_core::card::Card;
 use cardplan_core::content::{self, EditInput, EditRequest, MergeTarget};
 use cardplan_core::error::FieldReason;
-use cardplan_core::module::{
-    self, LinkGraph, LinkKind, Operation, PlanSettings, Registry, links_of,
-};
+use cardplan_core::module::{LinkGraph, LinkKind, Operation, PlanSettings, Registry, links_of};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -485,7 +483,6 @@ impl WriteLogic for EditLogic<'_> {
             return ReadPlan::default();
         };
         let targets: Vec<i64> = links_of(&card).iter().map(|l| l.to).collect();
-        let mut candidate = module::CardHead::of(&card);
         let body = match self.mode {
             Mode::Edit => parse(&request.body),
             Mode::Link { add } => {
@@ -493,7 +490,7 @@ impl WriteLogic for EditLogic<'_> {
                     return ReadPlan::default();
                 };
                 return ReadPlan {
-                    plan_decisions: reads_decisions(self.registry, &EDITS, &candidate),
+                    plan_decisions: reads_decisions(self.registry, &EDITS),
                     // The current targets give the codes the new list is written in.
                     cards: targets,
                     codes: vec![link.to],
@@ -511,11 +508,8 @@ impl WriteLogic for EditLogic<'_> {
         let Ok(body) = body else {
             return ReadPlan::default();
         };
-        if let Some(name) = type_name(&body.fields) {
-            candidate.type_name = Some(name.to_owned());
-        }
         ReadPlan {
-            plan_decisions: reads_decisions(self.registry, &EDITS, &candidate),
+            plan_decisions: reads_decisions(self.registry, &EDITS),
             cards: targets,
             codes: target_codes(&body.fields)
                 .unwrap_or_default()

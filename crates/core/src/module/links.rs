@@ -208,7 +208,7 @@ impl CardModule for Links {
     fn index_paths(&self) -> &'static [&'static str] {
         &["links.start", "links.finish"]
     }
-    fn reads(&self, op: Operation, _card: &CardHead) -> Vec<ReadSpec> {
+    fn reads(&self, op: Operation) -> Vec<ReadSpec> {
         use ReadSpec::{LinkReachable, LinkSources, LinkTargets};
         match op {
             Operation::Create | Operation::Links => vec![LinkTargets, LinkReachable],
