@@ -3,7 +3,7 @@ use std::fmt;
 
 use serde_json::{Map, Value};
 
-use crate::module::Caller;
+use crate::module::{Caller, PR_FIELD, RECORD_DECISION, REQUIRE_FIELD};
 
 /// The `from` of a transition that starts in any other state.
 pub const ANY_STATE: &str = "*";
@@ -52,6 +52,18 @@ pub struct RuleDef {
     pub rule: String,
     /// Its settings; empty when it has none.
     pub settings: Map<String, Value>,
+}
+
+impl RuleDef {
+    /// Reads a rule as it is written: its name under `rule`, next to its settings.
+    /// `None` when it is not an object or has no name.
+    pub fn from_json(value: &Value) -> Option<RuleDef> {
+        let mut settings = value.as_object()?.clone();
+        match settings.remove("rule")? {
+            Value::String(rule) => Some(RuleDef { rule, settings }),
+            _ => None,
+        }
+    }
 }
 
 /// One state of a workflow.
@@ -350,9 +362,53 @@ impl Workflow {
         .expect("built-in workflow is valid")
     }
 
-    /// Both built-in workflows, `merge` first.
-    pub fn builtins() -> [Self; 2] {
-        [Self::merge(), Self::deferrable()]
+    /// The built-in `merge-pr` workflow: `merge`, with a PR from the review state on.
+    pub fn merge_pr() -> Self {
+        Self::merge().with_rule("merge-pr", needs_pr, &require_pr())
+    }
+
+    /// The built-in `deferrable-pr` workflow: `deferrable`, with a PR from the review
+    /// state on.
+    pub fn deferrable_pr() -> Self {
+        Self::deferrable().with_rule("deferrable-pr", needs_pr, &require_pr())
+    }
+
+    /// The built-in `deferrable-decide` workflow: `deferrable`, whose finished cards
+    /// record their note as a decision.
+    pub fn deferrable_decide() -> Self {
+        let record = RuleDef {
+            rule: RECORD_DECISION.to_owned(),
+            settings: Map::new(),
+        };
+        let done = |s: &StateDef| s.class == StateClass::Done;
+        Self::deferrable().with_rule("deferrable-decide", done, &record)
+    }
+
+    /// Every built-in workflow; the ones without rules come first.
+    pub fn builtins() -> [Self; 5] {
+        [
+            Self::merge(),
+            Self::deferrable(),
+            Self::merge_pr(),
+            Self::deferrable_pr(),
+            Self::deferrable_decide(),
+        ]
+    }
+
+    /// The built-in workflows a plan may use for all its cards: the ones without rules,
+    /// since a rule belongs to some types of card only.
+    pub fn for_plans() -> impl Iterator<Item = Self> {
+        [Self::merge(), Self::deferrable()].into_iter()
+    }
+
+    /// This workflow named `name`, with `rule` on every state `on` picks.
+    fn with_rule(self, name: &str, on: fn(&StateDef) -> bool, rule: &RuleDef) -> Self {
+        let mut def = self.def;
+        def.name = name.to_owned();
+        for state in def.states.iter_mut().filter(|s| on(s)) {
+            state.rules.push(rule.clone());
+        }
+        Self::new(def).expect("built-in workflow is valid")
     }
 
     /// The workflow as data, for seeding.
@@ -471,6 +527,17 @@ impl Workflow {
                 to: to.to_owned(),
             })
         }
+    }
+}
+
+fn needs_pr(state: &StateDef) -> bool {
+    state.review || state.class == StateClass::Done
+}
+
+fn require_pr() -> RuleDef {
+    RuleDef {
+        rule: REQUIRE_FIELD.to_owned(),
+        settings: Map::from_iter([("field".to_owned(), Value::from(PR_FIELD))]),
     }
 }
 

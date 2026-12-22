@@ -1,5 +1,5 @@
 use cardplan_core::module::Caller;
-use cardplan_core::workflow::Workflow;
+use cardplan_core::workflow::{RuleDef, Workflow};
 use cardplan_server::store::{
     AdminStore, CardHead, Edge, ReadStore, Reads, SqliteStore, StoreError, index_rows,
 };
@@ -104,12 +104,19 @@ async fn migrations_run_from_empty_with_all_tables_and_no_pragma() {
     assert!(!store.migrate().await.unwrap());
 }
 
+fn rules(stored: &str) -> Vec<RuleDef> {
+    let list: Vec<Value> = serde_json::from_str(stored).unwrap();
+    list.iter()
+        .map(|r| RuleDef::from_json(r).unwrap())
+        .collect()
+}
+
 #[tokio::test]
 async fn seeded_workflows_match_the_core_builtins() {
     let store = store_at(&temp_db()).await;
     for wf in Workflow::builtins() {
-        let states: Vec<(String, String, String, bool, bool)> = sqlx::query(
-            "SELECT s.key, s.label, s.class, s.is_initial, s.is_review FROM workflow_state s
+        let states: Vec<(String, String, String, bool, bool, Vec<RuleDef>)> = sqlx::query(
+            "SELECT s.key, s.label, s.class, s.is_initial, s.is_review, s.rules FROM workflow_state s
                JOIN workflow w ON w.id = s.workflow_id WHERE w.name = ?1 ORDER BY s.ord",
         )
         .bind(wf.name())
@@ -117,7 +124,7 @@ async fn seeded_workflows_match_the_core_builtins() {
         .await
         .unwrap()
         .iter()
-        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4)))
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), rules(r.get(5))))
         .collect();
         let want: Vec<_> = wf
             .states()
@@ -130,12 +137,13 @@ async fn seeded_workflows_match_the_core_builtins() {
                     s.class.as_str().to_owned(),
                     initial,
                     s.review,
+                    s.rules.clone(),
                 )
             })
             .collect();
         assert_eq!(states, want, "{}", wf.name());
-        let mut moves: Vec<(String, String, bool)> = sqlx::query(
-            "SELECT t.from_key, t.to_key, t.session_ok FROM workflow_transition t
+        let mut moves: Vec<(String, String, bool, bool, Vec<RuleDef>)> = sqlx::query(
+            "SELECT t.from_key, t.to_key, t.session_ok, t.owner_ok, t.rules FROM workflow_transition t
                JOIN workflow w ON w.id = t.workflow_id WHERE w.name = ?1",
         )
         .bind(wf.name())
@@ -143,7 +151,7 @@ async fn seeded_workflows_match_the_core_builtins() {
         .await
         .unwrap()
         .iter()
-        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), rules(r.get(4))))
         .collect();
         let mut want: Vec<_> = wf
             .transitions()
@@ -153,13 +161,70 @@ async fn seeded_workflows_match_the_core_builtins() {
                     t.from.clone(),
                     t.to.clone(),
                     t.by.contains(&Caller::Session),
+                    t.by.contains(&Caller::Owner),
+                    t.rules.clone(),
                 )
             })
             .collect();
-        moves.sort();
-        want.sort();
+        moves.sort_by_key(|m| (m.0.clone(), m.1.clone()));
+        want.sort_by_key(|m| (m.0.clone(), m.1.clone()));
         assert_eq!(moves, want, "{}", wf.name());
     }
+}
+
+#[tokio::test]
+async fn adding_rules_keeps_stored_workflows_plans_and_their_meaning() {
+    let store = SqliteStore::open(&temp_db(), TIMEOUT).await.unwrap();
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../migrations/sqlite");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    files.sort();
+    let rules = files
+        .iter()
+        .position(|f| f.ends_with("0006_workflow_rules.sql"))
+        .unwrap();
+    let run = async |file: &PathBuf| exec(&store, &std::fs::read_to_string(file).unwrap()).await;
+    for file in &files[..rules] {
+        run(file).await;
+    }
+    exec(
+        &store,
+        "INSERT INTO workflow (id, name) VALUES (9, 'custom');
+         INSERT INTO workflow_state (workflow_id, key, label, class, ord, is_initial) VALUES
+           (9, 'todo', 'todo', 'open', 1, 1), (9, 'done', 'done', 'done', 2, 0);
+         INSERT INTO workflow_transition (workflow_id, from_key, to_key, session_ok) VALUES
+           (9, 'todo', 'done', 0), (9, 'done', 'todo', 1);
+         INSERT INTO project (id, slug, name, created_at) VALUES (1, 'demo', 'Demo', 't');
+         INSERT INTO plan (id, project_id, slug, title, workflow_id, created_at, updated_at)
+           VALUES (1, 1, 'p1', 'P1', 9, 't', 't');",
+    )
+    .await;
+    run(&files[rules]).await;
+    let moves: Vec<(String, bool, bool, String)> = sqlx::query(
+        "SELECT t.from_key, t.session_ok, t.owner_ok, t.rules FROM workflow_transition t
+           JOIN plan p ON p.workflow_id = t.workflow_id ORDER BY t.from_key",
+    )
+    .fetch_all(store.pool())
+    .await
+    .unwrap()
+    .iter()
+    .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+    .collect();
+    let none = || "[]".to_owned();
+    assert_eq!(
+        moves,
+        [
+            ("done".to_owned(), true, true, none()),
+            ("todo".to_owned(), false, true, none())
+        ]
+    );
+    let broken = sqlx::query("PRAGMA foreign_key_check")
+        .fetch_all(store.pool())
+        .await
+        .unwrap();
+    assert!(broken.is_empty());
 }
 
 #[tokio::test]

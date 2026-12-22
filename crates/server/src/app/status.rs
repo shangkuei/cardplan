@@ -18,7 +18,9 @@ use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
 use cardplan_core::status::{
     self, Auth, ClaimKeys, StatusDecision, StatusError, StatusInput, StatusRequest,
 };
-use cardplan_core::workflow::{StateClass, StateDef, TransitionDef, Workflow, WorkflowDef};
+use cardplan_core::workflow::{
+    RuleDef, StateClass, StateDef, TransitionDef, Workflow, WorkflowDef,
+};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -270,29 +272,37 @@ pub(super) fn workflow_from(rows: &WorkflowRows) -> Result<Workflow, String> {
             label: s.label.clone(),
             class,
             review: s.review,
-            rules: vec![],
+            rules: rules(&s.rules).map_err(|e| format!("state {}: {e}", s.key))?,
         });
     }
+    let transitions = rows.transitions.iter().map(|t| {
+        let session = t.session_ok.then_some(module::Caller::Session);
+        let owner = t.owner_ok.then_some(module::Caller::Owner);
+        Ok(TransitionDef {
+            from: t.from.clone(),
+            to: t.to.clone(),
+            by: session.into_iter().chain(owner).collect(),
+            rules: rules(&t.rules)
+                .map_err(|e| format!("transition {} -> {}: {e}", t.from, t.to))?,
+        })
+    });
     Workflow::new(WorkflowDef {
         name: rows.name.clone(),
         states,
         initial: initial.ok_or("the workflow has no initial state")?,
-        transitions: rows
-            .transitions
-            .iter()
-            .map(|t| TransitionDef {
-                from: t.from.clone(),
-                to: t.to.clone(),
-                by: if t.session_ok {
-                    vec![module::Caller::Session, module::Caller::Owner]
-                } else {
-                    vec![module::Caller::Owner]
-                },
-                rules: vec![],
-            })
-            .collect(),
+        transitions: transitions.collect::<Result<_, String>>()?,
     })
     .map_err(|e| e.to_string())
+}
+
+/// The rules of a stored state or transition. One that can't be read makes the whole
+/// workflow unreadable, as other bad stored data in it does.
+fn rules(stored: &str) -> Result<Vec<RuleDef>, String> {
+    let list: Vec<Value> =
+        serde_json::from_str(stored).map_err(|e| format!("workflow rules: {e}"))?;
+    list.iter()
+        .map(|rule| RuleDef::from_json(rule).ok_or_else(|| format!("workflow rule {rule}")))
+        .collect()
 }
 
 /// A loaded card as a link end, with its own plan's type settings.
@@ -801,28 +811,60 @@ mod tests {
     use crate::store::{StateRow, TransitionRow};
     use module::Caller::{Owner, Session};
 
-    #[test]
-    fn a_stored_transition_closed_to_sessions_is_the_owners() {
-        let state = |key: &str, class: &str| StateRow {
+    fn rows() -> WorkflowRows {
+        let state = |key: &str, class: &str, rules: &str| StateRow {
             key: key.into(),
             label: key.into(),
             class: class.into(),
             initial: key == "todo",
             review: false,
+            rules: rules.into(),
         };
-        let step = |from: &str, to: &str, session_ok| TransitionRow {
+        let step = |from: &str, to: &str, session_ok, owner_ok| TransitionRow {
             from: from.into(),
             to: to.into(),
             session_ok,
+            owner_ok,
+            rules: "[]".into(),
         };
-        let workflow = workflow_from(&WorkflowRows {
+        WorkflowRows {
             name: "custom".into(),
-            states: vec![state("todo", "open"), state("done", "done")],
-            transitions: vec![step("todo", "done", false), step("done", "todo", true)],
-        })
-        .unwrap();
+            states: vec![
+                state("todo", "open", "[]"),
+                state("held", "parked", "[]"),
+                state("done", "done", r#"[{"rule": "record_decision"}]"#),
+            ],
+            transitions: vec![
+                step("todo", "done", false, true),
+                step("done", "todo", true, true),
+                step("*", "held", true, false),
+            ],
+        }
+    }
+
+    #[test]
+    fn a_stored_transition_says_who_may_take_it() {
+        let workflow = workflow_from(&rows()).unwrap();
         let allows = |from, to| [Session, Owner].map(|c| workflow.allows(from, to, c));
         assert_eq!(allows("todo", "done"), [false, true]);
         assert_eq!(allows("done", "todo"), [true, true]);
+        assert_eq!(allows("done", "held"), [true, false]);
+    }
+
+    #[test]
+    fn stored_rules_are_read_and_a_bad_one_is_an_error() {
+        let mut rows = rows();
+        rows.transitions[0].rules = r#"[{"rule": "a.b", "n": 1}]"#.into();
+        let workflow = workflow_from(&rows).unwrap();
+        assert!(workflow.has_state_rule("record_decision"));
+        let rule = &workflow.transitions()[0].rules[0];
+        assert_eq!(
+            (rule.rule.as_str(), &rule.settings["n"]),
+            ("a.b", &json!(1))
+        );
+        for bad in ["x", "{}", "[1]", r#"[{"field": "x"}]"#] {
+            rows.states[0].rules = bad.into();
+            assert!(workflow_from(&rows).is_err(), "{bad}");
+        }
     }
 }

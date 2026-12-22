@@ -141,6 +141,57 @@ async fn a_behaviour_setting_is_listed_and_applies_to_the_types_cards() {
 }
 
 #[tokio::test]
+async fn a_status_write_follows_the_stored_rules_and_callers() {
+    let s = server().await;
+    s.sql("UPDATE plan SET workflow_id = (SELECT id FROM workflow WHERE name = 'merge-pr')")
+        .await;
+    s.sql(
+        r#"UPDATE workflow_transition SET owner_ok = 0, rules =
+             '[{"rule": "require_field", "field": "workflow.note", "this_write": true}]'
+           WHERE from_key = 'review' AND to_key = 'doing'"#,
+    )
+    .await;
+    let post = async |path: &str, key: &str, body: Value| {
+        let path = format!("/api/v1/{path}");
+        let answer = s.send("POST", &path, Some(&s.owner), Some(key), Some(body));
+        let (status, body) = answer.await;
+        (status.as_u16(), body)
+    };
+    let new = json!({"code": "T1", "title": "T", "fields": {"type": {"name": "op"}}});
+    assert_eq!(post("plans/demo/p1/cards", "w1", new).await.0, 201);
+    let path = "cards/demo/T1/status";
+    let to = |state: &str, version: u64| json!({"to": state, "ifVersion": {"workflow": version}});
+    assert_eq!(post(path, "w2", to("doing", 1)).await.0, 200);
+    let (status, err) = post(path, "w3", to("review", 2)).await;
+    assert_eq!((status, &err["code"]), (422, &json!("field_required")));
+    assert_eq!(err["detail"]["message"], "workflow.pr");
+    let mut with_pr = to("review", 2);
+    with_pr["pr"] = json!(12);
+    assert_eq!(post(path, "w4", with_pr).await.0, 200);
+    let (status, err) = post(path, "w5", to("doing", 3)).await;
+    assert_eq!((status, &err["code"]), (422, &json!("bad_transition")));
+
+    s.sql("UPDATE workflow_transition SET owner_ok = 1").await;
+    let (status, err) = post(path, "w6", to("doing", 3)).await;
+    assert_eq!((status, &err["code"]), (422, &json!("field_required")));
+    assert_eq!(err["detail"]["message"], "workflow.note");
+
+    // A rule no module provides, on any state, stops every move, and none is offered.
+    let next = async || {
+        let (_, prime) = s.get("/api/v1/cards/demo/T1/prime", &s.owner).await;
+        prime["allowed_next"].clone()
+    };
+    assert_eq!(next().await, json!(["doing", "merged"]));
+    s.sql(r#"UPDATE workflow_state SET rules = '[{"rule": "gone.rule"}]' WHERE key = 'todo'"#)
+        .await;
+    assert_eq!(next().await, json!([]));
+    let (status, err) = post(path, "w7", to("merged", 3)).await;
+    assert_eq!((status, &err["code"]), (500, &json!("internal")));
+    let (_, card) = s.get("/api/v1/cards/demo/T1", &s.owner).await;
+    assert_eq!(card["fields"]["workflow"]["state"], "review");
+}
+
+#[tokio::test]
 async fn layers_never_share_a_type_name() {
     let s = server().await;
     let (status, err) = s
