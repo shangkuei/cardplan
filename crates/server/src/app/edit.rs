@@ -23,8 +23,8 @@ use std::collections::BTreeMap;
 
 /// Edits the route's card: body `{title?, fields?, ifVersion, force?}`, where `fields`
 /// holds `plan`, `type`, `links` (targets as codes of the project), `lifecycle`
-/// (`merged_into` as a code of the project, or null) and data schemas. Answers
-/// `{versions}` with the card's versions after the write.
+/// (`merged_into` as a code of the project, or null), data schemas and the plugins the
+/// card's type lists. Answers `{versions}` with the card's versions after the write.
 pub async fn edit<S: WriteStore>(
     app: &App<S>,
     registry: &Registry,

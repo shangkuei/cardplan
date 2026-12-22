@@ -31,7 +31,7 @@ pub(super) fn decide(
         .map(|r| r.name.as_str())
         .collect();
 
-    // The layer itself: its shape, its schemas and its behaviours.
+    // The layer itself: its shape, its schemas, its modules and its behaviours.
     let outer = match plan {
         Some(_) => project.type_names(),
         None => vec![],
@@ -43,7 +43,7 @@ pub(super) fn decide(
     if let Err(e) = new.check_schemas(named.as_deref(), &data, &registry.plugin_names()) {
         return refuse(e);
     }
-    if let Err(e) = new.check_behaviours(named.as_deref(), registry) {
+    if let Err(e) = new.check_modules(named.as_deref(), registry) {
         return refuse(e);
     }
 

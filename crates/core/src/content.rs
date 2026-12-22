@@ -24,8 +24,8 @@ const SERVER_WRITTEN: [&str; 3] = ["workflow", "lifecycle", "audit"];
 pub struct CreateRequest {
     pub code: String,
     pub title: String,
-    /// The request's values by schema: `plan` (lane, phase, order), `type`, `links` and
-    /// the data schemas the type applies.
+    /// The request's values by schema: `plan` (lane, phase, order), `type`, `links`, and
+    /// the data schemas and plugins the type uses.
     pub fields: Map<String, Value>,
 }
 
@@ -257,9 +257,7 @@ fn build(
         .type_name
         .as_deref()
         .and_then(|t| input.types.get(t));
-    let applied: Vec<&str> = def
-        .map(|d| d.schemas.iter().map(String::as_str).collect())
-        .unwrap_or_default();
+    let applied: Vec<&str> = def.map(|d| d.field_keys()).unwrap_or_default();
     // With no known type the type module refuses the card: data is not looked at first.
     for (name, value) in request.fields.iter().filter(|_| def.is_some()) {
         if builtin_schema(name).is_some() {
@@ -268,6 +266,10 @@ fn build(
         let path = format!("/fields/{}", token(name));
         if !applied.contains(&name.as_str()) {
             return Err(invalid(path, FieldReason::Unknown));
+        }
+        if def.is_some_and(|d| d.uses(name)) {
+            write_plugin(registry, &mut draft, name, value)?;
+            continue;
         }
         let schema = input
             .schemas
@@ -337,8 +339,9 @@ fn build(
 pub struct EditRequest {
     /// The new title, when the request sends one.
     pub title: Option<String>,
-    /// The request's values by schema: `plan` and `type` merge field by field, `links`
-    /// replaces its items, a data schema is replaced whole and `null` clears it.
+    /// The request's values by schema: `plan`, `type` and a plugin's fields merge field by
+    /// field, `links` replaces its items, a data schema is replaced whole. `null` clears a
+    /// data schema or a plugin's data.
     pub fields: Map<String, Value>,
     pub if_version: BTreeMap<String, u64>,
     /// The owner's force: merging an active card clears its claim.
@@ -384,7 +387,7 @@ pub struct MergeTarget {
 const NOT_EDITABLE: [&str; 2] = ["workflow", "audit"];
 
 /// Decides a content edit of `card`: the owner only; the keys the request names must be
-/// in `ifVersion` and match, then the title, built-in and data schemas are written, a
+/// in `ifVersion` and match, then the title, built-in, plugin and data values are written, a
 /// type change and a merge or unmerge are checked (`force` lets an active card merge),
 /// and the modules check the result.
 pub fn edit(
@@ -423,21 +426,31 @@ pub fn edit(
             FieldReason::ServerManaged,
         ));
     }
-    let applies = |ty: &Option<String>| -> Vec<&str> {
-        ty.as_deref()
-            .and_then(|t| input.types.get(t))
-            .map(|d| d.schemas.iter().map(String::as_str).collect())
-            .unwrap_or_default()
-    };
-    let (old_applied, new_applied) = (applies(&old_type), applies(&new_type));
+    let new_applied = new_type
+        .as_deref()
+        .and_then(|t| input.types.get(t))
+        .map(|d| d.field_keys())
+        .unwrap_or_default();
     for (name, value) in &request.fields {
         if builtin_schema(name).is_some() {
             continue;
         }
         let path = format!("/fields/{}", token(name));
-        // Clearing data the card holds is how a type change drops it.
-        let clears =
-            no_value(value) && (old_applied.contains(&name.as_str()) || card.live(name).is_some());
+        // A plugin's fields merge, so only `null` clears them.
+        let empty = match registry.plugin(name) {
+            Some(_) => value.is_null(),
+            None => no_value(value),
+        };
+        // Clearing is how a type change drops data. It changes nothing where there is
+        // none, so it may be sent again: only a name no type lists is refused.
+        let known = || {
+            card.fields.contains_key(name)
+                || input
+                    .types
+                    .iter()
+                    .any(|(_, d)| d.field_keys().contains(&name.as_str()))
+        };
+        let clears = empty && known();
         if !new_applied.contains(&name.as_str()) && !clears {
             return Err(invalid(path, FieldReason::Unknown));
         }
@@ -469,8 +482,13 @@ pub fn edit(
                 .map_err(ContentError::Invalid)?;
         }
     }
+    let listed = new_type.as_deref().and_then(|t| input.types.get(t));
     for (name, value) in &request.fields {
         if builtin_schema(name).is_some() {
+            continue;
+        }
+        if registry.plugin(name).is_some() || listed.is_some_and(|d| d.uses(name)) {
+            write_plugin(registry, &mut draft, name, value)?;
             continue;
         }
         let path = format!("/fields/{}", token(name));
@@ -785,7 +803,7 @@ pub fn archive(
     let applied: Vec<&str> = CardHead::of(card)
         .type_name
         .and_then(|t| input.types.get(&t))
-        .map(|d| d.schemas.iter().map(String::as_str).collect())
+        .map(|d| d.field_keys())
         .unwrap_or_default();
     let mut named = BTreeSet::from(["lifecycle".to_owned()]);
     // Archiving can move the workflow too: a workflow version sent with it is checked.
@@ -893,6 +911,36 @@ fn chain_reaches(chain: &[(i64, i64)], from: i64, to: i64) -> bool {
         at = next;
     }
     false
+}
+
+/// Writes a request's value for the plugin `name`. One that owns no schema, or that this
+/// server lacks, has no fields to write, but data the card still holds under its name can
+/// be cleared.
+fn write_plugin(
+    registry: &Registry,
+    draft: &mut Card,
+    name: &str,
+    value: &Value,
+) -> Result<(), ContentError> {
+    let Some(schema) = registry.plugin(name).and_then(|m| m.schema()) else {
+        if value.is_null() {
+            return match draft.live(name) {
+                Some(_) => draft
+                    .write_data_schema(name, value)
+                    .map_err(ContentError::Invalid),
+                None => Ok(()),
+            };
+        }
+        return Err(ContentError::Invalid(Error::FieldInvalid(vec![
+            FieldError {
+                path: format!("/fields/{}", token(name)),
+                reason: FieldReason::Unknown,
+            },
+        ])));
+    };
+    schema
+        .write_plugin(draft, value)
+        .map_err(ContentError::Invalid)
 }
 
 /// `null`, `{}` or an object of only `null`s: a data schema value that clears.
