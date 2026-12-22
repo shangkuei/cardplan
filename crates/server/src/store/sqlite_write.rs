@@ -282,6 +282,7 @@ async fn decide(
     for (path, start) in &plan.ref_chains {
         let mut next: Option<i64> = match start {
             None => None,
+            Some(RefStart::Id(id)) => Some(*id),
             Some(RefStart::NamedBy(id)) => {
                 let row = q!("ref_next").bind(id).bind(path);
                 let row = row.fetch_optional(&mut *tx).await?;

@@ -305,6 +305,10 @@ async fn archiving_and_merging_see_the_visible_cards_that_name_the_card() {
     assert_eq!(w.last(), seen(Operation::Merge, &[], &below));
     w.edit("B1", json!({"plan": {"order": 1}})).await;
     assert_eq!(w.last(), seen(Operation::Content, &["1 open merged"], &[]));
+    w.edit("A1", json!({"lifecycle": {"merged_into": null}}))
+        .await;
+    let below = ["2 open", "3 open", "5 done"];
+    assert_eq!(w.last(), seen(Operation::Unmerge, &[], &below));
 }
 
 #[tokio::test]
@@ -389,6 +393,12 @@ async fn a_card_whose_type_does_not_list_the_plugin_names_no_card() {
         assert_eq!(status, StatusCode::OK, "{answer}");
         assert_eq!(w.last(), alone, "{code}");
     }
+    // A type that lists it brings the reference back, and the check sees it first.
+    let (status, answer) = w.edit("N1", json!({"type": {"name": "code"}})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(w.last(), seen(Operation::ChangeType, &["1 open"], &[]));
+    let index = w.s.index(3).await;
+    assert!(index.contains(&("tree.up".to_owned(), "1".to_owned())));
 }
 
 #[tokio::test]

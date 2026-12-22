@@ -292,7 +292,9 @@ pub struct ReadPlan {
 /// The first card of a followed reference.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RefStart {
-    /// The card that this stored card names, by id.
+    /// A card id.
+    Id(i64),
+    /// The card that this stored card names in the index, by id.
     NamedBy(i64),
     /// A card code of the route's project.
     Code(String),
@@ -387,8 +389,8 @@ pub struct Snapshot {
     /// Whether the plan of the [`ReadPlan::merge_code`] card is archived.
     pub merge_plan_archived: bool,
     /// For each of [`ReadPlan::ref_chains`], its path and the ids of the cards reached in
-    /// the route's project, first card first, up to the route's card or one already reached. Their heads are
-    /// in [`Snapshot::cards`].
+    /// the route's project, first card first, up to the route's card or one already
+    /// reached. Their heads are in [`Snapshot::cards`].
     pub ref_chains: Vec<(String, Vec<i64>)>,
     /// For each of [`ReadPlan::referrers`], its path and the ids of the cards of the
     /// project that name the card, archived and merged ones included. Their heads are in

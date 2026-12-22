@@ -101,6 +101,12 @@ fn sent_at<'a>(sent: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {
     group.get(field)
 }
 
+/// The card a stored card holds at `path`.
+fn stored_at(head: Option<&CardHead>, path: &str) -> Option<i64> {
+    let pointer = format!("/{}", path.replace('.', "/"));
+    head?.fields.pointer(&pointer).and_then(card_ref)
+}
+
 /// Adds to `reads` what the modules follow on `ops`, for a write that sends `sent` (codes
 /// as the client wrote them) for the stored card `head`, or for a new card.
 pub(super) fn plan(
@@ -110,12 +116,17 @@ pub(super) fn plan(
     head: Option<&CardHead>,
     reads: &mut ReadPlan,
 ) {
+    let new_type = sent.get("type").and_then(|t| t.get("name"));
+    let new_type = new_type.and_then(Value::as_str);
+    let retyped = new_type.is_some_and(|t| head.is_some_and(|h| h.type_name != t));
     for spec in specs(registry, ops) {
         match spec {
             ReadSpec::AncestorsByPath { path } => {
-                // A field left out is followed as the index has it.
+                // A field left out is followed as the index has it. The index of another
+                // type may lack it, though the write puts what the card holds back in.
                 let start = match sent_at(sent, path) {
                     Some(value) => value.as_str().map(|code| RefStart::Code(code.into())),
+                    None if retyped => stored_at(head, path).map(RefStart::Id),
                     None => head.map(|h| RefStart::NamedBy(h.id)),
                 };
                 reads.ref_chains.push((path.into(), start));
@@ -248,9 +259,11 @@ impl Graph {
                     continue;
                 }
                 let sent = sent.get(&head.id).and_then(|s| sent_at(s, path));
-                let pointer = format!("/{}", path.replace('.', "/"));
-                let value = sent.or_else(|| head.fields.pointer(&pointer));
-                if let Some(id) = value.and_then(card_ref) {
+                let id = match sent {
+                    Some(value) => card_ref(value),
+                    None => stored_at(Some(head), path),
+                };
+                if let Some(id) = id {
                     to.insert(head.id, id);
                 }
             }
