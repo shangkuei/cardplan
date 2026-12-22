@@ -54,7 +54,9 @@ impl Registry {
     /// each module's `check`, then `gates` (readiness and gates), then each
     /// module's `on_change`, then their own-field changes on `draft`, then
     /// `validate` by every module and data schema on the final draft, then
-    /// the index rows. The first refusal in that order wins.
+    /// the index rows. The first refusal in that order wins. A plugin takes part when
+    /// the card's type lists it; one that guards every type, or whose workflow rule
+    /// applies to the write, also checks and validates the other cards.
     pub fn run(
         &self,
         write: &Write<'_>,
@@ -76,12 +78,11 @@ impl Registry {
                 )));
             }
         }
-        let on: &[Behaviour] = new
-            .type_name
-            .as_deref()
-            .and_then(|t| write.types.get(t))
-            .map(|d| d.behaviours.as_slice())
-            .unwrap_or_default();
+        let def = new.type_name.as_deref().and_then(|t| write.types.get(t));
+        let on: &[Behaviour] = def.map(|d| d.behaviours.as_slice()).unwrap_or_default();
+        let used = |m: &dyn CardModule| {
+            self.plugin(m.name()).is_none() || def.is_some_and(|d| d.uses(m.name()))
+        };
         let rules = rules_for(write, &old, &new);
         // A stored rule whose plugin is gone must not be skipped in silence.
         if let Some(r) = rules.iter().find(|r| self.rule_provider(&r.rule).is_none()) {
@@ -90,18 +91,20 @@ impl Registry {
                 r.rule
             )));
         }
-        let modules: Vec<(&dyn CardModule, Vec<&Behaviour>, Vec<&RuleDef>)> = self
+        let checking: Vec<(&dyn CardModule, Vec<&Behaviour>, Vec<&RuleDef>)> = self
             .modules()
             .map(|m| {
                 let own = |r: &&RuleDef| m.rules().contains(&r.rule.as_str());
-                let own = rules.iter().copied().filter(own).collect();
-                (m, self.active(m, on), own)
+                let own: Vec<&RuleDef> = rules.iter().copied().filter(own).collect();
+                (m, if used(m) { self.active(m, on) } else { vec![] }, own)
             })
+            // A workflow's rule holds whatever the card's type lists.
+            .filter(|(m, _, rules)| used(*m) || m.every_type() || !rules.is_empty())
             .collect();
 
         let before = draft.clone();
         let candidate = context(write, &before, &old, &new);
-        for (module, behaviours, rules) in &modules {
+        for (module, behaviours, rules) in &checking {
             module.check(&WriteContext {
                 behaviours,
                 rules,
@@ -112,7 +115,7 @@ impl Registry {
 
         let records = write.workflow.has_state_rule(RECORD_DECISION);
         let mut asked = Vec::new();
-        for (module, behaviours, rules) in &modules {
+        for (module, behaviours, rules) in checking.iter().filter(|(m, _, _)| used(*m)) {
             let ctx = WriteContext {
                 behaviours,
                 rules,
@@ -139,7 +142,7 @@ impl Registry {
 
         // The head holds only the title and checked fields, so `new` still fits the draft.
         let last = context(write, &draft, &old, &new);
-        for (module, behaviours, rules) in &modules {
+        for (module, behaviours, rules) in &checking {
             module.validate(&WriteContext {
                 behaviours,
                 rules,
@@ -156,7 +159,7 @@ impl Registry {
         }
 
         let mut index_rows = Vec::new();
-        for module in self.modules() {
+        for module in self.modules().filter(|m| used(*m)) {
             let Some(value) = module.schema().and_then(|s| draft.live(s.name)) else {
                 continue;
             };

@@ -41,6 +41,8 @@ pub enum RegistryError {
     IndexPathOutsideNamespace { module: String, path: String },
     /// A plugin that asks for a read of the link graph.
     LinkRead(String),
+    /// A plugin whose schema carries no version: its data could not be edited.
+    Unversioned(String),
 }
 
 /// A workflow rule that its module, or the lack of one, refuses.
@@ -119,6 +121,12 @@ impl Registry {
             if plugin.schema().is_some_and(|s| s.name != name) {
                 errors.push(RegistryError::SchemaNotOwn(name.into()));
             }
+            if plugin
+                .schema()
+                .is_some_and(|s| s.name == name && !s.versioned)
+            {
+                errors.push(RegistryError::Unversioned(name.into()));
+            }
             for b in plugin.behaviours() {
                 if behaviours.insert(*b, name).is_some() {
                     errors.push(RegistryError::DuplicateBehaviour((*b).into()));
@@ -180,6 +188,12 @@ impl Registry {
             .map(|m| m.name())
             .filter(|n| !BUILTIN_ORDER.contains(n))
             .collect()
+    }
+
+    /// The plugin `name`.
+    pub fn plugin(&self, name: &str) -> Option<&dyn CardModule> {
+        self.modules()
+            .find(|m| m.name() == name && !BUILTIN_ORDER.contains(&name))
     }
 
     /// The module that provides `behaviour`.

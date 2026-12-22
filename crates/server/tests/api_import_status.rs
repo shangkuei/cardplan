@@ -463,6 +463,9 @@ impl CardModule for Watcher {
     fn name(&self) -> &'static str {
         "watcher"
     }
+    fn every_type(&self) -> bool {
+        true
+    }
     fn reads(&self, _: Operation) -> Vec<ReadSpec> {
         vec![ReadSpec::PlanSettings, ReadSpec::PlanDecisions]
     }

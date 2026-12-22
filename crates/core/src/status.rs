@@ -259,7 +259,7 @@ pub fn decide(
         .type_name
         .as_deref()
         .and_then(|t| input.types.get(t))
-        .map(|d| d.schemas.iter().map(String::as_str).collect())
+        .map(|d| d.field_keys())
         .unwrap_or_default();
     card.check_if_version(
         &applied,

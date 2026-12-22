@@ -200,6 +200,7 @@ pub fn config_json(types: &TypeConfig) -> Value {
                 name.to_owned(),
                 json!({
                     "schemas": def.schemas,
+                    "modules": def.modules,
                     "preamble": preamble,
                     "behaviours": def.behaviours.iter().map(Behaviour::to_json).collect::<Vec<_>>(),
                     "finish_targets": def.finish_targets,
@@ -329,6 +330,9 @@ fn reason_json(reason: &IncompatibleReason) -> Value {
         R::LinksDoNotConform(codes) => ("links_do_not_conform", Some(codes.clone().into())),
         R::UnknownBehaviour(b) => ("unknown_behaviour", Some(b.as_str().into())),
         R::BadSetting(why) => ("bad_setting", Some(why.as_str().into())),
+        R::UnknownModule(m) => ("unknown_module", Some(m.as_str().into())),
+        R::ModuleNotListed(m) => ("module_not_listed", Some(m.as_str().into())),
+        R::ModuleRemoved(m) => ("module_removed", Some(m.as_str().into())),
     };
     match arg {
         Some(arg) => json!({"reason": word, "detail": arg}),

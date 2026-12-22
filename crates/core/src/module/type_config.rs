@@ -18,6 +18,8 @@ pub struct TypeConfig {
 pub struct TypeDef {
     /// The data schemas cards of this type use.
     pub schemas: Vec<String>,
+    /// The plugins cards of this type use.
+    pub modules: Vec<String>,
     /// The shared preamble, if any.
     pub preamble: Option<Preamble>,
     /// The behaviours turned on, each name once.
@@ -27,6 +29,18 @@ pub struct TypeDef {
 }
 
 impl TypeDef {
+    /// The keys of `fields` cards of this type may hold besides the built-in ones: its
+    /// data schemas, then its plugins.
+    pub fn field_keys(&self) -> Vec<&str> {
+        let keys = self.schemas.iter().chain(&self.modules);
+        keys.map(String::as_str).collect()
+    }
+
+    /// Whether the type lists the plugin `name`.
+    pub fn uses(&self, name: &str) -> bool {
+        self.modules.iter().any(|m| m == name)
+    }
+
     /// Whether the type turns on the behaviour `name`.
     pub fn turns_on(&self, name: &str) -> bool {
         self.behaviours.iter().any(|b| b.name == name)
@@ -224,8 +238,9 @@ impl TypeConfig {
     }
 
     /// Checks a change of one layer of type settings from these to `new`. A type
-    /// that has cards stays, keeps its behaviours and their settings, and keeps every schema it
-    /// applies; a schema it adds must fit the values its cards already hold
+    /// that has cards stays, keeps its behaviours and their settings, and keeps every plugin
+    /// it lists and every schema it applies; a schema it adds must fit the values its cards
+    /// already hold
     /// (`nonconforming(type, schema)` names the cards that don't, and the refusal
     /// lists them). A changed `finish_targets` must still hold every existing
     /// finish link out of the type that the old targets held. A type with cards
@@ -265,6 +280,12 @@ impl TypeConfig {
                     issues.push(issue(
                         &format!("{at}/schemas"),
                         IncompatibleReason::SchemaRemoved(schema.clone()),
+                    ));
+                }
+                for module in old.modules.iter().filter(|m| !def.uses(m)) {
+                    issues.push(issue(
+                        &format!("{at}/modules"),
+                        IncompatibleReason::ModuleRemoved(module.clone()),
                     ));
                 }
                 for (i, schema) in def.schemas.iter().enumerate() {
@@ -313,11 +334,20 @@ impl TypeConfig {
         }
     }
 
-    /// Checks that a module of `registry` provides every behaviour this layer turns on
-    /// and accepts its settings. Issues name `plan`.
-    pub fn check_behaviours(&self, plan: Option<&str>, registry: &Registry) -> Result<(), Error> {
+    /// Checks that `registry` has every plugin this layer lists, and that each behaviour
+    /// it turns on comes from a built-in module or a listed plugin that accepts its
+    /// settings. Issues name `plan`.
+    pub fn check_modules(&self, plan: Option<&str>, registry: &Registry) -> Result<(), Error> {
         let mut issues = Vec::new();
         for (name, def) in &self.types {
+            for (i, module) in def.modules.iter().enumerate() {
+                if registry.plugin(module).is_none() {
+                    issues.push(issue(
+                        &format!("/types/{}/modules/{i}", token(name)),
+                        IncompatibleReason::UnknownModule(module.clone()),
+                    ));
+                }
+            }
             for (i, behaviour) in def.behaviours.iter().enumerate() {
                 let at = format!("/types/{}/behaviours/{i}", token(name));
                 match registry.provider(&behaviour.name) {
@@ -325,6 +355,14 @@ impl TypeConfig {
                         &at,
                         IncompatibleReason::UnknownBehaviour(behaviour.name.clone()),
                     )),
+                    Some(module)
+                        if registry.plugin(module.name()).is_some() && !def.uses(module.name()) =>
+                    {
+                        issues.push(issue(
+                            &at,
+                            IncompatibleReason::ModuleNotListed(module.name().to_owned()),
+                        ));
+                    }
                     Some(module) => {
                         if let Err(found) =
                             module.check_settings(&behaviour.name, &behaviour.settings)
@@ -373,6 +411,7 @@ fn parse_type(json: &Value, at: &str, issues: &mut Vec<Incompatibility>) -> Opti
         let here = format!("{at}/{}", token(key));
         match key.as_str() {
             "schemas" => def.schemas = names(value, &here, issues),
+            "modules" => def.modules = names(value, &here, issues),
             "behaviours" => def.behaviours = behaviours(value, &here, issues),
             "finish_targets" if value.is_null() => def.finish_targets = None,
             "finish_targets" => def.finish_targets = Some(names(value, &here, issues)),

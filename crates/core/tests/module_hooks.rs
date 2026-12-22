@@ -18,7 +18,8 @@ fn types() -> TypeConfig {
         &json!({"types": {
             "code": {"preamble": "preamble", "behaviours": ["pr_on_review"]},
             "decide": {"preamble": "op_preamble", "behaviours": ["decision_on_done"]},
-            "plain": {}
+            "plain": {"modules": ["alpha", "beta", "extra", "noschema"]},
+            "bare": {}
         }}),
         &[],
     )
@@ -497,6 +498,7 @@ struct Probe {
     reject_check: bool,
     effects: Vec<Effect>,
     index: Vec<IndexRow>,
+    every_type: bool,
 }
 
 impl Probe {
@@ -521,6 +523,9 @@ impl CardModule for Probe {
         } else {
             &[]
         }
+    }
+    fn every_type(&self) -> bool {
+        self.every_type
     }
     fn check(&self, _: &WriteContext<'_>) -> Result<(), Reject> {
         self.note("check");
@@ -849,7 +854,7 @@ fn every_write_hook_sees_the_same_context() {
         .insert("extra".into(), json!({"_v": 2, "count": 2}));
     let case = Case {
         types: TypeConfig::parse(
-            &json!({"types": {"code": {"behaviours": [
+            &json!({"types": {"code": {"modules": ["extra", "watcher"], "behaviours": [
                 "pr_on_review", {"name": "watch", "settings": {"loud": true}}]}}}),
             &[],
         )
@@ -931,4 +936,92 @@ fn archiving_shows_the_data_schemas_without_checking_the_data() {
         run(Operation::Content),
         Err(HookError::Invalid(_))
     ));
+}
+
+#[test]
+fn a_plugin_runs_only_on_cards_whose_type_lists_it() {
+    let run = |ty: &str, every_type: bool, stored: Option<Value>| {
+        let log: Log = Arc::default();
+        let probe = Probe {
+            name: "extra",
+            log: log.clone(),
+            effects: vec![Effect::SetOwnFields(json!({"count": 2}))],
+            index: vec![IndexRow {
+                path: "extra.count".into(),
+                value: json!(2),
+            }],
+            every_type,
+            ..Probe::default()
+        };
+        let registry = Registry::new(vec![Box::new(probe)], &[]).unwrap();
+        let mut old = card(ty, "todo", None, None);
+        if let Some(value) = stored {
+            old.fields.insert("extra".into(), value);
+        }
+        let decided = Case::status()
+            .run_with(&registry, &old, old.clone(), &[], || Ok(()))
+            .unwrap();
+        let hooks: Vec<String> = log.lock().unwrap().clone();
+        let count = decided.card.live("extra").map(|v| v["count"].clone());
+        (hooks, count, decided.index_rows.len())
+    };
+    let (hooks, count, rows) = run("plain", false, None);
+    assert_eq!(hooks.len(), 5, "{hooks:?}");
+    assert_eq!((count, rows), (Some(json!(2)), 1));
+    // The type does not list it; a card without a known type lists nothing.
+    for ty in ["bare", "gone"] {
+        assert_eq!(run(ty, false, None), (vec![], None, 0));
+    }
+    // One that guards every type checks the card and changes nothing on it.
+    let guard = |seen: &str| {
+        vec![
+            "check:extra".into(),
+            "validate:extra".into(),
+            seen.to_owned(),
+        ]
+    };
+    assert_eq!(run("bare", true, None), (guard("saw:null"), None, 0));
+    let held = Some(json!({"_v": 1, "count": 1}));
+    assert_eq!(run("bare", true, held), (guard("saw:1"), Some(json!(1)), 0));
+}
+
+#[test]
+fn a_guard_sees_no_behaviours_on_a_type_that_does_not_list_it() {
+    struct Guard(Log);
+    impl CardModule for Guard {
+        fn name(&self) -> &'static str {
+            "guard"
+        }
+        fn behaviours(&self) -> &'static [&'static str] {
+            &["watch"]
+        }
+        fn every_type(&self) -> bool {
+            true
+        }
+        fn check(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {
+            let on = ctx.behaviours.len();
+            self.0.lock().unwrap().push(format!("{on}"));
+            Ok(())
+        }
+    }
+    let log: Log = Arc::default();
+    let registry = Registry::new(vec![Box::new(Guard(log.clone()))], &[]).unwrap();
+    // Settings stored before the plugin came may turn its behaviour on without listing it.
+    let case = Case {
+        types: TypeConfig::parse(
+            &json!({"types": {
+                "stale": {"behaviours": ["watch"]},
+                "listed": {"modules": ["guard"], "behaviours": ["watch"]}
+            }}),
+            &[],
+        )
+        .unwrap(),
+        ..Case::status()
+    };
+    for ty in ["stale", "listed"] {
+        let old = card(ty, "todo", None, None);
+        case.run_with(&registry, &old, old.clone(), &[], || Ok(()))
+            .unwrap();
+    }
+    assert_eq!(*log.lock().unwrap(), ["0", "1"]);
 }

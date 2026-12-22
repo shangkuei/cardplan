@@ -163,6 +163,12 @@ pub enum IncompatibleReason {
     UnknownBehaviour(String),
     /// A behaviour's module refuses one of its settings; says what is wrong.
     BadSetting(String),
+    /// A type's `modules` names a plugin that is not registered.
+    UnknownModule(String),
+    /// A type turns on a behaviour of this plugin without listing the plugin.
+    ModuleNotListed(String),
+    /// A type that has cards no longer lists this plugin.
+    ModuleRemoved(String),
 }
 
 /// An `ifVersion` key whose value differs from the stored version.

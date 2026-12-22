@@ -379,7 +379,7 @@ impl ImportLogic<'_> {
             .check_schemas(None, &[import.schema.as_str()], &plugins)
             .map_err(|e| e.to_string())?;
         types
-            .check_behaviours(None, self.registry)
+            .check_modules(None, self.registry)
             .map_err(|e| e.to_string())?;
         let mut changes = Vec::new();
         for row in &rows {
