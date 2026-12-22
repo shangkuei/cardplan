@@ -7,6 +7,7 @@ use super::{
     PR_ON_REVIEW, RECORD_DECISION, REQUIRE_FIELD, ReadSpec, Reject, RulePlace, SettingsIssue,
     Source, WriteContext, builtin_schema, known_settings, valid_name,
 };
+use crate::schema::RESERVED_NAMES;
 use crate::workflow::{RuleDef, StateClass, Workflow};
 
 /// The built-in modules in hook order.
@@ -56,7 +57,7 @@ fn can_require(path: &str) -> bool {
             let mut fields = s.fields.iter();
             schema != "lifecycle" && fields.any(|f| f.name == field && !f.server_managed)
         }
-        None => valid_name(schema) && valid_name(field),
+        None => valid_name(schema) && valid_name(field) && !RESERVED_NAMES.contains(&schema),
     }
 }
 

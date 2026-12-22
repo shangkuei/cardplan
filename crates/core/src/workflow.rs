@@ -273,10 +273,12 @@ impl Workflow {
         let mut pairs = HashSet::new();
         for t in &def.transitions {
             for k in [&t.from, &t.to] {
-                let any = k == ANY_STATE && std::ptr::eq(k, &t.from);
-                if !any && !keys.contains(k.as_str()) {
+                if !keys.contains(k.as_str()) && k != ANY_STATE {
                     return Err(WorkflowError::UnknownTransitionState(k.clone()));
                 }
+            }
+            if t.to == ANY_STATE {
+                return Err(WorkflowError::UnknownTransitionState(t.to.clone()));
             }
             if t.from == t.to {
                 return Err(WorkflowError::SelfTransition(t.from.clone()));

@@ -11,7 +11,7 @@ use cardplan_core::status::{
     Auth, ClaimKeys, ImportedStatus, StatusDecision, StatusError, StatusInput, StatusRequest,
     decide, import,
 };
-use cardplan_core::workflow::{RuleDef, StateClass, StateDef, Workflow, WorkflowDef};
+use cardplan_core::workflow::{ANY_STATE, RuleDef, StateClass, StateDef, Workflow, WorkflowDef};
 use serde_json::{Value, json};
 
 fn rule(name: &str, settings: Value) -> RuleDef {
@@ -113,7 +113,11 @@ fn with_input<T>(workflow: &Workflow, card: &Card, f: impl FnOnce(&StatusInput<'
         },
         card: Some(card),
         workflow,
-        types: &TypeConfig::parse(&json!({"types": {"plain": {}}}), &[]).unwrap(),
+        types: &TypeConfig::parse(
+            &json!({"types": {"plain": {}, "decide": {"behaviours": ["decision_on_done"]}}}),
+            &[],
+        )
+        .unwrap(),
         links: &LinkGraph::default(),
         plan: None,
         decisions: None,
@@ -211,6 +215,24 @@ fn a_transition_rule_holds_only_on_its_own_transition() {
         "workflow.note"
     );
     write(&workflow, &card("todo", json!({})), &to("doing")).unwrap();
+}
+
+#[test]
+fn a_transition_from_any_state_brings_its_rules_but_not_to_an_import() {
+    let workflow = def_with(|def| {
+        let mut drop = def.transitions[4].clone();
+        drop.from = ANY_STATE.into();
+        drop.rules.push(require("workflow.note"));
+        def.transitions.push(drop);
+    });
+    let doing = card("doing", json!({}));
+    assert_eq!(
+        missing(write(&workflow, &doing, &to("deferred"))),
+        "workflow.note"
+    );
+    // The transition that names the state takes its place, without its rules.
+    write(&workflow, &card("todo", json!({})), &to("deferred")).unwrap();
+    import_as(&workflow, &doing, "deferred", "").unwrap();
 }
 
 #[test]
@@ -326,6 +348,15 @@ fn a_move_between_done_states_keeps_the_decision() {
     assert_eq!(moved.effects, []);
 }
 
+#[test]
+fn the_rule_and_the_type_behaviour_together_record_one_decision() {
+    let workflow = on_state("done", record());
+    let mut ready = card("review", json!({"note": "SQLite"}));
+    ready.fields["type"]["name"] = json!("decide");
+    let done = write(&workflow, &ready, &to("done")).unwrap();
+    assert_eq!(done.effects.len(), 1);
+}
+
 // --- checking a workflow's rules ---
 
 fn issues(registry: &Registry, workflow: &Workflow) -> Vec<(String, String)> {
@@ -357,6 +388,8 @@ fn rules_must_be_known_and_take_their_settings() {
         (json!({"field": "workflow.nope"}), "field", field),
         (json!({"field": "workflow.claim_hash"}), "field", field),
         (json!({"field": "lifecycle.merged_into"}), "field", field),
+        (json!({"field": "decision.note"}), "field", field),
+        (json!({"field": "title.x"}), "field", field),
         (
             json!({"field": "workflow.pr", "a/b": 1}),
             "a~1b",
