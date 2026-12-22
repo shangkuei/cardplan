@@ -199,7 +199,10 @@ fn the_database_settings_parse_as_type_settings_and_a_data_schema() {
         let def = types.get(kind).unwrap_or_else(|| panic!("{kind}"));
         assert_eq!(def.schemas, ["demo"]);
     }
-    assert_eq!(types.get("code").unwrap().behaviours, ["pr_on_review"]);
+    assert_eq!(
+        types.get("code").unwrap().behaviour_names(),
+        ["pr_on_review"]
+    );
     assert!(types.get("op").unwrap().behaviours.is_empty());
     SchemaDef::parse(&import.definition, Layer::Project, &[]).expect("data schema");
 }

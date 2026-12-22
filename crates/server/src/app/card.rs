@@ -261,7 +261,7 @@ pub async fn card<S: ReadStore>(
     let behaviours = match types_of(&rows, Some(head.plan_id)) {
         Ok(types) => types
             .get(&head.type_name)
-            .map(|d| d.behaviours.clone())
+            .map(|d| d.behaviour_names().into_iter().map(str::to_owned).collect())
             .unwrap_or_default(),
         Err(m) => {
             bad_card(&head, &m);

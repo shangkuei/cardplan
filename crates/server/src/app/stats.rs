@@ -98,7 +98,7 @@ pub async fn stats<S: ReadStore>(
                 let decides = types
                     .as_ref()
                     .and_then(|t| t.get(&head.type_name))
-                    .is_some_and(|d| d.behaviours.iter().any(|b| b == DECISION_ON_DONE));
+                    .is_some_and(|d| d.turns_on(DECISION_ON_DONE));
                 if decides {
                     out.to_decide += 1;
                 } else {

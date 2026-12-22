@@ -11,7 +11,7 @@ use crate::store::{
 };
 use cardplan_core::error::{Error, Incompatibility, IncompatibleReason};
 use cardplan_core::module::{
-    BUILTIN_ORDER, ModuleSchema, ModuleType, Registry, TypeConfig, builtin_schema,
+    BUILTIN_ORDER, Behaviour, ModuleSchema, ModuleType, Registry, TypeConfig, builtin_schema,
 };
 use cardplan_core::schema::{
     DataSchema, FieldType, Layer, SchemaDef, check_initial_extension, check_plan_change,
@@ -201,7 +201,7 @@ pub fn config_json(types: &TypeConfig) -> Value {
                 json!({
                     "schemas": def.schemas,
                     "preamble": preamble,
-                    "behaviours": def.behaviours,
+                    "behaviours": def.behaviours.iter().map(Behaviour::to_json).collect::<Vec<_>>(),
                     "finish_targets": def.finish_targets,
                 }),
             )
@@ -328,6 +328,7 @@ fn reason_json(reason: &IncompatibleReason) -> Value {
         R::SchemaRemoved(s) => ("schema_removed", Some(s.as_str().into())),
         R::LinksDoNotConform(codes) => ("links_do_not_conform", Some(codes.clone().into())),
         R::UnknownBehaviour(b) => ("unknown_behaviour", Some(b.as_str().into())),
+        R::BadSetting(why) => ("bad_setting", Some(why.as_str().into())),
     };
     match arg {
         Some(arg) => json!({"reason": word, "detail": arg}),

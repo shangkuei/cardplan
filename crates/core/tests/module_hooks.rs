@@ -165,6 +165,22 @@ fn pr_required_applies_only_to_types_with_the_behaviour() {
 }
 
 #[test]
+fn the_behaviours_state_setting_names_where_a_pr_is_required() {
+    let types = json!({"types": {"code": {"behaviours": [
+        {"name": "pr_on_review", "settings": {"state": "doing"}}]}}});
+    let run = |from: &str, to: &str, pr: Option<u64>| {
+        let case = Case {
+            types: TypeConfig::parse(&types, &[]).unwrap(),
+            ..Case::status()
+        };
+        case.run(&card("code", from, None, None), card("code", to, None, pr))
+    };
+    assert_eq!(rejected(run("todo", "doing", None)), "pr_required");
+    run("todo", "doing", Some(12)).unwrap();
+    run("doing", "review", None).unwrap();
+}
+
+#[test]
 fn pr_required_is_skipped_by_force_import_and_other_operations() {
     let old = card("code", "doing", None, None);
     for case in [
@@ -768,7 +784,8 @@ impl Watcher {
             "count": [count(ctx.stored), count(ctx.card)],
             "states": [ctx.old.state, ctx.new.state],
             "data": ctx.data.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
-            "behaviours": ctx.behaviours,
+            "behaviours": ctx.behaviours.iter().map(|b| b.to_json()).collect::<Vec<_>>(),
+            "loud": ctx.behaviour("watch").map(|b| b.settings["loud"].clone()),
             "decisions": ctx.decisions.unwrap().iter().map(|d| d.ord).collect::<Vec<_>>(),
         });
         self.0.lock().unwrap().push(seen.to_string());
@@ -800,7 +817,8 @@ fn every_write_hook_sees_the_same_context() {
         .insert("extra".into(), json!({"_v": 2, "count": 2}));
     let case = Case {
         types: TypeConfig::parse(
-            &json!({"types": {"code": {"behaviours": ["pr_on_review", "watch"]}}}),
+            &json!({"types": {"code": {"behaviours": [
+                "pr_on_review", {"name": "watch", "settings": {"loud": true}}]}}}),
             &[],
         )
         .unwrap(),
@@ -829,7 +847,8 @@ fn every_write_hook_sees_the_same_context() {
             "count": [1, count],
             "states": ["todo", "doing"],
             "data": ["info"],
-            "behaviours": ["watch"],
+            "behaviours": [{"name": "watch", "settings": {"loud": true}}],
+            "loud": true,
             "decisions": [4],
         })
     };

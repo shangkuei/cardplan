@@ -1,8 +1,8 @@
 use cardplan_core::module::{
-    BUILTIN_ORDER, CardModule, DECISION_ON_DONE, Operation, PR_ON_REVIEW, ReadSpec, Registry,
-    RegistryError, StoredSchema, TypeConfig,
+    BUILTIN_ORDER, Behaviour, CardModule, DECISION_ON_DONE, Operation, PR_ON_REVIEW, ReadSpec,
+    Registry, RegistryError, StoredSchema,
 };
-use serde_json::json;
+use serde_json::Map;
 
 struct Plugin {
     name: &'static str,
@@ -244,34 +244,10 @@ fn refuses_index_paths_outside_the_plugin_namespace() {
 #[test]
 fn builtin_behaviours_are_registered() {
     let registry = Registry::new(vec![], &[]).unwrap();
-    assert_eq!(registry.provider(PR_ON_REVIEW), Some("workflow"));
-    assert_eq!(registry.provider(DECISION_ON_DONE), Some("decision"));
-    assert_eq!(registry.provider("nope"), None);
-}
-
-#[test]
-fn type_config_must_use_registered_behaviours() {
-    let registry = Registry::new(vec![], &[]).unwrap();
-    let ok = TypeConfig::parse(
-        &json!({"types": {"code": {"behaviours": ["pr_on_review"]},
-                          "decide": {"behaviours": ["decision_on_done"]}}}),
-        &[],
-    )
-    .unwrap();
-    registry.check_type_config(&ok).unwrap();
-
-    let missing = TypeConfig::parse(
-        &json!({"types": {"code": {"behaviours": ["pr_on_review", "shout"]}}}),
-        &[],
-    )
-    .unwrap();
-    assert_eq!(
-        registry.check_type_config(&missing).unwrap_err(),
-        [RegistryError::UnknownBehaviour {
-            type_name: "code".into(),
-            behaviour: "shout".into()
-        }]
-    );
+    let provider = |b| registry.provider(b).map(|m| m.name());
+    assert_eq!(provider(PR_ON_REVIEW), Some("workflow"));
+    assert_eq!(provider(DECISION_ON_DONE), Some("decision"));
+    assert_eq!(provider("nope"), None);
 }
 
 #[test]
@@ -285,14 +261,14 @@ fn passes_each_module_only_its_own_active_behaviours() {
         &[],
     )
     .unwrap();
-    let on = vec![
-        PR_ON_REVIEW.to_owned(),
-        "shout".to_owned(),
-        DECISION_ON_DONE.to_owned(),
-    ];
+    let on = [PR_ON_REVIEW, "shout", DECISION_ON_DONE].map(|name| Behaviour {
+        name: name.into(),
+        settings: Map::new(),
+    });
     let active = |name: &str| {
         let module = registry.modules().find(|m| m.name() == name).unwrap();
-        registry.active(module, &on)
+        let active = registry.active(module, &on).into_iter();
+        active.map(|b| b.name.as_str()).collect::<Vec<_>>()
     };
     assert_eq!(active("workflow"), [PR_ON_REVIEW]);
     assert_eq!(active("decision"), [DECISION_ON_DONE]);

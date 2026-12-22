@@ -153,7 +153,7 @@ pub enum IncompatibleReason {
     CardsDoNotConform(Vec<String>),
     /// A type that has cards is missing from new type settings.
     TypeInUse,
-    /// The behaviours of a type that has cards changed.
+    /// The behaviours of a type that has cards, or their settings, changed.
     BehavioursChanged,
     /// A type that has cards no longer applies this data schema.
     SchemaRemoved(String),
@@ -161,6 +161,8 @@ pub enum IncompatibleReason {
     LinksDoNotConform(Vec<String>),
     /// A type turns on a behaviour no registered module provides.
     UnknownBehaviour(String),
+    /// A behaviour's module refuses one of its settings; says what is wrong.
+    BadSetting(String),
 }
 
 /// An `ifVersion` key whose value differs from the stored version.

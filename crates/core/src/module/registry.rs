@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::{CardModule, Operation, ReadSpec, TypeConfig, builtin, valid_name};
+use super::{Behaviour, CardModule, Operation, ReadSpec, builtin, valid_name};
 use crate::card::VERSION_KEY;
 use crate::schema::RESERVED_NAMES;
 
@@ -36,11 +36,6 @@ pub enum RegistryError {
     IndexPathOutsideNamespace { module: String, path: String },
     /// A plugin that asks for a read of the link graph.
     LinkRead(String),
-    /// A type turns on a behaviour no module provides.
-    UnknownBehaviour {
-        type_name: String,
-        behaviour: String,
-    },
 }
 
 /// A stored data schema, as the registry checks plugin names against it: its name
@@ -167,33 +162,15 @@ impl Registry {
     }
 
     /// The module that provides `behaviour`.
-    pub fn provider(&self, behaviour: &str) -> Option<&'static str> {
-        self.behaviours.get(behaviour).copied()
-    }
-
-    /// Refuses type settings that turn on behaviours no module provides.
-    pub fn check_type_config(&self, config: &TypeConfig) -> Result<(), Vec<RegistryError>> {
-        let mut errors = Vec::new();
-        for (type_name, def) in config.iter() {
-            for b in def.behaviours.iter().filter(|b| self.provider(b).is_none()) {
-                errors.push(RegistryError::UnknownBehaviour {
-                    type_name: type_name.into(),
-                    behaviour: b.clone(),
-                });
-            }
-        }
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(errors)
-        }
+    pub fn provider(&self, behaviour: &str) -> Option<&dyn CardModule> {
+        let name = self.behaviours.get(behaviour)?;
+        self.modules().find(|m| m.name() == *name)
     }
 
     /// The behaviours in `on` that `module` provides.
-    pub fn active<'a>(&self, module: &dyn CardModule, on: &'a [String]) -> Vec<&'a str> {
+    pub fn active<'a>(&self, module: &dyn CardModule, on: &'a [Behaviour]) -> Vec<&'a Behaviour> {
         on.iter()
-            .map(String::as_str)
-            .filter(|b| module.behaviours().contains(b))
+            .filter(|b| module.behaviours().contains(&b.name.as_str()))
             .collect()
     }
 

@@ -1,12 +1,12 @@
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::links::Links;
 use super::schema::{AUDIT, LIFECYCLE, PLAN, TYPE, WORKFLOW};
 use super::{
     CardHead, CardModule, DECISION_ON_DONE, Effect, IndexRow, ModuleSchema, Operation,
-    PR_ON_REVIEW, ReadSpec, Reject, Source, WriteContext,
+    PR_ON_REVIEW, ReadSpec, Reject, SettingsIssue, Source, WriteContext, known_settings,
 };
-use crate::workflow::StateClass;
+use crate::workflow::{StateClass, Workflow};
 
 /// The built-in modules in hook order.
 pub(super) fn modules() -> Vec<Box<dyn CardModule>> {
@@ -21,8 +21,9 @@ pub(super) fn modules() -> Vec<Box<dyn CardModule>> {
     ]
 }
 
-/// The state a card must have a PR in when the type turns on `pr_on_review`.
-const REVIEW_STATE: &str = "review";
+/// The setting of `pr_on_review` that names the state a card must have a PR in, and that
+/// state when it is not set.
+const PR_STATE: (&str, &str) = ("state", "review");
 
 fn invalid(module: &'static str, path: String) -> Reject {
     Reject::new(module, "field_invalid").with_detail(path)
@@ -112,13 +113,43 @@ impl CardModule for WorkflowModule {
     fn behaviours(&self) -> &'static [&'static str] {
         &[PR_ON_REVIEW]
     }
+    fn check_settings(
+        &self,
+        _behaviour: &str,
+        settings: &Map<String, Value>,
+    ) -> Result<(), SettingsIssue> {
+        known_settings(settings, &[PR_STATE.0])?;
+        let Some(state) = settings.get(PR_STATE.0) else {
+            return Ok(());
+        };
+        // One type may serve plans of different workflows, so a state of any
+        // built-in one will do. A misspelt state would drop the check without a word.
+        let known = |state: &str| {
+            Workflow::builtins()
+                .iter()
+                .any(|w| w.class_of(state).is_some())
+        };
+        match state.as_str() {
+            Some(state) if known(state) => Ok(()),
+            _ => Err(SettingsIssue {
+                key: PR_STATE.0.into(),
+                detail: "expected a state of a built-in workflow".into(),
+            }),
+        }
+    }
     fn check(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {
-        let applies = ctx.behaviours.contains(&PR_ON_REVIEW)
-            && ctx.op == Operation::Status
+        let Some(on) = ctx.behaviour(PR_ON_REVIEW) else {
+            return Ok(());
+        };
+        let state = on.settings.get(PR_STATE.0).and_then(Value::as_str);
+        let applies = ctx.op == Operation::Status
             && ctx.source == Source::Normal
             && !ctx.force
             && (ctx.new.state != ctx.old.state || ctx.pr_in_request);
-        if applies && ctx.new.state.as_deref() == Some(REVIEW_STATE) && ctx.new.pr.is_none() {
+        if applies
+            && ctx.new.state.as_deref() == Some(state.unwrap_or(PR_STATE.1))
+            && ctx.new.pr.is_none()
+        {
             return Err(Reject::new("workflow", "pr_required"));
         }
         Ok(())
@@ -163,7 +194,7 @@ impl CardModule for Decision {
         &[DECISION_ON_DONE]
     }
     fn on_change(&self, ctx: &WriteContext<'_>) -> Result<Vec<Effect>, Reject> {
-        if !ctx.behaviours.contains(&DECISION_ON_DONE) {
+        if ctx.behaviour(DECISION_ON_DONE).is_none() {
             return Ok(vec![]);
         }
         let done = |head: &CardHead| {

@@ -161,7 +161,7 @@ pub async fn prime<S: ReadStore>(
         },
         "card": {"code": out["code"], "title": out["title"], "fields": out["fields"]},
         "versions": card.versions(),
-        "behaviours": def.as_ref().map(|d| d.behaviours.clone()).unwrap_or_default(),
+        "behaviours": def.as_ref().map(TypeDef::behaviour_names).unwrap_or_default(),
         "roles": roles,
         "readiness": ready.as_ref().map(Readiness::as_str),
         "waits_on": waits_on,
@@ -385,7 +385,7 @@ async fn open_gates<'a, S: ReadStore>(
         };
         let records = types_of(rows, Some(target.plan_id)).is_ok_and(|t| {
             t.get(&target.type_name)
-                .is_some_and(|d| d.behaviours.iter().any(|b| b == DECISION_ON_DONE))
+                .is_some_and(|d| d.turns_on(DECISION_ON_DONE))
         });
         let decided = match records && store.valid_decision(target.id).await? {
             true => vec![target.id],
@@ -454,9 +454,9 @@ fn stay_done(workflow: &Workflow, state: &str, moves: Vec<String>, stuck: bool) 
 /// on others may not start, but may make the other moves. The caller checks the rest:
 /// whether a session holds an active card's claim, links that keep a done card done, and
 /// bad stored data (an unknown gate included), which leaves no move. Refusals that depend
-/// on the write's own content are not reflected: a move into `review` may need `pr`
-/// (`pr_required`), and a decision card's move into the done class may need a note
-/// (`decision_empty`).
+/// on the write's own content are not reflected: a move into the state `pr_on_review`
+/// names may need `pr` (`pr_required`), and a decision card's move into the done class may
+/// need a note (`decision_empty`).
 fn allowed_next(
     workflow: &Workflow,
     state: &str,

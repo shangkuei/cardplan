@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
-use super::valid_name;
+use super::{Registry, valid_name};
 use crate::error::{Error, Incompatibility, IncompatibleReason};
 use crate::schema::{check_field_name, token};
 
@@ -20,10 +20,58 @@ pub struct TypeDef {
     pub schemas: Vec<String>,
     /// The shared preamble, if any.
     pub preamble: Option<Preamble>,
-    /// The behaviours turned on, by name.
-    pub behaviours: Vec<String>,
+    /// The behaviours turned on, each name once.
+    pub behaviours: Vec<Behaviour>,
     /// The types a finish link may point at; `None` allows any type.
     pub finish_targets: Option<Vec<String>>,
+}
+
+impl TypeDef {
+    /// Whether the type turns on the behaviour `name`.
+    pub fn turns_on(&self, name: &str) -> bool {
+        self.behaviours.iter().any(|b| b.name == name)
+    }
+
+    /// The names of the behaviours turned on.
+    pub fn behaviour_names(&self) -> Vec<&str> {
+        self.behaviours.iter().map(|b| b.name.as_str()).collect()
+    }
+
+    /// Whether both types turn on the same behaviours with the same settings, in any
+    /// order.
+    pub fn same_behaviours(&self, other: &TypeDef) -> bool {
+        self.behaviours.len() == other.behaviours.len()
+            && self.behaviours.iter().all(|b| other.behaviours.contains(b))
+    }
+}
+
+/// A behaviour a type turns on. Written as its name alone when it has no settings, or as
+/// `{"name": …, "settings": {…}}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Behaviour {
+    pub name: String,
+    /// The settings its module gives a meaning; empty when none are written.
+    pub settings: Map<String, Value>,
+}
+
+impl Behaviour {
+    /// The form it is written in: the name alone when there are no settings.
+    pub fn to_json(&self) -> Value {
+        if self.settings.is_empty() {
+            Value::from(self.name.as_str())
+        } else {
+            json!({"name": self.name, "settings": self.settings})
+        }
+    }
+}
+
+/// A setting of a behaviour that its module refuses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsIssue {
+    /// The key of the refused setting.
+    pub key: String,
+    /// What is wrong with it.
+    pub detail: String,
 }
 
 /// What existing cards hold that a change of type settings must keep valid.
@@ -176,7 +224,7 @@ impl TypeConfig {
     }
 
     /// Checks a change of one layer of type settings from these to `new`. A type
-    /// that has cards stays, keeps its behaviours, and keeps every schema it
+    /// that has cards stays, keeps its behaviours and their settings, and keeps every schema it
     /// applies; a schema it adds must fit the values its cards already hold
     /// (`nonconforming(type, schema)` names the cards that don't, and the refusal
     /// lists them). A changed `finish_targets` must still hold every existing
@@ -207,7 +255,7 @@ impl TypeConfig {
                 continue;
             };
             if in_use {
-                if differ_as_sets(&old.behaviours, &def.behaviours) {
+                if !old.same_behaviours(def) {
                     issues.push(issue(
                         &format!("{at}/behaviours"),
                         IncompatibleReason::BehavioursChanged,
@@ -265,20 +313,28 @@ impl TypeConfig {
         }
     }
 
-    /// Checks that every behaviour this layer turns on is `known`. Issues name `plan`.
-    pub fn check_behaviours(
-        &self,
-        plan: Option<&str>,
-        known: &dyn Fn(&str) -> bool,
-    ) -> Result<(), Error> {
+    /// Checks that a module of `registry` provides every behaviour this layer turns on
+    /// and accepts its settings. Issues name `plan`.
+    pub fn check_behaviours(&self, plan: Option<&str>, registry: &Registry) -> Result<(), Error> {
         let mut issues = Vec::new();
         for (name, def) in &self.types {
             for (i, behaviour) in def.behaviours.iter().enumerate() {
-                if !known(behaviour) {
-                    issues.push(issue(
-                        &format!("/types/{}/behaviours/{i}", token(name)),
-                        IncompatibleReason::UnknownBehaviour(behaviour.clone()),
-                    ));
+                let at = format!("/types/{}/behaviours/{i}", token(name));
+                match registry.provider(&behaviour.name) {
+                    None => issues.push(issue(
+                        &at,
+                        IncompatibleReason::UnknownBehaviour(behaviour.name.clone()),
+                    )),
+                    Some(module) => {
+                        if let Err(found) =
+                            module.check_settings(&behaviour.name, &behaviour.settings)
+                        {
+                            issues.push(issue(
+                                &format!("{at}/settings/{}", token(&found.key)),
+                                IncompatibleReason::BadSetting(found.detail),
+                            ));
+                        }
+                    }
                 }
             }
         }
@@ -306,11 +362,6 @@ impl TypeConfig {
     }
 }
 
-/// Whether two lists differ as sets.
-fn differ_as_sets(a: &[String], b: &[String]) -> bool {
-    a.iter().collect::<BTreeSet<_>>() != b.iter().collect::<BTreeSet<_>>()
-}
-
 fn parse_type(json: &Value, at: &str, issues: &mut Vec<Incompatibility>) -> Option<TypeDef> {
     let Some(obj) = json.as_object() else {
         issues.push(issue(at, IncompatibleReason::Malformed));
@@ -322,7 +373,7 @@ fn parse_type(json: &Value, at: &str, issues: &mut Vec<Incompatibility>) -> Opti
         let here = format!("{at}/{}", token(key));
         match key.as_str() {
             "schemas" => def.schemas = names(value, &here, issues),
-            "behaviours" => def.behaviours = names(value, &here, issues),
+            "behaviours" => def.behaviours = behaviours(value, &here, issues),
             "finish_targets" if value.is_null() => def.finish_targets = None,
             "finish_targets" => def.finish_targets = Some(names(value, &here, issues)),
             "preamble" => {
@@ -359,6 +410,68 @@ fn names(value: &Value, at: &str, issues: &mut Vec<Incompatibility>) -> Vec<Stri
         }
     }
     out
+}
+
+/// A list of behaviours, each a name or a name with settings, no name twice.
+fn behaviours(value: &Value, at: &str, issues: &mut Vec<Incompatibility>) -> Vec<Behaviour> {
+    let Some(items) = value.as_array() else {
+        issues.push(issue(at, IncompatibleReason::Malformed));
+        return vec![];
+    };
+    let mut out: Vec<Behaviour> = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let at = format!("{at}/{i}");
+        match behaviour(item, &at, issues) {
+            Some(b) if out.iter().any(|o| o.name == b.name) => {
+                issues.push(issue(&at, IncompatibleReason::Malformed));
+            }
+            Some(b) => out.push(b),
+            None => {}
+        }
+    }
+    out
+}
+
+fn behaviour(value: &Value, at: &str, issues: &mut Vec<Incompatibility>) -> Option<Behaviour> {
+    let obj = match value {
+        Value::String(name) => {
+            return Some(Behaviour {
+                name: name.clone(),
+                settings: Map::new(),
+            });
+        }
+        Value::Object(obj) => obj,
+        _ => {
+            issues.push(issue(at, IncompatibleReason::Malformed));
+            return None;
+        }
+    };
+    let before = issues.len();
+    for key in obj.keys().filter(|k| *k != "name" && *k != "settings") {
+        issues.push(issue(
+            &format!("{at}/{}", token(key)),
+            IncompatibleReason::UnsupportedKeyword(key.clone()),
+        ));
+    }
+    let name = obj.get("name").and_then(Value::as_str);
+    if name.is_none() {
+        issues.push(issue(&format!("{at}/name"), IncompatibleReason::Malformed));
+    }
+    let settings = match obj.get("settings") {
+        None => Map::new(),
+        Some(Value::Object(settings)) => settings.clone(),
+        Some(_) => {
+            issues.push(issue(
+                &format!("{at}/settings"),
+                IncompatibleReason::Malformed,
+            ));
+            return None;
+        }
+    };
+    (issues.len() == before).then_some(Behaviour {
+        name: name?.to_owned(),
+        settings,
+    })
 }
 
 /// The issues sorted by path, array indexes as numbers, each naming `plan`.

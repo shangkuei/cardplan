@@ -7,7 +7,7 @@ use super::project::plans;
 use super::status::types_of;
 use super::token::Caller;
 use crate::store::{CardHead, PlanRow, ReadStore, SchemaRow, StoreError};
-use cardplan_core::module::{DECISION_ON_DONE, LinkKind, PR_ON_REVIEW};
+use cardplan_core::module::{Behaviour, DECISION_ON_DONE, LinkKind, PR_ON_REVIEW};
 use cardplan_core::readiness::Readiness;
 use cardplan_core::workflow::StateClass;
 use serde_json::{Value, json};
@@ -52,7 +52,7 @@ struct Seen<'a> {
     ready: Option<Readiness>,
     /// `None` when the plan's type settings do not parse (logged) or do not define the
     /// card's type.
-    behaviours: Option<&'a [String]>,
+    behaviours: Option<&'a [Behaviour]>,
 }
 
 impl Seen<'_> {
@@ -92,7 +92,7 @@ struct Sweep {
     lanes: HashMap<i64, HashMap<String, i64>>,
     /// Behaviours by plan and type; a plan whose type settings do not parse has no entry,
     /// and neither has a type its settings do not define.
-    behaviours: HashMap<i64, HashMap<String, Vec<String>>>,
+    behaviours: HashMap<i64, HashMap<String, Vec<Behaviour>>>,
 }
 
 async fn sweep<S: ReadStore>(store: &S, caller: &Caller) -> Result<Sweep, StoreError> {
@@ -244,7 +244,7 @@ pub async fn next<S: ReadStore>(
                 .push(s.head);
         }
     }
-    let has = |s: &Seen, b: &str| s.behaviours.map(|on| on.iter().any(|x| x == b));
+    let has = |s: &Seen, b: &str| s.behaviours.map(|on| on.iter().any(|x| x.name == b));
     let mut ready: Vec<(&Seen, Option<Who>, usize)> = seen
         .iter()
         .filter(|s| s.ready == Some(Readiness::Ready))

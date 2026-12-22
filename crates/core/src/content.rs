@@ -596,7 +596,7 @@ fn check_type_change(input: &EditInput<'_>, card: &Card, draft: &Card) -> Result
         CardHead::of(c)
             .type_name
             .and_then(|t| input.types.get(&t))
-            .is_some_and(|d| d.behaviours.iter().any(|b| b == DECISION_ON_DONE))
+            .is_some_and(|d| d.turns_on(DECISION_ON_DONE))
     };
     let pointed_at = input
         .links
@@ -676,7 +676,7 @@ fn check_merge(
             let records = CardHead::of(draft)
                 .type_name
                 .and_then(|t| input.types.get(&t))
-                .is_some_and(|d| d.behaviours.iter().any(|b| b == DECISION_ON_DONE));
+                .is_some_and(|d| d.turns_on(DECISION_ON_DONE));
             if records {
                 return Err(invalid());
             }

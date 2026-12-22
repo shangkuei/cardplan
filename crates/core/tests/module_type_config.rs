@@ -1,6 +1,6 @@
 use cardplan_core::error::{Error, IncompatibleReason};
-use cardplan_core::module::{FinishLink, Preamble, TypeConfig, TypeUse};
-use serde_json::json;
+use cardplan_core::module::{FinishLink, Preamble, Registry, TypeConfig, TypeUse};
+use serde_json::{Value, json};
 
 fn reasons(err: Error) -> Vec<(String, IncompatibleReason)> {
     match err {
@@ -26,7 +26,7 @@ fn parses_every_setting() {
     let code = config.get("code").unwrap();
     assert_eq!(code.schemas, ["invoice"]);
     assert_eq!(code.preamble, Some(Preamble::Preamble));
-    assert_eq!(code.behaviours, ["pr_on_review"]);
+    assert_eq!(code.behaviour_names(), ["pr_on_review"]);
     assert_eq!(
         code.finish_targets.as_deref(),
         Some(&["decide".to_owned()][..])
@@ -546,24 +546,119 @@ fn a_type_with_cards_missing_from_the_settings_counts_as_empty() {
 }
 
 #[test]
-fn behaviours_must_be_known() {
-    let config = config(
-        json!({"types": {"b": {"behaviours": ["ok", "fly"]}, "a": {"behaviours": ["swim"]}}}),
-    );
-    let known = |b: &str| b == "ok";
+fn behaviours_must_be_provided_and_take_their_settings() {
+    let registry = Registry::new(vec![], &[]).unwrap();
+    let ok = json!({"types": {
+        "code": {"behaviours": ["pr_on_review"]},
+        "op": {"behaviours": [{"name": "pr_on_review", "settings": {"state": "merged"}}]},
+        "decide": {"behaviours": [{"name": "decision_on_done", "settings": {}}]},
+    }});
+    config(ok).check_behaviours(None, &registry).unwrap();
+
+    let bad = config(json!({"types": {
+        "a": {"behaviours": ["swim"]},
+        "b": {"behaviours": ["pr_on_review", "fly"]},
+        "c": {"behaviours": [{"name": "pr_on_review", "settings": {"state": "reviews"}}]},
+        "d": {"behaviours": [{"name": "pr_on_review", "settings": {"state": 3}}]},
+        "e": {"behaviours": [{"name": "pr_on_review", "settings": {"a/b": 1}}]},
+        "f": {"behaviours": [{"name": "decision_on_done", "settings": {"state": "done"}}]},
+    }}));
+    let unknown = |b: &str| IncompatibleReason::UnknownBehaviour(b.into());
+    let setting = |why: &str| IncompatibleReason::BadSetting(why.into());
+    let at = |rest: &str| format!("/types/{rest}");
     assert_eq!(
-        reasons(config.check_behaviours(None, &known).unwrap_err()),
+        reasons(bad.check_behaviours(None, &registry).unwrap_err()),
         [
+            (at("a/behaviours/0"), unknown("swim")),
+            (at("b/behaviours/1"), unknown("fly")),
             (
-                "/types/a/behaviours/0".to_owned(),
-                IncompatibleReason::UnknownBehaviour("swim".into())
+                at("c/behaviours/0/settings/state"),
+                setting("expected a state of a built-in workflow")
             ),
             (
-                "/types/b/behaviours/1".to_owned(),
-                IncompatibleReason::UnknownBehaviour("fly".into())
+                at("d/behaviours/0/settings/state"),
+                setting("expected a state of a built-in workflow")
+            ),
+            (
+                at("e/behaviours/0/settings/a~1b"),
+                setting("not a setting of this behaviour")
+            ),
+            (
+                at("f/behaviours/0/settings/state"),
+                setting("not a setting of this behaviour")
             ),
         ]
     );
+}
+
+#[test]
+fn a_behaviour_is_a_name_or_a_name_with_settings() {
+    let written = json!(["a", {"name": "b", "settings": {"x": 1}}, {"name": "c"}]);
+    let config = config(json!({"types": {"t": {"behaviours": written}}}));
+    let def = config.get("t").unwrap();
+    assert_eq!(def.behaviour_names(), ["a", "b", "c"]);
+    assert!(def.turns_on("b") && !def.turns_on("x"));
+    let back: Vec<Value> = def.behaviours.iter().map(|b| b.to_json()).collect();
+    assert_eq!(
+        back,
+        [
+            json!("a"),
+            json!({"name": "b", "settings": {"x": 1}}),
+            json!("c")
+        ]
+    );
+
+    for (item, path, reason) in [
+        (json!(3), "", IncompatibleReason::Malformed),
+        (json!({}), "/name", IncompatibleReason::Malformed),
+        (json!({"name": 1}), "/name", IncompatibleReason::Malformed),
+        (
+            json!({"name": "b", "settings": null}),
+            "/settings",
+            IncompatibleReason::Malformed,
+        ),
+        (
+            json!({"name": "b", "state": "x"}),
+            "/state",
+            IncompatibleReason::UnsupportedKeyword("state".into()),
+        ),
+        // The same name twice, whatever the settings.
+        (
+            json!({"name": "a", "settings": {"x": 1}}),
+            "",
+            IncompatibleReason::Malformed,
+        ),
+    ] {
+        let types = json!({"types": {"t": {"behaviours": ["a", item]}}});
+        assert_eq!(
+            reasons(TypeConfig::parse(&types, &[]).unwrap_err()),
+            [(format!("/types/t/behaviours/1{path}"), reason)],
+            "{types}"
+        );
+    }
+}
+
+#[test]
+fn a_type_with_cards_keeps_its_behaviours_settings() {
+    let with = |b: Value| config(json!({"types": {"code": {"behaviours": [b, "other"]}}}));
+    let used = TypeUse {
+        in_use: vec!["code".into()],
+        finish_links: vec![],
+    };
+    let change =
+        |old: Value, new: Value| with(old).check_change(&with(new), None, &used, &|_, _| vec![]);
+    let set = |state: &str| json!({"name": "a", "settings": {"state": state}});
+    change(json!("a"), json!({"name": "a", "settings": {}})).unwrap();
+    change(set("x"), set("x")).unwrap();
+    for (old, new) in [(json!("a"), set("x")), (set("x"), set("y"))] {
+        assert_eq!(
+            reasons(change(old, new).unwrap_err()),
+            [(
+                "/types/code/behaviours".to_owned(),
+                IncompatibleReason::BehavioursChanged
+            )]
+        );
+    }
 }
 
 #[test]

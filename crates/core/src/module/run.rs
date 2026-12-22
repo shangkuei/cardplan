@@ -2,8 +2,8 @@ use serde_json::Value;
 
 use super::schema::same_fields;
 use super::{
-    CardHead, CardModule, DECISION_ON_DONE, Effect, IndexRow, Operation, ReadSpec, Registry,
-    Reject, Write, WriteContext,
+    Behaviour, CardHead, CardModule, DECISION_ON_DONE, Effect, IndexRow, Operation, ReadSpec,
+    Registry, Reject, Write, WriteContext,
 };
 use crate::card::Card;
 use crate::error::Error;
@@ -76,13 +76,13 @@ impl Registry {
                 )));
             }
         }
-        let on: &[String] = new
+        let on: &[Behaviour] = new
             .type_name
             .as_deref()
             .and_then(|t| write.types.get(t))
             .map(|d| d.behaviours.as_slice())
             .unwrap_or_default();
-        let modules: Vec<(&dyn CardModule, Vec<&str>)> =
+        let modules: Vec<(&dyn CardModule, Vec<&Behaviour>)> =
             self.modules().map(|m| (m, self.active(m, on))).collect();
 
         let before = draft.clone();
@@ -102,7 +102,7 @@ impl Registry {
                 ..candidate
             };
             for effect in module.on_change(&ctx)? {
-                asked.push((*module, behaviours.contains(&DECISION_ON_DONE), effect));
+                asked.push((*module, ctx.behaviour(DECISION_ON_DONE).is_some(), effect));
             }
         }
         let effects = apply(&candidate, &mut draft, asked)?;

@@ -4,7 +4,7 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 
 ## Status writes
 
-- `pr_required` applies only to status writes, and only when the write changes the state or carries `pr`, the card's type turns on the PR-on-review behaviour, the resulting state is `review` and the PR is empty. The owner's force skips it. Creating a card, changing its type, content edits, archiving, merging and imports never check it.
+- `pr_required` applies only to status writes, and only when the write changes the state or carries `pr`, the card's type turns on the PR-on-review behaviour, the resulting state is the one the behaviour's `state` setting names (`review` when it is not set; it must be a state of a built-in workflow, not necessarily of the plan's; where the plan's workflow lacks it, no PR is asked for) and the PR is empty. The owner's force skips it. Creating a card, changing its type, content edits, archiving, merging and imports never check it.
 - Moving a card into the active class without the owner's force requires its readiness to be `ready`. A move into the active class from the done or parked class (possible only in a custom workflow) is `not_ready`; the card first moves to an open-class state, or the owner uses force.
 - A malformed body (unknown keys, wrong types, an empty `todo` or `ask` item, or one longer than a workflow note) is answered with `field_invalid` before the core's own checks (archived, merged, claim, `ifVersion`, transition). There is no limit on how many `todo` and `ask` items one write carries.
 - If a card linked to or from the written card has a state outside its plan's workflow, or its plan's type settings don't parse, the status write answers 500 `internal` rather than skipping that card.
