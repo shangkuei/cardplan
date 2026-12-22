@@ -292,8 +292,8 @@ pub struct ReadPlan {
 /// The first card of a followed reference.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RefStart {
-    /// A card id.
-    Id(i64),
+    /// The card that this stored card names, by id.
+    NamedBy(i64),
     /// A card code of the route's project.
     Code(String),
 }

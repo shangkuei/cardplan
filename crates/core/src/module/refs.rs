@@ -6,8 +6,9 @@ use crate::workflow::StateClass;
 pub struct RefCard {
     pub id: i64,
     pub state: String,
-    /// The class of `state` in the card's own workflow.
-    pub class: StateClass,
+    /// The class of `state` in the card's own workflow; `None` when that workflow has no
+    /// such state, so a badly stored card does not stop the writes around it.
+    pub class: Option<StateClass>,
     pub archived: bool,
     pub merged: bool,
 }

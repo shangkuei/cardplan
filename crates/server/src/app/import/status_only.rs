@@ -206,13 +206,21 @@ impl StatusOnly<'_> {
             phases: snapshot.phases.clone(),
         };
         let decisions = decisions_of(snapshot);
-        let references = refs::Graph::new(
+        let mut references = refs::Graph::new(
             self.registry,
             &[Operation::Status],
             &rows,
-            snapshot.cards.iter(),
+            &snapshot.cards.iter().collect::<Vec<_>>(),
             &BTreeMap::new(),
         );
+        // Each card is checked with the others in their source states. One the workflow
+        // lacks refuses its own card below.
+        for card in &plan.cards {
+            if let Some(to) = card.state.as_deref() {
+                let id = heads[card.code.as_str()].id;
+                references.moves(id, to, workflow.class_of(to));
+            }
+        }
         let mut changes = Vec::new();
         let mut refusals = Vec::new();
         let (mut written, mut events) = (0, 0_usize);
@@ -257,7 +265,7 @@ impl StatusOnly<'_> {
                 workflow: &workflow,
                 types: &types,
                 links: &links,
-                refs: &references.answers(head.id)?,
+                refs: &references.answers(head.id),
                 plan: Some(&settings),
                 decisions: decisions.as_deref(),
                 data: &data,
@@ -410,7 +418,11 @@ fn detail(error: &StatusError, snapshot: &Snapshot) -> Value {
                 .iter()
                 .map(|c| json!({"ref": code(c.card), "state": c.state, "kind": c.kind.as_str()}))
                 .collect();
-            json!({"code": r.code, "message": r.detail, "cards": cards})
+            let mut out = json!({"code": r.code, "message": r.detail, "cards": cards});
+            if !r.path.is_empty() {
+                out["path"] = r.path.iter().map(|id| code(*id)).collect();
+            }
+            out
         }
         _ => Value::Null,
     }

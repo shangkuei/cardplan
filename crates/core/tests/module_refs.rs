@@ -107,7 +107,7 @@ fn card(id: i64) -> RefCard {
     RefCard {
         id,
         state: "todo".into(),
-        class: StateClass::Open,
+        class: Some(StateClass::Open),
         archived: false,
         merged: false,
     }

@@ -207,7 +207,7 @@ impl CreateLogic<'_> {
             plan: &plan,
             decisions: decisions.as_deref(),
             links: &links,
-            refs: &refs::answers(self.registry, &[Operation::Create], snapshot)?,
+            refs: &refs::answers(self.registry, &[Operation::Create], snapshot),
             schemas: &schemas,
         };
         let create = CreateRequest {

@@ -583,9 +583,9 @@ pub(super) fn class(head: &CardHead) -> Result<StateClass, String> {
 }
 
 /// A card as clients see it, with its readiness: card references as codes (a card in a
-/// plan outside `readable` as `{"hidden": true}`, a missing one as null), no claim hash but whether it is
-/// claimed, no `_v` keys unless `keep_versions` and no tombstones (their versions stay in
-/// `versions`). `registry` shows the card references of its plugins; a caller that only
+/// plan outside `readable` as `{"hidden": true}`, a missing one as null), no claim hash
+/// but whether it is claimed, no `_v` keys unless `keep_versions` and no tombstones (their
+/// versions stay in `versions`). `registry` shows the card references of its plugins; a caller that only
 /// wants the readiness leaves it out.
 pub(super) fn card_json(
     head: &CardHead,

@@ -175,7 +175,7 @@ impl ArchiveLogic<'_> {
             plan: &plan,
             decisions: decisions.as_deref(),
             links: &links,
-            refs: &refs::answers(self.registry, &[self.op()], snapshot)?,
+            refs: &refs::answers(self.registry, &[self.op()], snapshot),
             schemas: &schemas,
         };
         let archive = ArchiveRequest {

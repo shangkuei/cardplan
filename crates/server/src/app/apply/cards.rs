@@ -349,7 +349,7 @@ pub(super) fn cards(
         registry,
         &[&EDITS[..], &[Operation::Create]].concat(),
         &rows,
-        heads.values(),
+        &heads.values().collect::<Vec<_>>(),
         &sent.iter().map(|c| (ids[&c.code], &c.fields)).collect(),
     );
     let mut inserted = 0;
@@ -387,7 +387,7 @@ pub(super) fn cards(
             reachable: edges.clone(),
             incoming,
         };
-        let reads = references.answers(id).map_err(bug)?;
+        let reads = references.answers(id);
         let mut names: Vec<String> = listed.iter().flat_map(|(_, n)| n.to_vec()).collect();
         names.sort();
         names.dedup();

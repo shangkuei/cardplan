@@ -1,13 +1,14 @@
 //! Card references in plugin fields: codes turned into ids and back, and the cards a
 //! module follows them to. Clients see and send codes; the store holds ids.
 
-use super::card::{class, merged};
+use super::card::merged;
 use super::status::types_of;
 use crate::store::index::card_ref;
 use crate::store::{CardHead, ReadPlan, RefStart, SchemaRow, Snapshot};
 use cardplan_core::module::{
     Ancestors, ModuleType, Operation, ReadSpec, RefCard, RefReads, Referrers, Registry, TypeConfig,
 };
+use cardplan_core::workflow::StateClass;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -89,15 +90,15 @@ fn specs(registry: &Registry, ops: &[Operation]) -> Vec<ReadSpec> {
     out
 }
 
-/// The value at `path` (`plugin.field`) after a write that sends `sent` for a card stored
-/// with `stored`: a field left out keeps its value, and a null group clears it.
-fn after<'a>(sent: &'a Map<String, Value>, stored: &'a Value, path: &str) -> Option<&'a Value> {
+/// What a write that sends `sent` puts at `path` (`plugin.field`); `None` when it leaves
+/// the field alone. A null group clears its fields.
+fn sent_at<'a>(sent: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {
     let (plugin, field) = path.split_once('.')?;
-    match sent.get(plugin) {
-        Some(Value::Null) => None,
-        Some(group) if group.get(field).is_some() => group.get(field),
-        _ => stored.get(plugin)?.get(field),
+    let group = sent.get(plugin)?;
+    if group.is_null() {
+        return Some(group);
     }
+    group.get(field)
 }
 
 /// Adds to `reads` what the modules follow on `ops`, for a write that sends `sent` (codes
@@ -109,13 +110,13 @@ pub(super) fn plan(
     head: Option<&CardHead>,
     reads: &mut ReadPlan,
 ) {
-    let stored = head.map_or(&Value::Null, |h| &h.fields);
     for spec in specs(registry, ops) {
         match spec {
             ReadSpec::AncestorsByPath { path } => {
-                let start = match after(sent, stored, path) {
-                    Some(Value::String(code)) => Some(RefStart::Code(code.clone())),
-                    value => value.and_then(card_ref).map(RefStart::Id),
+                // A field left out is followed as the index has it.
+                let start = match sent_at(sent, path) {
+                    Some(value) => value.as_str().map(|code| RefStart::Code(code.into())),
+                    None => head.map(|h| RefStart::NamedBy(h.id)),
                 };
                 reads.ref_chains.extend(start.map(|s| (path.into(), s)));
             }
@@ -130,75 +131,73 @@ pub(super) fn plan(
 }
 
 /// The answers to the reads [`plan`] asked for on `ops`.
-pub(super) fn answers(
-    registry: &Registry,
-    ops: &[Operation],
-    snapshot: &Snapshot,
-) -> Result<RefReads, String> {
-    let known: BTreeMap<i64, &CardHead> = snapshot
-        .cards
-        .iter()
-        .chain(&snapshot.base.card)
-        .map(|c| (c.id, c))
-        .collect();
+pub(super) fn answers(registry: &Registry, ops: &[Operation], snapshot: &Snapshot) -> RefReads {
+    let specs = specs(registry, ops);
+    if specs.is_empty() {
+        return RefReads::default();
+    }
+    let loaded = snapshot.cards.iter().chain(&snapshot.base.card);
+    let known = loaded.map(|c| (c.id, seen(c))).collect();
     let found = |read: &[(String, Vec<i64>)], path: &str| {
         let ids = read.iter().find(|(p, _)| p == path);
         ids.map(|(_, ids)| ids.clone()).unwrap_or_default()
     };
-    build(&specs(registry, ops), &known, |spec| match spec {
+    build(&specs, &known, |spec| match spec {
         ReadSpec::AncestorsByPath { path } => found(&snapshot.ref_chains, path),
         ReadSpec::ReferrersByPath { path } => found(&snapshot.referrers, path),
         _ => vec![],
     })
 }
 
-/// The reads of `specs`, `ids` giving the cards of each and `known` their heads.
+/// The reads of `specs`: `ids` gives the cards of each, and `known` holds them.
 fn build(
     specs: &[ReadSpec],
-    known: &BTreeMap<i64, &CardHead>,
+    known: &BTreeMap<i64, RefCard>,
     ids: impl Fn(ReadSpec) -> Vec<i64>,
-) -> Result<RefReads, String> {
+) -> RefReads {
     let mut out = RefReads::default();
     for spec in specs {
-        let heads = ids(*spec).into_iter().filter_map(|id| known.get(&id));
+        let ids = ids(*spec);
+        let cards = ids.iter().filter_map(|id| known.get(id));
         match spec {
             ReadSpec::AncestorsByPath { path } => out.ancestors.push(Ancestors {
                 path: (*path).to_owned(),
-                cards: heads.map(|h| seen(h)).collect::<Result<_, _>>()?,
+                cards: cards.cloned().collect(),
             }),
             ReadSpec::ReferrersByPath { path } => out.referrers.push(Referrers {
                 path: (*path).to_owned(),
-                cards: heads
-                    .filter(|h| !h.archived && !merged(h))
-                    .map(|h| seen(h))
-                    .collect::<Result<_, _>>()?,
+                cards: cards
+                    .filter(|c| !c.archived && !c.merged)
+                    .cloned()
+                    .collect(),
             }),
             _ => {}
         }
     }
-    Ok(out)
+    out
 }
 
-fn seen(head: &CardHead) -> Result<RefCard, String> {
-    Ok(RefCard {
+fn seen(head: &CardHead) -> RefCard {
+    RefCard {
         id: head.id,
         state: head.state.clone(),
-        class: class(head)?,
+        class: head.class.as_deref().and_then(StateClass::parse),
         archived: head.archived,
         merged: merged(head),
-    })
+    }
 }
 
 /// The references between all the cards of a project, for a write of many cards at once:
-/// each card is checked against the state the whole write leaves.
-pub(super) struct Graph<'a> {
+/// each card is checked against the state the whole write leaves. Empty when no module
+/// follows references.
+pub(super) struct Graph {
     specs: Vec<ReadSpec>,
-    known: BTreeMap<i64, &'a CardHead>,
+    known: BTreeMap<i64, RefCard>,
     /// By path, each card's value.
     to: BTreeMap<&'static str, BTreeMap<i64, i64>>,
 }
 
-impl<'a> Graph<'a> {
+impl Graph {
     /// The graph of `heads`, as the write leaves their types and marks. `sent` holds the
     /// fields the write sends for a card, ids in place of codes. As in the index, a card
     /// whose type does not list the plugin names no card.
@@ -206,14 +205,13 @@ impl<'a> Graph<'a> {
         registry: &Registry,
         ops: &[Operation],
         rows: &[&SchemaRow],
-        heads: impl Iterator<Item = &'a CardHead>,
+        heads: &[&CardHead],
         sent: &BTreeMap<i64, &Map<String, Value>>,
-    ) -> Graph<'a> {
-        let specs = specs(registry, ops);
+    ) -> Graph {
         let mut graph = Graph {
-            known: heads.map(|h| (h.id, h)).collect(),
+            specs: specs(registry, ops),
+            known: BTreeMap::new(),
             to: BTreeMap::new(),
-            specs,
         };
         let paths: BTreeSet<&'static str> = graph
             .specs
@@ -225,24 +223,35 @@ impl<'a> Graph<'a> {
                 _ => None,
             })
             .collect();
-        let mut types: BTreeMap<i64, TypeConfig> = BTreeMap::new();
-        let none = Map::new();
+        if paths.is_empty() {
+            return graph;
+        }
+        graph.known = heads.iter().map(|h| (h.id, seen(h))).collect();
+        // `None` for a plan whose type settings do not parse: its cards keep the
+        // references they hold, as the index does.
+        let mut types: BTreeMap<i64, Option<TypeConfig>> = BTreeMap::new();
         for path in paths {
             let plugin = path.split('.').next().unwrap_or_default();
             let mut to = BTreeMap::new();
-            for head in graph.known.values() {
+            for head in heads {
                 let types = types.entry(head.plan_id).or_insert_with(|| {
-                    types_of(rows, Some(head.plan_id)).unwrap_or_else(|m| {
-                        let plan = head.plan_id;
-                        eprintln!("cardplan-server: type settings of plan {plan}: {m}");
-                        TypeConfig::default()
-                    })
+                    types_of(rows, Some(head.plan_id))
+                        .inspect_err(|m| {
+                            let plan = head.plan_id;
+                            eprintln!("cardplan-server: type settings of plan {plan}: {m}");
+                        })
+                        .ok()
                 });
-                if !types.get(&head.type_name).is_some_and(|d| d.uses(plugin)) {
+                let listed = types
+                    .as_ref()
+                    .is_none_or(|t| t.get(&head.type_name).is_some_and(|d| d.uses(plugin)));
+                if !listed {
                     continue;
                 }
-                let sent = sent.get(&head.id).copied().unwrap_or(&none);
-                if let Some(id) = after(sent, &head.fields, path).and_then(card_ref) {
+                let sent = sent.get(&head.id).and_then(|s| sent_at(s, path));
+                let pointer = format!("/{}", path.replace('.', "/"));
+                let value = sent.or_else(|| head.fields.pointer(&pointer));
+                if let Some(id) = value.and_then(card_ref) {
                     to.insert(head.id, id);
                 }
             }
@@ -251,8 +260,16 @@ impl<'a> Graph<'a> {
         graph
     }
 
+    /// Records that the write leaves card `id` in `state`.
+    pub(super) fn moves(&mut self, id: i64, state: &str, class: Option<StateClass>) {
+        if let Some(card) = self.known.get_mut(&id) {
+            state.clone_into(&mut card.state);
+            card.class = class;
+        }
+    }
+
     /// The reads of card `id`.
-    pub(super) fn answers(&self, id: i64) -> Result<RefReads, String> {
+    pub(super) fn answers(&self, id: i64) -> RefReads {
         build(&self.specs, &self.known, |spec| match spec {
             ReadSpec::AncestorsByPath { path } => {
                 let (to, mut chain) = (&self.to[path], Vec::new());

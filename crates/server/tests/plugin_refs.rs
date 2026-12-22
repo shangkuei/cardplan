@@ -54,7 +54,8 @@ impl CardModule for Tree {
     fn check(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {
         let show = |cards: &[RefCard]| {
             let one = |c: &RefCard| {
-                let mut text = format!("{} {}", c.id, c.class.as_str());
+                let class = c.class.map_or("unknown", |c| c.as_str());
+                let mut text = format!("{} {class}", c.id);
                 for (on, mark) in [(c.archived, " archived"), (c.merged, " merged")] {
                     text.push_str(if on { mark } else { "" });
                 }
@@ -354,13 +355,16 @@ async fn a_card_whose_type_does_not_list_the_plugin_names_no_card() {
     ] {
         sqlx::query(sql).execute(w.s.store.pool()).await.unwrap();
     }
-    w.edit("A1", json!({"plan": {"order": 5}})).await;
     let alone = seen(Operation::Content, &[], &[]);
-    assert_eq!(w.last(), alone);
-    let file = "cards:\n  - {code: A1, fields: {plan: {order: 6}}}\n";
-    let (status, answer) = w.apply(file).await;
-    assert_eq!(status, StatusCode::OK, "{answer}");
-    assert_eq!(w.last(), alone);
+    for code in ["A1", "N1"] {
+        let (status, answer) = w.edit(code, json!({"plan": {"order": 5}})).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(w.last(), alone, "{code}");
+        let file = format!("cards:\n  - {{code: {code}, fields: {{plan: {{order: 6}}}}}}\n");
+        let (status, answer) = w.apply(&file).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(w.last(), alone, "{code}");
+    }
 }
 
 #[tokio::test]
@@ -382,4 +386,49 @@ async fn a_loop_already_stored_ends_the_way_up() {
     let (status, answer) = w.apply(file).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(w.last(), seen(Operation::Content, &above, &[]));
+}
+
+#[tokio::test]
+async fn a_card_above_or_below_with_bad_data_does_not_stop_a_write() {
+    let w = world().await;
+    w.add("N1", json!("B1")).await;
+    w.up("A1", json!("N1")).await;
+    w.add("N2", json!("A1")).await;
+    // The plan of B1, two cards up, has type settings that do not parse; the states of B1
+    // and of N2, below, are not in their workflows.
+    for sql in [
+        "UPDATE card SET fields = json_set(fields, '$.workflow.state', 'gone') WHERE id IN (2, 4)",
+        "INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at)
+           VALUES (1, 2, 'type', '{\"types\": 5}', 1, 't')",
+    ] {
+        sqlx::query(sql).execute(w.s.store.pool()).await.unwrap();
+    }
+    let (above, below) = (["3 open", "2 unknown"], ["4 unknown"]);
+    let (status, answer) = w.edit("A1", json!({"plan": {"order": 5}})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(w.last(), seen(Operation::Content, &above, &below));
+    let note = json!({"note": "n", "ifVersion": {"workflow": 1}});
+    w.ok("POST", "/api/v1/cards/demo/A1/status", note).await;
+    assert_eq!(w.last(), seen(Operation::Status, &above, &below));
+    let file = "cards:\n  - {code: A1, fields: {plan: {order: 6}}}\n";
+    let (status, answer) = w.apply(file).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(w.last(), seen(Operation::Content, &above, &below));
+
+    // B1 keeps its place in the project's references, so a file cannot close a loop with
+    // it that an edit would refuse.
+    for sql in [
+        r#"UPDATE card SET fields = json_set(fields, '$.tree', json('{"_v": 1, "up": 1}')) WHERE id = 2"#,
+        "INSERT INTO card_index (card_id, path, value) VALUES (2, 'tree.up', '1')",
+    ] {
+        sqlx::query(sql).execute(w.s.store.pool()).await.unwrap();
+    }
+    let round = json!(["demo/A1", "demo/N1", "demo/B1", "demo/A1"]);
+    let note = json!({"note": "m", "ifVersion": {"workflow": 2}});
+    let status = w.send("POST", "/api/v1/cards/demo/A1/status", note).await;
+    let file = file.replace('6', "7");
+    for answer in [status, w.apply(&file).await] {
+        refused(&answer, "tree.loop");
+        assert_eq!(answer.1["detail"]["path"], round, "{}", answer.1);
+    }
 }

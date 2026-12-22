@@ -475,7 +475,7 @@ static WATCHER: ModuleSchema = ModuleSchema {
 struct Watcher(Arc<Mutex<Vec<Value>>>, Arc<Mutex<Vec<References>>>);
 
 /// A card, the cards its references lead to, and the cards that name it.
-type References = (i64, Vec<i64>, Vec<i64>);
+type References = (i64, Vec<(i64, String)>, Vec<(i64, String)>);
 
 impl CardModule for Watcher {
     fn name(&self) -> &'static str {
@@ -500,7 +500,12 @@ impl CardModule for Watcher {
     }
     fn validate(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {
         assert_eq!(ctx.source, Source::Import);
-        let ids = |cards: &[RefCard]| cards.iter().map(|c| c.id).collect::<Vec<_>>();
+        let ids = |cards: &[RefCard]| {
+            cards
+                .iter()
+                .map(|c| (c.id, c.state.clone()))
+                .collect::<Vec<_>>()
+        };
         let above = ids(&ctx.refs.ancestors("watcher.up").unwrap().cards);
         let below = ids(&ctx.refs.referrers("watcher.up").unwrap().cards);
         if !above.is_empty() || !below.is_empty() {
@@ -563,7 +568,18 @@ async fn module_hooks_see_the_import_and_the_plans_rows() {
     assert_eq!(status, StatusCode::OK, "{answer}");
     let mut found = refs.lock().unwrap().clone();
     found.sort();
-    assert_eq!(found, [(from, vec![to], vec![]), (to, vec![], vec![from])]);
+    // Each sees the other in the state the import leaves it in.
+    let state = async |id: i64| -> (i64, String) {
+        let state = sqlx::query_scalar("SELECT state FROM card WHERE id = ?")
+            .bind(id)
+            .fetch_one(s.store.pool())
+            .await
+            .unwrap();
+        (id, state)
+    };
+    let (one, two) = (state(from).await, state(to).await);
+    assert!(one.1 != "todo" && two.1 != "todo", "{one:?} {two:?}");
+    assert_eq!(found, [(from, vec![two], vec![]), (to, vec![], vec![one])]);
     let written = seen.lock().unwrap().clone();
     let import =
         json!({"op": "Status", "write": "s1", "actor": "artifact", "lanes": lanes, "decisions": 1});

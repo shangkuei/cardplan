@@ -348,7 +348,7 @@ impl EditLogic<'_> {
             plan: &plan,
             decisions: decisions.as_deref(),
             links: &links,
-            refs: &refs::answers(self.registry, &EDITS, snapshot)?,
+            refs: &refs::answers(self.registry, &EDITS, snapshot),
             schemas: &schemas,
             decision_history: snapshot.decision_history,
             merge_target: merge_target.and_then(|id| {
