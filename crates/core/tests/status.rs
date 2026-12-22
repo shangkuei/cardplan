@@ -414,7 +414,8 @@ fn a_session_may_not_finish_an_unclaimed_card_even_when_the_table_allows_it() {
         .push(cardplan_core::workflow::TransitionDef {
             from: "todo".into(),
             to: "done".into(),
-            session_ok: true,
+            by: vec![Caller::Session, Caller::Owner],
+            rules: vec![],
         });
     let mut world = World::new(card("plain", "todo"));
     world.workflow = Workflow::new(def).unwrap();
@@ -625,7 +626,8 @@ fn pr_required_comes_before_the_gates() {
         .push(cardplan_core::workflow::TransitionDef {
             from: "todo".into(),
             to: "review".into(),
-            session_ok: true,
+            by: vec![Caller::Session, Caller::Owner],
+            rules: vec![],
         });
     world.workflow = Workflow::new(def).unwrap();
     let mut c = world.card.take().unwrap();

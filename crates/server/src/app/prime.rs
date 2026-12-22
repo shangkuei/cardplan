@@ -7,7 +7,7 @@ use super::token::Caller;
 use crate::store::index::card_ref;
 use crate::store::{CardHead, PlanRow, ReadStore, Rejection, SchemaRow, Scope, StoreError};
 use cardplan_core::module::{
-    DECISION_ON_DONE, Link, LinkKind, Preamble, ReadView, Registry, TypeDef, gates_open,
+    self, DECISION_ON_DONE, Link, LinkKind, Preamble, ReadView, Registry, TypeDef, gates_open,
 };
 use cardplan_core::prompt::{Placeholders, PreambleKind, Preambles, compose};
 use cardplan_core::readiness::{CardStatus, LinkTarget, Readiness, readiness};
@@ -465,18 +465,18 @@ fn allowed_next(
     session: bool,
 ) -> Vec<String> {
     use StateClass::{Active, Done, Open, Parked};
+    let caller = if session {
+        module::Caller::Session
+    } else {
+        module::Caller::Owner
+    };
     let Some(from) = workflow.class_of(state) else {
         return vec![];
     };
     workflow
         .states()
         .iter()
-        .filter(|s| {
-            workflow
-                .transitions()
-                .iter()
-                .any(|t| t.from == state && t.to == s.key && t.session_ok)
-        })
+        .filter(|s| workflow.allows(state, &s.key, caller))
         .filter(|s| !(s.class == Active && from != Active && *ready != Readiness::Ready))
         .filter(|s| !(gated && s.class == Done && from != Done))
         .filter(|s| {
@@ -586,11 +586,13 @@ mod tests {
             label: key.into(),
             class,
             review: false,
+            rules: vec![],
         };
         let move_ = |from: &str, to: &str| TransitionDef {
             from: from.into(),
             to: to.into(),
-            session_ok: true,
+            by: vec![module::Caller::Session, module::Caller::Owner],
+            rules: vec![],
         };
         Workflow::new(WorkflowDef {
             name: "custom".into(),

@@ -1,3 +1,4 @@
+use cardplan_core::module::Caller;
 use cardplan_core::workflow::Workflow;
 use cardplan_server::store::{
     AdminStore, CardHead, Edge, ReadStore, Reads, SqliteStore, StoreError, index_rows,
@@ -147,7 +148,13 @@ async fn seeded_workflows_match_the_core_builtins() {
         let mut want: Vec<_> = wf
             .transitions()
             .iter()
-            .map(|t| (t.from.clone(), t.to.clone(), t.session_ok))
+            .map(|t| {
+                (
+                    t.from.clone(),
+                    t.to.clone(),
+                    t.by.contains(&Caller::Session),
+                )
+            })
             .collect();
         moves.sort();
         want.sort();

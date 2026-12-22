@@ -1,6 +1,13 @@
 use std::collections::HashSet;
 use std::fmt;
 
+use serde_json::{Map, Value};
+
+use crate::module::Caller;
+
+/// The `from` of a transition that starts in any other state.
+pub const ANY_STATE: &str = "*";
+
 /// The class a workflow state belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StateClass {
@@ -37,6 +44,16 @@ impl StateClass {
     }
 }
 
+/// A rule on a state or a transition: a card module provides it by name and gives its
+/// settings a meaning.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleDef {
+    /// The rule's name; a plugin's is `<plugin>.<name>`.
+    pub rule: String,
+    /// Its settings; empty when it has none.
+    pub settings: Map<String, Value>,
+}
+
 /// One state of a workflow.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StateDef {
@@ -48,18 +65,22 @@ pub struct StateDef {
     pub class: StateClass,
     /// Whether the work is under review in this state. Only an active state may be one.
     pub review: bool,
+    /// Rules for every status write that enters the state, whichever way it comes.
+    pub rules: Vec<RuleDef>,
 }
 
 /// One allowed transition of a workflow.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransitionDef {
-    /// The state the card is in.
+    /// The state the card is in, or [`ANY_STATE`] for any state but `to`. A transition
+    /// that names the state goes before one from any state.
     pub from: String,
     /// The state the card moves to.
     pub to: String,
-    /// Whether a session, or the owner without force, may take this transition. The
-    /// owner with force may take any transition.
-    pub session_ok: bool,
+    /// Who may take this transition. The owner with force may make any move.
+    pub by: Vec<Caller>,
+    /// Rules for the status writes that take this transition.
+    pub rules: Vec<RuleDef>,
 }
 
 /// A workflow as data, before validation: states in display order, the initial state and
@@ -83,6 +104,8 @@ pub enum WorkflowError {
     EmptyName,
     /// A state has an empty key.
     EmptyStateKey,
+    /// A state has [`ANY_STATE`] as its key.
+    ReservedStateKey,
     /// Two states share a key.
     DuplicateState(String),
     /// The initial state is not one of the states.
@@ -104,6 +127,15 @@ pub enum WorkflowError {
         /// Target state.
         to: String,
     },
+    /// A transition that nobody may take.
+    NobodyMayTake {
+        /// Source state.
+        from: String,
+        /// Target state.
+        to: String,
+    },
+    /// The same rule with the same settings is listed twice in one place.
+    DuplicateRule(String),
 }
 
 impl fmt::Display for WorkflowError {
@@ -111,6 +143,7 @@ impl fmt::Display for WorkflowError {
         match self {
             Self::EmptyName => write!(f, "workflow name is empty"),
             Self::EmptyStateKey => write!(f, "state key is empty"),
+            Self::ReservedStateKey => write!(f, "state key {ANY_STATE:?} is reserved"),
             Self::DuplicateState(k) => write!(f, "duplicate state {k:?}"),
             Self::UnknownInitial(k) => write!(f, "initial state {k:?} is not a state"),
             Self::InitialNotOpen(k) => write!(f, "initial state {k:?} is not in the open class"),
@@ -121,6 +154,10 @@ impl fmt::Display for WorkflowError {
             Self::DuplicateTransition { from, to } => {
                 write!(f, "duplicate transition {from:?} -> {to:?}")
             }
+            Self::NobodyMayTake { from, to } => {
+                write!(f, "nobody may take the transition {from:?} -> {to:?}")
+            }
+            Self::DuplicateRule(rule) => write!(f, "duplicate rule {rule:?}"),
         }
     }
 }
@@ -130,9 +167,9 @@ impl std::error::Error for WorkflowError {}
 /// Who asks for a transition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Actor {
-    /// A session token: only transitions marked `session_ok`.
+    /// A session token: only transitions a session may take.
     Session,
-    /// The owner without force: the same transitions as a session.
+    /// The owner without force: only transitions the owner may take.
     Owner,
     /// The owner with `--force`: any move between states of the workflow.
     OwnerForce,
@@ -213,6 +250,9 @@ impl Workflow {
             if s.key.is_empty() {
                 return Err(WorkflowError::EmptyStateKey);
             }
+            if s.key == ANY_STATE {
+                return Err(WorkflowError::ReservedStateKey);
+            }
             if !keys.insert(s.key.as_str()) {
                 return Err(WorkflowError::DuplicateState(s.key.clone()));
             }
@@ -233,7 +273,8 @@ impl Workflow {
         let mut pairs = HashSet::new();
         for t in &def.transitions {
             for k in [&t.from, &t.to] {
-                if !keys.contains(k.as_str()) {
+                let any = k == ANY_STATE && std::ptr::eq(k, &t.from);
+                if !any && !keys.contains(k.as_str()) {
                     return Err(WorkflowError::UnknownTransitionState(k.clone()));
                 }
             }
@@ -245,6 +286,20 @@ impl Workflow {
                     from: t.from.clone(),
                     to: t.to.clone(),
                 });
+            }
+            if t.by.is_empty() {
+                return Err(WorkflowError::NobodyMayTake {
+                    from: t.from.clone(),
+                    to: t.to.clone(),
+                });
+            }
+        }
+        let states = def.states.iter().map(|s| &s.rules);
+        for rules in states.chain(def.transitions.iter().map(|t| &t.rules)) {
+            for (i, rule) in rules.iter().enumerate() {
+                if rules[..i].contains(rule) {
+                    return Err(WorkflowError::DuplicateRule(rule.rule.clone()));
+                }
             }
         }
         Ok(Self { def })
@@ -341,11 +396,37 @@ impl Workflow {
 
     /// The class of a state, or `None` if the key is not a state of this workflow.
     pub fn class_of(&self, key: &str) -> Option<StateClass> {
-        self.def
-            .states
-            .iter()
-            .find(|s| s.key == key)
-            .map(|s| s.class)
+        self.state(key).map(|s| s.class)
+    }
+
+    /// The state `key`.
+    pub fn state(&self, key: &str) -> Option<&StateDef> {
+        self.def.states.iter().find(|s| s.key == key)
+    }
+
+    /// The transition a move from `from` to another state `to` takes: the one that names
+    /// `from`, else the one from any state.
+    pub fn transition(&self, from: &str, to: &str) -> Option<&TransitionDef> {
+        let find = |key: &str| {
+            let mut all = self.def.transitions.iter();
+            all.find(|t| t.from == key && t.to == to)
+        };
+        if from == to {
+            return None;
+        }
+        find(from).or_else(|| find(ANY_STATE))
+    }
+
+    /// Whether `caller` may move a card from `from` to another state `to` without force.
+    pub fn allows(&self, from: &str, to: &str, caller: Caller) -> bool {
+        self.transition(from, to)
+            .is_some_and(|t| t.by.contains(&caller))
+    }
+
+    /// Whether a state of this workflow has the rule `name`.
+    pub fn has_state_rule(&self, name: &str) -> bool {
+        let mut rules = self.def.states.iter().flat_map(|s| &s.rules);
+        rules.any(|r| r.rule == name)
     }
 
     /// Whether `key` is one of this workflow's review states.
@@ -372,12 +453,11 @@ impl Workflow {
         if from == to {
             return Ok(Move::InPlace);
         }
-        let allowed = actor == Actor::OwnerForce
-            || self
-                .def
-                .transitions
-                .iter()
-                .any(|t| t.from == from && t.to == to && t.session_ok);
+        let allowed = match actor {
+            Actor::OwnerForce => true,
+            Actor::Owner => self.allows(from, to, Caller::Owner),
+            Actor::Session => self.allows(from, to, Caller::Session),
+        };
         if allowed {
             Ok(Move::Change {
                 from: from_class,
@@ -406,6 +486,7 @@ fn builtin(
                 label: label.to_owned(),
                 class,
                 review: key == "review",
+                rules: vec![],
             })
             .collect(),
         initial: states[0].0.to_owned(),
@@ -414,7 +495,8 @@ fn builtin(
             .map(|&(from, to)| TransitionDef {
                 from: from.to_owned(),
                 to: to.to_owned(),
-                session_ok: true,
+                by: vec![Caller::Session, Caller::Owner],
+                rules: vec![],
             })
             .collect(),
     }

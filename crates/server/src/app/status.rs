@@ -270,6 +270,7 @@ pub(super) fn workflow_from(rows: &WorkflowRows) -> Result<Workflow, String> {
             label: s.label.clone(),
             class,
             review: s.review,
+            rules: vec![],
         });
     }
     Workflow::new(WorkflowDef {
@@ -282,7 +283,12 @@ pub(super) fn workflow_from(rows: &WorkflowRows) -> Result<Workflow, String> {
             .map(|t| TransitionDef {
                 from: t.from.clone(),
                 to: t.to.clone(),
-                session_ok: t.session_ok,
+                by: if t.session_ok {
+                    vec![module::Caller::Session, module::Caller::Owner]
+                } else {
+                    vec![module::Caller::Owner]
+                },
+                rules: vec![],
             })
             .collect(),
     })

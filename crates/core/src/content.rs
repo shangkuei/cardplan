@@ -304,7 +304,7 @@ fn build(
             Source::Normal
         },
         force: false,
-        pr_in_request: false,
+        sent: &[],
         stored: &before,
         writer: input.writer,
         workflow: input.workflow,
@@ -549,7 +549,7 @@ pub fn edit(
         source: Source::Normal,
         // Force only means something when it let an active card merge.
         force: forced && op == Operation::Merge,
-        pr_in_request: false,
+        sent: &[],
         stored: card,
         writer: input.writer,
         workflow: input.workflow,
@@ -847,7 +847,7 @@ pub fn archive(
         op,
         source: Source::Normal,
         force: forced,
-        pr_in_request: false,
+        sent: &[],
         stored: card,
         writer: input.writer,
         workflow: input.workflow,

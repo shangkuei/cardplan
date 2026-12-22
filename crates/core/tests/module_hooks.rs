@@ -53,7 +53,7 @@ struct Case {
     op: Operation,
     source: Source,
     force: bool,
-    pr_in_request: bool,
+    sent: &'static [&'static str],
     links: LinkGraph,
 }
 
@@ -67,7 +67,7 @@ impl Case {
             op: Operation::Status,
             source: Source::Normal,
             force: false,
-            pr_in_request: false,
+            sent: &[],
             links: LinkGraph::default(),
         }
     }
@@ -84,7 +84,7 @@ impl Case {
             op: self.op,
             source: self.source,
             force: self.force,
-            pr_in_request: self.pr_in_request,
+            sent: self.sent,
             stored: old,
             writer: Writer {
                 caller: Caller::Session,
@@ -133,7 +133,7 @@ fn entering_review_with_a_pr_is_accepted() {
     let old = card("code", "doing", None, None);
     let new = card("code", "review", None, Some(12));
     let case = Case {
-        pr_in_request: true,
+        sent: &["workflow.pr"],
         ..Case::status()
     };
     case.run(&old, new).unwrap();
@@ -144,7 +144,7 @@ fn clearing_the_pr_while_in_review_is_refused() {
     let old = card("code", "review", None, Some(12));
     let new = card("code", "review", None, None);
     let case = Case {
-        pr_in_request: true,
+        sent: &["workflow.pr"],
         ..Case::status()
     };
     assert_eq!(rejected(case.run(&old, new)), "pr_required");
