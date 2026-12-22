@@ -185,10 +185,22 @@ pub(super) fn decide(
     };
     for scope in scopes {
         let types = types_of(&after, scope)?;
+        let was = types_of(&rows, scope)?;
         // The other layer's types are not this write's to refuse.
         for (name, def) in types.iter().filter(|(n, _)| new.get(n).is_some()) {
+            // A type whose schemas and modules stay keeps the roles it had, but a schema may
+            // have given up one that its modules need.
+            let same = (was.get(name))
+                .is_some_and(|w| w.schemas == def.schemas && w.modules == def.modules);
+            if same && def.modules.is_empty() {
+                continue;
+            }
             let merged = data_schemas(&after, scope, &defined(&after, &def.schemas))?;
-            if let Err(e) = registry.check_roles(name, def, &merged) {
+            let checked = match same {
+                true => Ok(()),
+                false => registry.check_role_providers(def, &merged),
+            };
+            if let Err(e) = checked.and_then(|()| registry.check_needed_roles(name, def, &merged)) {
                 return refuse(with_plan(e, scope));
             }
         }

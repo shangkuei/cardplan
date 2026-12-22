@@ -45,16 +45,15 @@ impl Registry {
         check_type_roles(&schemas.iter().chain(&modules).collect::<Vec<_>>())
     }
 
-    /// [`Registry::check_role_providers`] for the type `name`, and that each role a listed
-    /// plugin needs has a provider. For writes of type settings only: a data schema may give
-    /// up a role, or a needed role could never move from one provider to another.
-    pub fn check_roles(
+    /// Checks that each role a plugin listed by the type `name` needs has a provider. For
+    /// writes of type settings only: a data schema may give up a role, or a needed role
+    /// could not move from there to another provider.
+    pub fn check_needed_roles(
         &self,
         name: &str,
         def: &TypeDef,
         schemas: &[DataSchema],
     ) -> Result<(), Error> {
-        self.check_role_providers(def, schemas)?;
         let modules = self.role_schemas(def);
         let provided: BTreeSet<&str> = schemas
             .iter()

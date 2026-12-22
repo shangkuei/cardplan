@@ -202,6 +202,10 @@ async fn a_data_schema_field_provides_a_plugins_role() {
     assert_eq!(put(&s, TYPES, "t4", other, 2).await, refused(missing));
     let both = put(&s, TYPES, "t3", types(json!(["cap", "points"])), 2).await;
     assert_eq!(both, OK);
+    // Nor may the schema take the role back while the module has it.
+    let (status, issues) = put_days(EXTRA, "d5", "integer", Some("cap.size"), 3).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(issues[0]["reason"], "duplicate_role", "{issues}");
 }
 
 #[tokio::test]

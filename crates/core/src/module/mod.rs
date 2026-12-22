@@ -442,8 +442,9 @@ impl<'a> WriteContext<'a> {
     }
 
     /// The value `card` (this write's `stored` or `card`) has for `role`, whichever field
-    /// of its new type provides it; `None` when that is empty, when nothing provides the
-    /// role, and for a name that is no role.
+    /// of its new type provides it, so `stored` may show no value when the write changes
+    /// the type. `None` when that is empty, when nothing provides the role, and for a name
+    /// that is no role.
     pub fn role(&self, card: &Card, role: &str) -> Option<Value> {
         card.roles(self.roles).remove(&Role::parse(role)?)
     }
