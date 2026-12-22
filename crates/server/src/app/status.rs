@@ -182,7 +182,6 @@ pub(super) fn card_of(head: &CardHead) -> Result<Card, String> {
         title_v,
         fields: fields.clone(),
     };
-    // So in a database whose migrations have not run.
     if card.code() != head.code {
         return Err(format!("card {} fields do not hold its code", head.id));
     }

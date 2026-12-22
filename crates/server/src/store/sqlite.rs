@@ -78,6 +78,24 @@ impl SqliteStore {
         })
     }
 
+    /// Refuses a database that some migration of this version has not run on.
+    pub async fn check_migrated(&self) -> Result<(), StoreError> {
+        let applied: Vec<i64> = q!("applied_migrations")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(|row| row.try_get(0).map_err(db))
+            .collect::<Result<_, _>>()?;
+        match MIGRATIONS.iter().find(|m| !applied.contains(&m.version)) {
+            None => Ok(()),
+            Some(m) => Err(StoreError::Internal(format!(
+                "migration {} ({}) has not run; run migrate first",
+                m.version, m.description
+            ))),
+        }
+    }
+
     /// Takes a pooled connection, then this store's turn to write, waiting up to the busy
     /// timeout for the turn. SQLite's own lock wait (for writers of other processes) then
     /// still uses the full busy timeout. End the write transaction on the slot's
@@ -885,16 +903,15 @@ impl ReadStore for SqliteRead {
     }
 }
 
+static MIGRATIONS: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations/sqlite");
+
 impl AdminStore for SqliteStore {
     async fn migrate(&self) -> Result<bool, StoreError> {
-        sqlx::migrate!("../../migrations/sqlite")
-            .run(&self.pool)
-            .await
-            .map_err(|e| match e {
-                sqlx::migrate::MigrateError::Execute(e)
-                | sqlx::migrate::MigrateError::ExecuteMigration(e, _) => db(e),
-                e => internal(e),
-            })?;
+        MIGRATIONS.run(&self.pool).await.map_err(|e| match e {
+            sqlx::migrate::MigrateError::Execute(e)
+            | sqlx::migrate::MigrateError::ExecuteMigration(e, _) => db(e),
+            e => internal(e),
+        })?;
         let row = q!("rebuild_pending")
             .fetch_one(&self.pool)
             .await

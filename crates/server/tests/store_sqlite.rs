@@ -1,5 +1,6 @@
 use cardplan_core::module::Caller;
 use cardplan_core::workflow::{RuleDef, Workflow};
+use cardplan_server::app::{secret::Secret, start};
 use cardplan_server::store::{
     AdminStore, CardHead, Edge, ReadStore, Reads, SqliteStore, StoreError, index_rows,
 };
@@ -872,4 +873,18 @@ async fn a_data_schema_or_field_named_code_stops_the_move() {
             .unwrap();
         assert_eq!(code, "A2");
     }
+}
+
+#[tokio::test]
+async fn a_database_behind_the_migrations_does_not_start() {
+    let path = temp_db();
+    let store = store_at(&path).await;
+    store.check_migrated().await.unwrap();
+    let last = "DELETE FROM _sqlx_migrations
+                WHERE version = (SELECT max(version) FROM _sqlx_migrations)";
+    exec(&store, last).await;
+    let secret = Secret::new("s".repeat(32)).unwrap();
+    let started = start::sqlite(&path, LOCK_WAIT, secret, vec![]).await;
+    let err = started.err().expect("refused").to_string();
+    assert!(err.contains("run migrate first"), "{err}");
 }
