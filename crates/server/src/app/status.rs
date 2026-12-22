@@ -1,6 +1,7 @@
 //! Status and note writes: the core decision run inside the store's transaction.
 
 use super::hooks::{decisions_of, writer_of};
+use super::refs;
 use super::schema::undefined_refusal;
 use super::secret::{claim_hash, hex};
 use super::write::App;
@@ -12,7 +13,7 @@ use cardplan_core::card::Card;
 use cardplan_core::error::{Error, FieldReason};
 use cardplan_core::module::{
     self, DECISION_ON_DONE, Effect, InboxKind, LinkEnd, LinkGraph, LinkKind, LinkedCard,
-    NOTE_MAX_LENGTH, PlanSettings, ReadSpec, Registry, TypeConfig,
+    NOTE_MAX_LENGTH, Operation, PlanSettings, ReadSpec, Registry, TypeConfig,
 };
 use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
 use cardplan_core::status::{
@@ -593,6 +594,7 @@ impl StatusLogic<'_> {
             workflow: &workflow,
             types: &types,
             links: &links,
+            refs: &refs::answers(self.registry, &[Operation::Status], snapshot)?,
             plan: reads
                 .specs
                 .contains(&ReadSpec::PlanSettings)
@@ -768,7 +770,7 @@ impl WriteLogic for StatusLogic<'_> {
         }
         let reads = status::plan_reads(self.registry, Some(&card));
         let sources = reads.specs.contains(&ReadSpec::LinkSources);
-        ReadPlan {
+        let mut plan = ReadPlan {
             cards: reads.cards,
             incoming: if sources { vec![head.id] } else { vec![] },
             plan_settings: reads.specs.contains(&ReadSpec::PlanSettings),
@@ -777,7 +779,15 @@ impl WriteLogic for StatusLogic<'_> {
             workflow: true,
             decisions: true,
             ..ReadPlan::default()
-        }
+        };
+        refs::plan(
+            self.registry,
+            &[Operation::Status],
+            &Map::new(),
+            Some(head),
+            &mut plan,
+        );
+        plan
     }
 
     fn decide(&self, snapshot: &Snapshot, request: &WriteRequest) -> Result<Decision, Reject> {

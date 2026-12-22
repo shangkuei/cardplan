@@ -1,7 +1,7 @@
 use cardplan_core::content::{ContentError, CreateInput, CreateRequest, create};
 use cardplan_core::error::{Error, FieldReason};
 use cardplan_core::module::{
-    Caller, IndexRow, LinkEnd, LinkGraph, PlanSettings, Registry, TypeConfig, Writer,
+    Caller, IndexRow, LinkEnd, LinkGraph, PlanSettings, RefReads, Registry, TypeConfig, Writer,
 };
 use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
 use cardplan_core::workflow::{StateClass, Workflow};
@@ -99,6 +99,7 @@ impl World {
             plan: &self.plan,
             decisions: None,
             links: &self.links,
+            refs: &RefReads::default(),
             schemas: &self.schemas,
         };
         create(&Registry::new(vec![], &[]).unwrap(), &input, &request)

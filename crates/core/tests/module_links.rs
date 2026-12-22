@@ -2,8 +2,8 @@ use cardplan_core::card::Card;
 use cardplan_core::error::{Error, FieldError, FieldReason};
 use cardplan_core::module::{
     Blocked, Caller, Decided, Edge, HookError, IndexRow, Link, LinkEnd, LinkGraph, LinkKind,
-    LinkedCard, Operation, PlanSettings, ReadSpec, Registry, Reject, Source, TypeConfig, Write,
-    Writer, blocks, builtin_schema, gates_open, links_of, write_builtin,
+    LinkedCard, Operation, PlanSettings, ReadSpec, RefReads, Registry, Reject, Source, TypeConfig,
+    Write, Writer, blocks, builtin_schema, gates_open, links_of, write_builtin,
 };
 use cardplan_core::schema::{FieldType, ScalarType};
 use cardplan_core::workflow::{StateClass, Workflow};
@@ -104,6 +104,7 @@ fn run(
         plan: Some(&PlanSettings::default()),
         decisions: None,
         links: graph,
+        refs: &RefReads::default(),
     };
     registry.run(&write, new, || Ok(()))
 }

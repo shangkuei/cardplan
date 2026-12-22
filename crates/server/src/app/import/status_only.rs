@@ -2,6 +2,7 @@
 //! of a plan's cards from an artifact snapshot, written into cards that are untouched.
 
 use super::super::hooks::{decisions_of, reads_decisions, writer_of};
+use super::super::refs;
 use super::super::schema::undefined_refusal;
 use super::super::status::{
     bug, card_of, data_schemas, end_of, error_detail, field_invalid, indexed_paths, types_of,
@@ -205,6 +206,13 @@ impl StatusOnly<'_> {
             phases: snapshot.phases.clone(),
         };
         let decisions = decisions_of(snapshot);
+        let references = refs::Graph::new(
+            self.registry,
+            &[Operation::Status],
+            &rows,
+            snapshot.cards.iter(),
+            &BTreeMap::new(),
+        );
         let mut changes = Vec::new();
         let mut refusals = Vec::new();
         let (mut written, mut events) = (0, 0_usize);
@@ -249,6 +257,7 @@ impl StatusOnly<'_> {
                 workflow: &workflow,
                 types: &types,
                 links: &links,
+                refs: &references.answers(head.id)?,
                 plan: Some(&settings),
                 decisions: decisions.as_deref(),
                 data: &data,

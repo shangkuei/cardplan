@@ -347,6 +347,8 @@ fn field_type(
             ))),
             Some(f) => match f.ty {
                 ModuleType::Plain(ty) => Ok(ty),
+                // Given as a code.
+                ModuleType::CardRef => Ok(FieldType::Scalar(ScalarType::String)),
                 ModuleType::LinkItems => Err(Failure::Local("use --link for links".into())),
             },
             None => Err(Failure::Local(format!(

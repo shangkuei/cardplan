@@ -1,5 +1,6 @@
 mod builtin;
 mod links;
+mod refs;
 mod registry;
 mod run;
 mod schema;
@@ -15,6 +16,7 @@ pub(crate) use builtin::{NOTE_FIELD, PR_FIELD};
 pub use links::{
     Blocked, Edge, Link, LinkEnd, LinkGraph, LinkKind, LinkedCard, blocks, gates_open, links_of,
 };
+pub use refs::{Ancestors, RefCard, RefReads, Referrers};
 pub use registry::{BUILTIN_ORDER, Registry, RegistryError, RuleIssue, StoredSchema};
 pub use run::{Decided, HookError};
 pub use schema::{ModuleField, ModuleSchema, ModuleType, builtin_schema, write_builtin};
@@ -178,6 +180,13 @@ pub enum ReadSpec {
     LinkReachable,
     /// The edges that point at the card, with their source cards.
     LinkSources,
+    /// The cards reached by following the module's own card reference field `path`
+    /// (`<name>.<field>`, one of its index paths) from the written card's value after the
+    /// write, within the project.
+    AncestorsByPath { path: &'static str },
+    /// The cards of the project, not archived and not merged, whose value at the module's
+    /// own card reference field `path` is the written card.
+    ReferrersByPath { path: &'static str },
 }
 
 impl ReadSpec {
@@ -188,6 +197,14 @@ impl ReadSpec {
             self,
             ReadSpec::LinkTargets | ReadSpec::LinkReachable | ReadSpec::LinkSources
         )
+    }
+
+    /// The card reference field the read follows.
+    pub(crate) fn ref_path(self) -> Option<&'static str> {
+        match self {
+            ReadSpec::AncestorsByPath { path } | ReadSpec::ReferrersByPath { path } => Some(path),
+            _ => None,
+        }
     }
 }
 
@@ -319,6 +336,8 @@ pub struct Write<'a> {
     /// The links around the card, for the links module only: it holds what that module's
     /// rules need for this write, so it may be empty or partial.
     pub links: Option<&'a LinkGraph>,
+    /// The card reference reads the modules asked for.
+    pub refs: &'a RefReads,
 }
 
 /// A write as a module's hooks see it. Every module gets the same values except
@@ -361,6 +380,8 @@ pub struct WriteContext<'a> {
     /// The links around the card, for the links module only: it holds what that module's
     /// rules need for this write, so it may be empty or partial.
     pub links: Option<&'a LinkGraph>,
+    /// The card reference reads the modules asked for.
+    pub refs: &'a RefReads,
 }
 
 impl<'a> WriteContext<'a> {

@@ -186,7 +186,7 @@ pub async fn export<S: ReadStore>(
         .collect();
 
     let heads = store.plan_cards(plan_id, None, None, &[]).await?;
-    let others = targets(store, &heads).await?;
+    let others = targets(store, &heads, Some(registry)).await?;
     // Live numbers only: a released one stays in the store and is never handed out again.
     let mut reserved: HashMap<&str, Vec<Node>> = HashMap::new();
     let numbers = store.reservations(None, None).await?;
@@ -268,7 +268,7 @@ fn content_of(
     others: &HashMap<i64, CardHead>,
     readable: Option<&[i64]>,
 ) -> Result<(Value, Value), String> {
-    let (_, card) = card_json(head, others, readable, false)?;
+    let (_, card) = card_json(head, others, readable, false, Some(registry))?;
     let versions = card.get("versions").cloned().unwrap_or(Value::Null);
     let mut fields = card
         .get("fields")

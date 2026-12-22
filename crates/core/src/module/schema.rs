@@ -33,6 +33,9 @@ pub enum ModuleType {
     Plain(FieldType),
     /// An array of `{to, kind}` link objects.
     LinkItems,
+    /// The id of another card of the project, in a plugin's schema only. The API shows
+    /// and takes its code.
+    CardRef,
 }
 
 const fn field(
@@ -242,6 +245,7 @@ impl ModuleField {
     fn check(&self, value: &Value, at: &str) -> Vec<(String, FieldReason)> {
         let ty = match self.ty {
             ModuleType::Plain(ty) => ty,
+            ModuleType::CardRef => FieldType::Scalar(Integer),
             ModuleType::LinkItems => return check_link_items(value, at),
         };
         self.check_plain(ty, value)

@@ -2,6 +2,7 @@
 
 use super::hooks::{decisions_of, reads_decisions, writer_of};
 use super::project::valid_title;
+use super::refs;
 use super::schema::undefined_refusal;
 use super::status::{
     Refs, bug, data_schemas, end_of, error_detail, field_invalid, field_refused, indexed_paths,
@@ -165,6 +166,13 @@ impl CreateLogic<'_> {
                 targets.push(card.clone());
             }
         }
+        let id_of = |code: &str| {
+            let card = snapshot.cards.iter().find(|c| c.code == code);
+            card.map(|c| c.id)
+        };
+        if let Err(path) = refs::to_ids(self.registry, &mut body.fields, id_of) {
+            return Ok(Err(field_invalid(&path)));
+        }
         let rows: Vec<&SchemaRow> = base.schemas.iter().chain(&snapshot.schemas).collect();
         let workflow = workflow_of(snapshot)?;
         let types = types_of(&rows, Some(plan_id))?;
@@ -199,6 +207,7 @@ impl CreateLogic<'_> {
             plan: &plan,
             decisions: decisions.as_deref(),
             links: &links,
+            refs: &refs::answers(self.registry, &[Operation::Create], snapshot)?,
             schemas: &schemas,
         };
         let create = CreateRequest {
@@ -209,10 +218,10 @@ impl CreateLogic<'_> {
         let decided = match content::create(self.registry, &input, &create) {
             Ok(decided) => decided,
             Err(e) => {
-                // Refusals on create name only link targets: the new card has no id yet.
+                // Refusals on create name only other cards: the new one has no id yet.
                 let refs = Refs {
                     project: request.route.project.as_deref().unwrap_or_default(),
-                    cards: &targets,
+                    cards: &snapshot.cards,
                     plans: base.auth.plans.as_deref(),
                 };
                 return Ok(Err(refusal(e, &refs, &BTreeMap::new())?));
@@ -306,19 +315,23 @@ impl WriteLogic for CreateLogic<'_> {
         let Ok(body) = parse(&request.body) else {
             return ReadPlan::default();
         };
-        ReadPlan {
+        let mut reads = ReadPlan {
             plan_decisions: reads_decisions(self.registry, &[Operation::Create]),
             codes: target_codes(&body.fields)
                 .unwrap_or_default()
                 .into_iter()
                 .map(|(_, c)| c)
+                .chain(refs::codes(self.registry, &body.fields))
                 .collect(),
             card_plans: true,
             workflow: true,
             plan_settings: true,
             decisions: true,
             ..ReadPlan::default()
-        }
+        };
+        let ops = [Operation::Create];
+        refs::plan(self.registry, &ops, &body.fields, None, &mut reads);
+        reads
     }
 
     fn decide(&self, snapshot: &Snapshot, request: &WriteRequest) -> Result<Decision, Reject> {

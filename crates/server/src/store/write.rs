@@ -230,6 +230,12 @@ pub struct ReadPlan {
     /// A card code of the route's project whose head to load, with the stored merges
     /// followed from it into [`Snapshot::merge_chain`].
     pub merge_code: Option<String>,
+    /// Card references to follow into [`Snapshot::ref_chains`]: an index path that holds
+    /// one card reference per card, and the first card.
+    pub ref_chains: Vec<(String, RefStart)>,
+    /// Card references to follow back into [`Snapshot::referrers`]: an index path and the
+    /// card its values name.
+    pub referrers: Vec<(String, i64)>,
     /// Cards whose reachable link subgraph to load; ids outside the route's project are
     /// left out.
     pub reachable_from: Vec<i64>,
@@ -281,6 +287,15 @@ pub struct ReadPlan {
     /// Whether to read the id the next inserted decision gets, without the route plan's
     /// decisions (as [`ReadPlan::plan_decisions`] reads them).
     pub next_decision_id: bool,
+}
+
+/// The first card of a followed reference.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RefStart {
+    /// A card id.
+    Id(i64),
+    /// A card code of the route's project.
+    Code(String),
 }
 
 /// A token binding as clients name it: `project/*` or `project/plan`.
@@ -371,6 +386,14 @@ pub struct Snapshot {
     pub merge_chain: Vec<(i64, i64)>,
     /// Whether the plan of the [`ReadPlan::merge_code`] card is archived.
     pub merge_plan_archived: bool,
+    /// For each of [`ReadPlan::ref_chains`], its path and the ids of the cards reached in
+    /// the route's project, first card first, up to one already reached. Their heads are
+    /// in [`Snapshot::cards`].
+    pub ref_chains: Vec<(String, Vec<i64>)>,
+    /// For each of [`ReadPlan::referrers`], its path and the ids of the cards of the
+    /// project that name the card, archived and merged ones included. Their heads are in
+    /// [`Snapshot::cards`].
+    pub referrers: Vec<(String, Vec<i64>)>,
     /// Edges into the cards of [`ReadPlan::incoming`].
     pub incoming: Vec<Edge>,
     /// The workflow of the route card's plan (or the route's plan), when asked for.

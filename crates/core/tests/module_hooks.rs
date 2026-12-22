@@ -4,8 +4,8 @@ use cardplan_core::card::Card;
 use cardplan_core::error::Error;
 use cardplan_core::module::{
     Caller, CardModule, Decided, Effect, HookError, IndexRow, LinkGraph, ModuleField, ModuleSchema,
-    ModuleType, Operation, PlanDecision, PlanSettings, ReadSpec, Registry, Reject, Source,
-    TypeConfig, Write, WriteContext, Writer,
+    ModuleType, Operation, PlanDecision, PlanSettings, ReadSpec, RefReads, Registry, Reject,
+    Source, TypeConfig, Write, WriteContext, Writer,
 };
 use cardplan_core::schema::{FieldType, Layer, ScalarType, SchemaDef, merge};
 use cardplan_core::workflow::Workflow;
@@ -99,6 +99,7 @@ impl Case {
             plan: self.plan.as_ref(),
             decisions: self.decisions.as_deref(),
             links: Some(&self.links),
+            refs: &RefReads::default(),
         };
         registry.run(&write, new, gates)
     }

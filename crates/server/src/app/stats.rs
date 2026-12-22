@@ -67,7 +67,7 @@ pub async fn stats<S: ReadStore>(
     plan_id: i64,
 ) -> Result<Stats, StoreError> {
     let heads = store.plan_cards(plan_id, None, None, &[]).await?;
-    let others = targets(store, &heads).await?;
+    let others = targets(store, &heads, None).await?;
     let rows: Vec<&SchemaRow> = set.rows.iter().collect();
     // Bad type settings leave which cards are decisions unknown; they count as ready.
     let types = types_of(&rows, Some(plan_id))
@@ -79,7 +79,7 @@ pub async fn stats<S: ReadStore>(
     for head in heads.iter().filter(|h| !h.archived) {
         // A merged card whose stored data leaves its readiness unknown counts as unknown,
         // as the listing shows it.
-        let ready = match card_json(head, &others, None, false) {
+        let ready = match card_json(head, &others, None, false, None) {
             // `card_json` logs a readiness it cannot tell.
             Ok((ready, _)) => ready,
             Err(e) => {
