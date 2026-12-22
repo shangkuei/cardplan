@@ -188,6 +188,39 @@ async fn cards_of_a_cycle_that_closed_still_change_and_can_leave() {
 }
 
 #[tokio::test]
+async fn a_type_change_enters_a_cycle_and_a_merge_keeps_it() {
+    let s = planned().await;
+    let card = json!({"code": "N1", "title": "New", "fields": {"type": {"name": "op"}}});
+    let (status, answer) = post(&s, "new", card).await;
+    assert!(status.is_success(), "{answer}");
+    let uri = "/api/v1/cards/demo/N1";
+    let edit = |key: &'static str, body: Value| {
+        s.send("PATCH", uri, Some(&s.owner), Some(key), Some(body))
+    };
+    let turn = |cycle: &str| {
+        json!({"fields": {"type": {"name": "code"}, "cycle": {"key": cycle}},
+               "ifVersion": {"type": 1, "cycle": 0}})
+    };
+    let (_, err) = edit("shut", turn("w51")).await;
+    assert_eq!(err["code"], "cycle.closed", "{err}");
+    let (status, answer) = edit("open", turn("w52")).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    exec(
+        &s,
+        "UPDATE card_group SET closed_at = '2026-12-27T10:00:00.000Z' WHERE id = 22",
+    )
+    .await;
+    for (key, target, v) in [("merge", json!("A1"), 1), ("unmerge", Value::Null, 2)] {
+        let body = json!({"fields": {"lifecycle": {"merged_into": target}},
+                          "ifVersion": {"lifecycle": v}});
+        let (status, answer) = edit(key, body).await;
+        assert_eq!(status, StatusCode::OK, "{key}: {answer}");
+        assert_eq!(cycle_of(&s, "N1").await, "w52", "{key}");
+    }
+}
+
+#[tokio::test]
 async fn the_listing_filters_by_cycle() {
     let s = planned().await;
     let (status, answer) = patch(&s, "in", enter(json!("w52"), 0)).await;
