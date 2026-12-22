@@ -295,7 +295,8 @@ pub(super) fn workflow_from(rows: &WorkflowRows) -> Result<Workflow, String> {
     .map_err(|e| e.to_string())
 }
 
-/// The rules of a stored state or transition.
+/// The rules of a stored state or transition. One that can't be read makes the whole
+/// workflow unreadable, as other bad stored data in it does.
 fn rules(stored: &str) -> Result<Vec<RuleDef>, String> {
     let list: Vec<Value> =
         serde_json::from_str(stored).map_err(|e| format!("workflow rules: {e}"))?;

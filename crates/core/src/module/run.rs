@@ -3,7 +3,7 @@ use serde_json::Value;
 use super::schema::same_fields;
 use super::{
     Behaviour, CardHead, CardModule, DECISION_ON_DONE, Effect, IndexRow, Operation,
-    RECORD_DECISION, ReadSpec, Registry, Reject, RulePlace, Source, Write, WriteContext,
+    RECORD_DECISION, ReadSpec, Registry, Reject, Source, Write, WriteContext,
 };
 use crate::card::Card;
 use crate::error::Error;
@@ -82,25 +82,22 @@ impl Registry {
             .and_then(|t| write.types.get(t))
             .map(|d| d.behaviours.as_slice())
             .unwrap_or_default();
-        let rules = rules_for(write, &old, &new);
         // A stored rule that is misplaced, malformed or of a plugin that is gone must not
-        // be skipped in silence.
-        for (rule, place) in &rules {
-            if let Err(issue) = self.check_rule(rule, *place, write.workflow) {
-                return Err(HookError::Bug(format!(
-                    "workflow {} has a bad rule {} ({}): {}",
-                    write.workflow.name(),
-                    rule.rule,
-                    issue.key,
-                    issue.detail
-                )));
-            }
+        // be skipped in silence, so no card moves by a workflow that has one.
+        if write.op == Operation::Status
+            && let Err(issues) = self.check_rules(write.workflow)
+        {
+            return Err(HookError::Bug(format!(
+                "workflow {} has bad rules: {issues:?}",
+                write.workflow.name()
+            )));
         }
+        let rules = rules_for(write, &old, &new);
         let modules: Vec<(&dyn CardModule, Vec<&Behaviour>, Vec<&RuleDef>)> = self
             .modules()
             .map(|m| {
                 let own = |r: &&RuleDef| m.rules().contains(&r.rule.as_str());
-                let own = rules.iter().map(|(r, _)| *r).filter(own).collect();
+                let own = rules.iter().copied().filter(own).collect();
                 (m, self.active(m, on), own)
             })
             .collect();
@@ -188,26 +185,19 @@ impl Registry {
     }
 }
 
-/// The workflow rules a write must meet, whichever module provides them, with where
-/// each stands: see [`WriteContext::rules`].
-fn rules_for<'a>(
-    write: &Write<'a>,
-    old: &CardHead,
-    new: &CardHead,
-) -> Vec<(&'a RuleDef, RulePlace<'a>)> {
+/// The workflow rules a write must meet, whichever module provides them: see
+/// [`WriteContext::rules`].
+fn rules_for<'a>(write: &Write<'a>, old: &CardHead, new: &CardHead) -> Vec<&'a RuleDef> {
     let (Operation::Status, Some(to)) = (write.op, new.state.as_deref()) else {
         return vec![];
     };
     let workflow = write.workflow;
-    let state = workflow.state(to).map(|s| (&s.rules, RulePlace::State(s)));
+    let state = workflow.state(to).map(|s| &s.rules);
     let taken = (old.state.as_deref())
         .filter(|_| write.source == Source::Normal)
         .and_then(|from| workflow.transition(from, to))
-        .map(|t| (&t.rules, RulePlace::Transition(t)));
-    let places = state.into_iter().chain(taken);
-    places
-        .flat_map(|(rules, place)| rules.iter().map(move |r| (r, place)))
-        .collect()
+        .map(|t| &t.rules);
+    state.into_iter().chain(taken).flatten().collect()
 }
 
 /// The context of `write` for `card`, before any module's behaviours and rules are set.

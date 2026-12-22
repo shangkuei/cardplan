@@ -349,6 +349,10 @@ async fn plan_bodies_are_checked() {
             json!({"project": "demo", "slug": "a", "title": "A", "workflow": "custom"}),
             "/workflow",
         ),
+        (
+            json!({"project": "demo", "slug": "a", "title": "A", "workflow": "merge-pr"}),
+            "/workflow",
+        ),
     ] {
         let (status, err) = s.post("/api/v1/plans", &s.owner, "w2", body.clone()).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");

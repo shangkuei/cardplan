@@ -540,23 +540,29 @@ fn a_plugin_sees_only_its_own_rules_for_the_write() {
 }
 
 #[test]
-fn a_misplaced_or_malformed_rule_stops_the_write_instead_of_being_skipped() {
+fn a_workflow_with_a_bad_rule_anywhere_stops_every_status_write() {
     let misspelt = json!({"field": "workflow.pr", "thisWrite": true});
+    let partial = def_with(|def| {
+        let mut second = def.states[3].clone();
+        second.key = "released".into();
+        def.states.push(second);
+        def.states[3].rules.push(record());
+    });
     for workflow in [
+        on_state("review", rule("guard.stop", json!({}))),
+        on_state("review", record()),
         on_move("review", "done", record()),
         on_state("done", rule(REQUIRE_FIELD, misspelt)),
-        on_state("done", rule(REQUIRE_FIELD, json!({}))),
+        partial,
     ] {
-        let ready = card("review", json!({"note": "SQLite", "pr": 1}));
-        let result = write(&workflow, &ready, &to("done"));
-        assert!(matches!(result, Err(StatusError::Bug(_))), "{result:?}");
+        let doing = card("todo", json!({"note": "SQLite", "pr": 1}));
+        for result in [
+            write(&workflow, &doing, &to("doing")),
+            write(&workflow, &doing, &forced(to("done"))),
+            write(&workflow, &doing, &stay()),
+            import_as(&workflow, &doing, "done", "SQLite"),
+        ] {
+            assert!(matches!(result, Err(StatusError::Bug(_))), "{result:?}");
+        }
     }
-}
-
-#[test]
-fn a_rule_no_module_provides_stops_the_write_instead_of_being_skipped() {
-    let workflow = on_state("review", rule("guard.stop", json!({})));
-    let result = write(&workflow, &card("doing", json!({})), &to("review"));
-    assert!(matches!(result, Err(StatusError::Bug(_))), "{result:?}");
-    write(&workflow, &card("todo", json!({})), &to("doing")).unwrap();
 }

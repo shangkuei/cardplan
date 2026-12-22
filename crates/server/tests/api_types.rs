@@ -175,6 +175,20 @@ async fn a_status_write_follows_the_stored_rules_and_callers() {
     let (status, err) = post(path, "w6", to("doing", 3)).await;
     assert_eq!((status, &err["code"]), (422, &json!("field_required")));
     assert_eq!(err["detail"]["message"], "workflow.note");
+
+    // A rule no module provides, on any state, stops every move, and none is offered.
+    let next = async || {
+        let (_, prime) = s.get("/api/v1/cards/demo/T1/prime", &s.owner).await;
+        prime["allowed_next"].clone()
+    };
+    assert_eq!(next().await, json!(["doing", "merged"]));
+    s.sql(r#"UPDATE workflow_state SET rules = '[{"rule": "gone.rule"}]' WHERE key = 'todo'"#)
+        .await;
+    assert_eq!(next().await, json!([]));
+    let (status, err) = post(path, "w7", to("merged", 3)).await;
+    assert_eq!((status, &err["code"]), (500, &json!("internal")));
+    let (_, card) = s.get("/api/v1/cards/demo/T1", &s.owner).await;
+    assert_eq!(card["fields"]["workflow"]["state"], "review");
 }
 
 #[tokio::test]
