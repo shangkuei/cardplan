@@ -71,6 +71,17 @@ fn refuses_requirements_that_form_a_cycle() {
     let err = Registry::new(plugins, &[]).err().unwrap();
     let cycle = ["alpha", "beta", "charlie"].map(str::to_owned).to_vec();
     assert_eq!(err, [RegistryError::RequirementCycle(cycle)]);
+    // Two circles, and `middle`, which only leads from one to the other.
+    let plugins = needing(&[
+        ("a", &["b"]),
+        ("b", &["a"]),
+        ("middle", &["a"]),
+        ("x", &["middle", "y"]),
+        ("y", &["x"]),
+    ]);
+    let err = Registry::new(plugins, &[]).err().unwrap();
+    let circle = |a: &str, b: &str| RegistryError::RequirementCycle(vec![a.into(), b.into()]);
+    assert_eq!(err, [circle("a", "b"), circle("x", "y")]);
     let err = Registry::new(needing(&[("alpha", &["alpha"])]), &[])
         .err()
         .unwrap();

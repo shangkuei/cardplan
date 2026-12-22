@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     CardModule, ModuleType, Operation, ReadSpec, RulePlace, SettingsIssue, builtin, valid_name,
@@ -89,10 +89,8 @@ impl Registry {
     ) -> Result<Registry, Vec<RegistryError>> {
         plugins.sort_by_key(|p| p.name());
         let mut errors = missing_requirements(&plugins);
-        let (plugins, cycle) = by_requirement(plugins);
-        if !cycle.is_empty() {
-            errors.push(RegistryError::RequirementCycle(cycle));
-        }
+        let (plugins, cycles) = by_requirement(plugins);
+        errors.extend(cycles.into_iter().map(RegistryError::RequirementCycle));
         let mut modules = builtin::modules();
         for plugin in plugins {
             let name = plugin.name();
@@ -209,7 +207,7 @@ impl Registry {
         self.modules.iter().map(|m| m.as_ref())
     }
 
-    /// The names of the plugins, by name: the names that data schemas and their
+    /// The names of the plugins, in hook order: the names that data schemas and their
     /// fields may not use.
     pub fn plugin_names(&self) -> Vec<&'static str> {
         self.modules
@@ -296,10 +294,10 @@ fn missing_requirements(plugins: &[Box<dyn CardModule>]) -> Vec<RegistryError> {
 }
 
 /// The plugins with each one after those it requires, otherwise in the order given, and
-/// the names of those that require each other in a circle.
+/// each circle of plugins that require each other, by name.
 fn by_requirement(
     mut waiting: Vec<Box<dyn CardModule>>,
-) -> (Vec<Box<dyn CardModule>>, Vec<String>) {
+) -> (Vec<Box<dyn CardModule>>, Vec<Vec<String>>) {
     let mut ordered = Vec::new();
     // The first plugin that requires none of those still waiting goes next.
     let free = |waiting: &[Box<dyn CardModule>]| {
@@ -311,15 +309,43 @@ fn by_requirement(
     while let Some(next) = free(&waiting) {
         ordered.push(waiting.remove(next));
     }
-    // What still waits is on a circle or requires one; the latter nothing on it requires.
-    let mut cycle: Vec<&dyn CardModule> = waiting.iter().map(|p| p.as_ref()).collect();
-    while let Some(outer) = cycle
+    // What still waits is on a circle or requires one that is. Two plugins are on the
+    // same circle when each requires the other, directly or through others.
+    let needs: Vec<BTreeSet<&str>> = waiting
         .iter()
-        .position(|p| !cycle.iter().any(|q| q.requires().contains(&p.name())))
-    {
-        cycle.remove(outer);
+        .map(|p| all_required(&waiting, p.requires()))
+        .collect();
+    let mut cycles: Vec<Vec<String>> = Vec::new();
+    for (i, p) in waiting.iter().enumerate() {
+        let on_circle =
+            |j: &usize| needs[i].contains(waiting[*j].name()) && needs[*j].contains(p.name());
+        // Its first plugin lists the circle.
+        let circle: Vec<usize> = (0..waiting.len()).filter(on_circle).collect();
+        if circle.first() == Some(&i) {
+            cycles.push(
+                circle
+                    .iter()
+                    .map(|j| waiting[*j].name().to_owned())
+                    .collect(),
+            );
+        }
     }
-    let cycle = cycle.iter().map(|p| p.name().to_owned()).collect();
     ordered.append(&mut waiting);
-    (ordered, cycle)
+    (ordered, cycles)
+}
+
+/// `requires` and everything those of `plugins` require in turn.
+fn all_required(
+    plugins: &[Box<dyn CardModule>],
+    requires: &[&'static str],
+) -> BTreeSet<&'static str> {
+    let mut found = BTreeSet::new();
+    let mut next = requires.to_vec();
+    while let Some(name) = next.pop() {
+        if found.insert(name) {
+            let named = plugins.iter().filter(|p| p.name() == name);
+            next.extend(named.flat_map(|p| p.requires()));
+        }
+    }
+    found
 }

@@ -104,6 +104,36 @@ async fn start_lists_every_conflict_in_its_message() {
     );
 }
 
+/// A plugin that requires others.
+struct Needs(&'static str, &'static [&'static str]);
+
+impl CardModule for Needs {
+    fn name(&self) -> &'static str {
+        self.0
+    }
+    fn requires(&self) -> &'static [&'static str] {
+        self.1
+    }
+}
+
+#[tokio::test]
+async fn start_says_which_requirements_cannot_be_met() {
+    let (store, _) = seeded().await;
+    let plugins: Vec<Box<dyn CardModule>> = vec![
+        Box::new(Needs("alpha", &["beta", "nope"])),
+        Box::new(Needs("beta", &["alpha"])),
+    ];
+    let err = plugins::registry(&store.read().await.unwrap(), plugins)
+        .await
+        .err()
+        .expect("refused");
+    assert_eq!(
+        err.to_string(),
+        "plugins cannot be registered:\n  - plugin alpha requires nope, which this server does \
+         not have\n  - plugins require each other: alpha, beta"
+    );
+}
+
 #[tokio::test]
 async fn start_names_the_project_and_plan_that_hold_a_clashing_field() {
     let (store, _) = seeded().await;

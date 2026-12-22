@@ -221,7 +221,7 @@ pub(super) fn indexed_type(
     Some(field.ty)
 }
 
-/// The plugins with a schema that some type of `types` lists, by name.
+/// The plugins with a schema that some type of `types` lists, in hook order.
 pub(super) fn used<'a>(registry: &'a Registry, types: &TypeConfig) -> Vec<&'a dyn CardModule> {
     registry
         .plugin_names()
