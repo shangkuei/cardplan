@@ -49,7 +49,7 @@ mod sqlite_file {
         rules::an_unmerge_checks_the_cards_upstream,
         rules::merging_an_active_card_needs_force,
         rules::unmerging_returns_an_active_card_to_the_start,
-        rules::review_with_the_pr_cleared_is_pr_required,
+        rules::review_with_the_pr_cleared_is_field_required,
         rules::retyping_a_finish_target_is_refused,
         rules::revoked_and_out_of_scope_tokens_tell_nothing,
         races::an_owner_archive_races_a_session_report,

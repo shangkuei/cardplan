@@ -2,8 +2,8 @@ use serde_json::Value;
 
 use super::schema::same_fields;
 use super::{
-    Behaviour, CardHead, CardModule, DECISION_ON_DONE, Effect, IndexRow, Operation,
-    RECORD_DECISION, ReadSpec, Registry, Reject, Source, Write, WriteContext,
+    CardHead, CardModule, Effect, IndexRow, Operation, RECORD_DECISION, ReadSpec, Registry, Reject,
+    Source, Write, WriteContext,
 };
 use crate::card::Card;
 use crate::error::Error;
@@ -79,12 +79,11 @@ impl Registry {
             }
         }
         let def = new.type_name.as_deref().and_then(|t| write.types.get(t));
-        let on: &[Behaviour] = def.map(|d| d.behaviours.as_slice()).unwrap_or_default();
         let used = |m: &dyn CardModule| {
             self.plugin(m.name()).is_none() || def.is_some_and(|d| d.uses(m.name()))
         };
         // A stored rule that is misplaced, malformed or of a plugin that is gone must not
-        // be skipped in silence, so no card moves by a workflow that has one.
+        // be skipped in silence, so a workflow that has one takes no status write.
         if write.op == Operation::Status
             && let Err(issues) = self.check_rules(write.workflow)
         {
@@ -94,39 +93,30 @@ impl Registry {
             )));
         }
         let rules = rules_for(write, &old, &new);
-        let checking: Vec<(&dyn CardModule, Vec<&Behaviour>, Vec<&RuleDef>)> = self
+        let checking: Vec<(&dyn CardModule, Vec<&RuleDef>)> = self
             .modules()
             .map(|m| {
                 let own = |r: &&RuleDef| m.rules().contains(&r.rule.as_str());
                 let own: Vec<&RuleDef> = rules.iter().copied().filter(own).collect();
-                (m, if used(m) { self.active(m, on) } else { vec![] }, own)
+                (m, own)
             })
             // A workflow's rule holds whatever the card's type lists.
-            .filter(|(m, _, rules)| used(*m) || m.every_type() || !rules.is_empty())
+            .filter(|(m, rules)| used(*m) || m.every_type() || !rules.is_empty())
             .collect();
 
         let before = draft.clone();
         let candidate = context(write, &before, &old, &new);
-        for (module, behaviours, rules) in &checking {
-            module.check(&WriteContext {
-                behaviours,
-                rules,
-                ..candidate
-            })?;
+        for (module, rules) in &checking {
+            module.check(&WriteContext { rules, ..candidate })?;
         }
         gates()?;
 
         let records = write.workflow.has_state_rule(RECORD_DECISION);
         let mut asked = Vec::new();
-        for (module, behaviours, rules) in checking.iter().filter(|(m, _, _)| used(*m)) {
-            let ctx = WriteContext {
-                behaviours,
-                rules,
-                ..candidate
-            };
+        for (module, rules) in checking.iter().filter(|(m, _)| used(*m)) {
+            let ctx = WriteContext { rules, ..candidate };
             for effect in module.on_change(&ctx)? {
-                let by_rule = records && module.rules().contains(&RECORD_DECISION);
-                let decides = by_rule || ctx.behaviour(DECISION_ON_DONE).is_some();
+                let decides = records && module.rules().contains(&RECORD_DECISION);
                 asked.push((*module, decides, effect));
             }
         }
@@ -145,12 +135,8 @@ impl Registry {
 
         // The head holds only the title and checked fields, so `new` still fits the draft.
         let last = context(write, &draft, &old, &new);
-        for (module, behaviours, rules) in &checking {
-            module.validate(&WriteContext {
-                behaviours,
-                rules,
-                ..last
-            })?;
+        for (module, rules) in &checking {
+            module.validate(&WriteContext { rules, ..last })?;
         }
         // Archiving leaves the data alone: a value an old schema let in does not stop it.
         let keeps_data = matches!(write.op, Operation::Archive | Operation::Unarchive);
@@ -203,7 +189,7 @@ fn rules_for<'a>(write: &Write<'a>, old: &CardHead, new: &CardHead) -> Vec<&'a R
     state.into_iter().chain(taken).flatten().collect()
 }
 
-/// The context of `write` for `card`, before any module's behaviours and rules are set.
+/// The context of `write` for `card`, before any module's rules are set.
 fn context<'a>(
     write: &Write<'a>,
     card: &'a Card,
@@ -219,7 +205,6 @@ fn context<'a>(
         card,
         old,
         new,
-        behaviours: &[],
         rules: &[],
         writer: write.writer,
         workflow: write.workflow,
@@ -409,8 +394,8 @@ mod tests {
         fn name(&self) -> &'static str {
             "decision"
         }
-        fn behaviours(&self) -> &'static [&'static str] {
-            if self.1 { &[DECISION_ON_DONE] } else { &[] }
+        fn rules(&self) -> &'static [&'static str] {
+            if self.1 { &[RECORD_DECISION] } else { &[] }
         }
         fn on_change(&self, _: &WriteContext<'_>) -> Result<Vec<Effect>, Reject> {
             Ok(self.0.clone())
@@ -418,15 +403,23 @@ mod tests {
     }
 
     fn decide(effects: Vec<Effect>, from: &str, to: &str) -> Result<Decided, HookError> {
-        decide_as(Decider(effects, true), "decide", from, to)
+        decide_as(
+            Decider(effects, true),
+            &Workflow::deferrable_decide(),
+            from,
+            to,
+        )
     }
 
-    fn decide_as(module: Decider, ty: &str, from: &str, to: &str) -> Result<Decided, HookError> {
+    fn decide_as(
+        module: Decider,
+        workflow: &Workflow,
+        from: &str,
+        to: &str,
+    ) -> Result<Decided, HookError> {
         let registry = Registry::from_modules(vec![Box::new(module)]);
         let card = |state: &str| {
             let mut card = Card::new(1, "C1", "t");
-            card.fields
-                .insert("type".into(), json!({"_v": 1, "name": ty}));
             card.fields.insert(
                 "workflow".into(),
                 json!({"_v": 1, "state": state, "note": "n"}),
@@ -434,13 +427,8 @@ mod tests {
             card
         };
         let stored = card(from);
-        let workflow = Workflow::deferrable();
-        let types = TypeConfig::parse(
-            &json!({"types": {"decide": {"behaviours": ["decision_on_done"]}, "plain": {}}}),
-            &[],
-        )
-        .unwrap();
-        let write = write(Operation::Status, &stored, &workflow, &types);
+        let types = TypeConfig::default();
+        let write = write(Operation::Status, &stored, workflow, &types);
         registry.run(&write, card(to), || Ok(()))
     }
 
@@ -452,13 +440,14 @@ mod tests {
         };
         assert!(decide(vec![record.clone()], "review", "done").is_ok());
         assert!(decide(vec![Effect::ReopenDecisions], "done", "review").is_ok());
-        // Only the module that provides the behaviour, and only when it is on.
-        for (module, ty) in [
-            (Decider(vec![record.clone()], false), "decide"),
-            (Decider(vec![record.clone()], true), "plain"),
+        // Only the module that provides the rule, and only in a workflow with it.
+        for (provides, workflow) in [
+            (false, Workflow::deferrable()),
+            (true, Workflow::deferrable()),
         ] {
+            let module = Decider(vec![record.clone()], provides);
             assert!(matches!(
-                decide_as(module, ty, "review", "done"),
+                decide_as(module, &workflow, "review", "done"),
                 Err(HookError::Bug(_))
             ));
         }

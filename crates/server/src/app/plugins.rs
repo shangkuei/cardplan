@@ -49,9 +49,6 @@ impl Stored {
                 format!("plugin {n} is named like a built-in or reserved key")
             }
             RegistryError::DuplicateName(n) => format!("two plugins are named {n}"),
-            RegistryError::DuplicateBehaviour(b) => {
-                format!("two modules provide the behaviour {b}")
-            }
             RegistryError::RuleOutsideNamespace { module, rule } => {
                 format!("plugin {module} provides the workflow rule {rule}, not {module}.<name>")
             }

@@ -5,6 +5,7 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{CardImport, Cx, DataField, DecisionImport, Doc, Kind, PlanImport, definition};
+use crate::workflow::Workflow;
 
 /// The source key of a card's merge target.
 pub(super) const MERGED_INTO: &str = "mergedInto";
@@ -59,7 +60,7 @@ pub(super) fn settings(schema: &str, plans: &[PlanImport]) -> (Value, Value) {
         .map(|(kind, preamble, pr)| {
             let mut def = json!({"schemas": [schema], "preamble": preamble});
             if *pr {
-                def["behaviours"] = json!(["pr_on_review"]);
+                def["handled_by"] = json!("session");
             }
             ((*kind).to_owned(), def)
         })
@@ -90,6 +91,13 @@ pub(super) fn plan(cx: &mut Cx, obj: &Map<String, Value>, at: &str, plan: &mut P
         let status = statuses.remove(&doc.id);
         if let Some(card) = card(cx, i, &at, &doc, status, &plan.slug) {
             plan.cards.push(card);
+        }
+    }
+    // Its session work needs a PR, in the same states as the rest.
+    for (kind, _, session) in KINDS {
+        if session && plan.cards.iter().any(|c| c.type_name == kind) {
+            let types = &mut plan.workflows.types;
+            types.insert(kind.to_owned(), Workflow::deferrable_pr());
         }
     }
     // The page shows its cards by code; that order is the source order.

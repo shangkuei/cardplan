@@ -264,3 +264,17 @@ pub fn names(list: &Value) -> Vec<(String, String)> {
         })
         .collect()
 }
+
+/// Makes the cards of type `ty` in plan `plan_id` follow the workflow `workflow`.
+pub async fn follow(s: &Server, plan_id: i64, ty: &str, workflow: &str) {
+    sqlx::query(
+        "INSERT INTO plan_workflow (plan_id, type, workflow_id)
+         SELECT ?1, ?2, id FROM workflow WHERE name = ?3",
+    )
+    .bind(plan_id)
+    .bind(ty)
+    .bind(workflow)
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+}

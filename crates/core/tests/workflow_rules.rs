@@ -113,11 +113,7 @@ fn with_input<T>(workflow: &Workflow, card: &Card, f: impl FnOnce(&StatusInput<'
         },
         card: Some(card),
         workflow,
-        types: &TypeConfig::parse(
-            &json!({"types": {"plain": {}, "decide": {"behaviours": ["decision_on_done"]}}}),
-            &[],
-        )
-        .unwrap(),
+        types: &TypeConfig::parse(&json!({"types": {"plain": {}, "decide": {}}}), &[]).unwrap(),
         links: &LinkGraph::default(),
         plan: None,
         decisions: None,
@@ -348,15 +344,6 @@ fn a_move_between_done_states_keeps_the_decision() {
     assert_eq!(moved.effects, []);
 }
 
-#[test]
-fn the_rule_and_the_type_behaviour_together_record_one_decision() {
-    let workflow = on_state("done", record());
-    let mut ready = card("review", json!({"note": "SQLite"}));
-    ready.fields["type"]["name"] = json!("decide");
-    let done = write(&workflow, &ready, &to("done")).unwrap();
-    assert_eq!(done.effects.len(), 1);
-}
-
 // --- checking a workflow's rules ---
 
 fn issues(registry: &Registry, workflow: &Workflow) -> Vec<(String, String)> {
@@ -441,7 +428,6 @@ fn record_decision_stands_on_every_done_state_and_nowhere_else() {
             key: "released".into(),
             label: "released".into(),
             class: StateClass::Done,
-            review: false,
             rules: vec![],
         });
     });

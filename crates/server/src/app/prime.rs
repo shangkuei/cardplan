@@ -2,12 +2,12 @@
 
 use super::card::{Around, around, bad_card, card_json, class, link_json, load, merged, reserved};
 use super::secret::{claim_hash, hex};
-use super::status::{card_of, data_schemas, decides, end_of, types_of, workflow_in};
+use super::status::{card_of, data_schemas, end_of, types_of, workflow_in};
 use super::token::Caller;
 use crate::store::index::card_ref;
 use crate::store::{CardHead, PlanRow, ReadStore, Rejection, SchemaRow, Scope, StoreError};
 use cardplan_core::module::{
-    self, Link, LinkKind, Preamble, ReadView, Registry, TypeDef, gates_open,
+    self, Link, LinkKind, Preamble, ReadView, Registry, RuleIssue, TypeDef, gates_open,
 };
 use cardplan_core::prompt::{Placeholders, PreambleKind, Preambles, compose};
 use cardplan_core::readiness::{CardStatus, LinkTarget, Readiness, readiness};
@@ -17,8 +17,8 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeSet, HashMap};
 
 /// Everything a session needs to start on the card `code` of `project`, in one read: the
-/// card, its versions, behaviours, roles, readiness, links, reservations, the plan's live
-/// decisions and the moves the caller may make now.
+/// card, its versions, who handles its type, roles, readiness, links, reservations, the
+/// plan's live decisions and the moves the caller may make now.
 pub async fn prime<S: ReadStore>(
     store: &S,
     registry: &Registry,
@@ -125,7 +125,14 @@ pub async fn prime<S: ReadStore>(
     let bad_start = link_targets(&head, LinkKind::Start)
         .filter_map(|id| others.get(&id))
         .any(|t| end_of(t, &rows, &[]).map_err(|m| bad_card(t, &m)).is_err());
-    let rules_ok = registry.check_rules(&workflow).is_ok();
+    let bad_rules = registry.check_rules(&workflow).err().unwrap_or_default();
+    for RuleIssue { path, detail } in &bad_rules {
+        bad_card(
+            &head,
+            &format!("workflow {}, {path}: {detail}", workflow.name()),
+        );
+    }
+    let rules_ok = bad_rules.is_empty();
     let sound = types.is_ok() && schemas_ok && rules_ok && !unknown && !bad_source && !bad_start;
     let writable = sound && !head.archived && !merged(&head) && plan.status != "archived";
     // A session writes to an active card only with its claim: it holds the card only when
@@ -164,7 +171,7 @@ pub async fn prime<S: ReadStore>(
         },
         "card": {"code": out["code"], "title": out["title"], "fields": out["fields"]},
         "versions": card.versions(),
-        "behaviours": def.as_ref().map(TypeDef::behaviour_names).unwrap_or_default(),
+        "handled_by": def.as_ref().map(|d| d.handled_by.as_str()),
         "roles": roles,
         "readiness": ready.as_ref().map(Readiness::as_str),
         "waits_on": waits_on,
@@ -387,9 +394,7 @@ async fn open_gates<'a, S: ReadStore>(
             unknown = true;
             continue;
         };
-        let records = types_of(rows, Some(target.plan_id))
-            .is_ok_and(|t| decides(target, t.get(&target.type_name)));
-        let decided = match records && store.valid_decision(target.id).await? {
+        let decided = match target.decides && store.valid_decision(target.id).await? {
             true => vec![target.id],
             false => vec![],
         };
@@ -456,8 +461,8 @@ fn stay_done(workflow: &Workflow, state: &str, moves: Vec<String>, stuck: bool) 
 /// on others may not start, but may make the other moves. The caller checks the rest:
 /// whether a session holds an active card's claim, links that keep a done card done, and
 /// bad stored data (an unknown gate included), which leaves no move. Refusals that depend
-/// on the write's own content are not reflected: a move into a review state or the done
-/// class may need `pr` (`pr_required`), and a decision card's move into the done class may
+/// on the write's own content are not reflected: a rule may need a
+/// field (`field_required`), and a decision card's move into the done class may
 /// need a note (`decision_empty`).
 fn allowed_next(
     workflow: &Workflow,
@@ -587,7 +592,6 @@ mod tests {
             key: key.into(),
             label: key.into(),
             class,
-            review: false,
             rules: vec![],
         };
         let move_ = |from: &str, to: &str| TransitionDef {

@@ -11,7 +11,7 @@ use crate::store::{
 };
 use cardplan_core::error::{Error, Incompatibility, IncompatibleReason};
 use cardplan_core::module::{
-    BUILTIN_ORDER, Behaviour, ModuleSchema, ModuleType, Registry, TypeConfig, builtin_schema,
+    BUILTIN_ORDER, ModuleSchema, ModuleType, Registry, TypeConfig, builtin_schema,
 };
 use cardplan_core::schema::{
     DataSchema, FieldType, Layer, SchemaDef, check_initial_extension, check_plan_change,
@@ -202,7 +202,7 @@ pub fn config_json(types: &TypeConfig) -> Value {
                     "schemas": def.schemas,
                     "modules": def.modules,
                     "preamble": preamble,
-                    "behaviours": def.behaviours.iter().map(Behaviour::to_json).collect::<Vec<_>>(),
+                    "handled_by": def.handled_by.as_str(),
                     "finish_targets": def.finish_targets,
                 }),
             )
@@ -325,13 +325,9 @@ fn reason_json(reason: &IncompatibleReason) -> Value {
         R::UnknownSchema(s) => ("unknown_schema", Some(s.as_str().into())),
         R::CardsDoNotConform(codes) => ("cards_do_not_conform", Some(codes.clone().into())),
         R::TypeInUse => ("type_in_use", None),
-        R::BehavioursChanged => ("behaviours_changed", None),
         R::SchemaRemoved(s) => ("schema_removed", Some(s.as_str().into())),
         R::LinksDoNotConform(codes) => ("links_do_not_conform", Some(codes.clone().into())),
-        R::UnknownBehaviour(b) => ("unknown_behaviour", Some(b.as_str().into())),
-        R::BadSetting(why) => ("bad_setting", Some(why.as_str().into())),
         R::UnknownModule(m) => ("unknown_module", Some(m.as_str().into())),
-        R::ModuleNotListed(m) => ("module_not_listed", Some(m.as_str().into())),
         R::ModuleRemoved(m) => ("module_removed", Some(m.as_str().into())),
     };
     match arg {

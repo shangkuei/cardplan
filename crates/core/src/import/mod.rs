@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::module::NOTE_MAX_LENGTH;
 use crate::schema::{Layer, SchemaDef, check_schema_name, token};
-use crate::workflow::Workflow;
+use crate::workflow::{PlanWorkflows, Workflow};
 
 /// The `format` a snapshot declares.
 pub const FORMAT: &str = "cardplan-artifact-snapshot/1";
@@ -60,8 +60,8 @@ pub struct PlanImport {
     pub slug: String,
     pub title: String,
     pub revision: Option<String>,
-    /// The built-in workflow its cards follow.
-    pub workflow: &'static str,
+    /// The built-in workflows its cards follow.
+    pub workflows: PlanWorkflows,
     pub preamble: Option<String>,
     pub op_preamble: Option<String>,
     /// Lanes in board order.
@@ -554,7 +554,7 @@ impl Cx {
             slug,
             title,
             revision,
-            workflow: "deferrable",
+            workflows: PlanWorkflows::from(Workflow::deferrable()),
             preamble: None,
             op_preamble: None,
             lanes: lanes.unwrap_or_default(),

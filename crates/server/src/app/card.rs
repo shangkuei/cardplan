@@ -228,8 +228,8 @@ pub(super) async fn load<S: ReadStore>(
     Ok(Ok((set, readable, head)))
 }
 
-/// One card of `project` as clients see it, with the cards it blocks and the behaviours
-/// its type turns on.
+/// One card of `project` as clients see it, with the cards it blocks and who
+/// handles its type.
 pub async fn card<S: ReadStore>(
     store: &S,
     caller: &Caller,
@@ -258,14 +258,11 @@ pub async fn card<S: ReadStore>(
             })
             .collect::<Vec<Value>>()
     });
-    let behaviours = match types_of(&rows, Some(head.plan_id)) {
-        Ok(types) => types
-            .get(&head.type_name)
-            .map(|d| d.behaviour_names().into_iter().map(str::to_owned).collect())
-            .unwrap_or_default(),
+    let handled_by = match types_of(&rows, Some(head.plan_id)) {
+        Ok(types) => types.get(&head.type_name).map(|d| d.handled_by.as_str()),
         Err(m) => {
             bad_card(&head, &m);
-            vec![]
+            None
         }
     };
     // Readiness belongs to listings; a single read shows the card itself.
@@ -274,7 +271,7 @@ pub async fn card<S: ReadStore>(
         m.remove("waits_on");
     }
     out["blocks"] = json!(blocks);
-    out["behaviours"] = json!(behaviours);
+    out["handled_by"] = json!(handled_by);
     out["reserved"] = reserved(store, head.id).await?;
     out["events"] = store
         .card_events(head.id, RECENT_EVENTS)

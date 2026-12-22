@@ -113,8 +113,6 @@ pub struct StateRow {
     pub class: String,
     /// Whether new cards start here.
     pub initial: bool,
-    /// Whether this is a review state.
-    pub review: bool,
     /// Its rules, a JSON list.
     pub rules: String,
 }

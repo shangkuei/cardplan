@@ -13,8 +13,8 @@ use serde_json::json;
 fn types() -> TypeConfig {
     TypeConfig::parse(
         &json!({"types": {
-            "code": {"behaviours": ["pr_on_review"]},
-            "decide": {"behaviours": ["decision_on_done"]},
+            "code": {},
+            "decide": {},
         }}),
         &[],
     )
@@ -41,7 +41,10 @@ fn card(ty: &str) -> Card {
 }
 
 fn run(card: &Card, to: &str, note: &str) -> Result<StatusDecision, StatusError> {
-    let workflow = Workflow::deferrable();
+    let workflow = match card.fields["type"]["name"].as_str() {
+        Some("code") => Workflow::deferrable_pr(),
+        _ => Workflow::deferrable_decide(),
+    };
     let types = types();
     // The card it starts after is still open: the import does not check readiness.
     let links = LinkGraph {

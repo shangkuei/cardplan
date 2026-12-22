@@ -11,8 +11,8 @@ use crate::store::{
 use cardplan_core::card::Card;
 use cardplan_core::error::{Error, FieldReason};
 use cardplan_core::module::{
-    self, DECISION_ON_DONE, Effect, InboxKind, LinkEnd, LinkGraph, LinkKind, LinkedCard,
-    NOTE_MAX_LENGTH, PlanSettings, ReadSpec, Registry, TypeConfig, TypeDef,
+    self, Effect, InboxKind, LinkEnd, LinkGraph, LinkKind, LinkedCard, NOTE_MAX_LENGTH,
+    PlanSettings, ReadSpec, Registry, TypeConfig,
 };
 use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
 use cardplan_core::status::{
@@ -291,7 +291,6 @@ pub(super) fn workflow_from(rows: &WorkflowRows) -> Result<Workflow, String> {
             key: s.key.clone(),
             label: s.label.clone(),
             class,
-            review: s.review,
             rules: rules(&s.rules).map_err(|e| format!("state {}: {e}", s.key))?,
         });
     }
@@ -325,11 +324,6 @@ fn rules(stored: &str) -> Result<Vec<RuleDef>, String> {
         .collect()
 }
 
-/// Whether finishing `head` records a decision, by its workflow or its type.
-pub(super) fn decides(head: &CardHead, def: Option<&TypeDef>) -> bool {
-    head.decides || def.is_some_and(|d| d.turns_on(DECISION_ON_DONE))
-}
-
 /// A loaded card as a link end, with its own plan's type settings.
 pub(super) fn end_of(
     head: &CardHead,
@@ -352,7 +346,7 @@ pub(super) fn end_with(
         .and_then(StateClass::parse)
         .ok_or_else(|| format!("card {} has no state class", head.id))?;
     let def = types.get(&head.type_name);
-    let records = decides(head, def);
+    let records = head.decides;
     let merged = head
         .fields
         .pointer("/lifecycle/merged_into")
@@ -842,7 +836,6 @@ mod tests {
             label: key.into(),
             class: class.into(),
             initial: key == "todo",
-            review: false,
             rules: rules.into(),
         };
         let step = |from: &str, to: &str, session_ok, owner_ok| TransitionRow {

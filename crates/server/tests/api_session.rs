@@ -6,19 +6,21 @@ mod common;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use cardplan_server::store::AdminStore;
-use common::{SESSION, Server, WHOLE, server};
+use common::{SESSION, Server, WHOLE, follow, server};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
 const A1: &str = "/api/v1/cards/demo/A1";
 
-/// The fixture with roles on `extra`, the `pr_on_review` behaviour and the `preamble` on
-/// `code`, preambles on p1, and in p1: A0 (`review`), A2 (waits on A1 and A0), A3 (waits on
+/// The fixture with roles on `extra`, the `preamble` on `code`, a pull
+/// request in review for `code`, preambles on p1, and in p1: A0 (`review`), A2 (waits on A1 and A0), A3 (waits on
 /// A1 only), D1 (type `decide`, a finish link from A1 to it, decided), plus a start link
 /// from B2 (p2) to A1, two decisions of p1 and reservations of A1.
 async fn setup() -> Server {
     let s = server().await;
+    follow(&s, 1, "code", "merge-pr").await;
+    follow(&s, 1, "decide", "deferrable-decide").await;
     for sql in [
         r#"UPDATE schema_def SET body = '{"properties": {
              "model": {"type": "string", "x-role": "model"},
@@ -27,9 +29,9 @@ async fn setup() -> Server {
              "prompt": {"type": "string", "x-role": "prompt"}}}'
            WHERE name = 'extra'"#,
         r#"UPDATE schema_def SET body = '{"types": {
-             "code": {"schemas": ["extra"], "preamble": "preamble", "behaviours": ["pr_on_review"]},
+             "code": {"schemas": ["extra"], "preamble": "preamble", "handled_by": "session"},
              "op": {"schemas": [], "preamble": "op_preamble"},
-             "decide": {"schemas": [], "behaviours": ["decision_on_done"]}}}'
+             "decide": {"schemas": []}}}'
            WHERE name = 'type'"#,
         "UPDATE plan SET preamble = 'Work on {REF} ({TITLE}) in {PLAN}; done is {DONE_STATE}; page {PAGE_URL}.',
                          op_preamble = 'Run {CODE}.' WHERE id = 1",
@@ -248,11 +250,11 @@ async fn prime_gives_the_session_everything_at_once() {
         keys,
         [
             "allowed_next",
-            "behaviours",
             "blocks",
             "card",
             "decisions",
             "gates_open",
+            "handled_by",
             "plan",
             "readiness",
             "ref",
@@ -267,7 +269,7 @@ async fn prime_gives_the_session_everything_at_once() {
     assert_eq!(prime["ref"], "demo/A1");
     assert_eq!(
         prime["plan"],
-        json!({"project": "demo", "plan": "p1", "workflow": "merge", "done_state": "merged"})
+        json!({"project": "demo", "plan": "p1", "workflow": "merge-pr", "done_state": "merged"})
     );
     let card = &prime["card"];
     assert_eq!(card["code"], "A1");
@@ -288,7 +290,7 @@ async fn prime_gives_the_session_everything_at_once() {
     assert_eq!(card["fields"]["extra"]["_v"], 2);
     assert_eq!(prime["versions"]["extra"], 2);
     assert_eq!(prime["versions"]["title"], 1);
-    assert_eq!(prime["behaviours"], json!(["pr_on_review"]));
+    assert_eq!(prime["handled_by"], "session");
     assert_eq!(
         prime["roles"],
         json!({"asks": ["Which wall?"], "model": "Opus", "prompt": "Do {CODE}.", "title_en": "First"})
@@ -332,7 +334,7 @@ async fn prime_of_a_waiting_card_may_not_start() {
         prime["waits_on"],
         json!([{"ref": "demo/A1", "state": "todo"}, {"ref": "demo/A0", "state": "review"}])
     );
-    // The plan's workflow has no parked state, so starting was the only move.
+    // The card's workflow has no parked state, so starting was the only move.
     assert_eq!(prime["allowed_next"], json!([]));
     assert_eq!(prime["gates_open"], json!([]));
     assert_eq!(prime["reserved"], json!({}));
@@ -342,7 +344,7 @@ async fn prime_of_a_waiting_card_may_not_start() {
 async fn prime_leaves_the_done_class_in_once_gates_are_met() {
     let s = setup().await;
     for sql in [
-        "UPDATE card SET fields = json_set(fields, '$.workflow.state', 'merged') WHERE id = 7",
+        "UPDATE card SET fields = json_set(fields, '$.workflow.state', 'done') WHERE id = 7",
         "INSERT INTO decision (plan_id, ord, title, body, card_id) VALUES (1, 5, 'D', 'd', 7)",
         "UPDATE card SET fields = json_set(fields, '$.workflow.state', 'review') WHERE id = 1",
     ] {
@@ -494,7 +496,7 @@ async fn the_prompt_reads_past_bad_type_settings() {
     assert_eq!(text, "");
     let (code, prime) = s.get(&format!("{A1}/prime"), &s.owner).await;
     assert_eq!(code, StatusCode::OK, "{prime}");
-    assert_eq!(prime["behaviours"], json!([]));
+    assert_eq!(prime["handled_by"], json!(null));
     assert_eq!(prime["allowed_next"], json!([]));
     let (code, _, _) = get_text(&s, "/api/v1/cards/demo/ZZ/prompt", &s.owner).await;
     assert_eq!(code, StatusCode::NOT_FOUND);

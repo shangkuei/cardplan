@@ -17,7 +17,7 @@ fn types() -> TypeConfig {
     TypeConfig::parse(
         &json!({"types": {
             "code": {"schemas": ["extra"], "finish_targets": ["decide"]},
-            "decide": {"behaviours": ["decision_on_done"]},
+            "decide": {},
             "plain": {},
             "noted": {"schemas": ["note"]}
         }}),
@@ -81,7 +81,10 @@ impl World {
         World {
             owner: true,
             card: card(),
-            workflows: Workflow::deferrable().into(),
+            workflows: PlanWorkflows {
+                default: Workflow::deferrable(),
+                types: BTreeMap::from([("decide".into(), Workflow::deferrable_decide())]),
+            },
             types: types(),
             plan: PlanSettings {
                 lanes: vec!["l1".into()],

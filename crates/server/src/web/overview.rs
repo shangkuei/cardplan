@@ -19,10 +19,10 @@ pub const RECENT_EVENTS: i64 = 20;
 #[template(path = "overview.html")]
 pub struct Overview {
     plans: Vec<PlanLine>,
-    /// Cards that can start and go to the owner: types without `pr_on_review`, or of a
-    /// type the stored settings leave unknown.
+    /// Cards that can start and go to the owner, or whose type the stored settings
+    /// leave unknown.
     you: Vec<NextCard>,
-    /// Cards that can start and can go to a session: types with `pr_on_review`.
+    /// Cards that can start and can go to a session.
     agent: Vec<NextCard>,
     inbox: usize,
     events: Vec<EventLine>,
@@ -52,7 +52,7 @@ struct PlanLine {
     slug: String,
     title: String,
     /// `None` when its project's schemas could not be read (logged).
-    stats: Option<Counts>,
+    stats: Counts,
 }
 
 /// A plan's counts as the plan listing gives them, and its progress.
@@ -125,7 +125,7 @@ pub async fn overview<S: Store>(app: &App<S>) -> Result<Overview, StoreError> {
             project: row.project,
             slug: row.slug,
             title: row.title,
-            stats: stats.map(Counts::from),
+            stats: Counts::from(stats),
         })
         .collect();
     let next = board::next(&read, &owner, None, None).await?;

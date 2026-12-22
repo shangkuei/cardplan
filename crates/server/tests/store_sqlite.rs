@@ -115,8 +115,8 @@ fn rules(stored: &str) -> Vec<RuleDef> {
 async fn seeded_workflows_match_the_core_builtins() {
     let store = store_at(&temp_db()).await;
     for wf in Workflow::builtins() {
-        let states: Vec<(String, String, String, bool, bool, Vec<RuleDef>)> = sqlx::query(
-            "SELECT s.key, s.label, s.class, s.is_initial, s.is_review, s.rules FROM workflow_state s
+        let states: Vec<(String, String, String, bool, Vec<RuleDef>)> = sqlx::query(
+            "SELECT s.key, s.label, s.class, s.is_initial, s.rules FROM workflow_state s
                JOIN workflow w ON w.id = s.workflow_id WHERE w.name = ?1 ORDER BY s.ord",
         )
         .bind(wf.name())
@@ -124,7 +124,7 @@ async fn seeded_workflows_match_the_core_builtins() {
         .await
         .unwrap()
         .iter()
-        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), rules(r.get(5))))
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), rules(r.get(4))))
         .collect();
         let want: Vec<_> = wf
             .states()
@@ -136,7 +136,6 @@ async fn seeded_workflows_match_the_core_builtins() {
                     s.label.clone(),
                     s.class.as_str().to_owned(),
                     initial,
-                    s.review,
                     s.rules.clone(),
                 )
             })
@@ -187,6 +186,83 @@ async fn before(name: &str) -> (SqliteStore, String) {
     }
     let next = std::fs::read_to_string(&files[at]).unwrap();
     (store, next)
+}
+
+#[tokio::test]
+async fn behaviours_of_types_become_workflows_and_who_handles_them() {
+    let (store, migration) = before("0009_rules_replace_behaviours.sql").await;
+    exec(
+        &store,
+        r#"INSERT INTO workflow (id, name) VALUES (9, 'custom');
+           INSERT INTO project (id, slug, name, created_at) VALUES
+             (1, 'demo', 'Demo', 't'), (2, 'other', 'Other', 't');
+           INSERT INTO plan (id, project_id, slug, title, workflow_id, created_at, updated_at)
+             SELECT p.column1, p.column2, p.column3, 'P', w.id, 't', 't' FROM workflow w,
+                    (VALUES (1, 1, 'p1', 'merge'), (2, 1, 'p2', 'deferrable'),
+                            (3, 1, 'p3', 'custom'), (4, 2, 'x', 'merge')) p
+              WHERE w.name = p.column4;
+           INSERT INTO plan_workflow (plan_id, type, workflow_id)
+             SELECT 2, 'kept', id FROM workflow WHERE name = 'deferrable';
+           INSERT INTO schema_def (project_id, plan_id, name, body, updated_at) VALUES
+             (1, NULL, 'type', '{"types": {
+               "code": {"schemas": ["extra"], "behaviours": ["pr_on_review"]},
+               "a-b.c": {"behaviours": [{"name": "pr_on_review", "settings": {"stage": "review"}}]},
+               "decide": {"behaviours": ["decision_on_done"], "preamble": "preamble"},
+               "kept": {"behaviours": ["pr_on_review"]},
+               "op": {"schemas": []}, "bad": 3}}', 't'),
+             (1, 1, 'type', '{"types": {"local": {"behaviours": ["pr_on_review"]}}}', 't'),
+             (1, NULL, 'extra', '{"properties": {"behaviours": {"type": "string"}}}', 't'),
+             (2, NULL, 'type', '{"types": 3}', 't');"#,
+    )
+    .await;
+    exec(&store, &migration).await;
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT m.plan_id, m.type, w.name FROM plan_workflow m
+           JOIN workflow w ON w.id = m.workflow_id ORDER BY m.plan_id, m.type",
+    )
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    let rows: Vec<(i64, &str, &str)> = rows
+        .iter()
+        .map(|(plan, ty, name)| (*plan, ty.as_str(), name.as_str()))
+        .collect();
+    // No built-in is `merge` with decisions, and a custom workflow has no counterpart.
+    assert_eq!(
+        rows,
+        [
+            (1, "a-b.c", "merge-pr"),
+            (1, "code", "merge-pr"),
+            (1, "kept", "merge-pr"),
+            (1, "local", "merge-pr"),
+            (2, "a-b.c", "deferrable-pr"),
+            (2, "code", "deferrable-pr"),
+            (2, "decide", "deferrable-decide"),
+            (2, "kept", "deferrable"),
+        ]
+    );
+    let bodies: Vec<String> = sqlx::query_scalar("SELECT body FROM schema_def ORDER BY id")
+        .fetch_all(store.pool())
+        .await
+        .unwrap();
+    let bodies: Vec<Value> = bodies
+        .iter()
+        .map(|b| serde_json::from_str(b).unwrap())
+        .collect();
+    assert_eq!(
+        bodies,
+        [
+            json!({"types": {
+                "code": {"schemas": ["extra"], "handled_by": "session"},
+                "a-b.c": {"handled_by": "session"},
+                "decide": {"preamble": "preamble", "handled_by": "owner"},
+                "kept": {"handled_by": "session"},
+                "op": {"schemas": [], "handled_by": "owner"}, "bad": 3}}),
+            json!({"types": {"local": {"handled_by": "session"}}}),
+            json!({"properties": {"behaviours": {"type": "string"}}}),
+            json!({"types": 3}),
+        ]
+    );
 }
 
 #[tokio::test]
