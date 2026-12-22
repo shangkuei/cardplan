@@ -33,7 +33,7 @@ pub fn edit(env: &Env, value: &Value) -> Result<Saved, Failure> {
     let path = temp_path(env);
     let written = write_new(&path, value)?;
     // As git does: an editor that returns at once leaves the file unchanged.
-    eprintln!("Waiting for your editor to close the file...");
+    errln!("Waiting for your editor to close the file...");
     let outcome = match command(editor, &path).status() {
         Err(e) => Err(format!("cannot run the editor `{editor}`: {e}")),
         Ok(s) if !s.success() => Err(format!("the editor `{editor}` exited with {s}")),

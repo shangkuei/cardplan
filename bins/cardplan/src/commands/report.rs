@@ -189,7 +189,7 @@ pub fn send(api: &dyn Api, file: &CardFile, report: &Report) -> Result<Reported,
             let (primed, warnings) =
                 session::prime(api, file, &report.card, report.claim.as_deref())?;
             for warning in warnings {
-                eprintln!("warning: {warning}");
+                errln!("warning: {warning}");
             }
             // The read may have kept or dropped the claim id.
             kept = file.read()?;
@@ -332,7 +332,7 @@ fn replay(api: &dyn Api, file: &CardFile, kept: &Pending) -> Result<Reported, Fa
     );
     let settled = settle(api, file, kept, &card, answer, None, true);
     let not_run = || {
-        eprintln!(
+        errln!(
             "This command was not run: a write still to be sent for {} went first ({}).",
             card.full(),
             session::summary(&kept.summary)
@@ -421,11 +421,11 @@ fn settle(
     let (status, body) = match answer {
         Answer::Unknown { reason } => {
             match write {
-                Some(write) => eprintln!(
+                Some(write) => errln!(
                     "The write's outcome is unknown ({reason}). {kept_line} Where this machine's state is gone, run this exact line again with the same token instead:\n  {}",
                     write::rerun_line(api.server().as_str(), write, &pending.write_id, None)
                 ),
-                None => eprintln!("The write's outcome is still unknown ({reason}). {kept_line}"),
+                None => errln!("The write's outcome is still unknown ({reason}). {kept_line}"),
             }
             return Err(Failure::Unknown);
         }
@@ -434,7 +434,7 @@ fn settle(
             if !resend {
                 drop_pending(file, pending, false)?;
             } else {
-                eprintln!("{kept_line}");
+                errln!("{kept_line}");
             }
             return Err(Failure::Local(reason));
         }
@@ -446,7 +446,7 @@ fn settle(
         if !resend && !(200..300).contains(&status) {
             drop_pending(file, pending, false)?;
         } else {
-            eprintln!("{kept_line}");
+            errln!("{kept_line}");
         }
         return Err(Failure::Local(format!(
             "{} answered {status} without cardplan's JSON, so this is not cardplan's answer: check the server address",
@@ -457,7 +457,7 @@ fn settle(
     match status {
         200..=299 => {
             let Some(versions) = value["versions"].as_object() else {
-                eprintln!("{kept_line}");
+                errln!("{kept_line}");
                 return Err(super::card::not_cardplan());
             };
             let sent: Value = serde_json::from_str(&pending.body).unwrap_or(Value::Null);
@@ -515,7 +515,7 @@ fn settle(
             };
             // A replay ends with its answer, like any other definite one.
             if write.is_none() {
-                eprintln!("{message}");
+                errln!("{message}");
                 return Ok(Err((status, value)));
             }
             Err(Failure::Local(message))
@@ -523,22 +523,22 @@ fn settle(
         // Not applied; a first send is run again by hand, a kept write stays kept.
         401 | 429 if !resend => {
             drop_pending(file, pending, false)?;
-            eprintln!("The write was not applied and is not kept: run the command again.");
+            errln!("The write was not applied and is not kept: run the command again.");
             Ok(Err((status, value)))
         }
         401 | 429 => {
-            eprintln!("{kept_line}");
+            errln!("{kept_line}");
             Ok(Err((status, value)))
         }
         // The body did not reach the server whole: a kept write is still to be sent.
         400 if code == "body_invalid" && resend => {
-            eprintln!("{kept_line}");
+            errln!("{kept_line}");
             Ok(Err((status, value)))
         }
         _ => {
             drop_pending(file, pending, false)?;
             if code == "version_conflict" {
-                eprintln!(
+                errln!(
                     "The card changed since the version kept here: run `cardplan prime {}` to read it again.",
                     card.full()
                 );

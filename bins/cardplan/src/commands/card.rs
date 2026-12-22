@@ -118,7 +118,7 @@ pub fn view(
                         } else {
                             "refuses a --where value"
                         };
-                        eprintln!(
+                        errln!(
                             "warning: plan {} {why}; skipped",
                             output::cell(&Value::from(p.plan.as_str()))
                         );
