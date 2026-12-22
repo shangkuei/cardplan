@@ -1,5 +1,6 @@
 //! Card reads: a plan's cards with filters, and one card.
 
+use super::plugins;
 use super::schema::TYPE;
 use super::status::{card_of, data_schemas, edge_of, end_of, types_of};
 use super::token::{Caller, ReadScope};
@@ -7,9 +8,9 @@ use crate::store::index::{card_ref, normalize};
 use crate::store::{
     CardHead, ProjectSchemas, ReadStore, Reject, Rejection, SchemaRow, Scope, StoreError,
 };
-use cardplan_core::module::{BUILTIN_ORDER, Blocked, LinkEnd, blocks};
+use cardplan_core::module::{BUILTIN_ORDER, Blocked, LinkEnd, Registry, TypeConfig, blocks};
 use cardplan_core::readiness::{CardStatus, LinkTarget, Readiness, readiness};
-use cardplan_core::schema::{FieldType, ScalarType};
+use cardplan_core::schema::{FieldType, Format, ScalarType};
 use cardplan_core::workflow::StateClass;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -117,6 +118,7 @@ pub(super) fn readable(caller: &Caller, project: &str, set: &ProjectSchemas) -> 
 /// The cards of `project`'s plan `plan` that pass `filters`, by id, as clients see them.
 pub async fn plan_cards<S: ReadStore>(
     store: &S,
+    registry: &Registry,
     caller: &Caller,
     project: &str,
     plan: &str,
@@ -127,12 +129,14 @@ pub async fn plan_cards<S: ReadStore>(
         Err(r) => return Ok(Err(r)),
     };
     let plan_id = plan_id.ok_or_else(|| StoreError::Internal("a plan without an id".into()))?;
-    listing(store, caller, project, &set, plan_id, filters).await
+    listing(store, registry, caller, project, &set, plan_id, filters).await
 }
 
 /// [`plan_cards`] for a plan already reached: `set` is its project's schemas.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn listing<S: ReadStore>(
     store: &S,
+    registry: &Registry,
     caller: &Caller,
     project: &str,
     set: &ProjectSchemas,
@@ -154,6 +158,7 @@ pub(super) async fn listing<S: ReadStore>(
     for (path, raw) in &filters.index {
         let found = index_value(
             store,
+            registry,
             &rows,
             plan_id,
             project,
@@ -388,8 +393,10 @@ pub(super) fn link_json(
 /// The index value a filter on `path` looks up, from the client's `raw` text: a card
 /// code becomes its id (`None` when no card in a plan of `readable` has it), a data field's value is read by the
 /// field's merged type. A path outside the plan's indexed paths is `field_not_indexed`.
+#[allow(clippy::too_many_arguments)]
 async fn index_value<S: ReadStore>(
     store: &S,
+    registry: &Registry,
     rows: &[&SchemaRow],
     plan: i64,
     project: &str,
@@ -417,6 +424,17 @@ async fn index_value<S: ReadStore>(
     let Some((schema, field)) = path.split_once('.') else {
         return not_indexed();
     };
+    if registry.plugin(schema).is_some() {
+        // Type settings that do not parse leave the plan without the plugin, logged.
+        let types = types_of(rows, Some(plan)).unwrap_or_else(|m| {
+            eprintln!("cardplan-server: type settings of plan {plan} do not parse: {m}");
+            TypeConfig::default()
+        });
+        return match plugins::indexed_type(registry, &types, path) {
+            Some(ty) => Ok(filter_value(path, raw, ty, None)),
+            None => not_indexed(),
+        };
+    }
     let listed = rows
         .iter()
         .any(|r| r.plan_id.is_none() && r.name == schema && r.name != TYPE);
@@ -437,10 +455,22 @@ async fn index_value<S: ReadStore>(
     else {
         return not_indexed();
     };
-    let (scalar, format) = match def.ty {
-        FieldType::Scalar(t) => (t, def.format),
-        FieldType::Array(t) => (t, def.items.format),
+    let format = match def.ty {
+        FieldType::Scalar(_) => def.format,
+        FieldType::Array(_) => def.items.format,
     };
+    Ok(filter_value(path, raw, def.ty, format))
+}
+
+/// The index value of the filter `raw` on a field of type `ty`: a list is filtered by one
+/// of its values.
+fn filter_value(
+    path: &str,
+    raw: &str,
+    ty: FieldType,
+    format: Option<Format>,
+) -> Result<Option<String>, Rejection> {
+    let (FieldType::Scalar(scalar) | FieldType::Array(scalar)) = ty;
     let at = format!("?f.{path}");
     let value = match scalar {
         // A time in another offset finds the moment it names.
@@ -460,16 +490,16 @@ async fn index_value<S: ReadStore>(
                 .and_then(|n| normalize(&n))
         }
     };
-    Ok(match value {
+    match value {
         Some(v) => Ok(Some(v)),
         None => Err(invalid(
             &at,
             &match format {
                 Some(f) => format!("expected a value of format {}", f.as_str()),
-                None => format!("expected a value of type {}", def.ty),
+                None => format!("expected a value of type {ty}"),
             },
         )),
-    })
+    }
 }
 
 /// The cards of the project of `heads` (all in one project) that `heads` reference

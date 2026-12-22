@@ -229,6 +229,11 @@ fn refuses_index_paths_outside_the_plugin_namespace() {
     assert_eq!(
         err,
         [
+            // It has no schema, so no field either.
+            RegistryError::IndexPathNotAField {
+                module: "extra".into(),
+                path: "extra.ok".into()
+            },
             RegistryError::IndexPathOutsideNamespace {
                 module: "extra".into(),
                 path: "plan.lane".into()

@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    Behaviour, CardModule, Operation, ReadSpec, RulePlace, SettingsIssue, builtin, valid_name,
+    Behaviour, CardModule, ModuleType, Operation, ReadSpec, RulePlace, SettingsIssue, builtin,
+    valid_name,
 };
 use crate::card::VERSION_KEY;
 use crate::schema::{RESERVED_NAMES, token};
@@ -39,6 +40,8 @@ pub enum RegistryError {
     SchemaNotOwn(String),
     /// An index path not under the module's own `<name>.` namespace.
     IndexPathOutsideNamespace { module: String, path: String },
+    /// A plugin's index path that names no plain field of its schema.
+    IndexPathNotAField { module: String, path: String },
     /// A plugin that asks for a read of the link graph.
     LinkRead(String),
     /// A plugin whose schema carries no version: its data could not be edited.
@@ -144,6 +147,15 @@ impl Registry {
             for path in plugin.index_paths() {
                 if path.len() <= prefix.len() || !path.starts_with(&prefix) {
                     errors.push(RegistryError::IndexPathOutsideNamespace {
+                        module: name.into(),
+                        path: (*path).into(),
+                    });
+                } else if !plugin
+                    .schema()
+                    .and_then(|s| s.fields.iter().find(|f| f.name == &path[prefix.len()..]))
+                    .is_some_and(|f| matches!(f.ty, ModuleType::Plain(_)))
+                {
+                    errors.push(RegistryError::IndexPathNotAField {
                         module: name.into(),
                         path: (*path).into(),
                     });

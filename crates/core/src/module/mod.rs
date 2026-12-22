@@ -97,7 +97,8 @@ pub trait CardModule: Send + Sync + 'static {
         known_settings(&rule.settings, &[])
     }
 
-    /// The `card_index` paths this module writes, each under `<name>.`.
+    /// The `card_index` paths this module writes, each under `<name>.`. A plugin's are
+    /// `<name>.<field>`, for a field of its schema.
     fn index_paths(&self) -> &'static [&'static str] {
         &[]
     }
@@ -124,9 +125,14 @@ pub trait CardModule: Send + Sync + 'static {
     }
 
     /// The `card_index` rows for this module's value, only called when the
-    /// card has a value for the module's schema.
-    fn index_rows(&self, _value: &Value) -> Vec<IndexRow> {
-        vec![]
+    /// card has a value for the module's schema: one for each value of each field in
+    /// `index_paths`. The store reads a plugin's values from those fields itself.
+    fn index_rows(&self, value: &Value) -> Vec<IndexRow> {
+        let fields = self.index_paths().iter().filter_map(|path| {
+            let field = path.strip_prefix(self.name())?.strip_prefix('.')?;
+            Some((*path, value.get(field)?))
+        });
+        fields.flat_map(|(path, v)| value_rows(path, v)).collect()
     }
 
     /// A computed display value for read views; it cannot refuse a write.
@@ -425,6 +431,26 @@ impl Reject {
 pub struct IndexRow {
     pub path: String,
     pub value: Value,
+}
+
+/// The rows of a field's value at `path`: one per distinct value of a list, none for
+/// `null`.
+fn value_rows(path: &str, value: &Value) -> Vec<IndexRow> {
+    let values = match value {
+        Value::Array(items) => items.as_slice(),
+        Value::Null => &[],
+        v => std::slice::from_ref(v),
+    };
+    let mut out: Vec<IndexRow> = Vec::new();
+    for value in values {
+        if !out.iter().any(|r| r.value == *value) {
+            out.push(IndexRow {
+                path: path.to_owned(),
+                value: value.clone(),
+            });
+        }
+    }
+    out
 }
 
 /// A card as read views show it.
