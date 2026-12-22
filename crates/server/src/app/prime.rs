@@ -119,12 +119,13 @@ pub async fn prime<S: ReadStore>(
         .into_iter()
         .map(|(title, body)| json!({"title": title, "body": body}))
         .collect();
-    // Bad stored data on the card's type settings or a linked card makes every status
-    // write answer 500, so no move is offered.
+    // Bad stored data on the card's type settings, its workflow's rules or a linked card
+    // makes every status write answer 500, so no move is offered.
     let bad_start = link_targets(&head, LinkKind::Start)
         .filter_map(|id| others.get(&id))
         .any(|t| end_of(t, &rows, &[]).map_err(|m| bad_card(t, &m)).is_err());
-    let sound = types.is_ok() && schemas_ok && !unknown && !bad_source && !bad_start;
+    let rules_ok = registry.check_rules(&workflow).is_ok();
+    let sound = types.is_ok() && schemas_ok && rules_ok && !unknown && !bad_source && !bad_start;
     let writable = sound && !head.archived && !merged(&head) && plan.status != "archived";
     // A session writes to an active card only with its claim: it holds the card only when
     // it presents the claim id whose hash the card stores.

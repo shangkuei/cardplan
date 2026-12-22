@@ -224,6 +224,7 @@ async fn bad_values_are_refused() {
         (json!({"kicker": 3}), "/kicker"),
         (json!({"lede": "x".repeat(100_001)}), "/lede"),
         (json!({"workflow": "nope"}), "/workflow"),
+        (json!({"workflow": "deferrable-pr"}), "/workflow"),
         (json!({"lanes": {}}), "/lanes"),
         (
             json!({"lanes": [{"key": "a b", "title": "A"}]}),

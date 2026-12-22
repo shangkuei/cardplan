@@ -83,14 +83,17 @@ impl Registry {
         let used = |m: &dyn CardModule| {
             self.plugin(m.name()).is_none() || def.is_some_and(|d| d.uses(m.name()))
         };
-        let rules = rules_for(write, &old, &new);
-        // A stored rule whose plugin is gone must not be skipped in silence.
-        if let Some(r) = rules.iter().find(|r| self.rule_provider(&r.rule).is_none()) {
+        // A stored rule that is misplaced, malformed or of a plugin that is gone must not
+        // be skipped in silence, so no card moves by a workflow that has one.
+        if write.op == Operation::Status
+            && let Err(issues) = self.check_rules(write.workflow)
+        {
             return Err(HookError::Bug(format!(
-                "no module provides the workflow rule {}",
-                r.rule
+                "workflow {} has bad rules: {issues:?}",
+                write.workflow.name()
             )));
         }
+        let rules = rules_for(write, &old, &new);
         let checking: Vec<(&dyn CardModule, Vec<&Behaviour>, Vec<&RuleDef>)> = self
             .modules()
             .map(|m| {

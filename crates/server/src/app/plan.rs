@@ -494,10 +494,7 @@ pub(super) fn scalar_setting(
         "op_preamble" => next.op_preamble = long_text(value, &path, MAX_LONG_TEXT)?,
         "workflow" => match value.as_str() {
             // The stored workflow is no change, built in or not.
-            Some(w)
-                if w == stored.row.workflow
-                    || Workflow::builtins().iter().any(|b| b.name() == w) =>
-            {
+            Some(w) if w == stored.row.workflow || Workflow::for_plans().any(|b| b.name() == w) => {
                 next.workflow = w.to_owned();
             }
             _ => return Err(invalid(&path, "no such workflow")),
