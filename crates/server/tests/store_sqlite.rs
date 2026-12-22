@@ -885,6 +885,6 @@ async fn a_database_behind_the_migrations_does_not_start() {
     exec(&store, last).await;
     let secret = Secret::new("s".repeat(32)).unwrap();
     let started = start::sqlite(&path, LOCK_WAIT, secret, vec![]).await;
-    let err = started.err().expect("refused").to_string();
+    let err = started.err().unwrap().to_string();
     assert!(err.contains("run migrate first"), "{err}");
 }
