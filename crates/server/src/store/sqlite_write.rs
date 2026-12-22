@@ -281,12 +281,13 @@ async fn decide(
     let mut ref_chains = Vec::new();
     for (path, start) in &plan.ref_chains {
         let mut next: Option<i64> = match start {
-            RefStart::NamedBy(id) => {
+            None => None,
+            Some(RefStart::NamedBy(id)) => {
                 let row = q!("ref_next").bind(id).bind(path);
                 let row = row.fetch_optional(&mut *tx).await?;
                 row.map(|r| r.try_get(0)).transpose()?
             }
-            RefStart::Code(code) => q!("card_id_by_code")
+            Some(RefStart::Code(code)) => q!("card_id_by_code")
                 .bind(project)
                 .bind(code)
                 .fetch_optional(&mut *tx)
@@ -303,6 +304,10 @@ async fn decide(
                 }
             }
             chain.push(id);
+            // What the route's card names is the write's to change.
+            if base.card.as_ref().is_some_and(|c| c.id == id) {
+                break;
+            }
             let row = q!("ref_next").bind(id).bind(path);
             let row = row.fetch_optional(&mut *tx).await?;
             next = row.map(|r| r.try_get(0)).transpose()?;

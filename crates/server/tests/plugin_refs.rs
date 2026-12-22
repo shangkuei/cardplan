@@ -252,6 +252,13 @@ async fn an_edit_sees_the_cards_above_it_and_names_a_loop() {
     refused(&answer, "tree.loop");
     let round = json!(["demo/B1", "demo/A1", "demo/N1", "demo/B1"]);
     assert_eq!(answer.1["detail"]["path"], round);
+    // The way up ends at the written card, not at what it named before.
+    w.add("Z1", Value::Null).await;
+    w.up("B1", json!("Z1")).await;
+    refused(&w.up("B1", json!("A1")).await, "tree.loop");
+    let above = ["1 open", "3 open", "2 open"];
+    assert_eq!(w.last(), seen(Operation::Content, &above, &["3 open"]));
+    w.up("B1", Value::Null).await;
     let answer = w.up("B1", json!("B1")).await;
     refused(&answer, "tree.loop");
     assert_eq!(answer.1["detail"]["path"], json!(["demo/B1", "demo/B1"]));
@@ -333,6 +340,23 @@ async fn a_plan_file_is_checked_against_the_state_it_leaves() {
     let round = json!(["demo/A1", "demo/N2", "demo/N1", "demo/A1"]);
     assert_eq!(answer.1["detail"]["path"], round);
     assert_eq!(answer.1["detail"]["card"], "A1");
+
+    // A card the same file merges no longer counts below the one it names.
+    let add = card("N3", "N2");
+    let (status, answer) = w.apply(&format!("cards:\n{add}")).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let file = "cards:
+  - {code: N2, fields: {plan: {order: 3}}}
+  - {code: N3, fields: {lifecycle: {merged_into: A1}}}
+";
+    let (status, answer) = w.apply(file).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let checks = w.seen.lock().unwrap().clone();
+    let above = ["3 open", "1 open"];
+    assert_eq!(
+        checks[checks.len() - 2],
+        seen(Operation::Content, &above, &[])
+    );
 
     // An export holds the codes, and applies again with no change.
     let uri = "/api/v1/plans/demo/p1/export";
@@ -431,4 +455,13 @@ async fn a_card_above_or_below_with_bad_data_does_not_stop_a_write() {
         refused(&answer, "tree.loop");
         assert_eq!(answer.1["detail"]["path"], round, "{}", answer.1);
     }
+    // A session of plan `p1` is not told which card of `p2` is on the way.
+    let doing = json!({"to": "doing", "ifVersion": {"workflow": 2}});
+    let uri = "/api/v1/cards/demo/A1/status";
+    let answer =
+        w.s.send("POST", uri, Some(SESSION), Some("s1"), Some(doing));
+    let answer = answer.await;
+    refused(&answer, "tree.loop");
+    let round = json!(["demo/A1", "demo/N1", {"hidden": true}, "demo/A1"]);
+    assert_eq!(answer.1["detail"]["path"], round, "{}", answer.1);
 }

@@ -231,11 +231,11 @@ pub struct ReadPlan {
     /// followed from it into [`Snapshot::merge_chain`].
     pub merge_code: Option<String>,
     /// Card references to follow into [`Snapshot::ref_chains`]: an index path that holds
-    /// one card reference per card, and the first card.
-    pub ref_chains: Vec<(String, RefStart)>,
+    /// one card reference per card, and the first card, if there is one.
+    pub ref_chains: Vec<(String, Option<RefStart>)>,
     /// Card references to follow back into [`Snapshot::referrers`]: an index path and the
-    /// card its values name.
-    pub referrers: Vec<(String, i64)>,
+    /// card its values name, or `None` for a new card.
+    pub referrers: Vec<(String, Option<i64>)>,
     /// Cards whose reachable link subgraph to load; ids outside the route's project are
     /// left out.
     pub reachable_from: Vec<i64>,
@@ -387,7 +387,7 @@ pub struct Snapshot {
     /// Whether the plan of the [`ReadPlan::merge_code`] card is archived.
     pub merge_plan_archived: bool,
     /// For each of [`ReadPlan::ref_chains`], its path and the ids of the cards reached in
-    /// the route's project, first card first, up to one already reached. Their heads are
+    /// the route's project, first card first, up to the route's card or one already reached. Their heads are
     /// in [`Snapshot::cards`].
     pub ref_chains: Vec<(String, Vec<i64>)>,
     /// For each of [`ReadPlan::referrers`], its path and the ids of the cards of the

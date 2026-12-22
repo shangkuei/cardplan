@@ -118,19 +118,18 @@ pub(super) fn plan(
                     Some(value) => value.as_str().map(|code| RefStart::Code(code.into())),
                     None => head.map(|h| RefStart::NamedBy(h.id)),
                 };
-                reads.ref_chains.extend(start.map(|s| (path.into(), s)));
+                reads.ref_chains.push((path.into(), start));
             }
             ReadSpec::ReferrersByPath { path } => {
-                reads
-                    .referrers
-                    .extend(head.map(|h| (path.to_owned(), h.id)));
+                reads.referrers.push((path.into(), head.map(|h| h.id)));
             }
             _ => {}
         }
     }
 }
 
-/// The answers to the reads [`plan`] asked for on `ops`.
+/// The answers to the reads [`plan`] asked for on `ops`. One the snapshot lacks is left
+/// out, which the core refuses as a bug.
 pub(super) fn answers(registry: &Registry, ops: &[Operation], snapshot: &Snapshot) -> RefReads {
     let specs = specs(registry, ops);
     if specs.is_empty() {
@@ -140,12 +139,12 @@ pub(super) fn answers(registry: &Registry, ops: &[Operation], snapshot: &Snapsho
     let known = loaded.map(|c| (c.id, seen(c))).collect();
     let found = |read: &[(String, Vec<i64>)], path: &str| {
         let ids = read.iter().find(|(p, _)| p == path);
-        ids.map(|(_, ids)| ids.clone()).unwrap_or_default()
+        ids.map(|(_, ids)| ids.clone())
     };
     build(&specs, &known, |spec| match spec {
         ReadSpec::AncestorsByPath { path } => found(&snapshot.ref_chains, path),
         ReadSpec::ReferrersByPath { path } => found(&snapshot.referrers, path),
-        _ => vec![],
+        _ => None,
     })
 }
 
@@ -153,11 +152,11 @@ pub(super) fn answers(registry: &Registry, ops: &[Operation], snapshot: &Snapsho
 fn build(
     specs: &[ReadSpec],
     known: &BTreeMap<i64, RefCard>,
-    ids: impl Fn(ReadSpec) -> Vec<i64>,
+    ids: impl Fn(ReadSpec) -> Option<Vec<i64>>,
 ) -> RefReads {
     let mut out = RefReads::default();
     for spec in specs {
-        let ids = ids(*spec);
+        let Some(ids) = ids(*spec) else { continue };
         let cards = ids.iter().filter_map(|id| known.get(id));
         match spec {
             ReadSpec::AncestorsByPath { path } => out.ancestors.push(Ancestors {
@@ -278,13 +277,13 @@ impl Graph {
                     chain.push(*id);
                     next = to.get(id);
                 }
-                chain
+                Some(chain)
             }
             ReadSpec::ReferrersByPath { path } => {
                 let from = self.to[path].iter().filter(|(_, to)| **to == id);
-                from.map(|(from, _)| *from).collect()
+                Some(from.map(|(from, _)| *from).collect())
             }
-            _ => vec![],
+            _ => None,
         })
     }
 }
