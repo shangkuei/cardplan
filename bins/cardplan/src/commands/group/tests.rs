@@ -135,6 +135,8 @@ fn bad_edits_are_refused_here() {
         let message = refused(&args);
         assert!(message.contains(says), "{args:?}: {message}");
     }
+    let bad_id = ["group", "edit", "2", "--close", "--write-id=a b"];
+    assert!(prepared(&server, &bad_id).is_err());
     assert!(server.asked.borrow().is_empty());
     assert!(refused(&["group", "edit", "5", "--close"]).contains("no group 5"));
     // A new group needs a project from somewhere.
@@ -173,6 +175,12 @@ fn from_file_sends_the_saved_request() {
     let p = prepared(&server, &["group", "edit", "2", &from, "--write-id=w1"]).unwrap();
     assert_eq!(p.write.body, br#"{"closed":true,"ifVersion":{"group":7}}"#);
     assert_eq!(p.from_file.as_deref(), Some(file.as_path()));
+    let mut none = |_: &str| -> Result<Value, Failure> { panic!("a read") };
+    let add = parse(&["group", "add", &from, "--write-id=w1"]);
+    let p = prepare(&add.command, None, &mut none).unwrap().unwrap();
+    assert_eq!(p.write.path, "/api/v1/groups");
+    assert_eq!(p.write.body, br#"{"closed":true,"ifVersion":{"group":7}}"#);
+    assert_eq!(p.write.rerun, ["group", "add"]);
     assert!(server.asked.borrow().is_empty());
     std::fs::remove_file(file).unwrap();
 }
@@ -200,6 +208,7 @@ fn the_listing_asks_for_what_is_named_and_shows_each_group() {
             vec![
                 "ID",
                 "DIMENSION",
+                "ORDER",
                 "KEY",
                 "TITLE",
                 "FROM",
@@ -210,6 +219,7 @@ fn the_listing_asks_for_what_is_named_and_shows_each_group() {
             vec![
                 "1",
                 "cycle",
+                "1",
                 "2026-w51",
                 "Week 51",
                 "2026-12-14",
@@ -218,7 +228,7 @@ fn the_listing_asks_for_what_is_named_and_shows_each_group() {
                 "demo, other"
             ],
             vec![
-                "2", "cycle", "2026-w52", "Week 52", "-", "-", "open", "demo"
+                "2", "cycle", "2", "2026-w52", "Week 52", "-", "-", "open", "demo"
             ],
         ]
     );

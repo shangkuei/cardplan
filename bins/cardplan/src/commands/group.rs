@@ -42,6 +42,7 @@ pub fn view(command: &Command, get: &mut Get<'_>) -> Result<Option<View>, Failur
             &[
                 "ID",
                 "DIMENSION",
+                "ORDER",
                 "KEY",
                 "TITLE",
                 "FROM",
@@ -69,6 +70,7 @@ fn row(group: &Value) -> Vec<String> {
     vec![
         cell("id"),
         cell("dimension"),
+        cell("order"),
         cell("key"),
         cell("title"),
         cell("starts_on"),
@@ -116,7 +118,11 @@ fn version(get: &mut Get<'_>, id: u64) -> Result<u64, Failure> {
     let group = items(&listed, "groups")?
         .iter()
         .find(|g| g["id"].as_u64() == Some(id))
-        .ok_or_else(|| Failure::Local(format!("there is no group {id}; see `group ls`")))?;
+        .ok_or_else(|| {
+            Failure::Local(format!(
+                "there is no group {id} that this token reads; see `group ls`"
+            ))
+        })?;
     group["version"].as_u64().ok_or_else(not_cardplan)
 }
 
