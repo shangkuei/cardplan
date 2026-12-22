@@ -181,6 +181,23 @@ fn the_behaviours_state_setting_names_where_a_pr_is_required() {
 }
 
 #[test]
+fn a_pr_state_the_plans_workflow_lacks_asks_for_no_pr() {
+    let types = json!({"types": {"code": {"behaviours": [
+        {"name": "pr_on_review", "settings": {"state": "merged"}}]}}});
+    let run = |workflow: Workflow, to: &str| {
+        let case = Case {
+            workflow,
+            types: TypeConfig::parse(&types, &[]).unwrap(),
+            ..Case::status()
+        };
+        let old = card("code", "review", None, None);
+        case.run(&old, card("code", to, None, None))
+    };
+    run(Workflow::deferrable(), "done").unwrap();
+    assert_eq!(rejected(run(Workflow::merge(), "merged")), "pr_required");
+}
+
+#[test]
 fn pr_required_is_skipped_by_force_import_and_other_operations() {
     let old = card("code", "doing", None, None);
     for case in [
