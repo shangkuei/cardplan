@@ -6,10 +6,11 @@ use cardplan_core::content::{
 };
 use cardplan_core::error::Error;
 use cardplan_core::module::{
-    Caller, Edge, LinkEnd, LinkGraph, LinkKind, PlanSettings, Registry, TypeConfig, Writer,
+    Caller, Edge, LinkEnd, LinkGraph, LinkKind, PlanSettings, RECORD_DECISION, Registry,
+    TypeConfig, Writer,
 };
 use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
-use cardplan_core::workflow::Workflow;
+use cardplan_core::workflow::{RuleDef, Workflow};
 use serde_json::{Map, Value, json};
 
 fn types() -> TypeConfig {
@@ -588,6 +589,25 @@ fn decision_cards_and_archived_targets_take_no_merge() {
     assert_eq!(
         world.refused(merge_to(json!(7)), json!({"lifecycle": 1})).0,
         "card_archived"
+    );
+}
+
+#[test]
+fn a_card_whose_workflow_records_decisions_takes_no_merge() {
+    let mut world = World::new();
+    let mut def = world.workflow.to_def();
+    let done = def.states.iter_mut().find(|s| s.key == "done").unwrap();
+    done.rules.push(RuleDef {
+        rule: RECORD_DECISION.into(),
+        settings: Default::default(),
+    });
+    world.workflow = Workflow::new(def).unwrap();
+    assert_eq!(
+        world.refused(merge_to(json!(7)), json!({"lifecycle": 1})),
+        (
+            "field_invalid",
+            Some("/fields/lifecycle/merged_into".into())
+        )
     );
 }
 

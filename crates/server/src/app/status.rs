@@ -270,6 +270,7 @@ pub(super) fn workflow_from(rows: &WorkflowRows) -> Result<Workflow, String> {
             label: s.label.clone(),
             class,
             review: s.review,
+            rules: vec![],
         });
     }
     Workflow::new(WorkflowDef {
@@ -282,7 +283,12 @@ pub(super) fn workflow_from(rows: &WorkflowRows) -> Result<Workflow, String> {
             .map(|t| TransitionDef {
                 from: t.from.clone(),
                 to: t.to.clone(),
-                session_ok: t.session_ok,
+                by: if t.session_ok {
+                    vec![module::Caller::Session, module::Caller::Owner]
+                } else {
+                    vec![module::Caller::Owner]
+                },
+                rules: vec![],
             })
             .collect(),
     })
@@ -787,4 +793,36 @@ pub(super) fn link_changes(old: &[module::Link], new: &[module::Link]) -> Option
     }
     (!added.is_empty() || !removed.is_empty())
         .then(|| json!({ "added": added, "removed": removed }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{StateRow, TransitionRow};
+    use module::Caller::{Owner, Session};
+
+    #[test]
+    fn a_stored_transition_closed_to_sessions_is_the_owners() {
+        let state = |key: &str, class: &str| StateRow {
+            key: key.into(),
+            label: key.into(),
+            class: class.into(),
+            initial: key == "todo",
+            review: false,
+        };
+        let step = |from: &str, to: &str, session_ok| TransitionRow {
+            from: from.into(),
+            to: to.into(),
+            session_ok,
+        };
+        let workflow = workflow_from(&WorkflowRows {
+            name: "custom".into(),
+            states: vec![state("todo", "open"), state("done", "done")],
+            transitions: vec![step("todo", "done", false), step("done", "todo", true)],
+        })
+        .unwrap();
+        let allows = |from, to| [Session, Owner].map(|c| workflow.allows(from, to, c));
+        assert_eq!(allows("todo", "done"), [false, true]);
+        assert_eq!(allows("done", "todo"), [true, true]);
+    }
 }

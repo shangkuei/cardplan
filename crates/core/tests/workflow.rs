@@ -1,6 +1,7 @@
+use cardplan_core::module::Caller;
 use cardplan_core::workflow::{
-    Actor, Move, StateClass, StateDef, TransitionDef, TransitionError, Workflow, WorkflowDef,
-    WorkflowError,
+    ANY_STATE, Actor, Move, RuleDef, StateClass, StateDef, TransitionDef, TransitionError,
+    Workflow, WorkflowDef, WorkflowError,
 };
 
 fn state(key: &str, class: StateClass) -> StateDef {
@@ -9,14 +10,18 @@ fn state(key: &str, class: StateClass) -> StateDef {
         label: key.to_owned(),
         class,
         review: false,
+        rules: vec![],
     }
 }
 
-fn transition(from: &str, to: &str, session_ok: bool) -> TransitionDef {
+const BOTH: &[Caller] = &[Caller::Session, Caller::Owner];
+
+fn transition(from: &str, to: &str, by: &[Caller]) -> TransitionDef {
     TransitionDef {
         from: from.to_owned(),
         to: to.to_owned(),
-        session_ok,
+        by: by.to_vec(),
+        rules: vec![],
     }
 }
 
@@ -30,8 +35,8 @@ fn minimal_def() -> WorkflowDef {
         ],
         initial: "todo".to_owned(),
         transitions: vec![
-            transition("todo", "doing", true),
-            transition("doing", "done", false),
+            transition("todo", "doing", BOTH),
+            transition("doing", "done", &[Caller::Owner]),
         ],
     }
 }
@@ -181,7 +186,7 @@ fn deferrable_transitions_match_the_table_for_session_owner_and_force() {
 fn builtin_transitions_are_all_open_to_sessions() {
     for wf in Workflow::builtins() {
         assert!(
-            wf.transitions().iter().all(|t| t.session_ok),
+            wf.transitions().iter().all(|t| t.by == BOTH),
             "{}",
             wf.name()
         );
@@ -215,24 +220,32 @@ fn bad_transition_has_its_error_code() {
 }
 
 #[test]
-fn a_transition_closed_to_sessions_needs_force_even_for_the_owner() {
-    let wf = Workflow::new(minimal_def()).unwrap();
-    for actor in [Actor::Session, Actor::Owner] {
-        assert_eq!(
-            wf.check_transition("doing", "done", actor),
-            Err(TransitionError::BadTransition {
-                from: "doing".to_owned(),
-                to: "done".to_owned()
-            }),
-            "{actor:?}"
-        );
-    }
+fn a_transition_is_open_only_to_the_callers_it_names() {
+    let mut def = minimal_def();
+    def.transitions[0].by = vec![Caller::Session];
+    let wf = Workflow::new(def).unwrap();
+    let ok = |from, to, actor| wf.check_transition(from, to, actor).is_ok();
+    assert!(ok("todo", "doing", Actor::Session) && !ok("todo", "doing", Actor::Owner));
+    assert!(ok("doing", "done", Actor::Owner) && !ok("doing", "done", Actor::Session));
+    assert!(ok("todo", "doing", Actor::OwnerForce) && ok("doing", "done", Actor::OwnerForce));
+}
+
+#[test]
+fn a_transition_from_any_state_gives_way_to_one_that_names_the_state() {
+    let mut def = minimal_def();
+    def.states.push(state("dropped", StateClass::Parked));
+    def.transitions.push(transition(ANY_STATE, "dropped", BOTH));
+    def.transitions
+        .push(transition("doing", "dropped", &[Caller::Owner]));
+    let wf = Workflow::new(def).unwrap();
+    assert!(wf.allows("todo", "dropped", Caller::Session));
+    assert!(wf.allows("done", "dropped", Caller::Session));
+    assert!(!wf.allows("doing", "dropped", Caller::Session));
+    assert!(wf.allows("doing", "dropped", Caller::Owner));
+    assert!(wf.transition("dropped", "dropped").is_none());
     assert_eq!(
-        wf.check_transition("doing", "done", Actor::OwnerForce),
-        Ok(Move::Change {
-            from: StateClass::Active,
-            to: StateClass::Done
-        })
+        wf.check_transition("dropped", "dropped", Actor::Session),
+        Ok(Move::InPlace)
     );
 }
 
@@ -325,7 +338,7 @@ fn builtins_have_a_single_done_state() {
 #[test]
 fn rejects_a_transition_to_an_unknown_state() {
     let mut def = minimal_def();
-    def.transitions.push(transition("doing", "gone", true));
+    def.transitions.push(transition("doing", "gone", BOTH));
     assert_eq!(
         Workflow::new(def),
         Err(WorkflowError::UnknownTransitionState("gone".to_owned()))
@@ -335,7 +348,7 @@ fn rejects_a_transition_to_an_unknown_state() {
 #[test]
 fn rejects_a_transition_from_an_unknown_state() {
     let mut def = minimal_def();
-    def.transitions.push(transition("gone", "doing", true));
+    def.transitions.push(transition("gone", "doing", BOTH));
     assert_eq!(
         Workflow::new(def),
         Err(WorkflowError::UnknownTransitionState("gone".to_owned()))
@@ -345,7 +358,7 @@ fn rejects_a_transition_from_an_unknown_state() {
 #[test]
 fn rejects_a_transition_to_the_same_state() {
     let mut def = minimal_def();
-    def.transitions.push(transition("doing", "doing", true));
+    def.transitions.push(transition("doing", "doing", BOTH));
     assert_eq!(
         Workflow::new(def),
         Err(WorkflowError::SelfTransition("doing".to_owned()))
@@ -355,7 +368,8 @@ fn rejects_a_transition_to_the_same_state() {
 #[test]
 fn rejects_a_duplicate_transition() {
     let mut def = minimal_def();
-    def.transitions.push(transition("todo", "doing", false));
+    def.transitions
+        .push(transition("todo", "doing", &[Caller::Owner]));
     assert_eq!(
         Workflow::new(def),
         Err(WorkflowError::DuplicateTransition {
@@ -379,6 +393,56 @@ fn a_workflow_marks_its_review_states_and_only_active_ones() {
         assert_eq!(
             Workflow::new(def).unwrap_err(),
             WorkflowError::ReviewNotActive(key.into())
+        );
+    }
+}
+
+#[test]
+fn any_state_is_only_the_start_of_a_transition() {
+    let mut def = minimal_def();
+    def.transitions.push(transition("todo", ANY_STATE, BOTH));
+    assert_eq!(
+        Workflow::new(def),
+        Err(WorkflowError::UnknownTransitionState(ANY_STATE.to_owned()))
+    );
+    let mut def = minimal_def();
+    def.states.push(state(ANY_STATE, StateClass::Parked));
+    assert_eq!(Workflow::new(def), Err(WorkflowError::ReservedStateKey));
+}
+
+#[test]
+fn rejects_a_transition_nobody_may_take() {
+    let mut def = minimal_def();
+    def.transitions[1].by.clear();
+    assert_eq!(
+        Workflow::new(def),
+        Err(WorkflowError::NobodyMayTake {
+            from: "doing".to_owned(),
+            to: "done".to_owned()
+        })
+    );
+}
+
+#[test]
+fn rejects_one_rule_twice_in_one_place_but_not_with_other_settings() {
+    let rule = |field: &str| RuleDef {
+        rule: "require_field".to_owned(),
+        settings: [("field".to_owned(), field.into())].into_iter().collect(),
+    };
+    let with = |rules: Vec<RuleDef>| {
+        let mut on_state = minimal_def();
+        on_state.states[1].rules = rules.clone();
+        let mut on_move = minimal_def();
+        on_move.transitions[0].rules = rules;
+        [Workflow::new(on_state), Workflow::new(on_move)]
+    };
+    for wf in with(vec![rule("workflow.pr"), rule("workflow.note")]) {
+        wf.unwrap();
+    }
+    for wf in with(vec![rule("workflow.pr"), rule("workflow.pr")]) {
+        assert_eq!(
+            wf,
+            Err(WorkflowError::DuplicateRule("require_field".to_owned()))
         );
     }
 }

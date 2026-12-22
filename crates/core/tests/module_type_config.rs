@@ -581,11 +581,11 @@ fn behaviours_must_be_provided_and_take_their_settings() {
             ),
             (
                 at("e/behaviours/0/settings/a~1b"),
-                setting("not a setting of this behaviour")
+                setting("not a known setting")
             ),
             (
                 at("f/behaviours/0/settings/state"),
-                setting("not a setting of this behaviour")
+                setting("not a known setting")
             ),
         ]
     );

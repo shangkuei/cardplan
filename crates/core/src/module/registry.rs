@@ -1,8 +1,11 @@
 use std::collections::BTreeMap;
 
-use super::{Behaviour, CardModule, Operation, ReadSpec, builtin, valid_name};
+use super::{
+    Behaviour, CardModule, Operation, ReadSpec, RulePlace, SettingsIssue, builtin, valid_name,
+};
 use crate::card::VERSION_KEY;
-use crate::schema::RESERVED_NAMES;
+use crate::schema::{RESERVED_NAMES, token};
+use crate::workflow::Workflow;
 
 /// The built-in modules in hook order.
 pub const BUILTIN_ORDER: [&str; 7] = [
@@ -26,6 +29,8 @@ pub enum RegistryError {
     DuplicateName(String),
     /// Two modules provide one behaviour.
     DuplicateBehaviour(String),
+    /// A plugin's workflow rule not named `<plugin>.<name>`.
+    RuleOutsideNamespace { module: String, rule: String },
     /// A plugin named like a stored data schema.
     SchemaNameClash(String),
     /// A plugin named like a field of a stored data schema's layer.
@@ -36,6 +41,14 @@ pub enum RegistryError {
     IndexPathOutsideNamespace { module: String, path: String },
     /// A plugin that asks for a read of the link graph.
     LinkRead(String),
+}
+
+/// A workflow rule that its module, or the lack of one, refuses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleIssue {
+    /// Where it is in the workflow, such as `/states/2/rules/0/field`.
+    pub path: String,
+    pub detail: String,
 }
 
 /// A stored data schema, as the registry checks plugin names against it: its name
@@ -112,6 +125,14 @@ impl Registry {
                 }
             }
             let prefix = format!("{name}.");
+            for rule in plugin.rules() {
+                if !rule.strip_prefix(&prefix).is_some_and(valid_name) {
+                    errors.push(RegistryError::RuleOutsideNamespace {
+                        module: name.into(),
+                        rule: (*rule).into(),
+                    });
+                }
+            }
             for path in plugin.index_paths() {
                 if path.len() <= prefix.len() || !path.starts_with(&prefix) {
                     errors.push(RegistryError::IndexPathOutsideNamespace {
@@ -172,6 +193,48 @@ impl Registry {
         on.iter()
             .filter(|b| module.behaviours().contains(&b.name.as_str()))
             .collect()
+    }
+
+    /// The module that provides the workflow rule `name`.
+    pub fn rule_provider(&self, name: &str) -> Option<&dyn CardModule> {
+        self.modules().find(|m| m.rules().contains(&name))
+    }
+
+    /// Checks every rule of `workflow` with the module that provides it, and returns
+    /// every issue in the workflow's order.
+    pub fn check_rules(&self, workflow: &Workflow) -> Result<(), Vec<RuleIssue>> {
+        let states = workflow.states().iter().enumerate();
+        let states = states.map(|(i, s)| (format!("/states/{i}"), RulePlace::State(s), &s.rules));
+        let moves = workflow.transitions().iter().enumerate();
+        let moves = moves.map(|(i, t)| {
+            let at = format!("/transitions/{i}");
+            (at, RulePlace::Transition(t), &t.rules)
+        });
+        let mut issues = Vec::new();
+        for (at, place, rules) in states.chain(moves) {
+            for (i, rule) in rules.iter().enumerate() {
+                let path = format!("{at}/rules/{i}");
+                let found = match self.rule_provider(&rule.rule) {
+                    None => Err(SettingsIssue {
+                        key: "rule".into(),
+                        detail: "no module provides this rule".into(),
+                    }),
+                    Some(module) => module.check_rule(rule, place, workflow),
+                };
+                if let Err(SettingsIssue { key, detail }) = found {
+                    let path = match key.as_str() {
+                        "" => path,
+                        key => format!("{path}/{}", token(key)),
+                    };
+                    issues.push(RuleIssue { path, detail });
+                }
+            }
+        }
+        if issues.is_empty() {
+            Ok(())
+        } else {
+            Err(issues)
+        }
     }
 
     /// What every module asks to read for this write, without repeats.
