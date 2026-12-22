@@ -1327,3 +1327,49 @@ fn a_plan_file_applies_after_a_check_reruns_by_write_id_and_refuses_a_stale_file
     let shown: Value = serde_json::from_str(&s.ok(&["--json", "card", "show", "A1"])).unwrap();
     assert_eq!(shown["title"], "Changed");
 }
+
+#[test]
+fn a_group_shared_by_two_projects_round_trips() {
+    let s = serve();
+    s.ok(&["project", "add", "demo", "--repo", "demo/demo"]);
+    s.ok(&["project", "add", "other", "--repo", "demo/other"]);
+    let out = s.ok(&[
+        "group",
+        "add",
+        "cycle",
+        "2026-w52",
+        "--title",
+        "Week 52",
+        "--project",
+        "demo",
+        "--from",
+        "2026-12-21",
+        "--to",
+        "2026-12-27",
+    ]);
+    assert_eq!(out, "Added group 1\n");
+    s.ok(&[
+        "group",
+        "edit",
+        "1",
+        "--project",
+        "demo",
+        "--project",
+        "other",
+        "--unset",
+        "to",
+        "--close",
+    ]);
+    let listed: Value =
+        serde_json::from_str(&s.ok(&["--json", "group", "ls", "cycle", "--project", "other"]))
+            .unwrap();
+    let group = &listed["groups"][0];
+    assert_eq!(group["projects"], json!(["demo", "other"]));
+    assert_eq!(
+        (&group["starts_on"], &group["ends_on"], &group["closed"]),
+        (&json!("2026-12-21"), &json!(null), &json!(true))
+    );
+    let out = s.ok(&["group", "edit", "1", "--reopen"]);
+    assert_eq!(out, "Group 1 is as given; it is at version 3\n");
+    assert!(s.ok(&["group", "ls"]).contains("open"));
+}
