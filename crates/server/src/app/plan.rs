@@ -214,7 +214,7 @@ fn hidden(c: char) -> bool {
         || tag(c)
 }
 
-fn valid_key(key: &str) -> bool {
+pub(super) fn valid_key(key: &str) -> bool {
     !key.is_empty() && key.chars().count() <= MAX_KEY && !key.chars().any(hidden)
 }
 
@@ -397,14 +397,24 @@ pub(super) fn check_version(
     current: i64,
     required: bool,
 ) -> Result<(), Reject> {
+    check_version_of("plan", if_version, current, required)
+}
+
+/// [`check_version`] for a write whose `ifVersion` names its version `name`.
+pub(super) fn check_version_of(
+    name: &str,
+    if_version: Option<&Value>,
+    current: i64,
+    required: bool,
+) -> Result<(), Reject> {
     let versions = if_version_of(if_version.cloned())?;
-    let unknown: Vec<&String> = versions.keys().filter(|k| *k != "plan").collect();
+    let unknown: Vec<&String> = versions.keys().filter(|k| *k != name).collect();
     if !unknown.is_empty() {
         return Err(reject(400, "if_version_unknown", json!({"keys": unknown})));
     }
-    let Some(&if_version) = versions.get("plan") else {
+    let Some(&if_version) = versions.get(name) else {
         if required {
-            return Err(reject(400, "if_version_missing", json!({"keys": ["plan"]})));
+            return Err(reject(400, "if_version_missing", json!({"keys": [name]})));
         }
         return Ok(());
     };
@@ -413,8 +423,8 @@ pub(super) fn check_version(
             409,
             "version_conflict",
             json!({
-                "mismatches": [{"key": "plan", "expected": if_version, "actual": current}],
-                "versions": {"plan": current},
+                "mismatches": [{"key": name, "expected": if_version, "actual": current}],
+                "versions": {name: current},
             }),
         ));
     }
