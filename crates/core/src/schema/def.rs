@@ -336,7 +336,10 @@ pub(crate) fn check_keywords(field: &FieldDef, path: &str, issues: &mut Vec<Inco
         FieldType::Array(_) => None,
     };
     let not_for = |key: &str| issue_at(at(key), IncompatibleReason::KeywordNotForType(key.into()));
-    if field.max_length.is_some() && scalar != Some(ScalarType::String) {
+    // A format sets the length of what is stored, so a limit could only make the field
+    // impossible to fill.
+    if field.max_length.is_some() && (scalar != Some(ScalarType::String) || field.format.is_some())
+    {
         issues.push(not_for("maxLength"));
     }
     if field.max_items.is_some() && scalar.is_some() {

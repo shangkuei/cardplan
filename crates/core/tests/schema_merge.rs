@@ -310,9 +310,23 @@ fn layers_that_disagree_on_items_or_format_do_not_merge() {
         "due": {"type": "string", "format": "date"},
         "pick": {"type": "string", "enum": ["2026-12-31", "soon"]},
         "text": {"type": "string"},
+        "short": {"type": "string", "maxLength": 40},
+        "days_open": {"type": "string", "enum": ["2026-12-31"]},
         "n": {"type": "integer"}
     }}));
     for (field, layer, path, reason) in [
+        (
+            "short",
+            json!({"format": "date"}),
+            "maxLength",
+            R::KeywordNotForType("maxLength".into()),
+        ),
+        (
+            "days_open",
+            json!({"format": "date", "enum": ["2026-12-31", "soon"]}),
+            "enum/1",
+            R::BadEnumValue,
+        ),
         (
             "tags",
             json!({"items": {"enum": ["b"]}}),

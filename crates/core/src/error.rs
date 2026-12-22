@@ -106,7 +106,7 @@ pub enum IncompatibleReason {
     ReservedName,
     /// A field without a type, or a type outside the subset.
     BadType,
-    /// A keyword that does not apply to the field's type.
+    /// A keyword that does not apply to the field's type, or to a field with a `format`.
     KeywordNotForType(String),
     /// An `enum` value that does not match the field's type or `format`.
     BadEnumValue,

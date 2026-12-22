@@ -480,6 +480,7 @@ fn formats_and_item_options_must_fit_the_field() {
             "i": {"type": "string", "format": "date", "enum": ["2026-12-31", "soon"]},
             "j": {"type": "array", "items": {"type": "string", "format": "date", "enum": ["soon"]}},
             "k": {"type": "string", "items": {"enum": ["x"]}},
+            "m": {"type": "string", "format": "date", "maxLength": 40},
             "l": {"type": "string", "format": "date-time", "enum": ["2026-12-31T10:00:00.000Z", "2026-12-31T18:00:00+08:00"]}
         }}),
         Layer::Project,
@@ -503,6 +504,7 @@ fn formats_and_item_options_must_fit_the_field() {
             at("j/items/enum/0", R::BadEnumValue),
             at("k/items", R::UnsupportedKeyword("items".into())),
             at("l/enum/1", R::BadEnumValue),
+            at("m/maxLength", R::KeywordNotForType("maxLength".into())),
         ]
     );
 }
