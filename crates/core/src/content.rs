@@ -916,10 +916,13 @@ fn write_plugin(
     value: &Value,
 ) -> Result<(), ContentError> {
     let Some(schema) = registry.plugin(name).and_then(|m| m.schema()) else {
-        if value.is_null() && draft.live(name).is_some() {
-            return draft
-                .write_data_schema(name, value)
-                .map_err(ContentError::Invalid);
+        if value.is_null() {
+            return match draft.live(name) {
+                Some(_) => draft
+                    .write_data_schema(name, value)
+                    .map_err(ContentError::Invalid),
+                None => Ok(()),
+            };
         }
         return Err(ContentError::Invalid(Error::FieldInvalid(vec![
             FieldError {

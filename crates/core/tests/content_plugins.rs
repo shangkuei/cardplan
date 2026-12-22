@@ -288,6 +288,18 @@ fn a_type_change_clears_what_the_new_type_does_not_list() {
 }
 
 #[test]
+fn data_left_on_a_type_that_does_not_list_the_plugin_can_be_cleared() {
+    let mut card = new_card("plain", json!({})).unwrap().card;
+    card.fields
+        .insert("sprint".into(), json!({"_v": 1, "key": "s1"}));
+    let expected = ("/fields/sprint".to_owned(), FieldReason::Unknown);
+    let write = json!({"sprint": {"key": "s2"}});
+    assert_eq!(refused(change(&card, write)), expected);
+    let cleared = change(&card, json!({"sprint": null})).unwrap().card;
+    assert_eq!(cleared.fields["sprint"], json!({"_v": 2}));
+}
+
+#[test]
 fn data_of_a_plugin_without_a_schema_can_still_be_cleared() {
     // Held from when `loud` had a schema, and when the server had `gone`.
     for name in ["loud", "gone"] {
@@ -295,6 +307,11 @@ fn data_of_a_plugin_without_a_schema_can_still_be_cleared() {
         card.fields.insert(name.into(), json!({"_v": 1, "x": 1}));
         let cleared = change(&card, json!({ name: null })).unwrap().card;
         assert_eq!(cleared.fields[name], json!({"_v": 2}));
+        // Clearing again, or where there never was any, changes nothing.
+        let again = change(&cleared, json!({ name: null })).unwrap().card;
+        assert_eq!(again.fields, cleared.fields);
+        let new = new_card("code", json!({ name: null })).unwrap().card;
+        assert!(!new.fields.contains_key(name));
         let moved = change(&card, json!({"type": {"name": "plain"}, name: null}));
         assert_eq!(moved.unwrap().card.fields[name], json!({"_v": 2}));
     }

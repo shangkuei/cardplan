@@ -379,9 +379,9 @@ struct Out {
 
 /// The project's own schema layers must hold what the file's `project_schemas` holds:
 /// the same definition or a compatible superset of it, and for the type settings, every
-/// type of the file with the same schemas, behaviours and finish targets. Versions and
-/// preambles are not compared. Anything else is 422 `schema_mismatch`, listing each
-/// difference.
+/// type of the file with the same schemas, modules, behaviours and finish targets.
+/// Versions and preambles are not compared. Anything else is 422 `schema_mismatch`,
+/// listing each difference.
 fn check_project_schemas(snapshot: &Snapshot, value: &Value) -> Result<(), Reject> {
     let Value::Object(sent) = value else {
         return Err(invalid("/project_schemas", "expected a mapping"));

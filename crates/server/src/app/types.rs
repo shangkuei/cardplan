@@ -31,7 +31,7 @@ pub(super) fn decide(
         .map(|r| r.name.as_str())
         .collect();
 
-    // The layer itself: its shape, its schemas and its behaviours.
+    // The layer itself: its shape, its schemas, its modules and its behaviours.
     let outer = match plan {
         Some(_) => project.type_names(),
         None => vec![],
