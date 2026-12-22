@@ -651,4 +651,15 @@ mod tests {
             ["doing"]
         );
     }
+
+    #[test]
+    fn a_move_only_the_owner_may_make_is_not_offered_to_a_session() {
+        let mut def = Workflow::deferrable().to_def();
+        let finish = def.transitions.iter_mut().find(|t| t.to == "done").unwrap();
+        finish.by = vec![module::Caller::Owner];
+        let wf = Workflow::new(def).unwrap();
+        let next = |session| allowed_next(&wf, "review", &Readiness::Doing, false, session);
+        assert_eq!(next(true), ["doing"]);
+        assert_eq!(next(false), ["doing", "done"]);
+    }
 }
