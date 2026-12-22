@@ -203,3 +203,23 @@ async fn a_new_type_starts_the_card_again_when_its_workflow_lacks_the_state() {
     assert_eq!(c3["fields"]["workflow"]["state"], "todo");
     assert_eq!(c3["versions"]["workflow"], 1);
 }
+
+#[tokio::test]
+async fn an_apply_changes_only_the_workflows_it_names() {
+    let s = setup().await;
+    add(&s, "C1", "code", json!([])).await;
+    let apply = async |key: &str, file: &str| {
+        s.post_text("/api/v1/plans/demo/p/apply", &s.owner, Some(key), file)
+            .await
+    };
+    let workflows = async || read(&s, "plans/demo/p").await["plan"]["workflows"].clone();
+    let stored = workflows().await;
+    let (status, answer) = apply("a1", "plan: {workflows: {default: deferrable}}").await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(workflows().await, stored);
+    let (status, answer) = apply("a2", "plan: {workflows: {note: merge}}").await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let mut want = stored;
+    want["note"] = json!("merge");
+    assert_eq!(workflows().await, want);
+}

@@ -311,6 +311,13 @@ async fn an_owner_adds_a_plan_with_a_builtin_workflow() {
                              "later": 0, "closed": 0, "done": 0, "merged": 0, "unknown": 0});
     assert_eq!(list["plans"][2], listed);
 
+    // A workflow with rules can be the default too.
+    let ruled = json!({"project": "demo", "slug": "p4", "title": "Fourth",
+                       "workflows": {"default": "merge-pr"}});
+    let (status, plan) = s.post("/api/v1/plans", &s.owner, "w4", ruled).await;
+    assert_eq!(status, StatusCode::CREATED, "{plan}");
+    assert_eq!(plan["workflows"], json!({"default": "merge-pr"}));
+
     let dup =
         json!({"project": "demo", "slug": "p3", "title": "T", "workflows": {"default": "merge"}});
     let (status, err) = s.post("/api/v1/plans", &s.owner, "w2", dup).await;

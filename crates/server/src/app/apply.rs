@@ -483,7 +483,17 @@ impl ApplyLogic<'_> {
         };
         let mut next = stored_settings(plan);
         for (key, value) in sent {
-            scalar_setting(&mut next, plan, key, value, "/plan")?;
+            match value {
+                // An apply deletes no row: a type the file leaves out keeps its workflow.
+                Value::Object(sent) if key == "workflows" => {
+                    let mut all: Map<String, Value> = (plan.row.workflows.iter())
+                        .map(|(ty, name)| (ty.clone(), Value::from(name.as_str())))
+                        .collect();
+                    all.extend(sent.clone());
+                    scalar_setting(&mut next, plan, key, &Value::Object(all), "/plan")?;
+                }
+                _ => scalar_setting(&mut next, plan, key, value, "/plan")?,
+            }
         }
         let key_of = |a: &Section, b: &Section| a.key == b.key;
         for (part, stored, slot) in [
@@ -533,7 +543,8 @@ impl ApplyLogic<'_> {
             .is_some_and(|c| !c.is_empty());
         if changed.contains(&"workflows") {
             if adds_cards {
-                return Err(reject(422, "workflow_locked", Value::Null));
+                let message = "a file with cards does not change the plan's workflows; change them first, without cards";
+                return Err(reject(422, "workflow_locked", json!({"message": message})));
             }
             check_workflows(work, &next.workflows)?;
         }

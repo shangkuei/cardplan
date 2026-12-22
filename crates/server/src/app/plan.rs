@@ -462,7 +462,7 @@ pub(super) fn stored_settings(stored: &PlanDetail) -> PlanSettings {
 }
 
 /// The workflows at `path`: `{default: name, <type>: name}`, whole. A name is a built-in
-/// workflow, or the one the type already follows.
+/// workflow, or the one the type already follows; a type left out follows the default.
 pub(super) fn workflows_setting(
     value: &Value,
     path: &str,
@@ -490,7 +490,10 @@ pub(super) fn workflows_setting(
             }
             match name.as_str() {
                 Some(name) if known(ty, name) => Ok((ty.clone(), name.to_owned())),
-                _ => Err(invalid(&at, "no such workflow")),
+                _ => Err(invalid(
+                    &at,
+                    "expected a built-in workflow, or the one the type follows",
+                )),
             }
         })
         .collect()
