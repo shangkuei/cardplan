@@ -12,12 +12,12 @@ const LINKS: &str = "/api/v1/cards/demo/A1/links";
 async fn setup() -> Server {
     let s = server().await;
     sqlx::query(
-        r#"INSERT INTO card (id, code, title, fields) VALUES
-             (6, 'A2', 'A2', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1},
+        r#"INSERT INTO card (id, title, fields) VALUES
+             (6, 'A2', '{"code": {"_v": 1, "value": "A2"}, "plan": {"_v": 1, "project_id": 1, "plan_id": 1},
                "type": {"_v": 1, "name": "op"}, "workflow": {"_v": 1, "state": "todo"},
                "lifecycle": {"_v": 1}, "links": {"_v": 1, "items": []},
                "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}'),
-             (7, 'Z1', 'Z1', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1},
+             (7, 'Z1', '{"code": {"_v": 1, "value": "Z1"}, "plan": {"_v": 1, "project_id": 1, "plan_id": 1},
                "type": {"_v": 1, "name": "op"}, "workflow": {"_v": 1, "state": "todo"},
                "lifecycle": {"_v": 2, "archived_at": "2026-12-10T09:00:00.000Z"},
                "links": {"_v": 1, "items": []},

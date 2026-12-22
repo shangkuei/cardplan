@@ -13,7 +13,7 @@ use sqlx::AssertSqlSafe;
 /// `phase`, state, links and lifecycle beyond the defaults.
 fn card(id: i64, code: &str, plan: i64, kind: &str, state: &str, extra: &str) -> String {
     format!(
-        r#"({id}, '{code}', 'Title {code}', json_patch('{{"plan": {{"_v": 1, "project_id": 1, "plan_id": {plan}}},
+        r#"({id}, 'Title {code}', json_patch('{{"code": {{"_v": 1, "value": "{code}"}}, "plan": {{"_v": 1, "project_id": 1, "plan_id": {plan}}},
              "type": {{"_v": 1, "name": "{kind}"}}, "workflow": {{"_v": 1, "state": "{state}"}},
              "lifecycle": {{"_v": 1}}, "links": {{"_v": 1, "items": []}},
              "audit": {{"updated_at": "2026-12-10T08:00:00.000Z"}}}}', '{extra}'))"#
@@ -84,7 +84,7 @@ async fn setup() -> Server {
         r#"UPDATE card SET fields = json_set(fields, '$.plan.lane', 'b') WHERE id = 1"#.to_owned(),
     ];
     sql.push(format!(
-        "INSERT INTO card (id, code, title, fields) VALUES {}",
+        "INSERT INTO card (id, title, fields) VALUES {}",
         rows.join(", ")
     ));
     for statement in sql {
@@ -227,7 +227,7 @@ async fn targets_outside_the_swept_plans_are_found_in_every_project() {
         "INSERT INTO plan (id, project_id, slug, title, workflow_id, status, created_at, updated_at)
            VALUES (5, 2, 'old', 'Old', 1, 'archived', 't', 't')"
             .to_owned(),
-        format!("INSERT INTO card (id, code, title, fields) VALUES {}", rows.join(", ")),
+        format!("INSERT INTO card (id, title, fields) VALUES {}", rows.join(", ")),
     ] {
         sqlx::query(AssertSqlSafe(statement.clone()))
             .execute(s.store.pool())
@@ -316,7 +316,7 @@ async fn a_link_to_a_card_of_another_project_resolves_to_nothing() {
         )
         .replace("\"project_id\": 1", "\"project_id\": 2"),
     ] {
-        let statement = format!("INSERT INTO card (id, code, title, fields) VALUES {statement}");
+        let statement = format!("INSERT INTO card (id, title, fields) VALUES {statement}");
         sqlx::query(AssertSqlSafe(statement))
             .execute(s.store.pool())
             .await
@@ -388,7 +388,7 @@ async fn plans_count_their_cards_by_readiness() {
         card(15, "B3", 2, "code", "deferred", "{}"),
     ];
     let statement = format!(
-        "INSERT INTO card (id, code, title, fields) VALUES {}",
+        "INSERT INTO card (id, title, fields) VALUES {}",
         rows.join(", ")
     );
     sqlx::query(AssertSqlSafe(statement))
@@ -436,7 +436,7 @@ async fn bad_stored_data_counts_as_unknown_and_bad_type_settings_change_nothing(
         ),
     ];
     let statement = format!(
-        "INSERT INTO card (id, code, title, fields) VALUES {}",
+        "INSERT INTO card (id, title, fields) VALUES {}",
         rows.join(", ")
     );
     sqlx::query(AssertSqlSafe(statement))

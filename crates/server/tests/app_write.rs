@@ -44,8 +44,8 @@ async fn seeded() -> (SqliteStore, PathBuf) {
         "INSERT INTO token (id, actor, hash, scope, created_at) VALUES
            (1, 'owner', x'01', 'owner', 't'), (2, 'sess', x'02', 'session', 't')",
         "INSERT INTO token_scope (token_id, project_id, plan_id) VALUES (2, 1, 1)",
-        r#"INSERT INTO card (id, code, title, fields) VALUES (1, 'A1', 'Card A1', '{
-             "plan": {"_v": 1, "project_id": 1, "plan_id": 1, "lane": "1", "phase": null},
+        r#"INSERT INTO card (id, title, fields) VALUES (1, 'Card A1', '{
+             "code": {"_v": 1, "value": "A1"}, "plan": {"_v": 1, "project_id": 1, "plan_id": 1, "lane": "1", "phase": null},
              "type": {"_v": 1, "name": "code"},
              "workflow": {"_v": 1, "state": "todo"},
              "lifecycle": {"_v": 1, "archived_at": null, "merged_into": null},

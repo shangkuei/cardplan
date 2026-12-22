@@ -95,13 +95,13 @@ pub async fn seeded() -> (SqliteStore, String) {
         r#"INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at) VALUES
              (1, NULL, 'type', '{"types": {"code": {"schemas": ["extra"]}, "op": {"schemas": []}}}', 1, 't'),
              (1, NULL, 'extra', '{"properties": {"model": {"type": "string"}}}', 1, 't')"#,
-        r#"INSERT INTO card (id, code, title, fields) VALUES
-             (1, 'A1', 'A1', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1},
+        r#"INSERT INTO card (id, title, fields) VALUES
+             (1, 'A1', '{"code": {"_v": 1, "value": "A1"}, "plan": {"_v": 1, "project_id": 1, "plan_id": 1},
                "type": {"_v": 1, "name": "code"}, "workflow": {"_v": 1, "state": "todo"},
                "lifecycle": {"_v": 1}, "links": {"_v": 1, "items": []},
                "extra": {"_v": 1, "model": "m1"},
                "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}'),
-             (2, 'B1', 'B1', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 2},
+             (2, 'B1', '{"code": {"_v": 1, "value": "B1"}, "plan": {"_v": 1, "project_id": 1, "plan_id": 2},
                "type": {"_v": 1, "name": "code"}, "workflow": {"_v": 1, "state": "todo"},
                "lifecycle": {"_v": 1}, "links": {"_v": 1, "items": []},
                "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}')"#,

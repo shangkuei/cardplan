@@ -13,7 +13,7 @@ use cardplan_core::module::{
     BUILTIN_ORDER, Blocked, LinkEnd, ModuleType, Registry, TypeConfig, blocks,
 };
 use cardplan_core::readiness::{CardStatus, LinkTarget, Readiness, readiness};
-use cardplan_core::schema::{FieldType, Format, ScalarType};
+use cardplan_core::schema::{CODE_KEY, FieldType, Format, ScalarType};
 use cardplan_core::workflow::StateClass;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -603,6 +603,10 @@ pub(super) fn card_json(
     let mut fields = Map::new();
     if let Value::Object(all) = &head.fields {
         for (name, value) in all {
+            // The code stands beside the fields, not in them.
+            if name == CODE_KEY {
+                continue;
+            }
             if !BUILTIN_ORDER.contains(&name.as_str()) && card.is_tombstone(name) {
                 continue;
             }

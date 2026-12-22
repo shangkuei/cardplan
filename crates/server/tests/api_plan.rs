@@ -23,8 +23,8 @@ async fn detailed() -> common::Server {
         "INSERT INTO milestone (id, plan_id, code, title, body, lane_key) VALUES
            (3, 1, 'M0', 'Added last', NULL, NULL), (1, 1, 'M1', 'Device test', 'body', 'a'),
            (2, 2, 'M9', 'Other plan', NULL, NULL)",
-        "INSERT INTO card (id, code, title, fields) VALUES
-           (7, 'Z1', 'Z1', '{\"plan\": {\"_v\": 1, \"project_id\": 2, \"plan_id\": 3},
+        "INSERT INTO card (id, title, fields) VALUES
+           (7, 'Z1', '{\"code\": {\"_v\": 1, \"value\": \"Z1\"}, \"plan\": {\"_v\": 1, \"project_id\": 2, \"plan_id\": 3},
              \"type\": {\"_v\": 1, \"name\": \"code\"}, \"workflow\": {\"_v\": 1, \"state\": \"todo\"},
              \"lifecycle\": {\"_v\": 1}, \"links\": {\"_v\": 1, \"items\": []},
              \"audit\": {\"updated_at\": \"2026-12-10T08:00:00.000Z\"}}')",

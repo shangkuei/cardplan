@@ -29,6 +29,7 @@ const SESSION: i64 = 2;
 
 fn card_sql(id: i64, code: &str, plan: i64, ty: &str, state: &str, links: Value) -> String {
     let fields = json!({
+        "code": {"_v": 1, "value": code},
         "plan": {"_v": 1, "project_id": 1, "plan_id": plan, "lane": "1", "phase": null},
         "type": {"_v": 1, "name": ty},
         "workflow": {"_v": 1, "state": state},
@@ -36,9 +37,7 @@ fn card_sql(id: i64, code: &str, plan: i64, ty: &str, state: &str, links: Value)
         "links": {"_v": 1, "items": links},
         "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}
     });
-    format!(
-        "INSERT INTO card (id, code, title, fields) VALUES ({id}, '{code}', 'Card {code}', '{fields}')"
-    )
+    format!("INSERT INTO card (id, title, fields) VALUES ({id}, 'Card {code}', '{fields}')")
 }
 
 /// Project `demo`: plan p1 (merge workflow) and p2 (deferrable). Owner token 1, session

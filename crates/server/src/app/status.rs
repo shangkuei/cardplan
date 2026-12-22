@@ -178,7 +178,6 @@ pub(super) fn card_of(head: &CardHead) -> Result<Card, String> {
     let title_v = u64::try_from(head.title_v).map_err(|e| e.to_string())?;
     Ok(Card {
         id: head.id,
-        code: head.code.clone(),
         title: head.title.clone(),
         title_v,
         fields: fields.clone(),

@@ -151,13 +151,13 @@ async fn incompatible_changes_are_refused() {
 
 /// An archived card (B3) and a card merged into B1 (B4), both in p2, of a type that
 /// lists `extra`, and with no field values: conformance checks still cover them.
-const ARCHIVED_AND_MERGED: &str = r#"INSERT INTO card (id, code, title, fields) VALUES
-     (4, 'B3', 'B3', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 2},
+const ARCHIVED_AND_MERGED: &str = r#"INSERT INTO card (id, title, fields) VALUES
+     (4, 'B3', '{"code": {"_v": 1, "value": "B3"}, "plan": {"_v": 1, "project_id": 1, "plan_id": 2},
        "type": {"_v": 1, "name": "code"}, "workflow": {"_v": 1, "state": "todo"},
        "lifecycle": {"_v": 1, "archived_at": "2026-12-10T09:00:00.000Z"},
        "links": {"_v": 1, "items": []},
        "audit": {"updated_at": "2026-12-10T09:00:00.000Z"}}'),
-     (5, 'B4', 'B4', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 2},
+     (5, 'B4', '{"code": {"_v": 1, "value": "B4"}, "plan": {"_v": 1, "project_id": 1, "plan_id": 2},
        "type": {"_v": 1, "name": "code"}, "workflow": {"_v": 1, "state": "todo"},
        "lifecycle": {"_v": 1, "merged_into": 2}, "links": {"_v": 1, "items": []},
        "audit": {"updated_at": "2026-12-10T09:00:00.000Z"}}')"#;
@@ -168,8 +168,8 @@ async fn a_plan_extension_must_fit_the_cards_it_applies_to() {
     let narrow = json!({"definition": {"properties": {}, "required": ["model"]}, "ifVersion": 0});
     // B2 in p2 is of a type without the schema, so it does not count.
     sqlx::query(
-        r#"INSERT INTO card (id, code, title, fields) VALUES
-             (3, 'B2', 'B2', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 2},
+        r#"INSERT INTO card (id, title, fields) VALUES
+             (3, 'B2', '{"code": {"_v": 1, "value": "B2"}, "plan": {"_v": 1, "project_id": 1, "plan_id": 2},
                "type": {"_v": 1, "name": "op"}, "workflow": {"_v": 1, "state": "todo"},
                "lifecycle": {"_v": 1}, "links": {"_v": 1, "items": []},
                "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}')"#,
@@ -514,6 +514,7 @@ async fn listings_merge_the_layers_and_follow_the_read_scope() {
     assert_eq!(
         names(&list),
         [
+            ("code", "builtin"),
             ("plan", "builtin"),
             ("type", "builtin"),
             ("workflow", "builtin"),
@@ -525,18 +526,18 @@ async fn listings_merge_the_layers_and_follow_the_read_scope() {
         ]
         .map(|(a, b)| (a.to_owned(), b.to_owned()))
     );
-    let extra_def = &list["schemas"][7]["definition"];
+    let extra_def = &list["schemas"][8]["definition"];
     assert_eq!(
         extra_def["properties"]["model"],
         json!({"type": "string", "enum": ["m1"]})
     );
     assert_eq!(
-        list["schemas"][6]["definition"]["types"]["code"]["schemas"],
+        list["schemas"][7]["definition"]["types"]["code"]["schemas"],
         json!(["extra"])
     );
     let (_, project) = s.get("/api/v1/schemas/demo", SESSION).await;
     assert_eq!(
-        project["schemas"][7]["definition"]["properties"]["model"],
+        project["schemas"][8]["definition"]["properties"]["model"],
         json!({"type": "string"})
     );
     for (uri, token, code) in [
@@ -771,7 +772,7 @@ async fn dates_and_list_options_are_listed_and_checked_on_cards() {
     assert_eq!(status, StatusCode::OK, "{answer}");
     let (_, list) = s.get("/api/v1/schemas/demo/plans/p1", SESSION).await;
     assert_eq!(
-        list["schemas"][7]["definition"]["properties"],
+        list["schemas"][8]["definition"]["properties"],
         dated()["properties"]
     );
 

@@ -449,8 +449,9 @@ async fn links_from_other_plans_are_read_and_bad_link_items_are_left_out() {
         "INSERT INTO plan (id, project_id, slug, title, workflow_id, created_at, updated_at)
          SELECT 90, 3, 'side', 'Side', workflow_id, 't', 't' FROM plan WHERE slug = 'main'",
         // X in another plan starts after S1, and holds items that do not parse.
-        "INSERT INTO card (id, code, title, fields)
-         SELECT 900, 'X1', 'X1', json_object(
+        "INSERT INTO card (id, title, fields)
+         SELECT 900, 'X1', json_object(
+           'code', json_object('_v', 1, 'value', 'X1'),
            'plan', json_object('_v', 1, 'project_id', 3, 'plan_id', 90),
            'type', json_object('_v', 1, 'name', 'code'),
            'workflow', json_object('_v', 1, 'state', 'todo'),
@@ -610,7 +611,7 @@ impl CardModule for Pager {
         "pager"
     }
     fn on_change(&self, ctx: &WriteContext<'_>) -> Result<Vec<Effect>, Reject> {
-        let text = format!("{} moved", ctx.card.code);
+        let text = format!("{} moved", ctx.card.code());
         let kind = InboxKind::Todo;
         let moved = ctx.old.state != ctx.new.state;
         Ok(moved

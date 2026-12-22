@@ -2,7 +2,6 @@
 //! owner's). A namespace is shared by every project; a number taken once, released or
 //! not, is never issued again.
 
-use super::create::valid_code;
 use super::inbox::parse as empty_body;
 use super::project::{
     BLANK, ZWJ, ZWNJ, body, ignorable, invalid, tag, valid_slug, variation_selector,
@@ -14,6 +13,7 @@ use crate::store::{
     Base, CardRef, Change, Decision, EventRow, NumberItem, Outcome, ReadPlan, ReadStore, Reject,
     ReservationRow, Scope, Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
 };
+use cardplan_core::card::valid_code;
 use cardplan_core::reservation::normalize_key;
 use serde_json::{Value, json};
 

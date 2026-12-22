@@ -3,7 +3,7 @@ use serde_json::Value;
 use super::LinkKind;
 use crate::card::{Card, VERSION_KEY, stored_version};
 use crate::error::{Error, FieldError, FieldReason, VersionMismatch};
-use crate::schema::{FieldType, ScalarType, token};
+use crate::schema::{CODE_KEY, FieldType, ScalarType, token};
 
 /// A schema defined in code by a module.
 #[derive(Debug, PartialEq, Eq)]
@@ -54,6 +54,12 @@ const fn field(
 }
 
 use ScalarType::{Integer, Number, String as Str};
+
+pub(super) static CODE: ModuleSchema = ModuleSchema {
+    name: CODE_KEY,
+    versioned: true,
+    fields: &[field("value", Str, false, true)],
+};
 
 pub(super) static PLAN: ModuleSchema = ModuleSchema {
     name: "plan",
@@ -122,7 +128,7 @@ pub(super) static AUDIT: ModuleSchema = ModuleSchema {
 
 /// The schema of a built-in module, by name.
 pub fn builtin_schema(name: &str) -> Option<&'static ModuleSchema> {
-    [&PLAN, &TYPE, &WORKFLOW, &LIFECYCLE, &LINKS, &AUDIT]
+    [&CODE, &PLAN, &TYPE, &WORKFLOW, &LIFECYCLE, &LINKS, &AUDIT]
         .into_iter()
         .find(|s| s.name == name)
 }

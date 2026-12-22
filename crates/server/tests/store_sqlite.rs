@@ -4,7 +4,7 @@ use cardplan_server::store::{
     AdminStore, CardHead, Edge, ReadStore, Reads, SqliteStore, StoreError, index_rows,
 };
 use serde_json::{Value, json};
-use sqlx::Row;
+use sqlx::{AssertSqlSafe, Row};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -58,6 +58,7 @@ async fn seeded() -> SqliteStore {
 
 fn fields(project: i64, plan: i64, state: &str, links: Value) -> Value {
     json!({
+        "code": {"_v": 1, "value": "X"},
         "plan": {"_v": 1, "project_id": project, "plan_id": plan, "lane": "1", "phase": null},
         "type": {"_v": 1, "name": "code"},
         "workflow": {"_v": 1, "state": state},
@@ -68,10 +69,10 @@ fn fields(project: i64, plan: i64, state: &str, links: Value) -> Value {
     })
 }
 
-async fn put_card(store: &SqliteStore, id: i64, code: &str, fields: Value) {
-    sqlx::query("INSERT INTO card (id, code, title, fields) VALUES (?1, ?2, ?3, ?4)")
+async fn put_card(store: &SqliteStore, id: i64, code: &str, mut fields: Value) {
+    fields["code"] = json!({"_v": 1, "value": code});
+    sqlx::query("INSERT INTO card (id, title, fields) VALUES (?1, ?2, ?3)")
         .bind(id)
-        .bind(code)
         .bind(format!("Card {code}"))
         .bind(fields.to_string())
         .execute(store.pool())
@@ -509,6 +510,7 @@ async fn generated_columns_follow_fields() {
     assert_eq!((a.class.as_deref(), a.archived), (Some("open"), false));
 
     let mut f = fields(1, 1, "review", json!([]));
+    f["code"]["value"] = json!("A1");
     f["lifecycle"]["archived_at"] = json!("2026-12-11T00:00:00.000Z");
     sqlx::query("UPDATE card SET fields = ?1 WHERE id = 1")
         .bind(f.to_string())
@@ -529,7 +531,7 @@ async fn generated_columns_follow_fields() {
     );
 
     // The plan must belong to the card's project.
-    let bad = sqlx::query("INSERT INTO card (code, title, fields) VALUES ('X', 'X', ?1)")
+    let bad = sqlx::query("INSERT INTO card (title, fields) VALUES ('X', ?1)")
         .bind(fields(2, 1, "todo", json!([])).to_string())
         .execute(store.pool())
         .await;
@@ -537,7 +539,7 @@ async fn generated_columns_follow_fields() {
     // Missing derived values are refused.
     let mut f = fields(1, 1, "todo", json!([]));
     f["audit"] = json!({});
-    let bad = sqlx::query("INSERT INTO card (code, title, fields) VALUES ('Y', 'Y', ?1)")
+    let bad = sqlx::query("INSERT INTO card (title, fields) VALUES ('Y', ?1)")
         .bind(f.to_string())
         .execute(store.pool())
         .await;
@@ -745,5 +747,116 @@ async fn the_pool_holds_a_read_per_connection_up_to_its_set_size() {
     }
     for read in &held {
         read.card("demo", "A1").await.unwrap();
+    }
+}
+
+/// Every migration before the one that moves the code into the fields, then `sql`, then
+/// that migration.
+async fn move_codes(sql: &str) -> (sqlx::SqlitePool, Result<(), sqlx::Error>) {
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(temp_db())
+        .create_if_missing(true)
+        .foreign_keys(true);
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .unwrap();
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../migrations/sqlite");
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    files.sort();
+    let at = files
+        .iter()
+        .position(|p| p.ends_with("0007_card_code_module.sql"))
+        .unwrap();
+    let run = async |sql: String| {
+        sqlx::raw_sql(AssertSqlSafe(sql))
+            .execute(&pool)
+            .await
+            .map(|_| ())
+    };
+    for file in &files[..at] {
+        run(std::fs::read_to_string(file).unwrap()).await.unwrap();
+    }
+    run(sql.to_owned()).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let moved = sqlx::raw_sql(AssertSqlSafe(std::fs::read_to_string(&files[at]).unwrap()))
+        .execute(&mut *tx)
+        .await
+        .map(|_| ());
+    match &moved {
+        Ok(()) => tx.commit().await.unwrap(),
+        Err(_) => tx.rollback().await.unwrap(),
+    }
+    (pool, moved)
+}
+
+const OLD_CARDS: &str = r#"
+    INSERT INTO project (id, slug, name, created_at) VALUES (1, 'demo', 'Demo', 't');
+    INSERT INTO plan (id, project_id, slug, title, workflow_id, created_at, updated_at)
+      VALUES (1, 1, 'p1', 'P1', 2, 't', 't');
+    INSERT INTO card (id, code, title, fields) VALUES
+      (1, 'A1', 'First', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1},
+         "type": {"_v": 1, "name": "code"}, "workflow": {"_v": 3, "state": "todo"},
+         "audit": {"updated_at": "t"}}'),
+      (2, 'A2', 'Second', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1},
+         "type": {"_v": 1, "name": "code"}, "workflow": {"_v": 1, "state": "todo"},
+         "audit": {"updated_at": "t"}}');
+    INSERT INTO card_index VALUES (1, 'extra.model', 'm');
+"#;
+
+#[tokio::test]
+async fn the_code_of_a_stored_card_moves_into_its_fields() {
+    let (pool, moved) = move_codes(OLD_CARDS).await;
+    moved.unwrap();
+    let rows: Vec<(i64, String, String)> =
+        sqlx::query_as("SELECT id, code, fields FROM card ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let codes: Vec<(i64, &str)> = rows.iter().map(|r| (r.0, r.1.as_str())).collect();
+    assert_eq!(codes, [(1, "A1"), (2, "A2")]);
+    let fields: Value = serde_json::from_str(&rows[0].2).unwrap();
+    assert_eq!(fields["code"], json!({"_v": 1, "value": "A1"}));
+    assert_eq!(fields["workflow"], json!({"_v": 3, "state": "todo"}));
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM card_index")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, 1);
+    // A code stays unique in its project, and every card has one.
+    for (change, refused) in [
+        (
+            "UPDATE card SET fields = json_set(fields, '$.code.value', 'A1') WHERE id = 2",
+            "UNIQUE constraint failed: card.project_id, card.code",
+        ),
+        (
+            "UPDATE card SET fields = json_remove(fields, '$.code') WHERE id = 2",
+            "NOT NULL constraint failed: card.code",
+        ),
+    ] {
+        let err = sqlx::query(change).execute(&pool).await.unwrap_err();
+        assert!(err.to_string().contains(refused), "{err}");
+    }
+}
+
+#[tokio::test]
+async fn a_data_schema_named_code_stops_the_move_and_keeps_its_data() {
+    for sql in [
+        "INSERT INTO schema_def (project_id, name, body, updated_at)
+           VALUES (1, 'code', '{\"properties\": {}}', 't');",
+        "UPDATE card SET fields = json_set(fields, '$.code', json('{\"_v\": 2, \"x\": 1}'))
+           WHERE id = 2;",
+    ] {
+        let (pool, moved) = move_codes(&format!("{OLD_CARDS}{sql}")).await;
+        assert!(moved.is_err());
+        let code: String = sqlx::query_scalar("SELECT code FROM card WHERE id = 2")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(code, "A2");
     }
 }
