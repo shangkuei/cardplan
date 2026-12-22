@@ -55,8 +55,8 @@ impl Registry {
     /// module's `on_change`, then their own-field changes on `draft`, then
     /// `validate` by every module and data schema on the final draft, then
     /// the index rows. The first refusal in that order wins. A plugin takes part when
-    /// the card's type lists it; one that guards every type also checks and validates
-    /// the other cards.
+    /// the card's type lists it; one that guards every type, or whose workflow rule
+    /// applies to the write, also checks and validates the other cards.
     pub fn run(
         &self,
         write: &Write<'_>,
