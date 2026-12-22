@@ -22,7 +22,7 @@ fn rows_path(plan: &PlanRef, rows: &str) -> String {
 
 /// The array a listing gives under `key`, or an error when the answer is not
 /// cardplan's.
-fn items<'a>(listed: &'a Value, key: &str) -> Result<&'a [Value], Failure> {
+pub(super) fn items<'a>(listed: &'a Value, key: &str) -> Result<&'a [Value], Failure> {
     listed[key]
         .as_array()
         .map(Vec::as_slice)
@@ -163,9 +163,7 @@ fn version(get: &mut Get<'_>, plan: &PlanRef, given: Option<u64>) -> Result<u64,
     }
 }
 
-/// The edit body of `set` (the flags given) and `unset` (the keys cleared, each to
-/// `cleared(key)`), with the plan's version; refuses an edit that names nothing, or a
-/// key both set and cleared.
+/// The edit body of [`changes`], with the plan's version.
 fn edit_body(
     set: Map<String, Value>,
     unset: &[String],
@@ -175,6 +173,22 @@ fn edit_body(
     plan: &PlanRef,
     if_version: Option<u64>,
 ) -> Result<Value, Failure> {
+    let mut b = changes(set, unset, allowed, cleared)?;
+    b.insert(
+        "ifVersion".into(),
+        json!({ "plan": version(get, plan, if_version)? }),
+    );
+    Ok(Value::Object(b))
+}
+
+/// What an edit changes: `set` (the flags given) and `unset` (the keys cleared, each to
+/// `cleared(key)`); refuses an edit that names nothing, or a key both set and cleared.
+pub(super) fn changes(
+    set: Map<String, Value>,
+    unset: &[String],
+    allowed: &[&str],
+    cleared: impl Fn(&str) -> Value,
+) -> Result<Map<String, Value>, Failure> {
     let mut b = set;
     for key in unset {
         if !allowed.contains(&key.as_str()) {
@@ -195,15 +209,11 @@ fn edit_body(
             "name a change with a field flag or --unset; nothing was sent".into(),
         ));
     }
-    b.insert(
-        "ifVersion".into(),
-        json!({ "plan": version(get, plan, if_version)? }),
-    );
-    Ok(Value::Object(b))
+    Ok(b)
 }
 
 /// The fields of `pairs` that are given, as text.
-fn given(pairs: &[(&str, &Option<String>)]) -> Map<String, Value> {
+pub(super) fn given(pairs: &[(&str, &Option<String>)]) -> Map<String, Value> {
     pairs
         .iter()
         .filter_map(|(k, v)| {

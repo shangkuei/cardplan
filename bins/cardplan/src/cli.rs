@@ -55,6 +55,9 @@ pub enum Command {
     /// A plan's findings (test results).
     #[command(subcommand)]
     Finding(FindingCommand),
+    /// Named groups of cards, such as cycles, that projects share.
+    #[command(subcommand)]
+    Group(GroupCommand),
     /// Cards.
     #[command(subcommand)]
     Card(CardCommand),
@@ -776,6 +779,101 @@ pub enum FindingCommand {
             value_name = "FILE",
             requires = "write_id",
             conflicts_with_all = ["item", "result", "said", "card", "unset", "if_version"]
+        )]
+        from_file: Option<PathBuf>,
+        #[command(flatten)]
+        write: WriteOpts,
+    },
+}
+
+/// The fields `group add` and `group edit` both take.
+#[derive(Debug, Args)]
+pub struct GroupFields {
+    /// A project the group is open to; repeat it for each. An edit replaces the whole
+    /// list; a new group without it is open to the default project.
+    #[arg(long = "project", value_name = "PROJECT")]
+    pub projects: Vec<String>,
+    /// What the group is about.
+    #[arg(long)]
+    pub body: Option<String>,
+    /// The first day.
+    #[arg(long, value_name = "YYYY-MM-DD")]
+    pub from: Option<String>,
+    /// The last day.
+    #[arg(long, value_name = "YYYY-MM-DD")]
+    pub to: Option<String>,
+    /// Its place in the dimension; a new group goes last when left out.
+    #[arg(long, value_name = "N")]
+    pub order: Option<u64>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum GroupCommand {
+    /// Add a group (owner). A rerun sends a saved request: `--from-file` only.
+    Add {
+        /// What kind of group it is, such as cycle: a lowercase letter, then lowercase
+        /// letters, digits or `_`.
+        #[arg(required_unless_present = "from_file")]
+        dimension: Option<String>,
+        /// The group's key, such as 2026-w52, unique in the dimension across projects; it
+        /// never changes.
+        #[arg(required_unless_present = "from_file")]
+        key: Option<String>,
+        #[arg(long, required_unless_present = "from_file")]
+        title: Option<String>,
+        #[command(flatten)]
+        fields: GroupFields,
+        /// Send this request body as it is (what a rerun line names).
+        #[arg(
+            long,
+            value_name = "FILE",
+            requires = "write_id",
+            conflicts_with_all = [
+                "dimension", "key", "title", "projects", "body", "from", "to", "order",
+            ]
+        )]
+        from_file: Option<PathBuf>,
+        #[command(flatten)]
+        write: WriteOpts,
+    },
+    /// List the groups open to the projects you read, closed ones included.
+    Ls {
+        /// Only this dimension's groups, such as cycle.
+        dimension: Option<String>,
+        /// Only the groups open to this project.
+        #[arg(long, value_name = "PROJECT")]
+        project: Option<String>,
+    },
+    /// Edit group ID (owner): the fields given change, the rest stay. A rerun sends a
+    /// saved request: the id and `--from-file` only.
+    Edit {
+        /// The group's id, as `group ls` shows it.
+        id: u64,
+        #[arg(long)]
+        title: Option<String>,
+        #[command(flatten)]
+        fields: GroupFields,
+        /// Close the group.
+        #[arg(long)]
+        close: bool,
+        /// Open a closed group again.
+        #[arg(long, conflicts_with = "close")]
+        reopen: bool,
+        /// Clear body, from or to. Repeat it for each.
+        #[arg(long, value_name = "KEY")]
+        unset: Vec<String>,
+        /// The group's version; read from the server when left out.
+        #[arg(long, value_name = "V")]
+        if_version: Option<u64>,
+        /// Send this request body as it is (what a rerun line names).
+        #[arg(
+            long,
+            value_name = "FILE",
+            requires = "write_id",
+            conflicts_with_all = [
+                "title", "projects", "body", "from", "to", "order", "close", "reopen",
+                "unset", "if_version",
+            ]
         )]
         from_file: Option<PathBuf>,
         #[command(flatten)]
