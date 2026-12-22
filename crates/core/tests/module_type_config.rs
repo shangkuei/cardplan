@@ -1,5 +1,5 @@
 use cardplan_core::error::{Error, IncompatibleReason};
-use cardplan_core::module::{FinishLink, Preamble, Registry, TypeConfig, TypeUse};
+use cardplan_core::module::{CardModule, FinishLink, Preamble, Registry, TypeConfig, TypeUse};
 use serde_json::{Value, json};
 
 fn reasons(err: Error) -> Vec<(String, IncompatibleReason)> {
@@ -13,7 +13,7 @@ fn reasons(err: Error) -> Vec<(String, IncompatibleReason)> {
 fn parses_every_setting() {
     let config = TypeConfig::parse(
         &json!({"types": {
-            "code": {"schemas": ["invoice"], "preamble": "preamble",
+            "code": {"schemas": ["invoice"], "modules": ["cycle"], "preamble": "preamble",
                      "behaviours": ["pr_on_review"], "finish_targets": ["decide"]},
             "op": {"schemas": [], "preamble": "op_preamble", "behaviours": [],
                    "finish_targets": []},
@@ -25,6 +25,8 @@ fn parses_every_setting() {
 
     let code = config.get("code").unwrap();
     assert_eq!(code.schemas, ["invoice"]);
+    assert_eq!(code.modules, ["cycle"]);
+    assert_eq!(code.field_keys(), ["invoice", "cycle"]);
     assert_eq!(code.preamble, Some(Preamble::Preamble));
     assert_eq!(code.behaviour_names(), ["pr_on_review"]);
     assert_eq!(
@@ -50,6 +52,7 @@ fn optional_keys_default_to_empty() {
     let config = TypeConfig::parse(&json!({"types": {"task": {}}}), &[]).unwrap();
     let task = config.get("task").unwrap();
     assert!(task.schemas.is_empty());
+    assert!(task.modules.is_empty());
     assert!(task.behaviours.is_empty());
     assert_eq!(task.preamble, None);
     assert_eq!(task.finish_targets, None);
@@ -553,7 +556,7 @@ fn behaviours_must_be_provided_and_take_their_settings() {
         "op": {"behaviours": [{"name": "pr_on_review", "settings": {"stage": "done"}}]},
         "decide": {"behaviours": [{"name": "decision_on_done", "settings": {}}]},
     }});
-    config(ok).check_behaviours(None, &registry).unwrap();
+    config(ok).check_modules(None, &registry).unwrap();
 
     let bad = config(json!({"types": {
         "a": {"behaviours": ["swim"]},
@@ -567,7 +570,7 @@ fn behaviours_must_be_provided_and_take_their_settings() {
     let setting = |why: &str| IncompatibleReason::BadSetting(why.into());
     let at = |rest: &str| format!("/types/{rest}");
     assert_eq!(
-        reasons(bad.check_behaviours(None, &registry).unwrap_err()),
+        reasons(bad.check_modules(None, &registry).unwrap_err()),
         [
             (at("a/behaviours/0"), unknown("swim")),
             (at("b/behaviours/1"), unknown("fly")),
@@ -677,4 +680,89 @@ fn loosening_ignores_links_that_already_missed() {
         }],
     };
     assert_eq!(old.check_change(&new, None, &used, &all_conform), Ok(()));
+}
+
+/// A plugin `loud` with the behaviour `shout`.
+struct Loud;
+
+impl CardModule for Loud {
+    fn name(&self) -> &'static str {
+        "loud"
+    }
+    fn behaviours(&self) -> &'static [&'static str] {
+        &["shout"]
+    }
+}
+
+#[test]
+fn modules_must_be_registered_plugins_that_cover_the_behaviours() {
+    let registry = Registry::new(vec![Box::new(Loud)], &[]).unwrap();
+    let ok = json!({"types": {
+        "a": {"modules": ["loud"], "behaviours": ["shout", "pr_on_review"]},
+        "b": {"modules": ["loud"]},
+    }});
+    config(ok).check_modules(None, &registry).unwrap();
+
+    let bad = config(json!({"types": {
+        "a": {"modules": ["loud", "quiet"]},
+        "b": {"modules": ["workflow"]},
+        "c": {"behaviours": ["pr_on_review", "shout"]},
+    }}));
+    let err = bad.check_modules(Some("7"), &registry).unwrap_err();
+    let unknown = |m: &str| IncompatibleReason::UnknownModule(m.into());
+    assert_eq!(
+        reasons(err.clone()),
+        [
+            ("/types/a/modules/1".to_owned(), unknown("quiet")),
+            // A built-in module is always there and is not listed.
+            ("/types/b/modules/0".to_owned(), unknown("workflow")),
+            (
+                "/types/c/behaviours/1".to_owned(),
+                IncompatibleReason::ModuleNotListed("loud".into())
+            ),
+        ]
+    );
+    let Error::SchemaIncompatible(list) = err else {
+        unreachable!()
+    };
+    assert!(list.iter().all(|i| i.plan.as_deref() == Some("7")));
+}
+
+#[test]
+fn modules_are_a_list_of_distinct_names() {
+    for (value, path) in [
+        (json!("loud"), "/types/a/modules"),
+        (json!(["loud", "loud"]), "/types/a/modules/1"),
+        (json!([1]), "/types/a/modules/0"),
+    ] {
+        let err = TypeConfig::parse(&json!({"types": {"a": {"modules": value}}}), &[]);
+        assert_eq!(
+            reasons(err.unwrap_err()),
+            [(path.to_owned(), IncompatibleReason::Malformed)]
+        );
+    }
+}
+
+#[test]
+fn a_type_with_cards_may_add_a_module_but_not_drop_one() {
+    let with = |modules: Value| config(json!({"types": {"a": {"modules": modules}}}));
+    let used = TypeUse {
+        in_use: vec!["a".into()],
+        finish_links: vec![],
+    };
+    let (none, one, two) = (with(json!([])), with(json!(["x"])), with(json!(["y", "x"])));
+    none.check_change(&one, None, &used, &all_conform).unwrap();
+    one.check_change(&two, None, &used, &all_conform).unwrap();
+    assert_eq!(
+        reasons(
+            two.check_change(&one, None, &used, &all_conform)
+                .unwrap_err()
+        ),
+        [(
+            "/types/a/modules".to_owned(),
+            IncompatibleReason::ModuleRemoved("y".into())
+        )]
+    );
+    two.check_change(&none, None, &TypeUse::default(), &all_conform)
+        .unwrap();
 }

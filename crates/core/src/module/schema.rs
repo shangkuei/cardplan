@@ -133,6 +133,19 @@ pub fn write_builtin(card: &mut Card, schema: &ModuleSchema, request: &Value) ->
 }
 
 impl ModuleSchema {
+    /// Writes a request's value for a plugin's schema into `card`: field by field as
+    /// [`write_builtin`], and `null` clears the data and keeps its version. A card may
+    /// have no data: `null` and `{}` then change nothing.
+    pub(crate) fn write_plugin(&self, card: &mut Card, value: &Value) -> Result<(), Error> {
+        let live = card.live(self.name).is_some();
+        match value {
+            Value::Null if live => card.write_data_schema(self.name, value),
+            Value::Null => Ok(()),
+            Value::Object(o) if o.is_empty() && !live => Ok(()),
+            _ => self.write(card, value, false),
+        }
+    }
+
     pub(crate) fn write(&self, card: &mut Card, value: &Value, server: bool) -> Result<(), Error> {
         let path = format!("/fields/{}", self.name);
         let Some(request) = value.as_object() else {

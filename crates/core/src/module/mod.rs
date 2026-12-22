@@ -30,6 +30,9 @@ pub const DECISION_ON_DONE: &str = "decision_on_done";
 
 /// A card module: a built-in schema, a behaviour-only module or a plugin.
 /// Modules are pure: no clock, no randomness and no I/O.
+///
+/// The built-in modules serve every card. A plugin's write hooks run on the cards whose
+/// type lists it in `modules` (the type the write leaves the card with).
 pub trait CardModule: Send + Sync + 'static {
     /// The unique name; for a module with a schema, also its key in `fields`.
     fn name(&self) -> &'static str;
@@ -37,6 +40,13 @@ pub trait CardModule: Send + Sync + 'static {
     /// The schema this module owns, or `None` for a behaviour-only module.
     fn schema(&self) -> Option<&ModuleSchema> {
         None
+    }
+
+    /// Whether a plugin's `check` and `validate` also run on cards of types that do not
+    /// list it, to guard what other cards hold. There it sees no behaviours, and
+    /// `on_change` is not called.
+    fn every_type(&self) -> bool {
+        false
     }
 
     /// The behaviours this module provides, which type settings can turn on.

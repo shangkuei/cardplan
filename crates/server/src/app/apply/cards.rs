@@ -519,7 +519,9 @@ pub(super) fn cards(
                                     let schema = schemas.iter().find(|s| s.name == **k);
                                     let sent = schema
                                         .map_or_else(|| sent.clone(), |s| s.stored_form(sent));
-                                    differs(&current, k, &sent)
+                                    let merges =
+                                        builtin_schema(k).is_some() || registry.plugin(k).is_some();
+                                    differs(&current, k, &sent, merges)
                                 }
                             })
                             .collect(),
@@ -681,13 +683,13 @@ impl Ends<'_> {
     }
 }
 
-/// Whether a group sent for `card` differs from the stored one: a built-in group in any
-/// field it sends (fields merge), a data group as a whole (it replaces).
-fn differs(card: &Card, name: &str, sent: &Value) -> bool {
+/// Whether a group sent for `card` differs from the stored one: in any field it sends when
+/// its fields merge (`merges`: a built-in or a plugin's), else as a whole.
+fn differs(card: &Card, name: &str, sent: &Value, merges: bool) -> bool {
     let stored = card.live(name).cloned().unwrap_or(Value::Null);
     let field = |v: &Value, f: &str| v.get(f).cloned().unwrap_or(Value::Null);
-    match (builtin_schema(name), sent) {
-        (Some(_), Value::Object(m)) => m.iter().any(|(f, v)| field(&stored, f) != *v),
+    match sent {
+        Value::Object(m) if merges => m.iter().any(|(f, v)| field(&stored, f) != *v),
         _ => {
             let mut stored = stored;
             if let Value::Object(m) = &mut stored {

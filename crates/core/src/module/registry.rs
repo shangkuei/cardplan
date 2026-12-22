@@ -161,6 +161,12 @@ impl Registry {
             .collect()
     }
 
+    /// The plugin `name`.
+    pub fn plugin(&self, name: &str) -> Option<&dyn CardModule> {
+        self.modules()
+            .find(|m| m.name() == name && !BUILTIN_ORDER.contains(&name))
+    }
+
     /// The module that provides `behaviour`.
     pub fn provider(&self, behaviour: &str) -> Option<&dyn CardModule> {
         let name = self.behaviours.get(behaviour)?;

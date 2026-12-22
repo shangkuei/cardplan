@@ -433,6 +433,9 @@ impl CardModule for Refuser {
     fn name(&self) -> &'static str {
         "refuser"
     }
+    fn every_type(&self) -> bool {
+        true
+    }
     fn check(
         &self,
         _: &cardplan_core::module::WriteContext<'_>,

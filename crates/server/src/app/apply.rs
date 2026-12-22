@@ -426,6 +426,7 @@ fn check_project_schemas(snapshot: &Snapshot, value: &Value) -> Result<(), Rejec
                     None => Some("missing"),
                     Some(h)
                         if set(&h.schemas) != set(&def.schemas)
+                            || set(&h.modules) != set(&def.modules)
                             || !h.same_behaviours(def)
                             || targets(&h.finish_targets) != targets(&def.finish_targets) =>
                     {

@@ -54,7 +54,9 @@ impl Registry {
     /// each module's `check`, then `gates` (readiness and gates), then each
     /// module's `on_change`, then their own-field changes on `draft`, then
     /// `validate` by every module and data schema on the final draft, then
-    /// the index rows. The first refusal in that order wins.
+    /// the index rows. The first refusal in that order wins. A plugin takes part when
+    /// the card's type lists it; one that guards every type also checks and validates
+    /// the other cards.
     pub fn run(
         &self,
         write: &Write<'_>,
@@ -76,18 +78,20 @@ impl Registry {
                 )));
             }
         }
-        let on: &[Behaviour] = new
-            .type_name
-            .as_deref()
-            .and_then(|t| write.types.get(t))
-            .map(|d| d.behaviours.as_slice())
-            .unwrap_or_default();
-        let modules: Vec<(&dyn CardModule, Vec<&Behaviour>)> =
-            self.modules().map(|m| (m, self.active(m, on))).collect();
+        let def = new.type_name.as_deref().and_then(|t| write.types.get(t));
+        let on: &[Behaviour] = def.map(|d| d.behaviours.as_slice()).unwrap_or_default();
+        let used = |m: &dyn CardModule| {
+            self.plugin(m.name()).is_none() || def.is_some_and(|d| d.uses(m.name()))
+        };
+        let checking: Vec<(&dyn CardModule, Vec<&Behaviour>)> = self
+            .modules()
+            .filter(|m| used(*m) || m.every_type())
+            .map(|m| (m, if used(m) { self.active(m, on) } else { vec![] }))
+            .collect();
 
         let before = draft.clone();
         let candidate = context(write, &before, &old, &new);
-        for (module, behaviours) in &modules {
+        for (module, behaviours) in &checking {
             module.check(&WriteContext {
                 behaviours,
                 ..candidate
@@ -96,7 +100,7 @@ impl Registry {
         gates()?;
 
         let mut asked = Vec::new();
-        for (module, behaviours) in &modules {
+        for (module, behaviours) in checking.iter().filter(|(m, _)| used(*m)) {
             let ctx = WriteContext {
                 behaviours,
                 ..candidate
@@ -120,7 +124,7 @@ impl Registry {
 
         // The head holds only the title and checked fields, so `new` still fits the draft.
         let last = context(write, &draft, &old, &new);
-        for (module, behaviours) in &modules {
+        for (module, behaviours) in &checking {
             module.validate(&WriteContext { behaviours, ..last })?;
         }
         // Archiving leaves the data alone: a value an old schema let in does not stop it.
@@ -133,7 +137,7 @@ impl Registry {
         }
 
         let mut index_rows = Vec::new();
-        for module in self.modules() {
+        for module in self.modules().filter(|m| used(*m)) {
             let Some(value) = module.schema().and_then(|s| draft.live(s.name)) else {
                 continue;
             };

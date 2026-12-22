@@ -43,7 +43,7 @@ pub(super) fn decide(
     if let Err(e) = new.check_schemas(named.as_deref(), &data, &registry.plugin_names()) {
         return refuse(e);
     }
-    if let Err(e) = new.check_behaviours(named.as_deref(), registry) {
+    if let Err(e) = new.check_modules(named.as_deref(), registry) {
         return refuse(e);
     }
 
