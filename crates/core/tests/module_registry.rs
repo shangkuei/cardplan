@@ -336,51 +336,77 @@ fn a_plugins_schema_must_be_versioned() {
     );
 }
 
-#[test]
-fn an_index_path_names_a_plain_field_of_the_schema() {
-    struct Mixed(&'static [&'static str]);
-    const fn field(name: &'static str, ty: ModuleType) -> ModuleField {
-        ModuleField {
+/// A plugin `mixed` with one field per name and type, and index paths.
+struct Mixed(ModuleSchema, &'static [&'static str]);
+
+impl Mixed {
+    fn new(fields: &[(&'static str, ModuleType)], paths: &'static [&'static str]) -> Mixed {
+        let fields = fields.iter().map(|(name, ty)| ModuleField {
             name,
-            ty,
+            ty: *ty,
             nullable: true,
             server_managed: false,
             max_length: None,
-        }
+        });
+        let schema = ModuleSchema {
+            name: "mixed",
+            versioned: true,
+            fields: Vec::leak(fields.collect()),
+        };
+        Mixed(schema, paths)
     }
-    static MIXED: ModuleSchema = ModuleSchema {
-        name: "mixed",
-        versioned: true,
-        fields: &[
-            field(
-                "key",
-                ModuleType::Plain(FieldType::Scalar(ScalarType::String)),
-            ),
-            field("list", ModuleType::LinkItems),
-        ],
+}
+
+impl CardModule for Mixed {
+    fn name(&self) -> &'static str {
+        "mixed"
+    }
+    fn schema(&self) -> Option<&ModuleSchema> {
+        Some(&self.0)
+    }
+    fn index_paths(&self) -> &'static [&'static str] {
+        self.1
+    }
+}
+
+const TEXT: ModuleType = ModuleType::Plain(FieldType::Scalar(ScalarType::String));
+
+#[test]
+fn an_index_path_names_a_field_of_the_schema() {
+    let register = |paths| {
+        let plugin = Mixed::new(&[("key", TEXT)], paths);
+        Registry::new(vec![Box::new(plugin)], &[]).err()
     };
-    impl CardModule for Mixed {
-        fn name(&self) -> &'static str {
-            "mixed"
-        }
-        fn schema(&self) -> Option<&ModuleSchema> {
-            Some(&MIXED)
-        }
-        fn index_paths(&self) -> &'static [&'static str] {
-            self.0
-        }
-    }
-    assert!(Registry::new(vec![Box::new(Mixed(&["mixed.key"]))], &[]).is_ok());
-    let bad = &["mixed.list", "mixed.nope"];
+    assert_eq!(register(&["mixed.key"]), None);
     assert_eq!(
-        Registry::new(vec![Box::new(Mixed(bad))], &[]).err(),
+        register(&["mixed.nope"]),
+        Some(vec![RegistryError::IndexPathNotAField {
+            module: "mixed".into(),
+            path: "mixed.nope".into()
+        }])
+    );
+}
+
+#[test]
+fn a_plugins_fields_have_plain_types_and_names_a_path_can_hold() {
+    let fields = [
+        ("key", TEXT),
+        // The path `mixed.sub.key` would name the field `sub.key` of no one group.
+        ("sub.key", TEXT),
+        ("Key", TEXT),
+        ("_v", TEXT),
+        ("list", ModuleType::LinkItems),
+    ];
+    let plugin = Mixed::new(&fields, &[]);
+    assert_eq!(
+        Registry::new(vec![Box::new(plugin)], &[]).err(),
         Some(
-            bad.iter()
-                .map(|path| RegistryError::IndexPathNotAField {
+            ["sub.key", "Key", "_v", "list"]
+                .map(|field| RegistryError::BadField {
                     module: "mixed".into(),
-                    path: (*path).into()
+                    field: field.into()
                 })
-                .collect::<Vec<_>>()
+                .to_vec()
         )
     );
 }

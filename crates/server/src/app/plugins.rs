@@ -73,7 +73,12 @@ impl Stored {
             }
             RegistryError::IndexPathNotAField { module, path } => {
                 format!(
-                    "plugin {module} declares the index path {path}, which is not a plain field of its schema"
+                    "plugin {module} declares the index path {path}, which is not a field of its schema"
+                )
+            }
+            RegistryError::BadField { module, field } => {
+                format!(
+                    "plugin {module} has a field {field} whose name is not lower case letters, digits and _, or whose type is not a plain one"
                 )
             }
             RegistryError::LinkRead(n) => {
@@ -220,7 +225,8 @@ pub(super) fn used<'a>(registry: &'a Registry, types: &TypeConfig) -> Vec<&'a dy
 
 /// Turns a plugin's group as a card read shows it into what a plan file holds: without
 /// the fields only the server writes, and with `null` for the ones with no value, so an
-/// apply of the file clears them. Leaves any other group alone.
+/// apply of the file clears them. Leaves any other group alone; a card with no data of
+/// the plugin has no group to turn.
 pub(super) fn to_file(registry: &Registry, name: &str, group: &mut Map<String, Value>) {
     let Some(schema) = registry.plugin(name).and_then(|m| m.schema()) else {
         return;

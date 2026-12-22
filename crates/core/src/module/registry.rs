@@ -40,8 +40,11 @@ pub enum RegistryError {
     SchemaNotOwn(String),
     /// An index path not under the module's own `<name>.` namespace.
     IndexPathOutsideNamespace { module: String, path: String },
-    /// A plugin's index path that names no plain field of its schema.
+    /// A plugin's index path that names no field of its schema.
     IndexPathNotAField { module: String, path: String },
+    /// A plugin's field whose name is outside `[a-z][a-z0-9_]*`, which an index path
+    /// could not hold, or whose type is the link list only the links module writes.
+    BadField { module: String, field: String },
     /// A plugin that asks for a read of the link graph.
     LinkRead(String),
     /// A plugin whose schema carries no version: its data could not be edited.
@@ -130,6 +133,14 @@ impl Registry {
             {
                 errors.push(RegistryError::Unversioned(name.into()));
             }
+            for field in plugin.schema().map(|s| s.fields).unwrap_or_default() {
+                if !valid_name(field.name) || field.ty == ModuleType::LinkItems {
+                    errors.push(RegistryError::BadField {
+                        module: name.into(),
+                        field: field.name.into(),
+                    });
+                }
+            }
             for b in plugin.behaviours() {
                 if behaviours.insert(*b, name).is_some() {
                     errors.push(RegistryError::DuplicateBehaviour((*b).into()));
@@ -152,8 +163,7 @@ impl Registry {
                     });
                 } else if !plugin
                     .schema()
-                    .and_then(|s| s.fields.iter().find(|f| f.name == &path[prefix.len()..]))
-                    .is_some_and(|f| matches!(f.ty, ModuleType::Plain(_)))
+                    .is_some_and(|s| s.fields.iter().any(|f| f.name == &path[prefix.len()..]))
                 {
                     errors.push(RegistryError::IndexPathNotAField {
                         module: name.into(),

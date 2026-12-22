@@ -136,7 +136,8 @@ pub trait CardModule: Send + Sync + 'static {
         fields.flat_map(|(path, v)| value_rows(path, v)).collect()
     }
 
-    /// A computed display value for read views; it cannot refuse a write.
+    /// A computed display value for read views; it cannot refuse a write. A plugin's is
+    /// asked for on cards of the types `check` runs on.
     fn decorate(&self, _view: &ReadView<'_>) -> Option<Value> {
         None
     }

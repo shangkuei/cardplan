@@ -4,7 +4,8 @@ mod common;
 
 use axum::http::StatusCode;
 use cardplan_core::module::{
-    CardModule, Effect, ModuleField, ModuleSchema, ModuleType, Operation, Reject, WriteContext,
+    CardModule, Effect, ModuleField, ModuleSchema, ModuleType, Operation, ReadView, Reject,
+    WriteContext,
 };
 use cardplan_core::schema::{FieldType, ScalarType};
 use common::{Server, server_with};
@@ -55,6 +56,9 @@ impl CardModule for Sprint {
     }
     fn index_paths(&self) -> &'static [&'static str] {
         &["sprint.key", "sprint.size", "sprint.tags"]
+    }
+    fn decorate(&self, view: &ReadView<'_>) -> Option<Value> {
+        Some(json!(view.card.live("sprint").is_some()))
     }
     /// A status write stamps a card that has a sprint.
     fn on_change(&self, ctx: &WriteContext<'_>) -> Result<Vec<Effect>, Reject> {
@@ -473,4 +477,19 @@ async fn an_export_applies_again_and_puts_the_plugins_fields_back() {
         sprint_of(&s, "A1").await,
         json!([{"key": "s1", "moved": "doing"}, 4])
     );
+}
+
+#[tokio::test]
+async fn prime_shows_only_what_the_types_plugins_compute() {
+    let s = planned().await;
+    let body = json!({"code": "O1", "title": "Op", "fields": {"type": {"name": "op"}}});
+    let cards = "/api/v1/plans/demo/p1/cards";
+    let (status, answer) = s
+        .send("POST", cards, Some(&s.owner), Some("w1"), Some(body))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    let (_, listed) = s.get(&format!("{CARD}/prime"), &s.owner).await;
+    assert_eq!(listed["modules"], json!({"sprint": false}), "{listed}");
+    let (_, other) = s.get("/api/v1/cards/demo/O1/prime", &s.owner).await;
+    assert!(other.get("modules").is_none(), "{other}");
 }
