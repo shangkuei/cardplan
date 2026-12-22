@@ -272,7 +272,7 @@ pub(super) fn workflow_from(rows: &WorkflowRows) -> Result<Workflow, String> {
             label: s.label.clone(),
             class,
             review: s.review,
-            rules: rules(&s.rules)?,
+            rules: rules(&s.rules).map_err(|e| format!("state {}: {e}", s.key))?,
         });
     }
     let transitions = rows.transitions.iter().map(|t| {
@@ -282,7 +282,8 @@ pub(super) fn workflow_from(rows: &WorkflowRows) -> Result<Workflow, String> {
             from: t.from.clone(),
             to: t.to.clone(),
             by: session.into_iter().chain(owner).collect(),
-            rules: rules(&t.rules)?,
+            rules: rules(&t.rules)
+                .map_err(|e| format!("transition {} -> {}: {e}", t.from, t.to))?,
         })
     });
     Workflow::new(WorkflowDef {

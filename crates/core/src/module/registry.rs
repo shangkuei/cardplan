@@ -5,7 +5,7 @@ use super::{
 };
 use crate::card::VERSION_KEY;
 use crate::schema::{RESERVED_NAMES, token};
-use crate::workflow::Workflow;
+use crate::workflow::{RuleDef, Workflow};
 
 /// The built-in modules in hook order.
 pub const BUILTIN_ORDER: [&str; 7] = [
@@ -200,6 +200,22 @@ impl Registry {
         self.modules().find(|m| m.rules().contains(&name))
     }
 
+    /// Checks one rule of `workflow` with the module that provides it.
+    pub(super) fn check_rule(
+        &self,
+        rule: &RuleDef,
+        place: RulePlace<'_>,
+        workflow: &Workflow,
+    ) -> Result<(), SettingsIssue> {
+        match self.rule_provider(&rule.rule) {
+            None => Err(SettingsIssue {
+                key: "rule".into(),
+                detail: "no module provides this rule".into(),
+            }),
+            Some(module) => module.check_rule(rule, place, workflow),
+        }
+    }
+
     /// Checks every rule of `workflow` with the module that provides it, and returns
     /// every issue in the workflow's order.
     pub fn check_rules(&self, workflow: &Workflow) -> Result<(), Vec<RuleIssue>> {
@@ -214,13 +230,7 @@ impl Registry {
         for (at, place, rules) in states.chain(moves) {
             for (i, rule) in rules.iter().enumerate() {
                 let path = format!("{at}/rules/{i}");
-                let found = match self.rule_provider(&rule.rule) {
-                    None => Err(SettingsIssue {
-                        key: "rule".into(),
-                        detail: "no module provides this rule".into(),
-                    }),
-                    Some(module) => module.check_rule(rule, place, workflow),
-                };
+                let found = self.check_rule(rule, place, workflow);
                 if let Err(SettingsIssue { key, detail }) = found {
                     let path = match key.as_str() {
                         "" => path,

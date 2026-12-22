@@ -540,6 +540,20 @@ fn a_plugin_sees_only_its_own_rules_for_the_write() {
 }
 
 #[test]
+fn a_misplaced_or_malformed_rule_stops_the_write_instead_of_being_skipped() {
+    let misspelt = json!({"field": "workflow.pr", "thisWrite": true});
+    for workflow in [
+        on_move("review", "done", record()),
+        on_state("done", rule(REQUIRE_FIELD, misspelt)),
+        on_state("done", rule(REQUIRE_FIELD, json!({}))),
+    ] {
+        let ready = card("review", json!({"note": "SQLite", "pr": 1}));
+        let result = write(&workflow, &ready, &to("done"));
+        assert!(matches!(result, Err(StatusError::Bug(_))), "{result:?}");
+    }
+}
+
+#[test]
 fn a_rule_no_module_provides_stops_the_write_instead_of_being_skipped() {
     let workflow = on_state("review", rule("guard.stop", json!({})));
     let result = write(&workflow, &card("doing", json!({})), &to("review"));
