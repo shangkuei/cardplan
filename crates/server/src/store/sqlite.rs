@@ -2,9 +2,9 @@
 
 use super::{
     AdminStore, CardEvent, CardGroup, CardHead, DecisionRow, Edge, InboxRow, IndexRow,
-    MilestoneRow, PlanDecision, PlanDetail, PlanFinding, PlanMilestone, PlanRow, ProjectRow,
-    ProjectSchemas, ReadStore, Reads, RecentEvent, ReservationRow, SchemaRow, Section, StoreError,
-    Target, TokenRow, WorkflowRows, index_rows,
+    MilestoneRow, PlanDecision, PlanDetail, PlanFinding, PlanMilestone, PlanRow, PlanWorkflowRows,
+    ProjectRow, ProjectSchemas, ReadStore, Reads, RecentEvent, ReservationRow, SchemaRow, Section,
+    StoreError, Target, TokenRow, index_rows,
 };
 use serde_json::Value;
 use sqlx::pool::PoolConnection;
@@ -162,6 +162,7 @@ pub(super) fn head(row: &SqliteRow) -> Result<CardHead, StoreError> {
         state: row.try_get(8).map_err(db)?,
         class: row.try_get(9).map_err(db)?,
         archived: row.try_get(10).map_err(db)?,
+        decides: row.try_get(11).map_err(db)?,
     })
 }
 
@@ -284,7 +285,8 @@ fn plan_row(row: &SqliteRow) -> Result<PlanRow, sqlx::Error> {
         project: row.try_get(1)?,
         slug: row.try_get(2)?,
         title: row.try_get(3)?,
-        workflow: row.try_get(4)?,
+        workflows: serde_json::from_str(row.try_get(4)?)
+            .map_err(|e| sqlx::Error::Decode(Box::new(e)))?,
         status: row.try_get(5)?,
         version: row.try_get(6)?,
         created_at: row.try_get(7)?,
@@ -700,8 +702,8 @@ impl ReadStore for SqliteRead {
         reachable(&mut **self.tx.lock().await, from).await
     }
 
-    async fn workflow(&self, plan: i64) -> Result<WorkflowRows, StoreError> {
-        super::sqlite_write::read_workflow(&mut **self.tx.lock().await, plan).await
+    async fn workflows(&self, plan: i64) -> Result<PlanWorkflowRows, StoreError> {
+        super::sqlite_write::read_workflows(&mut **self.tx.lock().await, plan).await
     }
 
     async fn preambles(&self, plan: i64) -> Result<(Option<String>, Option<String>), StoreError> {

@@ -7,7 +7,7 @@ use super::project::valid_title;
 use super::schema::undefined_refusal_of;
 use super::status::{
     Refs, bug, card_of, data_schemas, edge_of, end_of, field_invalid, field_refused, indexed_paths,
-    link_changes, plan_archived, refused_at, segment, types_of, workflow_of,
+    link_changes, plan_archived, refused_at, segment, types_of, workflows_of,
 };
 use super::write::App;
 use crate::store::{
@@ -270,7 +270,7 @@ impl EditLogic<'_> {
         }
         let card = card_of(head)?;
         let rows: Vec<&SchemaRow> = base.schemas.iter().chain(&snapshot.schemas).collect();
-        let workflow = workflow_of(snapshot)?;
+        let workflows = workflows_of(snapshot)?;
         let types = types_of(&rows, Some(head.plan_id))?;
         let new_type = body
             .fields
@@ -335,7 +335,7 @@ impl EditLogic<'_> {
         let input = EditInput {
             // Sessions were refused above; the core checks again.
             writer: writer_of(snapshot, request),
-            workflow: &workflow,
+            workflows: &workflows,
             types: &types,
             plan: &plan,
             decisions: decisions.as_deref(),
@@ -414,7 +414,7 @@ impl EditLogic<'_> {
             payload["merged_into"] = json!({ "from": from, "to": to });
         }
         changes::record(&mut payload, &card, &decided.card);
-        // An unmerge can move the card back to the start.
+        // An unmerge or a new type can move the card back to the start.
         let state = |c: &Card| {
             c.live("workflow")
                 .and_then(|w| w.get("state"))
@@ -497,7 +497,7 @@ impl WriteLogic for EditLogic<'_> {
                     codes_reachable: add,
                     // Only the card's own links change: no rule looks at incoming links.
                     card_plans: true,
-                    workflow: true,
+                    workflows: true,
                     plan_settings: true,
                     decisions: true,
                     decision_history: true,
@@ -520,7 +520,7 @@ impl WriteLogic for EditLogic<'_> {
             codes_reachable: body.fields.get("links").is_some(),
             incoming: vec![head.id],
             card_plans: true,
-            workflow: true,
+            workflows: true,
             plan_settings: true,
             decisions: true,
             decision_history: true,

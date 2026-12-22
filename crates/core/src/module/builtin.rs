@@ -3,9 +3,9 @@ use serde_json::{Map, Value};
 use super::links::Links;
 use super::schema::{AUDIT, LIFECYCLE, PLAN, TYPE, WORKFLOW};
 use super::{
-    CardModule, DECISION_ON_DONE, Effect, IndexRow, ModuleSchema, Operation,
-    PR_ON_REVIEW, RECORD_DECISION, REQUIRE_FIELD, ReadSpec, Reject, RulePlace, SettingsIssue,
-    Source, WriteContext, builtin_schema, known_settings, valid_name,
+    CardModule, DECISION_ON_DONE, Effect, IndexRow, ModuleSchema, Operation, PR_ON_REVIEW,
+    RECORD_DECISION, REQUIRE_FIELD, ReadSpec, Reject, RulePlace, SettingsIssue, Source,
+    WriteContext, builtin_schema, known_settings, valid_name,
 };
 use crate::schema::RESERVED_NAMES;
 use crate::workflow::{RuleDef, StateClass, Workflow};

@@ -462,7 +462,9 @@ pub fn edit(
     }
     // A merge, an unmerge or a new type can move the workflow too: a workflow version sent
     // with it is checked.
-    let moves = ["lifecycle", "type"].iter().any(|n| request.fields.contains_key(*n));
+    let moves = ["lifecycle", "type"]
+        .iter()
+        .any(|n| request.fields.contains_key(*n));
     if moves && request.if_version.contains_key(WORKFLOW_KEY) {
         named.insert(WORKFLOW_KEY.to_owned());
     }

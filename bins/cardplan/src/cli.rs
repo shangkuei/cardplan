@@ -438,9 +438,10 @@ pub enum PlanCommand {
         plan: String,
         #[arg(long)]
         title: String,
-        /// A built-in workflow, such as merge.
-        #[arg(long)]
-        workflow: String,
+        /// A built-in workflow, such as merge; TYPE=NAME gives the cards of one type
+        /// their own. Repeat it for each; one without TYPE is needed.
+        #[arg(long = "workflow", value_name = "[TYPE=]NAME", required = true)]
+        workflows: Vec<String>,
         #[command(flatten)]
         write: WriteOpts,
     },
@@ -478,9 +479,11 @@ pub struct PlanEdit {
     /// The plan's revision label.
     #[arg(long)]
     pub revision: Option<String>,
-    /// A built-in workflow; it cannot change once the plan has cards.
-    #[arg(long)]
-    pub workflow: Option<String>,
+    /// A built-in workflow; TYPE=NAME gives the cards of one type their own. Repeat it
+    /// for each: those given replace the plan's, so one without TYPE is needed. The
+    /// plan's cards must fit the new ones.
+    #[arg(long = "workflow", value_name = "[TYPE=]NAME")]
+    pub workflows: Vec<String>,
     /// What the plan calls its lanes.
     #[arg(long)]
     pub lane_label: Option<String>,
@@ -514,7 +517,7 @@ pub struct PlanEdit {
         value_name = "FILE",
         requires = "write_id",
         conflicts_with_all = [
-            "title", "kicker", "lede", "revision", "workflow", "lane_label",
+            "title", "kicker", "lede", "revision", "workflows", "lane_label",
             "preamble_file", "op_preamble_file", "lanes", "phases", "links", "unset",
             "if_version",
         ]

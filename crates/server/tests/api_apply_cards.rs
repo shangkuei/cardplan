@@ -385,14 +385,19 @@ async fn a_links_group_must_hold_a_list_and_cards_lock_the_workflow() {
     )
     .await;
     let uri = "/api/v1/plans/demo/p3/apply?check=1";
-    let file = "plan: {workflow: deferrable}
+    let file = "plan: {workflows: {default: deferrable}}
 cards: [{code: N1, title: t, fields: {type: {name: code}}}]
 ";
     let (status, body) = s.post_text(uri, &s.owner, None, file).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(body["code"], "workflow_locked", "{body}");
     let (status, body) = s
-        .post_text(uri, &s.owner, None, "plan: {workflow: deferrable}")
+        .post_text(
+            uri,
+            &s.owner,
+            None,
+            "plan: {workflows: {default: deferrable}}",
+        )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }

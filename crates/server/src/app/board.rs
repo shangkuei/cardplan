@@ -278,7 +278,9 @@ pub async fn next<S: ReadStore>(
             card["phase"] = s.phase().map_or(Value::Null, Value::from);
             card["type"] = Value::from(s.head.type_name.clone());
             card["who"] = to.map_or(Value::Null, |w| Value::from(w.as_str()));
-            card["decide"] = has(s, DECISION_ON_DONE).map_or(Value::Null, Value::from);
+            card["decide"] = has(s, DECISION_ON_DONE).map_or(Value::Null, |by_type| {
+                Value::from(by_type || s.head.decides)
+            });
             card["unlocks"] = Value::from(unlocks);
             card
         })

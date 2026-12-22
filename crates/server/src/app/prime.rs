@@ -2,12 +2,12 @@
 
 use super::card::{Around, around, bad_card, card_json, class, link_json, load, merged, reserved};
 use super::secret::{claim_hash, hex};
-use super::status::{card_of, data_schemas, end_of, types_of, workflow_from};
+use super::status::{card_of, data_schemas, decides, end_of, types_of, workflow_in};
 use super::token::Caller;
 use crate::store::index::card_ref;
 use crate::store::{CardHead, PlanRow, ReadStore, Rejection, SchemaRow, Scope, StoreError};
 use cardplan_core::module::{
-    self, DECISION_ON_DONE, Link, LinkKind, Preamble, ReadView, Registry, TypeDef, gates_open,
+    self, Link, LinkKind, Preamble, ReadView, Registry, TypeDef, gates_open,
 };
 use cardplan_core::prompt::{Placeholders, PreambleKind, Preambles, compose};
 use cardplan_core::readiness::{CardStatus, LinkTarget, Readiness, readiness};
@@ -34,7 +34,8 @@ pub async fn prime<S: ReadStore>(
     let readable = readable.as_deref();
     let rows: Vec<&SchemaRow> = set.rows.iter().collect();
     let plan = plan_of(store, project, head.plan_id).await?;
-    let workflow = workflow_from(&store.workflow(head.plan_id).await?).map_err(internal)?;
+    let workflow =
+        workflow_in(&store.workflows(head.plan_id).await?, &head.type_name).map_err(internal)?;
     let card = card_of(&head).map_err(internal)?;
     let Around {
         mut others,
@@ -157,7 +158,8 @@ pub async fn prime<S: ReadStore>(
         "plan": {
             "project": project,
             "plan": plan.slug,
-            "workflow": plan.workflow,
+            // The one this card follows.
+            "workflow": workflow.name(),
             "done_state": workflow.done_state(),
         },
         "card": {"code": out["code"], "title": out["title"], "fields": out["fields"]},
@@ -200,7 +202,8 @@ pub async fn prompt<S: ReadStore>(
     };
     let rows: Vec<&SchemaRow> = set.rows.iter().collect();
     let plan = plan_of(store, project, head.plan_id).await?;
-    let workflow = workflow_from(&store.workflow(head.plan_id).await?).map_err(internal)?;
+    let workflow =
+        workflow_in(&store.workflows(head.plan_id).await?, &head.type_name).map_err(internal)?;
     let card = card_of(&head).map_err(internal)?;
     // Type settings that do not parse leave the prompt without a preamble or roles.
     let types = types_of(&rows, Some(head.plan_id))
@@ -384,10 +387,8 @@ async fn open_gates<'a, S: ReadStore>(
             unknown = true;
             continue;
         };
-        let records = types_of(rows, Some(target.plan_id)).is_ok_and(|t| {
-            t.get(&target.type_name)
-                .is_some_and(|d| d.turns_on(DECISION_ON_DONE))
-        });
+        let records = types_of(rows, Some(target.plan_id))
+            .is_ok_and(|t| decides(target, t.get(&target.type_name)));
         let decided = match records && store.valid_decision(target.id).await? {
             true => vec![target.id],
             false => vec![],

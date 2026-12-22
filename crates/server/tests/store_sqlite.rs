@@ -94,7 +94,7 @@ async fn migrations_run_from_empty_with_all_tables_and_no_pragma() {
     .await
     .unwrap()
     .get(0);
-    assert_eq!(tables, 24);
+    assert_eq!(tables, 25);
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../migrations/sqlite");
     for entry in std::fs::read_dir(dir).unwrap() {
         let sql = std::fs::read_to_string(entry.unwrap().path()).unwrap();
@@ -225,6 +225,31 @@ async fn adding_rules_keeps_stored_workflows_plans_and_their_meaning() {
         .await
         .unwrap();
     assert!(broken.is_empty());
+}
+
+#[tokio::test]
+async fn deciding_workflows_are_those_with_the_rule_on_a_state() {
+    let store = store_at(&temp_db()).await;
+    exec(
+        &store,
+        r#"INSERT INTO workflow (id, name) VALUES (90, 'own'), (91, 'other');
+           INSERT INTO workflow_state (workflow_id, key, label, class, ord, is_initial, rules) VALUES
+             (90, 'todo', 'todo', 'open', 1, 1, '[]'),
+             (90, 'done', 'done', 'done', 2, 0,
+               '[{"rule": "require_field", "field": "workflow.pr"}, {"rule": "record_decision"}]'),
+             (91, 'todo', 'todo', 'open', 1, 1, '[]'),
+             (91, 'done', 'done', 'done', 2, 0,
+               '[{"rule": "require_field", "field": "record_decision"}]');"#,
+    )
+    .await;
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT w.name FROM deciding_workflow d JOIN workflow w ON w.id = d.workflow_id
+          ORDER BY w.name",
+    )
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(names, ["deferrable-decide", "own"]);
 }
 
 #[tokio::test]

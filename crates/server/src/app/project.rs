@@ -1,12 +1,12 @@
 //! Projects and plans: adding them, and listing what a caller may read.
 
+use super::plan::workflows_setting;
 use super::token::{Caller, ReadScope};
 use super::write::App;
 use crate::store::{
     Base, Change, Decision, EventRow, Outcome, PlanRow, ProjectRow, ReadPlan, ReadStore, Reject,
     Rejection, Scope, Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
 };
-use cardplan_core::workflow::Workflow;
 use serde_json::{Map, Value, json};
 
 /// The most characters a project or plan slug may hold.
@@ -219,7 +219,7 @@ pub fn plan_json(row: &PlanRow) -> Value {
         "project": row.project,
         "slug": row.slug,
         "title": row.title,
-        "workflow": row.workflow,
+        "workflows": row.workflows,
         "status": row.status,
         "version": row.version,
         "created_at": row.created_at,
@@ -236,9 +236,9 @@ pub async fn add_project<S: WriteStore>(
     app.write(request, &ProjectLogic(Op::Project)).await
 }
 
-/// Adds a plan to the route's project: body `{project, slug, title, workflow}`, where
-/// `project` is the route's project and `workflow` names a built-in workflow. Owners only.
-/// Answers 201 with the plan.
+/// Adds a plan to the route's project: body `{project, slug, title, workflows}`, where
+/// `project` is the route's project and `workflows` names a built-in workflow by type, with
+/// `default` for the others. Owners only. Answers 201 with the plan.
 pub async fn add_plan<S: WriteStore>(
     app: &App<S>,
     request: &WriteRequest,
@@ -364,7 +364,7 @@ impl ProjectLogic {
     }
 
     fn plan(&self, snapshot: &Snapshot, request: &WriteRequest) -> Result<Decision, Reject> {
-        let b = body(request, &["project", "slug", "title", "workflow"])?;
+        let b = body(request, &["project", "slug", "title", "workflows"])?;
         let project = required(&b, "project")?;
         if !valid_slug(project) {
             return Err(invalid("/project", "expected a project slug"));
@@ -379,10 +379,9 @@ impl ProjectLogic {
         }
         let slug = slug(&b)?;
         let title = title(&b, "title")?.ok_or_else(|| invalid("/title", "required"))?;
-        let workflow = required(&b, "workflow")?;
-        if !Workflow::for_plans().any(|w| w.name() == workflow) {
-            return Err(invalid("/workflow", "no such workflow"));
-        }
+        let workflows = b.get("workflows");
+        let workflows = workflows.ok_or_else(|| invalid("/workflows", "required"))?;
+        let workflows = workflows_setting(workflows, "/workflows", None)?;
         let id = snapshot
             .next_plan_id
             .ok_or_else(|| bug("no plan id read"))?;
@@ -392,14 +391,14 @@ impl ProjectLogic {
                     id,
                     slug: slug.to_owned(),
                     title: title.to_owned(),
-                    workflow: workflow.to_owned(),
+                    workflows: workflows.clone(),
                 },
                 Change::Event(EventRow {
                     kind: "plan".into(),
                     project_id: Some(project_id),
                     plan_id: Some(id),
                     payload: Some(json!({
-                        "op": "add", "slug": slug, "title": title, "workflow": workflow,
+                        "op": "add", "slug": slug, "title": title, "workflows": workflows,
                     })),
                     ..EventRow::default()
                 }),
@@ -410,7 +409,7 @@ impl ProjectLogic {
                 project: project.to_owned(),
                 slug: slug.to_owned(),
                 title: title.to_owned(),
-                workflow: workflow.to_owned(),
+                workflows,
                 status: "active".into(),
                 version: 1,
                 created_at: auth.now.clone(),

@@ -50,7 +50,7 @@ async fn a_plan_shows_its_settings_sections_milestones_decisions_and_cards() {
         plan["plan"],
         json!({
             "project": "demo", "slug": "p1", "title": "P1", "kicker": "K", "lede": "L",
-            "revision": "r2", "workflow": "merge", "lane_label": "Order",
+            "revision": "r2", "workflows": {"default": "merge"}, "lane_label": "Order",
             "preamble": "pre", "op_preamble": null, "status": "active", "version": 4,
             "created_at": "t", "updated_at": "t",
         })
@@ -104,7 +104,7 @@ async fn an_empty_plan_shows_empty_lists() {
     let s = server().await;
     let (status, plan) = s.get("/api/v1/plans/demo/p2", &s.owner).await;
     assert_eq!(status, StatusCode::OK, "{plan}");
-    assert_eq!(plan["plan"]["workflow"], "deferrable");
+    assert_eq!(plan["plan"]["workflows"]["default"], "deferrable");
     assert_eq!(plan["plan"]["lane_label"], "波次");
     assert_eq!(plan["plan"]["version"], 1);
     for key in ["lanes", "phases", "links", "milestones", "decisions"] {

@@ -1,4 +1,10 @@
-SELECT pl.id, p.slug, pl.slug, pl.title, w.name, pl.status, pl.version, pl.created_at,
+SELECT pl.id, p.slug, pl.slug, pl.title,
+       (SELECT json_group_object(m.type, m.name)
+          FROM (SELECT 'default' AS type, w.name
+                UNION ALL
+                SELECT pw.type, o.name
+                  FROM plan_workflow pw JOIN workflow o ON o.id = pw.workflow_id
+                 WHERE pw.plan_id = pl.id) m), pl.status, pl.version, pl.created_at,
        pl.updated_at
   FROM plan pl
   JOIN project p ON p.id = pl.project_id
