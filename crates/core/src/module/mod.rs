@@ -113,12 +113,24 @@ pub enum ReadSpec {
     LinkSources,
 }
 
+impl ReadSpec {
+    /// Whether the read is one of the link graph, which only the links module asks for:
+    /// a write may leave out the parts its rules do not look at.
+    pub(crate) fn is_link_graph(self) -> bool {
+        matches!(
+            self,
+            ReadSpec::LinkTargets | ReadSpec::LinkReachable | ReadSpec::LinkSources
+        )
+    }
+}
+
 /// The kind of write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
     Create,
     Status,
     Content,
+    /// Adding or removing links on their own; the server's link writes run as `Content`.
     Links,
     Archive,
     Unarchive,
@@ -157,17 +169,6 @@ pub struct CardHead {
     pub state: Option<String>,
     pub note: Option<String>,
     pub pr: Option<i64>,
-}
-
-impl ReadSpec {
-    /// Whether the read is one of the link graph, which only the links module asks for:
-    /// a write may leave out the parts its rules do not look at.
-    pub(crate) fn is_link_graph(self) -> bool {
-        matches!(
-            self,
-            ReadSpec::LinkTargets | ReadSpec::LinkReachable | ReadSpec::LinkSources
-        )
-    }
 }
 
 impl CardHead {
@@ -248,8 +249,8 @@ pub struct Write<'a> {
     /// Present when a module asked for [`ReadSpec::PlanDecisions`]: the decisions stored
     /// before the write, without the ones it records itself.
     pub decisions: Option<&'a [PlanDecision]>,
-    /// The links around the card, as far as the links module's own rules need them for
-    /// this write.
+    /// The links around the card, for the links module only: it holds what that module's
+    /// rules need for this write, so it may be empty or partial.
     pub links: Option<&'a LinkGraph>,
 }
 
@@ -286,8 +287,8 @@ pub struct WriteContext<'a> {
     /// Present when a module asked for [`ReadSpec::PlanDecisions`]: the decisions stored
     /// before the write, without the ones it records itself.
     pub decisions: Option<&'a [PlanDecision]>,
-    /// The links around the card, as far as the links module's own rules need them for
-    /// this write.
+    /// The links around the card, for the links module only: it holds what that module's
+    /// rules need for this write, so it may be empty or partial.
     pub links: Option<&'a LinkGraph>,
 }
 

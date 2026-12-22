@@ -7,6 +7,7 @@ use cardplan_core::content::{
 use cardplan_core::module::{
     Caller, Edge, LinkEnd, LinkGraph, LinkKind, PlanSettings, Registry, TypeConfig, Writer,
 };
+use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
 use cardplan_core::workflow::Workflow;
 use serde_json::json;
 
@@ -48,6 +49,8 @@ struct World {
     types: TypeConfig,
     plan: PlanSettings,
     links: LinkGraph,
+    /// The data schemas the card's type applies.
+    schemas: Vec<DataSchema>,
     /// A workflow version to send with the request, if any.
     workflow_v: Option<u64>,
 }
@@ -64,6 +67,7 @@ impl World {
                 ends: vec![end(7, "todo"), end(8, "todo")],
                 ..LinkGraph::default()
             },
+            schemas: vec![],
             workflow_v: None,
         }
     }
@@ -85,7 +89,7 @@ impl World {
             plan: &self.plan,
             decisions: None,
             links: &self.links,
-            schemas: &[],
+            schemas: &self.schemas,
         };
         let request = ArchiveRequest {
             archived,
@@ -216,4 +220,20 @@ fn a_workflow_version_sent_is_checked() {
     world.workflow_v = Some(3);
     let d = world.run(true, 1, true).unwrap();
     assert_eq!(d.card.fields["workflow"]["_v"], 4);
+}
+
+#[test]
+fn a_card_whose_data_no_longer_fits_its_schema_can_be_archived() {
+    let def = SchemaDef::parse(
+        &json!({"properties": {"level": {"type": "string", "enum": ["low"]}}}),
+        Layer::Project,
+        &[],
+    )
+    .unwrap();
+    let mut w = World::new();
+    w.schemas = vec![merge("info", Some(&def), None).unwrap()];
+    w.card
+        .fields
+        .insert("info".into(), json!({"_v": 1, "level": "gone"}));
+    assert!(w.run(true, 1, false).is_ok());
 }
