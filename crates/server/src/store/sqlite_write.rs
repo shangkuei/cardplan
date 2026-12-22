@@ -2,8 +2,8 @@
 
 use super::index::index_rows;
 use super::sqlite::{
-    Tokens, db, head, plan_decisions, plan_detail, plan_findings, plan_milestones, reachable,
-    token_rows, write_index,
+    Tokens, db, groups, head, plan_decisions, plan_detail, plan_findings, plan_milestones,
+    reachable, token_rows, write_index,
 };
 use super::{
     Auth, Base, CardHead, CardRef, Change, Constraint, Decision, Edge, IMPORT_VIA, Identity,
@@ -55,6 +55,7 @@ pub fn constraint_of(message: &str) -> Option<Constraint> {
         "project.slug" => Constraint::ProjectSlugTaken,
         "plan.project_id, plan.slug" => Constraint::PlanSlugTaken,
         "card.project_id, card.code" => Constraint::CardCodeTaken,
+        "card_group.dimension, card_group.key" => Constraint::GroupKeyTaken,
         "milestone.plan_id, milestone.code" => Constraint::MilestoneCodeTaken,
         "decision.plan_id, decision.ord" => Constraint::DecisionOrdTaken,
         "finding.plan_id, finding.ord" => Constraint::FindingOrdTaken,
@@ -563,6 +564,13 @@ async fn decide(
         ),
         _ => (Vec::new(), None),
     };
+    let (groups, next_group_id) = match plan.groups {
+        true => (
+            groups(tx).await.map_err(Failure::Store)?,
+            Some(q!("next_group_id").fetch_one(&mut *tx).await?.try_get(0)?),
+        ),
+        false => (Vec::new(), None),
+    };
     let snapshot = Snapshot {
         base,
         cards,
@@ -596,6 +604,8 @@ async fn decide(
         next_milestone_id,
         plan_findings,
         next_finding_id,
+        groups,
+        next_group_id,
     };
     let decision = match logic.decide(&snapshot, request) {
         Ok(decision) => decision,
@@ -1568,6 +1578,45 @@ async fn write(
                     return Err(internal(format!("finding {id} not in plan {plan_id}")));
                 }
                 bump_plans(tx, vec![*plan_id], &auth.now).await?;
+            }
+            Change::PutGroup {
+                insert,
+                projects,
+                group,
+            } => {
+                admin("write groups")?;
+                let query = match insert {
+                    true => q!("insert_group"),
+                    false => q!("update_group"),
+                };
+                let done = query
+                    .bind(group.id)
+                    .bind(&group.dimension)
+                    .bind(&group.key)
+                    .bind(&group.title)
+                    .bind(&group.body)
+                    .bind(group.ord)
+                    .bind(&group.starts_on)
+                    .bind(&group.ends_on)
+                    .bind(&group.closed_at)
+                    .execute(&mut *tx)
+                    .await?;
+                if done.rows_affected() != 1 {
+                    return Err(internal(format!("no group {}", group.id)));
+                }
+                if *projects {
+                    q!("clear_group_projects")
+                        .bind(group.id)
+                        .execute(&mut *tx)
+                        .await?;
+                    for (project, _) in &group.projects {
+                        q!("insert_group_project")
+                            .bind(group.id)
+                            .bind(project)
+                            .execute(&mut *tx)
+                            .await?;
+                    }
+                }
             }
             Change::ReopenDecisions { card } => {
                 in_project(card_project(tx, *card).await?, &format!("card {card}"))?;

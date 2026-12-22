@@ -240,6 +240,33 @@ pub struct PlanFinding {
     pub card: Option<CardRow>,
 }
 
+/// A named group of cards, such as a cycle, shared by the projects it is open to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardGroup {
+    /// Row id.
+    pub id: i64,
+    /// What kind of group it is, such as `cycle`; the core gives it no meaning.
+    pub dimension: String,
+    /// Key, unique in the dimension.
+    pub key: String,
+    /// Title.
+    pub title: String,
+    /// Description.
+    pub body: Option<String>,
+    /// Place among the groups of its dimension.
+    pub ord: i64,
+    /// First day, as `YYYY-MM-DD`.
+    pub starts_on: Option<String>,
+    /// Last day, as `YYYY-MM-DD`.
+    pub ends_on: Option<String>,
+    /// When it was closed; `None` while it is open.
+    pub closed_at: Option<String>,
+    /// Version, raised by every edit that changes it.
+    pub version: i64,
+    /// The projects it is open to, `(id, slug)` by slug.
+    pub projects: Vec<(i64, String)>,
+}
+
 /// An event as a single card read lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CardEvent {
@@ -468,6 +495,8 @@ pub trait ReadStore: Send + Sync {
         &self,
         plan: i64,
     ) -> impl Future<Output = Result<Vec<PlanFinding>, StoreError>> + Send;
+    /// Every group with the projects it is open to, by dimension, order and id.
+    fn groups(&self) -> impl Future<Output = Result<Vec<CardGroup>, StoreError>> + Send;
     /// The lane keys of the plan `plan`, in board order.
     fn lanes(&self, plan: i64) -> impl Future<Output = Result<Vec<String>, StoreError>> + Send;
     /// Every inbox item not handled yet in an active plan: newest write first, and the

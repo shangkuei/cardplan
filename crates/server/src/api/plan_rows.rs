@@ -78,7 +78,7 @@ pub async fn add<S: Store, const ROWS: u8>(
 }
 
 /// A row id as the path writes it: a positive number without leading zeros.
-fn id_of(segment: &str) -> Option<i64> {
+pub(super) fn id_of(segment: &str) -> Option<i64> {
     let digits = segment.bytes().all(|b| b.is_ascii_digit());
     match segment.parse::<i64>() {
         Ok(id) if digits && id > 0 && !segment.starts_with('0') => Some(id),

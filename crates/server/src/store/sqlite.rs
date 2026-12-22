@@ -1,10 +1,10 @@
 //! SQLite store.
 
 use super::{
-    AdminStore, CardEvent, CardHead, DecisionRow, Edge, InboxRow, IndexRow, MilestoneRow,
-    PlanDecision, PlanDetail, PlanFinding, PlanMilestone, PlanRow, ProjectRow, ProjectSchemas,
-    ReadStore, Reads, RecentEvent, ReservationRow, SchemaRow, Section, StoreError, Target,
-    TokenRow, WorkflowRows, index_rows,
+    AdminStore, CardEvent, CardGroup, CardHead, DecisionRow, Edge, InboxRow, IndexRow,
+    MilestoneRow, PlanDecision, PlanDetail, PlanFinding, PlanMilestone, PlanRow, ProjectRow,
+    ProjectSchemas, ReadStore, Reads, RecentEvent, ReservationRow, SchemaRow, Section, StoreError,
+    Target, TokenRow, WorkflowRows, index_rows,
 };
 use serde_json::Value;
 use sqlx::pool::PoolConnection;
@@ -13,6 +13,7 @@ use sqlx::sqlite::{
     SqliteSynchronous,
 };
 use sqlx::{Connection, Row, Sqlite, SqliteConnection, Transaction};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -368,6 +369,47 @@ pub(super) async fn plan_findings(
         .map_err(db)
 }
 
+/// Every group with its projects, by dimension, order and id, read on `conn`.
+pub(super) async fn groups(conn: &mut SqliteConnection) -> Result<Vec<CardGroup>, StoreError> {
+    let mut list = q!("groups_all")
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db)?
+        .iter()
+        .map(|r| {
+            Ok(CardGroup {
+                id: r.try_get(0)?,
+                dimension: r.try_get(1)?,
+                key: r.try_get(2)?,
+                title: r.try_get(3)?,
+                body: r.try_get(4)?,
+                ord: r.try_get(5)?,
+                starts_on: r.try_get(6)?,
+                ends_on: r.try_get(7)?,
+                closed_at: r.try_get(8)?,
+                version: r.try_get(9)?,
+                projects: Vec::new(),
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()
+        .map_err(db)?;
+    let mut projects: HashMap<i64, Vec<(i64, String)>> = HashMap::new();
+    for r in q!("group_projects_all")
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db)?
+    {
+        projects
+            .entry(r.try_get(0).map_err(db)?)
+            .or_default()
+            .push((r.try_get(1).map_err(db)?, r.try_get(2).map_err(db)?));
+    }
+    for g in &mut list {
+        g.projects = projects.remove(&g.id).unwrap_or_default();
+    }
+    Ok(list)
+}
+
 /// Every decision of the plan `plan`, by number, read on `conn`.
 pub(super) async fn plan_decisions(
     conn: &mut SqliteConnection,
@@ -690,6 +732,10 @@ impl ReadStore for SqliteRead {
 
     async fn plan_milestones(&self, plan: i64) -> Result<Vec<PlanMilestone>, StoreError> {
         plan_milestones(&mut **self.tx.lock().await, plan).await
+    }
+
+    async fn groups(&self) -> Result<Vec<CardGroup>, StoreError> {
+        groups(&mut **self.tx.lock().await).await
     }
 
     async fn plan_findings(&self, plan: i64) -> Result<Vec<PlanFinding>, StoreError> {

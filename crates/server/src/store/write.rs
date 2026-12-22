@@ -1,7 +1,8 @@
 //! Write path types and the write store trait.
 
 use super::{
-    CardHead, Edge, PlanDecision, PlanDetail, PlanFinding, PlanMilestone, Section, StoreError,
+    CardGroup, CardHead, Edge, PlanDecision, PlanDetail, PlanFinding, PlanMilestone, Section,
+    StoreError,
 };
 use serde_json::Value;
 use std::future::Future;
@@ -250,6 +251,8 @@ pub struct ReadPlan {
     /// fills [`Snapshot::plan_use`]; [`ReadPlan::plan_decisions`],
     /// [`ReadPlan::plan_milestones`] and [`ReadPlan::plan_findings`] fill the plan alone.
     pub plan_edit: bool,
+    /// Whether to load every group and the id the next inserted group gets.
+    pub groups: bool,
     /// Tokens to load, in any project; unknown ids are left out.
     pub tokens: Vec<i64>,
     /// Project and plan slugs to resolve to ids, in any project.
@@ -403,6 +406,11 @@ pub struct Snapshot {
     pub plan_findings: Vec<PlanFinding>,
     /// The id the next inserted finding gets, when the findings were asked for.
     pub next_finding_id: Option<i64>,
+    /// Every group with the projects it is open to, by dimension, order and id, when
+    /// asked for.
+    pub groups: Vec<CardGroup>,
+    /// The id the next inserted group gets, when the groups were asked for.
+    pub next_group_id: Option<i64>,
 }
 
 /// What a plan's cards (archived and merged included) and milestones use.
@@ -650,6 +658,18 @@ pub enum Change {
         /// keeps the stored one untouched.
         card: Option<Option<i64>>,
     },
+    /// Insert (with `insert`, at version 1) or rewrite a group, raising its version, and
+    /// replace the projects it is open to when `projects` is set. A rewrite must name the
+    /// stored dimension and key. Owners only.
+    PutGroup {
+        /// Whether the group is new.
+        insert: bool,
+        /// Whether to write the group's projects.
+        projects: bool,
+        /// The group as the write leaves it; a new one has its id from
+        /// [`Snapshot::next_group_id`].
+        group: CardGroup,
+    },
     /// Mark a card's current decision as reopened and, when there was one, bump the
     /// plan's version.
     ReopenDecisions {
@@ -791,6 +811,8 @@ pub enum Constraint {
     DecisionOrdTaken,
     /// Finding order in a plan.
     FindingOrdTaken,
+    /// Group key in a dimension.
+    GroupKeyTaken,
     /// Reserved number.
     ReservationTaken,
     /// Token binding.
@@ -812,6 +834,7 @@ impl Constraint {
             Self::MilestoneCodeTaken => "milestone_code_taken",
             Self::DecisionOrdTaken => "decision_ord_taken",
             Self::FindingOrdTaken => "finding_ord_taken",
+            Self::GroupKeyTaken => "group_key_taken",
             Self::ReservationTaken => "reservation_taken",
             Self::TokenScopeTaken => "token_scope_taken",
             Self::MilestoneDepExists => "milestone_dep_exists",

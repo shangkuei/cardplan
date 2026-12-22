@@ -93,7 +93,7 @@ async fn migrations_run_from_empty_with_all_tables_and_no_pragma() {
     .await
     .unwrap()
     .get(0);
-    assert_eq!(tables, 22);
+    assert_eq!(tables, 24);
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../migrations/sqlite");
     for entry in std::fs::read_dir(dir).unwrap() {
         let sql = std::fs::read_to_string(entry.unwrap().path()).unwrap();

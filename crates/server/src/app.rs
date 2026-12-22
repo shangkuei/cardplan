@@ -8,6 +8,7 @@ pub mod decision;
 pub mod edit;
 pub mod export;
 pub mod finding;
+pub mod group;
 mod hooks;
 pub mod import;
 pub mod inbox;
