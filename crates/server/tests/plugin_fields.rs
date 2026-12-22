@@ -273,6 +273,10 @@ async fn a_plan_file_clears_the_plugins_data_when_the_type_drops_it() {
     let (status, answer) = s.post_text(apply, &s.owner, Some("w3"), &clear).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(sprint_of(&s, "A1").await, json!([null, 2]));
+    // The same file again finds both cleared.
+    let (status, answer) = s.post_text(apply, &s.owner, Some("w4"), &clear).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(sprint_of(&s, "A1").await, json!([null, 2]));
 }
 
 #[tokio::test]

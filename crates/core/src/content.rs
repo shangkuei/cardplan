@@ -442,8 +442,10 @@ pub fn edit(
             Some(_) => value.is_null(),
             None => no_value(value),
         };
-        // Clearing data the card holds is how a type change drops it.
-        let clears = empty && (old_applied.contains(&name.as_str()) || card.live(name).is_some());
+        // Clearing data the card holds is how a type change drops it; clearing it again
+        // changes nothing.
+        let held = card.fields.contains_key(name);
+        let clears = empty && (old_applied.contains(&name.as_str()) || held);
         if !new_applied.contains(&name.as_str()) && !clears {
             return Err(invalid(path, FieldReason::Unknown));
         }
