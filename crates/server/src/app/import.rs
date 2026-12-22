@@ -1,7 +1,7 @@
 //! Importing an artifact plan snapshot into an empty project, in one write.
 
 use super::decision::body_of;
-use super::hooks::{groups_of, reads_groups, writer_of};
+use super::hooks::{add_inbox, groups_of, reads_groups, writer_of};
 use super::plan::{MAX_LONG_TEXT, long_text, sections_of, short_text};
 use super::project::{valid_slug, valid_title};
 use super::schema::TYPE;
@@ -562,6 +562,7 @@ impl ImportLogic<'_> {
                 at: card.at.clone(),
                 ..EventRow::default()
             }));
+            add_inbox(&mut changes, CardRef::New(n), decided.inbox);
             written += 1;
         }
 

@@ -1,7 +1,9 @@
 //! What the card modules' write hooks get from the server besides the card.
 
-use crate::store::{Scope, Snapshot, WriteRequest};
-use cardplan_core::module::{Caller, Group, Operation, PlanDecision, ReadSpec, Registry, Writer};
+use crate::store::{CardRef, Change, Scope, Snapshot, WriteRequest};
+use cardplan_core::module::{
+    Caller, Group, InboxItem, InboxKind, Operation, PlanDecision, ReadSpec, Registry, Writer,
+};
 
 /// The caller as the write's events name it.
 pub(super) fn writer_of<'a>(snapshot: &'a Snapshot, request: &'a WriteRequest) -> Writer<'a> {
@@ -65,4 +67,27 @@ pub(super) fn groups_of(snapshot: &Snapshot) -> Option<Vec<Group>> {
         })
         .collect();
     Some(open)
+}
+
+/// Adds the inbox items a write of `card` makes to `changes`, whose last event is that
+/// write's.
+pub(super) fn add_inbox(changes: &mut Vec<Change>, card: CardRef, items: Vec<InboxItem>) {
+    if items.is_empty() {
+        return;
+    }
+    let events = changes.iter().filter(|c| matches!(c, Change::Event(_)));
+    let event = events.count().saturating_sub(1);
+    for (seq, (kind, text)) in (0..).zip(items) {
+        let kind = match kind {
+            InboxKind::Todo => "todo",
+            InboxKind::Ask => "ask",
+        };
+        changes.push(Change::Inbox {
+            event,
+            card,
+            seq,
+            kind: kind.into(),
+            text,
+        });
+    }
 }

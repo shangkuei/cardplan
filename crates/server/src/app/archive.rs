@@ -1,7 +1,7 @@
 //! Archiving and unarchiving a card: the core decision run inside the store's transaction.
 
 use super::create::refusal;
-use super::hooks::{decisions_of, groups_of, reads_decisions, reads_groups, writer_of};
+use super::hooks::{add_inbox, decisions_of, groups_of, reads_decisions, reads_groups, writer_of};
 use super::refs;
 use super::schema::undefined_refusal;
 use super::status::{
@@ -236,27 +236,29 @@ impl ArchiveLogic<'_> {
         } else {
             "unarchive"
         };
+        let mut changes = vec![
+            Change::UpdateCard {
+                id: head.id,
+                title: None,
+                fields: Value::Object(decided.card.fields),
+                indexed,
+            },
+            Change::Event(EventRow {
+                kind: "content".into(),
+                project_id: Some(head.project_id),
+                plan_id: Some(head.plan_id),
+                card: Some(CardRef::Id(head.id)),
+                versions: Some(Value::Object(versions)),
+                payload: Some(json!({ "op": op })),
+                flags: decided.forced.then(|| json!({ "force": true })),
+                from_state: moved.then_some(from_state).flatten(),
+                to_state: moved.then_some(to_state).flatten(),
+                ..EventRow::default()
+            }),
+        ];
+        add_inbox(&mut changes, CardRef::Id(head.id), decided.inbox);
         Ok(Ok(Decision {
-            changes: vec![
-                Change::UpdateCard {
-                    id: head.id,
-                    title: None,
-                    fields: Value::Object(decided.card.fields),
-                    indexed,
-                },
-                Change::Event(EventRow {
-                    kind: "content".into(),
-                    project_id: Some(head.project_id),
-                    plan_id: Some(head.plan_id),
-                    card: Some(CardRef::Id(head.id)),
-                    versions: Some(Value::Object(versions)),
-                    payload: Some(json!({ "op": op })),
-                    flags: decided.forced.then(|| json!({ "force": true })),
-                    from_state: moved.then_some(from_state).flatten(),
-                    to_state: moved.then_some(to_state).flatten(),
-                    ..EventRow::default()
-                }),
-            ],
+            changes,
             status: 200,
             response,
             claim_hash: None,

@@ -5,8 +5,8 @@ mod common;
 
 use axum::http::StatusCode;
 use cardplan_core::module::{
-    CardModule, ModuleField, ModuleSchema, ModuleType, Operation, ReadSpec, RefCard, Reject,
-    Source, WriteContext,
+    CardModule, Effect, InboxKind, ModuleField, ModuleSchema, ModuleType, Operation, ReadSpec,
+    RefCard, Reject, Source, WriteContext,
 };
 use common::{server, server_with};
 use serde_json::{Value, json};
@@ -600,4 +600,52 @@ async fn module_hooks_see_the_import_and_the_plans_rows() {
         !written.is_empty() && written.iter().all(|c| *c == import),
         "{written:?}"
     );
+}
+
+/// Tells the inbox of every card a write moves.
+struct Pager;
+
+impl CardModule for Pager {
+    fn name(&self) -> &'static str {
+        "pager"
+    }
+    fn on_change(&self, ctx: &WriteContext<'_>) -> Result<Vec<Effect>, Reject> {
+        let text = format!("{} moved", ctx.card.code);
+        let kind = InboxKind::Todo;
+        let moved = ctx.old.state != ctx.new.state;
+        Ok(moved
+            .then_some(Effect::AddInbox { kind, text })
+            .into_iter()
+            .collect())
+    }
+}
+
+#[tokio::test]
+async fn a_plugins_inbox_items_go_with_each_cards_event() {
+    let s = untouched_plan_on(server_with(vec![Box::new(Pager)]).await).await;
+    let (_, list) = s.get("/api/v1/schemas/seed", &s.owner).await;
+    let schemas = list["schemas"].as_array().unwrap();
+    let mut types = schemas.iter().find(|x| x["kind"] == "config").unwrap()["definition"].clone();
+    for ty in types["types"].as_object_mut().unwrap().values_mut() {
+        ty["modules"] = json!(["pager"]);
+    }
+    let body = json!({"definition": types, "ifVersion": 1});
+    let (status, answer) = s
+        .put("/api/v1/schemas/seed/type", &s.owner, "t1", body)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    let (status, answer) = status_only(&s, "s1", snapshot()).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT c.code, count(i.id) FROM event e JOIN card c ON c.id = e.card_id
+         LEFT JOIN inbox_item i ON i.event_id = e.id AND i.card_id = c.id
+           AND i.text = c.code || ' moved'
+         WHERE e.write_id = 's1' AND e.from_state <> e.to_state GROUP BY e.id",
+    )
+    .fetch_all(s.store.pool())
+    .await
+    .unwrap();
+    assert!(rows.len() > 1, "{rows:?}");
+    assert!(rows.iter().all(|(_, n)| *n == 1), "{rows:?}");
 }

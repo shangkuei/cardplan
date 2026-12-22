@@ -7,7 +7,7 @@
 use super::super::changes;
 use super::super::create::{refusal, valid_code};
 use super::super::edit::EDITS;
-use super::super::hooks::{decisions_of, groups_of, writer_of};
+use super::super::hooks::{add_inbox, decisions_of, groups_of, writer_of};
 use super::super::plan::reject;
 use super::super::project::{MAX_TITLE_CHARS, valid_title};
 use super::super::refs;
@@ -478,6 +478,7 @@ pub(super) fn cards(
                         // The create's rows with the merge's.
                         merged.index_rows.extend(created.index_rows);
                         merged.versions = merged.card.versions();
+                        merged.inbox.splice(0..0, created.inbox);
                         merged
                     }
                 };
@@ -598,7 +599,7 @@ pub(super) fn cards(
                 &card.code,
             ));
         }
-        if card.stored.is_some() && decided.versions.is_empty() {
+        if card.stored.is_some() && decided.versions.is_empty() && decided.inbox.is_empty() {
             reserve(work, &card, id, &heads, out)?;
             continue;
         }
@@ -636,6 +637,7 @@ pub(super) fn cards(
                     indexed,
                 });
                 out.changes.push(Change::Event(event));
+                add_inbox(&mut out.changes, CardRef::New(inserted), decided.inbox);
                 inserted += 1;
                 out.diff.cards_added.push(card.code.clone());
             }
@@ -659,14 +661,18 @@ pub(super) fn cards(
                     .then(|| i64::try_from(decided.card.title_v).map_err(|e| bug(e.to_string())))
                     .transpose()?
                     .map(|v| (decided.card.title.clone(), v));
-                out.changes.push(Change::UpdateCard {
-                    id: stored.id,
-                    title,
-                    fields: Value::Object(decided.card.fields),
-                    indexed,
-                });
+                // An inbox item alone leaves the card as it is.
+                if !decided.versions.is_empty() {
+                    out.changes.push(Change::UpdateCard {
+                        id: stored.id,
+                        title,
+                        fields: Value::Object(decided.card.fields),
+                        indexed,
+                    });
+                    out.diff.cards_changed.push(card.code.clone());
+                }
                 out.changes.push(Change::Event(event));
-                out.diff.cards_changed.push(card.code.clone());
+                add_inbox(&mut out.changes, CardRef::Id(stored.id), decided.inbox);
             }
         }
         // After the card's insert, so a new card's numbers name a card.

@@ -133,7 +133,10 @@ pub enum Effect {
     RecordDecision { title: String, body: String },
     /// Marks the card's current decisions as reopened.
     ReopenDecisions,
-    /// An inbox item tied to this status write.
+    /// An inbox item tied to this write's event: 1 to [`NOTE_MAX_LENGTH`] characters. The
+    /// hooks also run on an edit or a status write that changes nothing, and an item
+    /// makes that one write an event, so a module that tells of a change compares the card
+    /// with the stored one.
     AddInbox { kind: InboxKind, text: String },
 }
 
@@ -142,6 +145,9 @@ pub enum InboxKind {
     Todo,
     Ask,
 }
+
+/// The kind and text of an [`Effect::AddInbox`].
+pub type InboxItem = (InboxKind, String);
 
 /// Extra data a write may read, from a fixed menu. More kinds join as
 /// modules need them.
@@ -422,6 +428,7 @@ pub const NOTE_MAX_LENGTH: u64 = 200;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reject {
     pub module: &'static str,
+    /// A plugin's is `<plugin>.<name>`.
     pub code: &'static str,
     pub detail: Option<String>,
     /// The cards the refusal names, such as the sources of `still_depended`.
