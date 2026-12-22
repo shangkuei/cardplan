@@ -68,6 +68,21 @@ impl CardModule for Sprint {
     }
 }
 
+/// A plugin that shows something on every card.
+struct Shows;
+
+impl CardModule for Shows {
+    fn name(&self) -> &'static str {
+        "shows"
+    }
+    fn every_type(&self) -> bool {
+        true
+    }
+    fn decorate(&self, _view: &ReadView<'_>) -> Option<Value> {
+        Some(json!("all"))
+    }
+}
+
 /// A plugin that stamps its own group on every write.
 struct Stamps;
 
@@ -105,7 +120,12 @@ fn types(code: Value) -> Value {
 
 /// The server with the plugin, and `code` listing it.
 async fn planned() -> Server {
-    let s = server_with(vec![Box::new(Sprint)]).await;
+    with_plugins(vec![Box::new(Sprint)]).await
+}
+
+/// The server with `plugins`, and `code` listing `sprint`.
+async fn with_plugins(plugins: Vec<Box<dyn CardModule>>) -> Server {
+    let s = server_with(plugins).await;
     let listed = types(json!({"schemas": ["extra"], "modules": ["sprint"]}));
     let body = json!({"definition": listed, "ifVersion": 1});
     let (status, answer) = s.put(TYPES, &s.owner, "t0", body).await;
@@ -481,7 +501,7 @@ async fn an_export_applies_again_and_puts_the_plugins_fields_back() {
 
 #[tokio::test]
 async fn prime_shows_only_what_the_types_plugins_compute() {
-    let s = planned().await;
+    let s = with_plugins(vec![Box::new(Sprint), Box::new(Shows)]).await;
     let body = json!({"code": "O1", "title": "Op", "fields": {"type": {"name": "op"}}});
     let cards = "/api/v1/plans/demo/p1/cards";
     let (status, answer) = s
@@ -489,7 +509,11 @@ async fn prime_shows_only_what_the_types_plugins_compute() {
         .await;
     assert_eq!(status, StatusCode::CREATED, "{answer}");
     let (_, listed) = s.get(&format!("{CARD}/prime"), &s.owner).await;
-    assert_eq!(listed["modules"], json!({"sprint": false}), "{listed}");
+    assert_eq!(
+        listed["modules"],
+        json!({"shows": "all", "sprint": false}),
+        "{listed}"
+    );
     let (_, other) = s.get("/api/v1/cards/demo/O1/prime", &s.owner).await;
-    assert!(other.get("modules").is_none(), "{other}");
+    assert_eq!(other["modules"], json!({"shows": "all"}), "{other}");
 }

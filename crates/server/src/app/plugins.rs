@@ -78,7 +78,7 @@ impl Stored {
             }
             RegistryError::BadField { module, field } => {
                 format!(
-                    "plugin {module} has a field {field} whose name is not lower case letters, digits and _, or whose type is not a plain one"
+                    "plugin {module} has the field {field}, whose name is not [a-z][a-z0-9_]* or whose type is the link list"
                 )
             }
             RegistryError::LinkRead(n) => {
