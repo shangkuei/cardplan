@@ -14,7 +14,7 @@ use super::{
 use serde_json::{Map, Value};
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Connection, Row, SqliteConnection};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 /// Cards reindexed per statement: their fields are held in memory together.
 const REINDEX_BATCH: usize = 500;
@@ -854,8 +854,14 @@ pub(super) async fn read_workflows(
 
 async fn workflows(tx: &mut SqliteConnection, plan: i64) -> Result<PlanWorkflowRows, Failure> {
     let (mut default, mut types) = (None, Vec::new());
+    let mut read: BTreeMap<i64, WorkflowRows> = BTreeMap::new();
     for row in q!("plan_workflows").bind(plan).fetch_all(&mut *tx).await? {
-        let rows = workflow(tx, row.try_get(1)?).await?;
+        let id = row.try_get(1)?;
+        let rows = match read.get(&id) {
+            Some(rows) => rows.clone(),
+            None => workflow(tx, id).await?,
+        };
+        read.entry(id).or_insert_with(|| rows.clone());
         match row.try_get::<Option<String>, _>(0)? {
             None => default = Some(rows),
             Some(ty) => types.push((ty, rows)),

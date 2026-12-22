@@ -462,7 +462,7 @@ pub(super) fn stored_settings(stored: &PlanDetail) -> PlanSettings {
 }
 
 /// The workflows at `path`: `{default: name, <type>: name}`, whole. A name is a built-in
-/// workflow, or one the plan already uses.
+/// workflow, or the one the type already follows.
 pub(super) fn workflows_setting(
     value: &Value,
     path: &str,
@@ -474,9 +474,13 @@ pub(super) fn workflows_setting(
     if !map.contains_key(DEFAULT) {
         return Err(invalid(&format!("{path}/{DEFAULT}"), "required"));
     }
-    let known = |name: &str| {
-        Workflow::builtins().iter().any(|w| w.name() == name)
-            || stored.is_some_and(|s| s.values().any(|w| w == name))
+    if map.len() > MAX_SECTIONS {
+        return Err(invalid(path, "expected at most 200 types"));
+    }
+    let builtins = Workflow::builtins();
+    let known = |ty: &str, name: &str| {
+        let follows = stored.and_then(|s| s.get(ty).or_else(|| s.get(DEFAULT)));
+        builtins.iter().any(|w| w.name() == name) || follows.is_some_and(|w| w == name)
     };
     map.iter()
         .map(|(ty, name)| {
@@ -485,7 +489,7 @@ pub(super) fn workflows_setting(
                 return Err(invalid(&at, "expected a type name"));
             }
             match name.as_str() {
-                Some(name) if known(name) => Ok((ty.clone(), name.to_owned())),
+                Some(name) if known(ty, name) => Ok((ty.clone(), name.to_owned())),
                 _ => Err(invalid(&at, "no such workflow")),
             }
         })
@@ -517,7 +521,8 @@ pub(super) fn locked_types(
                 .ok_or_else(|| format!("no workflow {name}"))?,
         };
         let records = |w: &Workflow| w.has_state_rule(RECORD_DECISION);
-        if old.class_of(state) != new.class_of(state) || records(&old) != records(&new) {
+        let class = new.class_of(state);
+        if class.is_none() || class != old.class_of(state) || records(&old) != records(&new) {
             locked.insert(ty.clone());
         }
     }

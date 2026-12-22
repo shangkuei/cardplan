@@ -876,6 +876,21 @@ mod tests {
     }
 
     #[test]
+    fn a_cards_initial_state_follows_the_workflow_of_its_type() {
+        let mut get = |path: &str| -> Result<Value, Failure> {
+            Ok(match path {
+                "/api/v1/plans/demo/main" => {
+                    json!({"plan": {"workflows": {"default": "own", "code": "merge-pr"}}})
+                }
+                _ => json!({"cards": []}),
+            })
+        };
+        let (initial, _) = read_plan("demo", "main", &mut get).unwrap();
+        assert_eq!(initial("code").as_deref(), Some("todo"));
+        assert_eq!(initial("op"), None);
+    }
+
+    #[test]
     fn a_plan_that_cannot_be_read_keeps_the_plans_read_before_it() {
         let mut import = import();
         let mut second = import.plans[0].clone();

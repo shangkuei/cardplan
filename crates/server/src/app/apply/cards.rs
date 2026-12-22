@@ -254,13 +254,8 @@ pub(super) fn cards(
                     .get_mut(&stored.id)
                     .ok_or_else(|| bug("a stored card is not loaded"))?;
                 if let Some(name) = type_name.filter(|n| *n != head.type_name) {
+                    // The state stays: a type that would move the card is refused below.
                     let new = workflows.of(Some(&name));
-                    let kept = new.class_of(&head.state).map(StateClass::as_str);
-                    // As the card's edit leaves it.
-                    if kept != head.class.as_deref() {
-                        head.state = new.initial().to_owned();
-                        head.class = Some(StateClass::Open.as_str().to_owned());
-                    }
                     head.decides = new.has_state_rule(RECORD_DECISION);
                     head.type_name = name;
                 }
@@ -557,25 +552,30 @@ pub(super) fn cards(
                 (decided, current.title_v)
             }
         };
-        // An apply does not touch status: a merge or unmerge that would move the card's
-        // workflow is refused, as the card's own edit with `--force` or `--unmerge` does it.
-        let moved = match &card.stored {
-            // A new type may move an open card too, which an apply does.
-            Some(stored) => {
-                stored.class.as_deref() == Some(StateClass::Active.as_str())
-                    && decided.versions.contains_key("workflow")
-            }
-            None => false,
-        };
-        if card.merge.is_some() && moved {
+        // An apply does not touch status: a merge, an unmerge or a new type that would move
+        // the card's workflow is refused, as the card's own edit does it.
+        let moved = (card.stored.as_ref()).filter(|_| decided.versions.contains_key("workflow"));
+        if let Some(stored) = moved {
+            // Only a merge or unmerge moves an active card; a new type is refused there.
+            let (field, message) = if stored.class.as_deref() == Some(StateClass::Active.as_str()) {
+                (
+                    "lifecycle/merged_into",
+                    "an apply does not unmerge an active card (that moves it to the start); use card edit --unmerge",
+                )
+            } else {
+                (
+                    "type/name",
+                    "an apply does not give a card a type whose workflow lacks its state (that moves it to the start); use card edit",
+                )
+            };
             return Err(named(
                 Reject {
                     status: 422,
                     code: "card_active".into(),
                     detail: json!({
-                        "path": format!("{}/fields/lifecycle/merged_into", card.at),
+                        "path": format!("{}/fields/{field}", card.at),
                         "cards": [],
-                        "message": "an apply does not unmerge an active card (that moves it to the start); use card edit --unmerge",
+                        "message": message,
                     }),
                 },
                 &card.code,
@@ -636,12 +636,6 @@ pub(super) fn cards(
                         p["merged_into"] = json!({ "from": from, "to": to });
                     }
                     changes::record(p, &current, &decided.card);
-                }
-                // A new type can move the card to the start of its workflow.
-                let state = |c: &Card| module::CardHead::of(c).state;
-                let (from, to) = (state(&current), state(&decided.card));
-                if from != to {
-                    (event.from_state, event.to_state) = (from, to);
                 }
                 event.card = Some(CardRef::Id(stored.id));
                 let title = (decided.card.title_v != old_title_v)

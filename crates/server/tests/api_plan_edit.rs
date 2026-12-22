@@ -384,6 +384,11 @@ async fn new_workflows_must_fit_the_plans_cards() {
         assert_eq!(err["code"], "workflow_locked");
         assert_eq!(err["detail"], json!({"types": ["code"]}));
     }
+    // A state no workflow has fits none.
+    state("gone").await;
+    let (_, err) = edit("w1", 1, json!({"default": "merge-pr"})).await;
+    assert_eq!(err["code"], "workflow_locked");
+    state("merged").await;
     // Types with no cards, and a workflow with the same states, are free to change.
     let workflows = json!({"default": "deferrable", "code": "merge-pr"});
     let (status, answer) = edit("w2", 1, workflows.clone()).await;
@@ -579,6 +584,17 @@ async fn a_merged_cards_lane_stays_and_a_stored_workflow_is_no_change() {
     )
     .await;
     assert_eq!((status, answer), (StatusCode::OK, json!({"version": 1})));
+    // A type may keep it as the default changes, but no type may take it up.
+    let edit = async |key: &str, version: u64, workflows: Value| {
+        let body = json!({"ifVersion": {"plan": version}, "workflows": workflows});
+        patch(&s, P1, key, body).await
+    };
+    let own = json!({"default": "merge", "code": "custom"});
+    assert_eq!(edit("w3", 1, own.clone()).await.0, StatusCode::OK);
+    let mut spread = own;
+    spread["op"] = json!("custom");
+    let (_, err) = edit("w4", 2, spread).await;
+    assert_eq!(err["detail"]["path"], "/workflows/op", "{err}");
 }
 
 #[tokio::test]

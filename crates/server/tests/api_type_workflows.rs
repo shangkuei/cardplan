@@ -116,6 +116,18 @@ async fn a_card_of_a_deciding_workflow_counts_and_gates_as_a_decision() {
     };
     assert_eq!((decide("O1"), decide("N1")), (json!(true), json!(false)));
 
+    // The workflow decides, even for a type the settings lack.
+    s.sql(r#"UPDATE schema_def SET body = '{"types": {"note": {}}}' WHERE name = 'type'"#)
+        .await;
+    let next = read(&s, "next").await;
+    let cards = next["cards"].as_array().unwrap();
+    let o1 = cards.iter().find(|c| c["code"] == "O1").unwrap();
+    assert_eq!(o1["decide"], true);
+    s.sql(
+        r#"UPDATE schema_def SET body = '{"types": {"op": {}, "note": {}}}' WHERE name = 'type'"#,
+    )
+    .await;
+
     for (code, state) in [
         ("O1", "doing"),
         ("O1", "review"),
@@ -172,21 +184,22 @@ async fn a_new_type_starts_the_card_again_when_its_workflow_lacks_the_state() {
     assert_eq!(patch("C2", "op").await, "backlog");
     assert_eq!(last().await, moved);
 
-    // A plan file does the same, and links to the card see it where it lands.
-    let file = "cards: [{code: C3, fields: {type: {name: op}}}, \
-                {code: C1, fields: {links: {items: [{to: C3, kind: start}]}}}]";
+    // An apply does not touch status, so it leaves that to the card's own edit.
+    let file = "cards: [{code: C3, fields: {type: {name: op}}}]";
     let (status, answer) = s
         .post_text("/api/v1/plans/demo/p/apply", &s.owner, Some("f"), file)
         .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(answer["code"], "card_active");
+    assert_eq!(answer["detail"]["path"], "/cards/0/fields/type/name");
+    assert_eq!(answer["detail"]["card"], "C3", "{answer}");
+    let file = "cards: [{code: C3, fields: {type: {name: note}}}]";
+    let (status, answer) = s
+        .post_text("/api/v1/plans/demo/p/apply", &s.owner, Some("g"), file)
+        .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let c3 = card(&s, "C3").await;
-    assert_eq!(c3["fields"]["workflow"]["state"], "backlog");
-    assert_eq!(c3["versions"]["workflow"], 2);
-    let events: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM event WHERE from_state = 'todo' AND to_state = 'backlog'",
-    )
-    .fetch_one(s.store.pool())
-    .await
-    .unwrap();
-    assert_eq!(events, 2);
+    assert_eq!(c3["fields"]["type"]["name"], "note");
+    assert_eq!(c3["fields"]["workflow"]["state"], "todo");
+    assert_eq!(c3["versions"]["workflow"], 1);
 }

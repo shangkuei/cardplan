@@ -395,12 +395,6 @@ impl Workflow {
         ]
     }
 
-    /// The built-in workflows a plan may use for all its cards: the ones without rules,
-    /// since a rule belongs to some types of card only.
-    pub fn for_plans() -> impl Iterator<Item = Self> {
-        [Self::merge(), Self::deferrable()].into_iter()
-    }
-
     /// This workflow named `name`, with `rule` on every state `on` picks.
     fn with_rule(self, name: &str, on: fn(&StateDef) -> bool, rule: &RuleDef) -> Self {
         let mut def = self.def;

@@ -4,7 +4,7 @@ CREATE TABLE plan_workflow (
   type        TEXT    NOT NULL,
   workflow_id INTEGER NOT NULL REFERENCES workflow(id),
   PRIMARY KEY (plan_id, type)
-);
+) STRICT;
 
 -- Workflows whose finished cards record a decision.
 CREATE VIEW deciding_workflow AS
