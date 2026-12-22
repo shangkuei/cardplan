@@ -789,9 +789,6 @@ pub enum FindingCommand {
 /// The fields `group add` and `group edit` both take.
 #[derive(Debug, Args)]
 pub struct GroupFields {
-    /// The group's title.
-    #[arg(long)]
-    pub title: Option<String>,
     /// A project the group is open to; repeat it for each. An edit replaces the whole
     /// list; a new group without it is open to the default project.
     #[arg(long = "project", value_name = "PROJECT")]
@@ -822,6 +819,8 @@ pub enum GroupCommand {
         /// never changes.
         #[arg(required_unless_present = "from_file")]
         key: Option<String>,
+        #[arg(long, required_unless_present = "from_file")]
+        title: Option<String>,
         #[command(flatten)]
         fields: GroupFields,
         /// Send this request body as it is (what a rerun line names).
@@ -850,6 +849,8 @@ pub enum GroupCommand {
     Edit {
         /// The group's id, as `group ls` shows it.
         id: u64,
+        #[arg(long)]
+        title: Option<String>,
         #[command(flatten)]
         fields: GroupFields,
         /// Close the group.

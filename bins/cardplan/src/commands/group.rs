@@ -79,9 +79,9 @@ fn row(group: &Value) -> Vec<String> {
 }
 
 /// The fields given, under the names of their flags.
-fn set(fields: &GroupFields) -> Result<Map<String, Value>, Failure> {
+fn set(title: &Option<String>, fields: &GroupFields) -> Result<Map<String, Value>, Failure> {
     let mut set = given(&[
-        ("title", &fields.title),
+        ("title", title),
         ("body", &fields.body),
         ("from", &fields.from),
         ("to", &fields.to),
@@ -158,6 +158,7 @@ pub fn prepare(
         Command::Group(GroupCommand::Add {
             dimension,
             key,
+            title,
             fields,
             from_file,
             write: opts,
@@ -165,7 +166,7 @@ pub fn prepare(
             let b = if from_file.is_some() {
                 None
             } else {
-                let mut b = named(set(fields)?);
+                let mut b = named(set(title, fields)?);
                 b.append(&mut given(&[("dimension", dimension), ("key", key)]));
                 if !b.contains_key("projects") {
                     b.insert("projects".into(), json!([target::project(None, default)?]));
@@ -184,6 +185,7 @@ pub fn prepare(
         }
         Command::Group(GroupCommand::Edit {
             id,
+            title,
             fields,
             close,
             reopen,
@@ -197,7 +199,7 @@ pub fn prepare(
             let b = if from_file.is_some() {
                 None
             } else {
-                let mut set = set(fields)?;
+                let mut set = set(title, fields)?;
                 if *close || *reopen {
                     set.insert("closed".into(), (*close).into());
                 }

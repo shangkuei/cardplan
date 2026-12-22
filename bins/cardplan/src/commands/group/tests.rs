@@ -144,7 +144,29 @@ fn bad_edits_are_refused_here() {
 }
 
 #[test]
+fn a_missing_or_clashing_argument_does_not_parse() {
+    for args in [
+        vec!["add", "cycle", "k"],
+        vec!["add", "cycle", "--title=T"],
+        vec!["add", "--from-file=f"],
+        vec!["add", "--from-file=f", "--write-id=w", "--title=T"],
+        vec!["edit", "2", "--close", "--reopen"],
+        vec!["edit", "2", "--from-file=f", "--write-id=w", "--title=T"],
+        vec!["edit", "2", "--from-file=f", "--write-id=w", "--close"],
+    ] {
+        let all = ["cardplan", "group"].into_iter().chain(args.clone());
+        assert!(crate::cli::Cli::parse_args(all).is_err(), "{args:?}");
+    }
+}
+
+#[test]
 fn from_file_sends_the_saved_request() {
+    for args in [
+        vec!["group", "add", "--from-file=f", "--write-id=w"],
+        vec!["group", "edit", "2", "--from-file=f", "--write-id=w"],
+    ] {
+        parse(&args);
+    }
     let server = Server::default();
     let file = temp_file(br#"{"closed":true,"ifVersion":{"group":7}}"#);
     let from = format!("--from-file={}", file.display());
