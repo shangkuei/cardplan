@@ -5,7 +5,7 @@ use cardplan_core::content::{
     ArchiveInput, ArchiveRequest, ContentDecision, ContentError, archive,
 };
 use cardplan_core::module::{
-    Edge, LinkEnd, LinkGraph, LinkKind, PlanSettings, Registry, TypeConfig,
+    Caller, Edge, LinkEnd, LinkGraph, LinkKind, PlanSettings, Registry, TypeConfig, Writer,
 };
 use cardplan_core::workflow::Workflow;
 use serde_json::json;
@@ -70,12 +70,22 @@ impl World {
 
     fn run(&self, archived: bool, v: u64, force: bool) -> Result<ContentDecision, ContentError> {
         let input = ArchiveInput {
-            owner: self.owner,
+            writer: Writer {
+                caller: if self.owner {
+                    Caller::Owner
+                } else {
+                    Caller::Session
+                },
+                actor: "owner",
+                now: NOW,
+                write_id: "w1",
+            },
             workflow: &self.workflow,
             types: &self.types,
             plan: &self.plan,
+            decisions: None,
             links: &self.links,
-            now: NOW,
+            schemas: &[],
         };
         let request = ArchiveRequest {
             archived,

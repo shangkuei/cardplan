@@ -1,7 +1,8 @@
 //! Editing a card's content: the core decision run inside the store's transaction.
 
 use super::changes;
-use super::create::{refusal, target_codes};
+use super::create::{refusal, target_codes, type_name};
+use super::hooks::{decisions_of, reads_decisions, writer_of};
 use super::project::valid_title;
 use super::schema::undefined_refusal_of;
 use super::status::{
@@ -16,7 +17,9 @@ use crate::store::{
 use cardplan_core::card::Card;
 use cardplan_core::content::{self, EditInput, EditRequest, MergeTarget};
 use cardplan_core::error::FieldReason;
-use cardplan_core::module::{LinkGraph, LinkKind, PlanSettings, Registry, links_of};
+use cardplan_core::module::{
+    self, LinkGraph, LinkKind, Operation, PlanSettings, Registry, links_of,
+};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -330,12 +333,14 @@ impl EditLogic<'_> {
             lanes: snapshot.lanes.clone(),
             phases: snapshot.phases.clone(),
         };
+        let decisions = decisions_of(snapshot);
         let input = EditInput {
             // Sessions were refused above; the core checks again.
-            owner: base.auth.scope != Scope::Session,
+            writer: writer_of(snapshot, request),
             workflow: &workflow,
             types: &types,
             plan: &plan,
+            decisions: decisions.as_deref(),
             links: &links,
             schemas: &schemas,
             decision_history: snapshot.decision_history,
@@ -457,6 +462,14 @@ impl EditLogic<'_> {
     }
 }
 
+/// The operations an edit can turn out to be.
+const EDITS: [Operation; 4] = [
+    Operation::Content,
+    Operation::ChangeType,
+    Operation::Merge,
+    Operation::Unmerge,
+];
+
 impl WriteLogic for EditLogic<'_> {
     fn plan_reads(&self, base: &Base, request: &WriteRequest) -> ReadPlan {
         // A session, or a write into an archived plan, is refused whatever it sends, and a
@@ -468,17 +481,19 @@ impl WriteLogic for EditLogic<'_> {
         if base.auth.scope == Scope::Session || base.plan_archived {
             return ReadPlan::default();
         }
-        let targets = || card_of(head).map(|card| links_of(&card).iter().map(|l| l.to).collect());
+        let Ok(card) = card_of(head) else {
+            return ReadPlan::default();
+        };
+        let targets: Vec<i64> = links_of(&card).iter().map(|l| l.to).collect();
+        let mut candidate = module::CardHead::of(&card);
         let body = match self.mode {
             Mode::Edit => parse(&request.body),
             Mode::Link { add } => {
                 let Ok(link) = parse_link(&request.body) else {
                     return ReadPlan::default();
                 };
-                let Ok(targets) = targets() else {
-                    return ReadPlan::default();
-                };
                 return ReadPlan {
+                    plan_decisions: reads_decisions(self.registry, &EDITS, &candidate),
                     // The current targets give the codes the new list is written in.
                     cards: targets,
                     codes: vec![link.to],
@@ -493,10 +508,14 @@ impl WriteLogic for EditLogic<'_> {
                 };
             }
         };
-        let (Ok(body), Ok(targets)) = (body, targets()) else {
+        let Ok(body) = body else {
             return ReadPlan::default();
         };
+        if let Some(name) = type_name(&body.fields) {
+            candidate.type_name = Some(name.to_owned());
+        }
         ReadPlan {
+            plan_decisions: reads_decisions(self.registry, &EDITS, &candidate),
             cards: targets,
             codes: target_codes(&body.fields)
                 .unwrap_or_default()

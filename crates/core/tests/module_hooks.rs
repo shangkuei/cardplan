@@ -3,13 +3,15 @@ use std::sync::{Arc, Mutex};
 use cardplan_core::card::Card;
 use cardplan_core::error::Error;
 use cardplan_core::module::{
-    CardChange, CardHead, CardModule, Decided, Effect, HookError, IndexRow, LinkGraph, ModuleField,
-    ModuleSchema, ModuleType, Operation, PlanSettings, ReadSpec, Registry, Reject, Snapshot,
-    Source, TypeConfig,
+    Caller, CardHead, CardModule, Decided, Effect, HookError, IndexRow, LinkGraph, ModuleField,
+    ModuleSchema, ModuleType, Operation, PlanDecision, PlanSettings, ReadSpec, Registry, Reject,
+    Source, TypeConfig, Write, WriteContext, Writer,
 };
 use cardplan_core::schema::{FieldType, Layer, ScalarType, SchemaDef, merge};
 use cardplan_core::workflow::Workflow;
 use serde_json::{Value, json};
+
+const NOW: &str = "2026-12-22T08:00:00.000Z";
 
 fn types() -> TypeConfig {
     TypeConfig::parse(
@@ -47,6 +49,7 @@ struct Case {
     workflow: Workflow,
     types: TypeConfig,
     plan: Option<PlanSettings>,
+    decisions: Option<Vec<PlanDecision>>,
     op: Operation,
     source: Source,
     force: bool,
@@ -60,6 +63,7 @@ impl Case {
             workflow: Workflow::deferrable(),
             types: types(),
             plan: None,
+            decisions: None,
             op: Operation::Status,
             source: Source::Normal,
             force: false,
@@ -76,22 +80,26 @@ impl Case {
         data: &[&cardplan_core::schema::DataSchema],
         gates: impl FnOnce() -> Result<(), Reject>,
     ) -> Result<Decided, HookError> {
-        let snap = Snapshot {
-            card: old,
-            workflow: &self.workflow,
-            types: &self.types,
-            plan: self.plan.as_ref(),
-            links: Some(&self.links),
-        };
-        let change = CardChange {
+        let write = Write {
             op: self.op,
             source: self.source,
             force: self.force,
             pr_in_request: self.pr_in_request,
-            old: CardHead::of(old),
-            new: CardHead::of(&new),
+            stored: old,
+            writer: Writer {
+                caller: Caller::Session,
+                actor: "agent",
+                now: NOW,
+                write_id: "w1",
+            },
+            workflow: &self.workflow,
+            types: &self.types,
+            data,
+            plan: self.plan.as_ref(),
+            decisions: self.decisions.as_deref(),
+            links: Some(&self.links),
         };
-        registry.run(&snap, &change, new, data, gates)
+        registry.run(&write, new, gates)
     }
 
     fn run(&self, old: &Card, new: Card) -> Result<Decided, HookError> {
@@ -170,6 +178,7 @@ fn pr_required_is_skipped_by_force_import_and_other_operations() {
         },
         Case {
             op: Operation::Content,
+            plan: Some(PlanSettings::default()),
             ..Case::status()
         },
         Case {
@@ -466,7 +475,7 @@ impl CardModule for Probe {
             &[]
         }
     }
-    fn check(&self, _: &Snapshot<'_>, _: &CardChange, _: &[&str]) -> Result<(), Reject> {
+    fn check(&self, _: &WriteContext<'_>) -> Result<(), Reject> {
         self.note("check");
         if self.reject_check {
             Err(Reject::new(self.name, "probe"))
@@ -474,18 +483,14 @@ impl CardModule for Probe {
             Ok(())
         }
     }
-    fn on_change(
-        &self,
-        _: &Snapshot<'_>,
-        _: &CardChange,
-        _: &[&str],
-    ) -> Result<Vec<Effect>, Reject> {
+    fn on_change(&self, _: &WriteContext<'_>) -> Result<Vec<Effect>, Reject> {
         self.note("on_change");
         Ok(self.effects.clone())
     }
-    fn validate(&self, _: &Snapshot<'_>, card: &Card) -> Result<(), Reject> {
+    fn validate(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {
         self.note("validate");
-        let seen = card
+        let seen = ctx
+            .card
             .fields
             .get("extra")
             .and_then(|v| v.get("count"))
@@ -725,4 +730,155 @@ fn inbox_items_pass_through_on_status_writes() {
         )
         .unwrap();
     assert_eq!(decided.effects, [effect]);
+}
+
+/// Keeps what `hook` saw of each hook's context.
+struct Watcher(Log);
+
+impl CardModule for Watcher {
+    fn name(&self) -> &'static str {
+        "watcher"
+    }
+    fn behaviours(&self) -> &'static [&'static str] {
+        &["watch"]
+    }
+    fn reads(&self, _: Operation, _: &CardHead) -> Vec<ReadSpec> {
+        vec![ReadSpec::PlanDecisions]
+    }
+    fn check(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {
+        self.see("check", ctx);
+        Ok(())
+    }
+    fn on_change(&self, ctx: &WriteContext<'_>) -> Result<Vec<Effect>, Reject> {
+        self.see("on_change", ctx);
+        Ok(vec![])
+    }
+    fn validate(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {
+        self.see("validate", ctx);
+        Ok(())
+    }
+}
+
+impl Watcher {
+    fn see(&self, hook: &str, ctx: &WriteContext<'_>) {
+        let count = |c: &Card| c.live("extra").map(|v| v["count"].clone());
+        let seen = json!({
+            "hook": hook,
+            "writer": [ctx.writer.actor, ctx.writer.now, ctx.writer.write_id],
+            "session": ctx.writer.caller == Caller::Session,
+            "count": [count(ctx.stored), count(ctx.card)],
+            "states": [ctx.old.state, ctx.new.state],
+            "data": ctx.data.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            "behaviours": ctx.behaviours,
+            "decisions": ctx.decisions.unwrap().iter().map(|d| d.ord).collect::<Vec<_>>(),
+        });
+        self.0.lock().unwrap().push(seen.to_string());
+    }
+}
+
+#[test]
+fn every_write_hook_sees_the_same_context() {
+    let log: Log = Arc::default();
+    let setter = Probe {
+        name: "extra",
+        effects: vec![Effect::SetOwnFields(json!({"count": 3}))],
+        ..Probe::default()
+    };
+    let registry =
+        Registry::new(vec![Box::new(setter), Box::new(Watcher(log.clone()))], &[]).unwrap();
+    let def = SchemaDef::parse(
+        &json!({"properties": {"brief": {"type": "string"}}}),
+        Layer::Project,
+        &[],
+    )
+    .unwrap();
+    let info = merge("info", Some(&def), None).unwrap();
+    let mut old = card("code", "todo", None, None);
+    old.fields
+        .insert("extra".into(), json!({"_v": 1, "count": 1}));
+    let mut new = card("code", "doing", None, None);
+    new.fields
+        .insert("extra".into(), json!({"_v": 2, "count": 2}));
+    let case = Case {
+        types: TypeConfig::parse(
+            &json!({"types": {"code": {"behaviours": ["pr_on_review", "watch"]}}}),
+            &[],
+        )
+        .unwrap(),
+        decisions: Some(vec![PlanDecision {
+            id: 9,
+            ord: 4,
+            title: "t".into(),
+            body: "b".into(),
+            card: None,
+        }]),
+        ..Case::status()
+    };
+    case.run_with(&registry, &old, new, &[&info], || Ok(()))
+        .unwrap();
+    let seen: Vec<Value> = log
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    let expect = |hook: &str, count: i64| {
+        json!({
+            "hook": hook,
+            "writer": ["agent", NOW, "w1"],
+            "session": true,
+            "count": [1, count],
+            "states": ["todo", "doing"],
+            "data": ["info"],
+            "behaviours": ["watch"],
+            "decisions": [4],
+        })
+    };
+    // Only `validate` sees the fields `on_change` set.
+    assert_eq!(
+        seen,
+        [
+            expect("check", 2),
+            expect("on_change", 2),
+            expect("validate", 3)
+        ]
+    );
+}
+
+#[test]
+fn a_read_the_write_lacks_is_an_implementation_error() {
+    let registry = Registry::new(vec![Box::new(Watcher(Arc::default()))], &[]).unwrap();
+    let old = card("plain", "todo", None, None);
+    let result = Case::status().run_with(&registry, &old, old.clone(), &[], || Ok(()));
+    assert!(matches!(result, Err(HookError::Bug(m)) if m.contains("PlanDecisions")));
+}
+
+#[test]
+fn archiving_shows_the_data_schemas_without_checking_the_data() {
+    let def = SchemaDef::parse(
+        &json!({"properties": {"level": {"type": "string", "enum": ["low"], "x-indexed": true}}}),
+        Layer::Project,
+        &[],
+    )
+    .unwrap();
+    let info = merge("info", Some(&def), None).unwrap();
+    let mut old = card("plain", "todo", None, None);
+    old.fields
+        .insert("info".into(), json!({"_v": 1, "level": "gone"}));
+    let registry = Registry::new(vec![], &[]).unwrap();
+    let run = |op| {
+        let case = Case {
+            op,
+            plan: Some(PlanSettings::default()),
+            ..Case::status()
+        };
+        case.run_with(&registry, &old, old.clone(), &[&info], || Ok(()))
+    };
+    for op in [Operation::Archive, Operation::Unarchive] {
+        assert!(!run(op).unwrap().index_rows.is_empty());
+    }
+    assert!(matches!(
+        run(Operation::Content),
+        Err(HookError::Invalid(_))
+    ));
 }

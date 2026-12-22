@@ -8,6 +8,7 @@ mod type_config;
 use serde_json::Value;
 
 use crate::card::Card;
+use crate::schema::DataSchema;
 use crate::workflow::Workflow;
 
 pub use links::{
@@ -50,28 +51,17 @@ pub trait CardModule: Send + Sync + 'static {
     }
 
     /// A check on the candidate head, before the readiness checks and gates.
-    /// `active` holds the behaviours of this module the card's type turns on.
-    fn check(
-        &self,
-        _snap: &Snapshot<'_>,
-        _change: &CardChange,
-        _active: &[&str],
-    ) -> Result<(), Reject> {
+    fn check(&self, _ctx: &WriteContext<'_>) -> Result<(), Reject> {
         Ok(())
     }
 
     /// Further changes caused by this write.
-    fn on_change(
-        &self,
-        _snap: &Snapshot<'_>,
-        _change: &CardChange,
-        _active: &[&str],
-    ) -> Result<Vec<Effect>, Reject> {
+    fn on_change(&self, _ctx: &WriteContext<'_>) -> Result<Vec<Effect>, Reject> {
         Ok(vec![])
     }
 
     /// Checks beyond types on the card about to be committed.
-    fn validate(&self, _snap: &Snapshot<'_>, _card: &Card) -> Result<(), Reject> {
+    fn validate(&self, _ctx: &WriteContext<'_>) -> Result<(), Reject> {
         Ok(())
     }
 
@@ -110,7 +100,7 @@ pub enum InboxKind {
 /// modules need them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadSpec {
-    /// The plan's lanes, phases and milestones.
+    /// The plan's lanes and phases.
     PlanSettings,
     /// The plan's current decisions.
     PlanDecisions,
@@ -120,16 +110,6 @@ pub enum ReadSpec {
     LinkReachable,
     /// The edges that point at the card, with their source cards.
     LinkSources,
-}
-
-impl ReadSpec {
-    /// Whether the read lands in [`Snapshot::links`].
-    pub fn is_link_graph(self) -> bool {
-        matches!(
-            self,
-            ReadSpec::LinkTargets | ReadSpec::LinkReachable | ReadSpec::LinkSources
-        )
-    }
 }
 
 /// The kind of write.
@@ -181,17 +161,34 @@ impl CardHead {
     }
 }
 
-/// A write as the modules see it: the head before and after the request.
+/// Who sends a write. Web writes act as the owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Caller {
+    Owner,
+    Session,
+}
+
+/// Who writes, when, and under which write id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Writer<'a> {
+    pub caller: Caller,
+    /// The display name the write's events record.
+    pub actor: &'a str,
+    /// The server time of the write, UTC with milliseconds.
+    pub now: &'a str,
+    pub write_id: &'a str,
+}
+
+/// A current decision of a plan: neither superseded nor reopened.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CardChange {
-    pub op: Operation,
-    pub source: Source,
-    /// The owner's `--force`.
-    pub force: bool,
-    /// Whether the request carries `pr` (a number or `null`).
-    pub pr_in_request: bool,
-    pub old: CardHead,
-    pub new: CardHead,
+pub struct PlanDecision {
+    pub id: i64,
+    /// Its number in the plan.
+    pub ord: i64,
+    pub title: String,
+    pub body: String,
+    /// The card it came from; `None` for a decision added on its own.
+    pub card: Option<i64>,
 }
 
 /// The plan's lanes and phases.
@@ -201,17 +198,64 @@ pub struct PlanSettings {
     pub phases: Vec<String>,
 }
 
-/// What a write reads before the modules run.
+/// A write as [`Registry::run`] takes it, besides the candidate card.
 #[derive(Debug, Clone, Copy)]
-pub struct Snapshot<'a> {
+pub struct Write<'a> {
+    pub op: Operation,
+    pub source: Source,
+    /// The owner's `--force`.
+    pub force: bool,
+    /// Whether the request carries `pr` (a number or `null`).
+    pub pr_in_request: bool,
     /// The card as stored; on create, a card with no fields.
-    pub card: &'a Card,
+    pub stored: &'a Card,
+    pub writer: Writer<'a>,
     /// The workflow of the card's plan.
     pub workflow: &'a Workflow,
     /// The effective type settings of the card's plan.
     pub types: &'a TypeConfig,
+    /// The merged data schemas the card's type applies.
+    pub data: &'a [&'a DataSchema],
     /// Present when a module asked for [`ReadSpec::PlanSettings`].
     pub plan: Option<&'a PlanSettings>,
+    /// Present when a module asked for [`ReadSpec::PlanDecisions`].
+    pub decisions: Option<&'a [PlanDecision]>,
+    /// Present when a module asked for a link read.
+    pub links: Option<&'a LinkGraph>,
+}
+
+/// A write as a module's hooks see it. Every module gets the same values except
+/// `behaviours`, and every hook the same except `card`.
+#[derive(Debug, Clone, Copy)]
+pub struct WriteContext<'a> {
+    pub op: Operation,
+    pub source: Source,
+    /// The owner's `--force`.
+    pub force: bool,
+    /// Whether the request carries `pr` (a number or `null`).
+    pub pr_in_request: bool,
+    /// The card as stored; on create, a card with no fields.
+    pub stored: &'a Card,
+    /// The whole card with the request applied; in `validate`, the card about to be
+    /// committed.
+    pub card: &'a Card,
+    /// The head of `stored`.
+    pub old: &'a CardHead,
+    /// The head of `card`.
+    pub new: &'a CardHead,
+    /// The behaviours of this module the card's type turns on.
+    pub behaviours: &'a [&'a str],
+    pub writer: Writer<'a>,
+    /// The workflow of the card's plan.
+    pub workflow: &'a Workflow,
+    /// The effective type settings of the card's plan.
+    pub types: &'a TypeConfig,
+    /// The merged data schemas the card's type applies.
+    pub data: &'a [&'a DataSchema],
+    /// Present when a module asked for [`ReadSpec::PlanSettings`].
+    pub plan: Option<&'a PlanSettings>,
+    /// Present when a module asked for [`ReadSpec::PlanDecisions`].
+    pub decisions: Option<&'a [PlanDecision]>,
     /// Present when a module asked for a link read.
     pub links: Option<&'a LinkGraph>,
 }

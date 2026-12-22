@@ -1,6 +1,8 @@
 use cardplan_core::content::{ContentError, CreateInput, CreateRequest, create};
 use cardplan_core::error::{Error, FieldReason};
-use cardplan_core::module::{IndexRow, LinkEnd, LinkGraph, PlanSettings, Registry, TypeConfig};
+use cardplan_core::module::{
+    Caller, IndexRow, LinkEnd, LinkGraph, PlanSettings, Registry, TypeConfig, Writer,
+};
 use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
 use cardplan_core::workflow::{StateClass, Workflow};
 use serde_json::{Map, Value, json};
@@ -80,12 +82,22 @@ impl World {
             fields,
         };
         let input = CreateInput {
-            owner: self.owner,
+            writer: Writer {
+                caller: if self.owner {
+                    Caller::Owner
+                } else {
+                    Caller::Session
+                },
+                actor: "owner",
+                now: "t",
+                write_id: "w1",
+            },
             project_id: 1,
             plan_id: 10,
             workflow: &self.workflow,
             types: &self.types,
             plan: &self.plan,
+            decisions: None,
             links: &self.links,
             schemas: &self.schemas,
         };

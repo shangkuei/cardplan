@@ -994,7 +994,7 @@ impl WriteLogic for ApplyLogic<'_> {
         }
         if let Some(v) = f.get("cards") {
             let project = request.route.project.as_deref().unwrap_or_default();
-            let added = cards::cards(self.registry, &work, plan, project, v, &mut out)?;
+            let added = cards::cards(self.registry, &work, request, plan, project, v, &mut out)?;
             work.cards.extend(added);
         }
         if let Some(v) = f.get("milestones") {

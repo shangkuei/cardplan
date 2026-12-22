@@ -518,7 +518,7 @@ async fn decide(
         plan_use.phases.sort();
         plan_use.phases.dedup();
     }
-    let (plan_decisions, next_decision_id) = match (base.plan, plan.plan_decisions) {
+    let (plan_decisions, next_decision_id) = match (home_plan, plan.plan_decisions) {
         (Some(id), true) => (
             plan_decisions(tx, id).await.map_err(Failure::Store)?,
             Some(

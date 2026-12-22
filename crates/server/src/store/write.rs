@@ -237,9 +237,9 @@ pub struct ReadPlan {
     pub plan_settings: bool,
     /// Whether to check which loaded cards hold a valid decision.
     pub decisions: bool,
-    /// Whether to load every decision of the route's plan into
-    /// [`Snapshot::plan_decisions`], the id the next inserted decision gets, and the
-    /// route's plan with its settings into [`Snapshot::plan`].
+    /// Whether to load every decision of the route card's plan (or the route's plan) into
+    /// [`Snapshot::plan_decisions`], the id the next inserted decision gets, and, for a
+    /// route that names a plan, that plan with its settings into [`Snapshot::plan`].
     pub plan_decisions: bool,
     /// As [`ReadPlan::plan_decisions`], for the plan's milestones.
     pub plan_milestones: bool,
@@ -390,8 +390,8 @@ pub struct Snapshot {
     pub plan: Option<PlanDetail>,
     /// What the route plan's cards and milestones use, when asked for.
     pub plan_use: PlanUse,
-    /// Every decision of the route's plan, superseded ones included, by number, when
-    /// asked for.
+    /// Every decision of the route card's plan (or the route's plan), superseded ones
+    /// included, by number, when asked for.
     pub plan_decisions: Vec<PlanDecision>,
     /// The id the next inserted decision gets, when the plan's decisions were asked for.
     pub next_decision_id: Option<i64>,

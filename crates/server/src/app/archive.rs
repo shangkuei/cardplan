@@ -1,6 +1,7 @@
 //! Archiving and unarchiving a card: the core decision run inside the store's transaction.
 
 use super::create::refusal;
+use super::hooks::{decisions_of, reads_decisions, writer_of};
 use super::schema::undefined_refusal;
 use super::status::{
     Refs, bug, card_of, data_schemas, edge_of, end_of, field_invalid, field_refused, indexed_paths,
@@ -14,7 +15,7 @@ use crate::store::{
 use cardplan_core::card::Card;
 use cardplan_core::content::{self, ArchiveInput, ArchiveRequest};
 use cardplan_core::error::FieldReason;
-use cardplan_core::module::{CardHead, LinkGraph, PlanSettings, Registry, links_of};
+use cardplan_core::module::{CardHead, LinkGraph, Operation, PlanSettings, Registry, links_of};
 use cardplan_core::workflow::StateClass;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -157,14 +158,16 @@ impl ArchiveLogic<'_> {
             lanes: snapshot.lanes.clone(),
             phases: snapshot.phases.clone(),
         };
+        let decisions = decisions_of(snapshot);
         let input = ArchiveInput {
             // Sessions were refused above; the core checks again.
-            owner: base.auth.scope != Scope::Session,
+            writer: writer_of(snapshot, request),
             workflow: &workflow,
             types: &types,
             plan: &plan,
+            decisions: decisions.as_deref(),
             links: &links,
-            now: &base.auth.now,
+            schemas: &schemas,
         };
         let archive = ArchiveRequest {
             archived: self.archived,
@@ -272,7 +275,13 @@ impl WriteLogic for ArchiveLogic<'_> {
         } else {
             (links_of(&card).iter().map(|l| l.to).collect(), vec![])
         };
+        let op = if self.archived {
+            Operation::Archive
+        } else {
+            Operation::Unarchive
+        };
         ReadPlan {
+            plan_decisions: reads_decisions(self.registry, &[op], &CardHead::of(&card)),
             cards,
             incoming,
             card_plans: true,

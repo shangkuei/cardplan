@@ -2,7 +2,9 @@
 
 use cardplan_core::content::{ContentError, CreateInput, CreateRequest, Imported, import};
 use cardplan_core::error::Error;
-use cardplan_core::module::{LinkEnd, LinkGraph, PlanSettings, Registry, TypeConfig};
+use cardplan_core::module::{
+    Caller, LinkEnd, LinkGraph, PlanSettings, Registry, TypeConfig, Writer,
+};
 use cardplan_core::workflow::Workflow;
 use serde_json::{Value, json};
 
@@ -28,12 +30,18 @@ fn run(fields: Value, imported: &Imported) -> Result<Value, ContentError> {
         ..LinkGraph::default()
     };
     let input = CreateInput {
-        owner: true,
+        writer: Writer {
+            caller: Caller::Owner,
+            actor: "owner",
+            now: "t",
+            write_id: "w1",
+        },
         project_id: 1,
         plan_id: 10,
         workflow: &workflow,
         types: &types,
         plan: &plan,
+        decisions: None,
         links: &links,
         schemas: &[],
     };

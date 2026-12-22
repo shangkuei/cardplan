@@ -4,8 +4,12 @@
 mod common;
 
 use axum::http::StatusCode;
-use common::server;
+use cardplan_core::module::{
+    CardHead, CardModule, Operation, ReadSpec, Reject, Source, WriteContext,
+};
+use common::{server, server_with};
 use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
 
 const IMPORT: &str = "/api/v1/import/artifact/seed";
 const STATUS: &str = "/api/v1/import/artifact/seed?statusOnly=1&plan=main";
@@ -51,7 +55,10 @@ fn snapshot() -> Value {
 /// its initial state, with no status event and no recorded decision, as a plan built
 /// from its content (`apply`) leaves them.
 async fn with_untouched_plan() -> common::Server {
-    let s = server().await;
+    untouched_plan_on(server().await).await
+}
+
+async fn untouched_plan_on(s: common::Server) -> common::Server {
     sqlx::query("INSERT INTO project (id, slug, name, created_at) VALUES (3, 'seed', 'Seed', 't')")
         .execute(s.store.pool())
         .await
@@ -449,4 +456,51 @@ async fn links_from_other_plans_are_read_and_bad_link_items_are_left_out() {
     // X1 is not the import's to write.
     let (_, x1) = s.get("/api/v1/cards/seed/X1", &s.owner).await;
     assert_eq!(x1["fields"]["workflow"]["state"], "todo", "{x1}");
+}
+
+/// Asks for both plan reads on every write, and keeps what `validate` saw.
+struct Watcher(Arc<Mutex<Vec<Value>>>);
+
+impl CardModule for Watcher {
+    fn name(&self) -> &'static str {
+        "watcher"
+    }
+    fn reads(&self, _: Operation, _: &CardHead) -> Vec<ReadSpec> {
+        vec![ReadSpec::PlanSettings, ReadSpec::PlanDecisions]
+    }
+    fn validate(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {
+        assert_eq!(ctx.source, Source::Import);
+        self.0.lock().unwrap().push(json!({
+            "op": format!("{:?}", ctx.op),
+            "write": ctx.writer.write_id,
+            "actor": ctx.writer.actor,
+            "lanes": ctx.plan.unwrap().lanes.len(),
+            "decisions": ctx.decisions.unwrap().len(),
+        }));
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn module_hooks_see_the_import_and_the_plans_rows() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let s = untouched_plan_on(server_with(vec![Box::new(Watcher(seen.clone()))]).await).await;
+    let created = std::mem::take(&mut *seen.lock().unwrap());
+    assert!(!created.is_empty());
+    let lanes = created[0]["lanes"].clone();
+    assert_ne!(lanes, 0);
+    // The project was empty: no decision was stored when the cards were written.
+    let import =
+        json!({"op": "Create", "write": "c1", "actor": "artifact", "lanes": lanes, "decisions": 0});
+    assert!(created.iter().all(|c| *c == import), "{created:?}");
+
+    let (status, answer) = status_only(&s, "s1", snapshot()).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let written = seen.lock().unwrap().clone();
+    let import =
+        json!({"op": "Status", "write": "s1", "actor": "artifact", "lanes": lanes, "decisions": 1});
+    assert!(
+        !written.is_empty() && written.iter().all(|c| *c == import),
+        "{written:?}"
+    );
 }
