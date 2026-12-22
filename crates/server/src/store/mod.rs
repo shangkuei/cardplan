@@ -540,7 +540,8 @@ pub trait AdminStore: Send + Sync {
         hash: &[u8],
     ) -> impl Future<Output = Result<i64, StoreError>> + Send;
     /// Rebuilds the derived index of every card from its fields, in one transaction, and
-    /// clears the pending-rebuild mark. `indexed` gives a card's x-indexed paths.
+    /// clears the pending-rebuild mark. `indexed` gives a card's x-indexed
+    /// paths and those of the plugins its type lists.
     fn rebuild_index(
         &self,
         indexed: &(dyn Fn(&CardHead) -> Vec<String> + Sync),

@@ -372,7 +372,27 @@ async fn declared_index_paths_filter_the_listing() {
     expected.extend(rows("3"));
     assert_eq!(s.index(1).await, expected);
 
-    let clear = json!({"fields": {"sprint": null}, "ifVersion": {"sprint": 1}});
+    // So do a type settings write that brings another indexed field, and a status write.
+    let more = json!({"definition": {"properties": {
+        "area": {"type": "string", "x-indexed": true}}}, "ifVersion": 0});
+    let (status, answer) = s
+        .put("/api/v1/schemas/demo/more", &s.owner, "w4", more)
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    let code = json!({"schemas": ["extra", "more"], "modules": ["sprint"]});
+    let body = json!({"definition": types(code), "ifVersion": 2});
+    let (status, answer) = s.put(TYPES, &s.owner, "w5", body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(s.index(1).await, expected);
+    let note = json!({"note": "On hold", "ifVersion": {"workflow": 1}});
+    let uri = format!("{CARD}/status");
+    let (status, answer) = s
+        .send("POST", &uri, Some(&s.owner), Some("w6"), Some(note))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(s.index(1).await, expected);
+
+    let clear = json!({"fields": {"sprint": null}, "ifVersion": {"sprint": 2}});
     assert_eq!(patch(&s, "w3", clear).await.0, StatusCode::OK);
     assert_eq!(found(&s, "f.sprint.key=s1").await, json!([]));
 }

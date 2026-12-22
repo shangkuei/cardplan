@@ -73,7 +73,7 @@ impl Stored {
             }
             RegistryError::IndexPathNotAField { module, path } => {
                 format!(
-                    "plugin {module} declares the index path {path}, which is none of its fields"
+                    "plugin {module} declares the index path {path}, which is not a plain field of its schema"
                 )
             }
             RegistryError::LinkRead(n) => {

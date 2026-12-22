@@ -1,7 +1,8 @@
 use cardplan_core::module::{
-    BUILTIN_ORDER, Behaviour, CardModule, DECISION_ON_DONE, ModuleSchema, Operation, PR_ON_REVIEW,
-    ReadSpec, Registry, RegistryError, StoredSchema,
+    BUILTIN_ORDER, Behaviour, CardModule, DECISION_ON_DONE, ModuleField, ModuleSchema, ModuleType,
+    Operation, PR_ON_REVIEW, ReadSpec, Registry, RegistryError, StoredSchema,
 };
+use cardplan_core::schema::{FieldType, ScalarType};
 use serde_json::Map;
 
 struct Plugin {
@@ -332,5 +333,54 @@ fn a_plugins_schema_must_be_versioned() {
     assert_eq!(
         Registry::new(vec![Box::new(Loose)], &[]).err(),
         Some(vec![RegistryError::Unversioned("loose".into())])
+    );
+}
+
+#[test]
+fn an_index_path_names_a_plain_field_of_the_schema() {
+    struct Mixed(&'static [&'static str]);
+    const fn field(name: &'static str, ty: ModuleType) -> ModuleField {
+        ModuleField {
+            name,
+            ty,
+            nullable: true,
+            server_managed: false,
+            max_length: None,
+        }
+    }
+    static MIXED: ModuleSchema = ModuleSchema {
+        name: "mixed",
+        versioned: true,
+        fields: &[
+            field(
+                "key",
+                ModuleType::Plain(FieldType::Scalar(ScalarType::String)),
+            ),
+            field("list", ModuleType::LinkItems),
+        ],
+    };
+    impl CardModule for Mixed {
+        fn name(&self) -> &'static str {
+            "mixed"
+        }
+        fn schema(&self) -> Option<&ModuleSchema> {
+            Some(&MIXED)
+        }
+        fn index_paths(&self) -> &'static [&'static str] {
+            self.0
+        }
+    }
+    assert!(Registry::new(vec![Box::new(Mixed(&["mixed.key"]))], &[]).is_ok());
+    let bad = &["mixed.list", "mixed.nope"];
+    assert_eq!(
+        Registry::new(vec![Box::new(Mixed(bad))], &[]).err(),
+        Some(
+            bad.iter()
+                .map(|path| RegistryError::IndexPathNotAField {
+                    module: "mixed".into(),
+                    path: (*path).into()
+                })
+                .collect::<Vec<_>>()
+        )
     );
 }
