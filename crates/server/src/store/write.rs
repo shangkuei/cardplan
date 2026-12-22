@@ -559,7 +559,7 @@ pub enum Change {
         version: i64,
     },
     /// Rewrite the derived index rows of these cards from their stored fields, with these
-    /// Indexed data and plugin field paths.
+    /// indexed data and plugin field paths.
     Reindex {
         /// Card ids.
         ids: Vec<i64>,

@@ -479,7 +479,8 @@ type Log = Arc<Mutex<Vec<String>>>;
 struct Probe {
     name: &'static str,
     log: Log,
-    reject_check: bool,
+    /// The hook that refuses the write, if any.
+    rejects: &'static str,
     code: &'static str,
     effects: Vec<Effect>,
     index: Vec<IndexRow>,
@@ -492,6 +493,13 @@ impl Probe {
             .lock()
             .unwrap()
             .push(format!("{hook}:{}", self.name));
+    }
+    fn answer(&self, hook: &str) -> Result<(), Reject> {
+        if self.rejects == hook {
+            Err(Reject::new(self.name, self.code))
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -514,14 +522,11 @@ impl CardModule for Probe {
     }
     fn check(&self, _: &WriteContext<'_>) -> Result<(), Reject> {
         self.note("check");
-        if self.reject_check {
-            Err(Reject::new(self.name, self.code))
-        } else {
-            Ok(())
-        }
+        self.answer("check")
     }
     fn on_change(&self, _: &WriteContext<'_>) -> Result<Vec<Effect>, Reject> {
         self.note("on_change");
+        self.answer("on_change")?;
         Ok(self.effects.clone())
     }
     fn validate(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {
@@ -536,7 +541,7 @@ impl CardModule for Probe {
             .lock()
             .unwrap()
             .push(format!("saw:{}", seen.unwrap_or(Value::Null)));
-        Ok(())
+        self.answer("validate")
     }
     fn index_rows(&self, _: &Value) -> Vec<IndexRow> {
         self.note("index_rows");
@@ -634,7 +639,7 @@ fn the_first_module_in_order_that_rejects_wins() {
             name,
             code,
             log: log.clone(),
-            reject_check: true,
+            rejects: "check",
             ..Probe::default()
         })
     };
@@ -659,6 +664,18 @@ fn the_first_module_in_order_that_rejects_wins() {
 
 #[test]
 fn a_plugin_refuses_only_with_codes_of_its_own() {
+    let refuse = |rejects, code| {
+        let probe = Probe {
+            name: "alpha",
+            code,
+            rejects,
+            ..Probe::default()
+        };
+        let registry = Registry::new(vec![Box::new(probe)], &[]).unwrap();
+        let old = card("plain", "todo", None, None);
+        let new = old.clone();
+        Case::status().run_with(&registry, &old, new, &[], || Ok(()))
+    };
     for code in [
         "no",
         "gate_open",
@@ -668,19 +685,19 @@ fn a_plugin_refuses_only_with_codes_of_its_own() {
         "alpha.no.way",
         "alphano",
     ] {
-        let probe = Probe {
-            name: "alpha",
-            code,
-            reject_check: true,
-            ..Probe::default()
-        };
-        let registry = Registry::new(vec![Box::new(probe)], &[]).unwrap();
-        let old = card("plain", "todo", None, None);
-        let new = old.clone();
-        let result = Case::status().run_with(&registry, &old, new, &[], || Ok(()));
+        for hook in ["check", "on_change", "validate"] {
+            let result = refuse(hook, code);
+            assert!(
+                matches!(&result, Err(HookError::Bug(m)) if m.contains(code)),
+                "{hook} {code}: {result:?}"
+            );
+        }
+    }
+    for hook in ["check", "on_change", "validate"] {
+        let result = refuse(hook, "alpha.no");
         assert!(
-            matches!(&result, Err(HookError::Bug(m)) if m.contains(code)),
-            "{code}: {result:?}"
+            matches!(&result, Err(HookError::Reject(r)) if r.code == "alpha.no"),
+            "{hook}: {result:?}"
         );
     }
 }

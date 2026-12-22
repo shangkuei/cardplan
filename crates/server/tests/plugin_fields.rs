@@ -510,7 +510,7 @@ async fn prime_shows_only_what_the_types_plugins_compute() {
 }
 
 #[tokio::test]
-async fn every_way_to_write_a_card_keeps_its_plugin_rows() {
+async fn a_create_an_archive_and_an_apply_write_the_plugins_rows() {
     let s = planned().await;
     let row = |key: &str| vec![("sprint.key".to_owned(), key.to_owned())];
     let id = async |code: &str| -> i64 {
