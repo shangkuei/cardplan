@@ -270,6 +270,7 @@ fn dated() -> DataSchema {
         &json!({"properties": {
             "due": {"type": "string", "format": "date"},
             "at": {"type": "string", "format": "date-time"},
+            "times": {"type": "array", "items": {"type": "string", "format": "date-time"}},
             "pick": {"type": "string", "format": "date", "enum": ["2026-12-31"]},
             "days": {"type": "array", "items": {"type": "string", "format": "date"}},
             "tags": {"type": "array", "items": {"type": "string", "enum": ["bug", "docs"]}, "maxItems": 2},
@@ -395,8 +396,18 @@ fn a_date_time_of_any_offset_is_stored_as_utc() {
                "count": null})
     );
     assert_eq!(dated().stored_form(&stored), stored);
+    let times = json!({"times": ["2026-12-31T18:00:00+08:00", "2026-12-31T10:00:00.1239Z", 1]});
+    assert_eq!(
+        dated().stored_form(&times),
+        json!({"times": ["2026-12-31T10:00:00.000Z", "2026-12-31T10:00:00.123Z", 1]})
+    );
     // What is no value of the format stays as sent, for validation to refuse.
-    for text in ["2026-12-31T18:00:00", "2026-02-30T18:00:00+08:00", "soon"] {
+    for text in [
+        "2026-12-31T18:00:00",
+        "2026-12-31T10:00:00.1234567890Z",
+        "2026-02-30T18:00:00+08:00",
+        "soon",
+    ] {
         let sent = json!({ "at": text });
         assert_eq!(dated().stored_form(&sent), sent);
         assert!(dated().validate_request(&sent, "/f").is_err());

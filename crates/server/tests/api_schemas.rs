@@ -756,7 +756,9 @@ fn dated() -> serde_json::Value {
         "due": {"type": "string", "format": "date", "x-indexed": true},
         "at": {"type": "string", "format": "date-time", "x-indexed": true},
         "tags": {"type": "array", "items": {"type": "string", "enum": ["bug", "docs"]}},
-        "days": {"type": "array", "items": {"type": "string", "format": "date"}}
+        "days": {"type": "array", "items": {"type": "string", "format": "date"}},
+        "times": {"type": "array", "items": {"type": "string", "format": "date-time"},
+                  "x-indexed": true}
     }))
 }
 
@@ -798,7 +800,8 @@ async fn dates_and_list_options_are_listed_and_checked_on_cards() {
         ]
     );
 
-    let good = json!({"due": "2026-12-31", "at": "2026-12-31T18:00:00+08:00", "tags": ["docs"]});
+    let good = json!({"due": "2026-12-31", "at": "2026-12-31T18:00:00+08:00", "tags": ["docs"],
+                      "times": ["2026-12-31T18:00:00+08:00"]});
     let (status, card) = s
         .send(
             "POST",
@@ -814,7 +817,8 @@ async fn dates_and_list_options_are_listed_and_checked_on_cards() {
     let version = &card["versions"]["extra"];
 
     // The same moment in another offset is no change.
-    let same = json!({"due": "2026-12-31", "at": "2026-12-31T05:00:00-05:00", "tags": ["docs"]});
+    let same = json!({"due": "2026-12-31", "at": "2026-12-31T05:00:00-05:00", "tags": ["docs"],
+                      "times": ["2026-12-31T10:00:00Z"]});
     let body = json!({"fields": {"extra": same}, "ifVersion": {"extra": version}});
     let (status, answer) = s
         .send(
@@ -836,14 +840,19 @@ async fn dates_and_list_options_are_listed_and_checked_on_cards() {
         ("f.extra.at=2026-12-31T10:00:00.000Z", 1),
         ("f.extra.at=2026-12-31T18:00:00%2B08:00", 1),
         ("f.extra.at=2026-12-31T18:00:00Z", 0),
+        ("f.extra.times=2026-12-31T18:00:00%2B08:00", 1),
     ] {
         let (status, list) = s.get(&format!("{cards}?{filter}"), &s.owner).await;
         assert_eq!(status, StatusCode::OK, "{list}");
         assert_eq!(list["cards"].as_array().unwrap().len(), found, "{filter}");
     }
-    let (status, err) = s.get(&format!("{cards}?f.extra.due=soon"), &s.owner).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
-    assert_eq!(err["detail"]["path"], "?f.extra.due");
+    for field in ["due", "at", "times"] {
+        let (status, err) = s
+            .get(&format!("{cards}?f.extra.{field}=soon"), &s.owner)
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+        assert_eq!(err["detail"]["path"], format!("?f.extra.{field}"));
+    }
 }
 
 #[tokio::test]
