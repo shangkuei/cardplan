@@ -96,6 +96,7 @@ fn new_card(ty: &str, fields: Value) -> Result<ContentDecision, ContentError> {
         types: &types(),
         plan: &PlanSettings::default(),
         decisions: None,
+        groups: None,
         links: &LinkGraph::default(),
         schemas: &[],
     };
@@ -130,6 +131,7 @@ fn change_at(
         types: &types(),
         plan: &PlanSettings::default(),
         decisions: None,
+        groups: None,
         links: &LinkGraph::default(),
         schemas: &[],
         decision_history: false,

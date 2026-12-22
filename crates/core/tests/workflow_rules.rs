@@ -121,6 +121,7 @@ fn with_input<T>(workflow: &Workflow, card: &Card, f: impl FnOnce(&StatusInput<'
         links: &LinkGraph::default(),
         plan: None,
         decisions: None,
+        groups: None,
         data: &[],
         claims: &ClaimKeys {
             presented: None,

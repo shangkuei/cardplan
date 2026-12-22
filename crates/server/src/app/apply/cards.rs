@@ -6,7 +6,7 @@
 
 use super::super::changes;
 use super::super::create::{refusal, valid_code};
-use super::super::hooks::{decisions_of, writer_of};
+use super::super::hooks::{decisions_of, groups_of, writer_of};
 use super::super::plan::reject;
 use super::super::project::{MAX_TITLE_CHARS, valid_title};
 use super::super::reservation::{number, valid_namespace};
@@ -236,6 +236,7 @@ pub(super) fn cards(
         phases: work.phases.clone(),
     };
     let decisions = decisions_of(work);
+    let groups = groups_of(work);
     let writer = writer_of(work, request);
 
     // The batch's final state: every card of the project, the file's written over the
@@ -419,6 +420,7 @@ pub(super) fn cards(
                     types: &types,
                     plan: &settings,
                     decisions: decisions.as_deref(),
+                    groups: groups.as_deref(),
                     links: &links,
                     schemas: &schemas,
                 };
@@ -440,6 +442,7 @@ pub(super) fn cards(
                             types: &types,
                             plan: &settings,
                             decisions: decisions.as_deref(),
+                            groups: groups.as_deref(),
                             links: &links,
                             schemas: &schemas,
                             decision_history: false,
@@ -487,6 +490,7 @@ pub(super) fn cards(
                     types: &types,
                     plan: &settings,
                     decisions: decisions.as_deref(),
+                    groups: groups.as_deref(),
                     links: &links,
                     schemas: &schemas,
                     // Only a card's own decisions lock its type, not its status history.

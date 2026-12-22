@@ -147,6 +147,7 @@ impl World {
             links: &self.links,
             plan,
             decisions: None,
+            groups: None,
             data: &data,
             claims: &self.keys,
         };

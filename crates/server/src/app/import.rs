@@ -1,7 +1,7 @@
 //! Importing an artifact plan snapshot into an empty project, in one write.
 
 use super::decision::body_of;
-use super::hooks::writer_of;
+use super::hooks::{groups_of, reads_groups, writer_of};
 use super::plan::{MAX_LONG_TEXT, long_text, sections_of, short_text};
 use super::project::{valid_slug, valid_title};
 use super::schema::TYPE;
@@ -13,7 +13,7 @@ use crate::store::{
 };
 use cardplan_core::content::{self, ContentError, CreateInput, CreateRequest, Imported};
 use cardplan_core::import::{self, CardImport, Import, PlanImport};
-use cardplan_core::module::{self, LinkEnd, LinkGraph, Registry, TypeConfig, Writer};
+use cardplan_core::module::{self, LinkEnd, LinkGraph, Operation, Registry, TypeConfig, Writer};
 use cardplan_core::schema::DataSchema;
 use cardplan_core::workflow::{PlanWorkflows, Workflow};
 use serde_json::{Map, Value, json};
@@ -431,6 +431,7 @@ impl ImportLogic<'_> {
             changes.extend(plan_changes(project_id, id, plan, &mut next_decision));
         }
 
+        let groups = groups_of(snapshot);
         let mut written = 0;
         let mut refusals = Vec::new();
         // The settings and schemas a card sees depend only on its plan and type.
@@ -468,6 +469,7 @@ impl ImportLogic<'_> {
                 plan: &settings,
                 // The project is empty: no decision is stored yet.
                 decisions: Some(&[]),
+                groups: groups.as_deref(),
                 links: &graph,
                 schemas,
             };
@@ -719,6 +721,7 @@ impl WriteLogic for ImportLogic<'_> {
             next_plan_id: true,
             next_card_id: true,
             next_decision_id: true,
+            groups: reads_groups(self.registry, &[Operation::Create]),
             ..ReadPlan::default()
         }
     }

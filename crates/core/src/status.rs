@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 use crate::card::Card;
 use crate::error::{Error, FieldError, FieldReason};
 use crate::module::{
-    Caller, CardHead, Effect, HookError, InboxKind, IndexRow, LinkEnd, LinkGraph, LinkKind,
+    Caller, CardHead, Effect, Group, HookError, InboxKind, IndexRow, LinkEnd, LinkGraph, LinkKind,
     LinkedCard, NOTE_FIELD, Operation, PR_FIELD, PlanDecision, PlanSettings, ReadSpec, Registry,
     Reject, Source, TypeConfig, Write, Writer, builtin_schema, gates_open, links_of,
 };
@@ -91,6 +91,8 @@ pub struct StatusInput<'a> {
     pub plan: Option<&'a PlanSettings>,
     /// Present when [`plan_reads`] asked for [`ReadSpec::PlanDecisions`].
     pub decisions: Option<&'a [PlanDecision]>,
+    /// Present when [`plan_reads`] asked for [`ReadSpec::Groups`].
+    pub groups: Option<&'a [Group]>,
     /// The merged data schemas the card's type applies, for validation and
     /// the card's full set of index rows.
     pub data: &'a [&'a DataSchema],
@@ -326,6 +328,7 @@ pub fn decide(
         data: input.data,
         plan: input.plan,
         decisions: input.decisions,
+        groups: input.groups,
         links: Some(input.links),
     };
     let readiness_and_gates = || {
@@ -479,6 +482,7 @@ pub fn import(
         data: input.data,
         plan: input.plan,
         decisions: input.decisions,
+        groups: input.groups,
         links: Some(input.links),
     };
     let decided = registry

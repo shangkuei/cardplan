@@ -3,9 +3,9 @@ use std::sync::{Arc, Mutex};
 use cardplan_core::card::Card;
 use cardplan_core::error::Error;
 use cardplan_core::module::{
-    Caller, CardModule, Decided, Effect, HookError, IndexRow, LinkGraph, ModuleField, ModuleSchema,
-    ModuleType, Operation, PlanDecision, PlanSettings, ReadSpec, Registry, Reject, Source,
-    TypeConfig, Write, WriteContext, Writer,
+    Caller, CardModule, Decided, Effect, Group, HookError, IndexRow, LinkGraph, ModuleField,
+    ModuleSchema, ModuleType, Operation, PlanDecision, PlanSettings, ReadSpec, Registry, Reject,
+    Source, TypeConfig, Write, WriteContext, Writer,
 };
 use cardplan_core::schema::{FieldType, Layer, ScalarType, SchemaDef, merge};
 use cardplan_core::workflow::Workflow;
@@ -51,6 +51,7 @@ struct Case {
     types: TypeConfig,
     plan: Option<PlanSettings>,
     decisions: Option<Vec<PlanDecision>>,
+    groups: Option<Vec<Group>>,
     op: Operation,
     source: Source,
     force: bool,
@@ -65,6 +66,7 @@ impl Case {
             types: types(),
             plan: None,
             decisions: None,
+            groups: None,
             op: Operation::Status,
             source: Source::Normal,
             force: false,
@@ -99,6 +101,7 @@ impl Case {
             data,
             plan: self.plan.as_ref(),
             decisions: self.decisions.as_deref(),
+            groups: self.groups.as_deref(),
             links: Some(&self.links),
         };
         registry.run(&write, new, gates)
@@ -796,7 +799,10 @@ impl CardModule for Watcher {
         &["watch"]
     }
     fn reads(&self, _: Operation) -> Vec<ReadSpec> {
-        vec![ReadSpec::PlanDecisions]
+        vec![
+            ReadSpec::PlanDecisions,
+            ReadSpec::Groups { dimension: "cycle" },
+        ]
     }
     fn check(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {
         self.see("check", ctx);
@@ -825,6 +831,7 @@ impl Watcher {
             "behaviours": ctx.behaviours.iter().map(|b| b.to_json()).collect::<Vec<_>>(),
             "loud": ctx.behaviour("watch").map(|b| b.settings["loud"].clone()),
             "decisions": ctx.decisions.unwrap().iter().map(|d| d.ord).collect::<Vec<_>>(),
+            "groups": ctx.groups.unwrap().iter().map(|g| g.key.as_str()).collect::<Vec<_>>(),
         });
         self.0.lock().unwrap().push(seen.to_string());
     }
@@ -860,6 +867,11 @@ fn every_write_hook_sees_the_same_context() {
             &[],
         )
         .unwrap(),
+        groups: Some(vec![Group {
+            dimension: "cycle".into(),
+            key: "w52".into(),
+            closed: false,
+        }]),
         decisions: Some(vec![PlanDecision {
             id: 9,
             ord: 4,
@@ -888,6 +900,7 @@ fn every_write_hook_sees_the_same_context() {
             "behaviours": [{"name": "watch", "settings": {"loud": true}}],
             "loud": true,
             "decisions": [4],
+            "groups": ["w52"],
         })
     };
     // Only `validate` sees the fields `on_change` set.
@@ -907,6 +920,12 @@ fn a_read_the_write_lacks_is_an_implementation_error() {
     let old = card("plain", "todo", None, None);
     let result = Case::status().run_with(&registry, &old, old.clone(), &[], || Ok(()));
     assert!(matches!(result, Err(HookError::Bug(m)) if m.contains("PlanDecisions")));
+    let case = Case {
+        decisions: Some(vec![]),
+        ..Case::status()
+    };
+    let result = case.run_with(&registry, &old, old.clone(), &[], || Ok(()));
+    assert!(matches!(result, Err(HookError::Bug(m)) if m.contains("Groups")));
 }
 
 #[test]

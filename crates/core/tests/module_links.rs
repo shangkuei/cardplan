@@ -104,6 +104,7 @@ fn run(
         data: &[],
         plan: Some(&PlanSettings::default()),
         decisions: None,
+        groups: None,
         links: graph,
     };
     registry.run(&write, new, || Ok(()))

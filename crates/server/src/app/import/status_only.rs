@@ -1,7 +1,7 @@
 //! `POST /api/v1/import/artifact/{project}?statusOnly=1&plan=PLAN`: the states and notes
 //! of a plan's cards from an artifact snapshot, written into cards that are untouched.
 
-use super::super::hooks::{decisions_of, reads_decisions, writer_of};
+use super::super::hooks::{decisions_of, groups_of, reads_decisions, reads_groups, writer_of};
 use super::super::schema::undefined_refusal;
 use super::super::status::{
     bug, card_of, data_schemas, end_of, error_detail, field_invalid, indexed_paths, types_of,
@@ -205,6 +205,7 @@ impl StatusOnly<'_> {
             phases: snapshot.phases.clone(),
         };
         let decisions = decisions_of(snapshot);
+        let groups = groups_of(snapshot);
         let mut changes = Vec::new();
         let mut refusals = Vec::new();
         let (mut written, mut events) = (0, 0_usize);
@@ -251,6 +252,7 @@ impl StatusOnly<'_> {
                 links: &links,
                 plan: Some(&settings),
                 decisions: decisions.as_deref(),
+                groups: groups.as_deref(),
                 data: &data,
                 claims: &claims,
             };
@@ -436,6 +438,7 @@ impl WriteLogic for StatusOnly<'_> {
             plan_history: true,
             plan_settings: true,
             plan_decisions: reads_decisions(self.registry, &[Operation::Status]),
+            groups: reads_groups(self.registry, &[Operation::Status]),
             ..ReadPlan::default()
         }
     }

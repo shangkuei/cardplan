@@ -9,6 +9,7 @@ Instructions for agents (and people) working on cardplan.
 | `crates/core/` | `cardplan-core` (lib; must build for `wasm32-unknown-unknown`) |
 | `bins/cardplan/` | `cardplan` (CLI; may depend only on `cardplan-core`) |
 | `crates/server/` | `cardplan-server` (lib + bin) |
+| `crates/plugins/<name>/` | `cardplan-plugin-<name>` (lib; one optional card module, may depend only on `cardplan-core`; `cardplan-server` turns it on with its cargo feature `plugin-<name>`) |
 
 The design is kept outside this repository; the owner points each session to it. If the code and the design disagree, the design wins, unless an entry in `docs/decisions.md` (as on `origin/main`) settles the point; say so in your PR, citing the entry when one applies.
 

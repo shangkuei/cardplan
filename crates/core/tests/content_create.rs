@@ -98,6 +98,7 @@ impl World {
             types: &self.types,
             plan: &self.plan,
             decisions: None,
+            groups: None,
             links: &self.links,
             schemas: &self.schemas,
         };
