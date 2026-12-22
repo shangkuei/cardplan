@@ -2,10 +2,11 @@
 -- behaviour moves to the built-in workflow that adds the same rule to the one it follows,
 -- and `handled_by` keeps who does its work.
 --
--- Where no built-in has the same states and the rule, a type without cards takes one with
--- the rule. With cards, with both behaviours, or named `default` (the key of the plan's
--- own workflow), nothing stored could keep the rule, so the migration fails on the
--- NOT NULL column and changes nothing.
+-- Where no built-in has the same states and the rule, a type without cards whose workflow
+-- has no rules takes one with the rule. Any other type would lose a rule: one with cards,
+-- with both behaviours, whose workflow has other rules, or named `default` (the key of
+-- the plan's own workflow). For these the migration fails on the NOT NULL column and
+-- changes nothing; the SELECT below names them.
 CREATE TABLE type_with_behaviours (
   plan_id                      INTEGER NOT NULL,
   type                         TEXT    NOT NULL,
@@ -20,6 +21,10 @@ INSERT INTO type_with_behaviours
            WHEN o.pr AND w.name IN ('deferrable', 'deferrable-pr') THEN 'deferrable-pr'
            WHEN o.decides AND w.name IN ('deferrable', 'deferrable-decide') THEN 'deferrable-decide'
            WHEN EXISTS (SELECT 1 FROM card c WHERE c.plan_id = o.plan_id AND c.type = o.type) THEN NULL
+           WHEN EXISTS (SELECT rules FROM workflow_state WHERE workflow_id = w.id AND rules <> '[]'
+                        UNION ALL
+                        SELECT rules FROM workflow_transition WHERE workflow_id = w.id AND rules <> '[]')
+             THEN NULL
            WHEN o.pr THEN 'deferrable-pr'
            ELSE 'deferrable-decide' END)
     FROM (SELECT b.plan_id, b.type, b.workflow_id,
@@ -41,6 +46,8 @@ INSERT INTO type_with_behaviours
 
 INSERT OR REPLACE INTO plan_workflow (plan_id, type, workflow_id)
   SELECT plan_id, type, workflow_with_the_same_rules FROM type_with_behaviours;
+UPDATE plan SET version = version + 1
+ WHERE id IN (SELECT plan_id FROM type_with_behaviours);
 DROP TABLE type_with_behaviours;
 
 UPDATE schema_def

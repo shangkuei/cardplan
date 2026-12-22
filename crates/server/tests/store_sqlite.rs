@@ -247,6 +247,12 @@ async fn behaviours_of_types_become_workflows_and_who_handles_them() {
             (3, "kept", "deferrable-pr"),
         ]
     );
+    // An edit prepared before the move is refused as stale.
+    let versions: Vec<i64> = sqlx::query_scalar("SELECT version FROM plan ORDER BY id")
+        .fetch_all(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(versions, [2, 2, 2, 1]);
     let bodies: Vec<String> = sqlx::query_scalar("SELECT body FROM schema_def ORDER BY id")
         .fetch_all(store.pool())
         .await
@@ -273,18 +279,18 @@ async fn behaviours_of_types_become_workflows_and_who_handles_them() {
 
 #[tokio::test]
 async fn a_type_whose_behaviours_no_built_in_workflow_keeps_stops_the_migration() {
-    for (workflow, ty, behaviours, fails) in [
-        ("merge", "decide", r#"["decision_on_done"]"#, true),
-        ("custom", "code", r#"["pr_on_review"]"#, true),
-        (
-            "deferrable",
-            "code",
-            r#"["pr_on_review", "decision_on_done"]"#,
-            true,
-        ),
-        ("deferrable", "default", r#"["pr_on_review"]"#, true),
-        ("deferrable", "decide", r#"["decision_on_done"]"#, false),
-        ("merge", "code", "[]", false),
+    let (pr, decides) = (r#"["pr_on_review"]"#, r#"["decision_on_done"]"#);
+    let both = r#"["pr_on_review", "decision_on_done"]"#;
+    for (workflow, ty, behaviours, with_card, fails) in [
+        ("merge", "decide", decides, true, true),
+        ("custom", "code", pr, true, true),
+        ("deferrable", "code", both, false, true),
+        ("deferrable", "default", pr, false, true),
+        ("deferrable-decide", "code", pr, false, true),
+        ("merge-pr", "decide", decides, false, true),
+        ("deferrable", "decide", decides, true, false),
+        ("merge", "decide", decides, false, false),
+        ("merge", "code", "[]", true, false),
     ] {
         let (store, migration) = before("0009_rules_replace_behaviours.sql").await;
         let stored = format!(
@@ -293,28 +299,45 @@ async fn a_type_whose_behaviours_no_built_in_workflow_keeps_stops_the_migration(
                INSERT INTO plan (id, project_id, slug, title, workflow_id, created_at, updated_at)
                  SELECT 1, 1, 'p1', 'P1', id, 't', 't' FROM workflow WHERE name = '{workflow}';
                INSERT INTO schema_def (project_id, plan_id, name, body, updated_at) VALUES
-                 (1, NULL, 'type', '{{"types": {{"{ty}": {{"behaviours": {behaviours}}}}}}}', 't');
-               INSERT INTO card (id, code, title, fields) VALUES
-                 (1, 'A1', 'A1', '{{"plan": {{"_v": 1, "project_id": 1, "plan_id": 1}},
-                   "type": {{"_v": 1, "name": "{ty}"}}, "workflow": {{"_v": 1, "state": "todo"}},
-                   "lifecycle": {{"_v": 1}}, "links": {{"_v": 1, "items": []}},
-                   "audit": {{"updated_at": "t"}}}}');"#
+                 (1, NULL, 'type', '{{"types": {{"{ty}": {{"behaviours": {behaviours}}}}}}}', 't');"#
         );
         exec(&store, &stored).await;
-        let done = sqlx::raw_sql(sqlx::AssertSqlSafe(migration))
-            .execute(store.pool())
-            .await;
-        assert_eq!(
-            done.is_err(),
-            fails,
-            "{workflow} {ty} {behaviours}: {done:?}"
-        );
-        if let Err(e) = done {
-            assert!(
-                e.to_string().contains("workflow_with_the_same_rules"),
-                "{e}"
+        if with_card {
+            let card = format!(
+                r#"INSERT INTO card (id, code, title, fields) VALUES
+                     (1, 'A1', 'A1', '{{"plan": {{"_v": 1, "project_id": 1, "plan_id": 1}},
+                       "type": {{"_v": 1, "name": "{ty}"}}, "workflow": {{"_v": 1, "state": "todo"}},
+                       "lifecycle": {{"_v": 1}}, "links": {{"_v": 1, "items": []}},
+                       "audit": {{"updated_at": "t"}}}}');"#
             );
+            exec(&store, &card).await;
         }
+        // As `migrate` runs it: in one transaction.
+        let mut tx = store.pool().begin().await.unwrap();
+        let done = sqlx::raw_sql(sqlx::AssertSqlSafe(migration))
+            .execute(&mut *tx)
+            .await;
+        let case = format!("{workflow} {ty} {behaviours} {with_card}");
+        assert_eq!(done.is_err(), fails, "{case}: {done:?}");
+        let Err(e) = done else {
+            tx.commit().await.unwrap();
+            continue;
+        };
+        assert!(
+            e.to_string().contains("workflow_with_the_same_rules"),
+            "{e}"
+        );
+        tx.rollback().await.unwrap();
+        let left: (String, i64) =
+            sqlx::query_as("SELECT body, (SELECT count(*) FROM plan_workflow) FROM schema_def")
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+        assert!(
+            left.0.contains("behaviours") && left.1 == 0,
+            "{case}: {left:?}"
+        );
+        exec(&store, "SELECT is_review FROM workflow_state").await;
     }
 }
 

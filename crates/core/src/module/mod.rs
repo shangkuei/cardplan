@@ -312,9 +312,9 @@ pub struct WriteContext<'a> {
     pub old: &'a CardHead,
     /// The head of `card`.
     pub new: &'a CardHead,
-    /// This module's workflow rules for this write. Only a status
-    /// write has any: the rules of the state it leaves the card in, entered or not, then
-    /// those of the transition it takes. An import takes no transition.
+    /// This module's workflow rules for this write. Only a status write has any:
+    /// the rules of the state it leaves the card in, entered or not, then those of the
+    /// transition it takes. An import takes no transition.
     pub rules: &'a [&'a RuleDef],
     pub writer: Writer<'a>,
     /// The workflow of the card's type, as the write leaves it.
