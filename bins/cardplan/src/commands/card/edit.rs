@@ -237,24 +237,30 @@ impl Plugins {
         builtin_schema(name).is_some() || self.has(name)
     }
 
-    /// Whether `unset` names every value of the plugin `name` that a request may write
-    /// and the card holds, so that clearing them clears the group.
-    fn emptied(&self, name: &str, current: &Current, unset: &[(&str, &str)]) -> bool {
+    /// Whether an edit clears the group of the plugin `name` as a whole. It does when
+    /// `unset` names every value a request may write that the card holds, and either one
+    /// of them is required, so only the whole group can go, or the card changes type,
+    /// which may drop the plugin. The fields the server sets go with the group.
+    fn cleared(
+        &self,
+        name: &str,
+        current: &Current,
+        unset: &[(&str, &str)],
+        set: &Map<String, Value>,
+    ) -> bool {
         let Some(fields) = self.0.get(name) else {
             return false;
         };
+        let server = |f: &str| fields.get(f).is_none_or(|d| d["x-server-managed"] == true);
         let held = current.fields.get(name).and_then(Value::as_object);
-        let mut held = held
+        let all = held
             .into_iter()
             .flatten()
-            .filter(|(f, v)| {
-                !v.is_null()
-                    && fields
-                        .get(*f)
-                        .is_some_and(|def| def["x-server-managed"] != true)
-            })
-            .peekable();
-        held.peek().is_some() && held.all(|(f, _)| unset.contains(&(name, f)))
+            .all(|(f, v)| v.is_null() || server(f) || unset.contains(&(name, f)));
+        let required = unset
+            .iter()
+            .any(|(s, f)| *s == name && fields.get(*f).is_some_and(|d| d["nullable"] != true));
+        all && !set.contains_key(name) && (required || set.contains_key("type"))
     }
 
     /// Refuses to clear a plugin's field that the server would keep. `whole` when the
@@ -263,7 +269,11 @@ impl Plugins {
         let why = match self.0.get(plugin).and_then(|fields| fields.get(field)) {
             None => return Err(Failure::Local(format!("{plugin} has no field {field}"))),
             Some(f) if f["x-server-managed"] == true => "is set by the server",
-            Some(f) if f["nullable"] != true && !whole => "cannot be cleared",
+            Some(f) if f["nullable"] != true && !whole => {
+                return Err(Failure::Local(format!(
+                    "{plugin}.{field} is required; unset every field of {plugin} to clear it"
+                )));
+            }
             Some(_) => return Ok(()),
         };
         Err(Failure::Local(format!("{plugin}.{field} {why}")))
@@ -366,7 +376,7 @@ fn from_flags(
             return Err(Failure::Local(format!("{path} is both set and unset")));
         }
         if plugins.has(schema) {
-            let whole = !set.contains_key(*schema) && plugins.emptied(schema, &current, &unsets);
+            let whole = plugins.cleared(schema, &current, &unsets, &set);
             plugins.check_unset(schema, field, whole)?;
             if whole {
                 fields.insert((*schema).to_owned(), Value::Null);
@@ -413,10 +423,10 @@ fn from_flags(
     let mut versions = Map::new();
     for key in named {
         let v = match given.get(&key) {
-            // A data schema goes whole, built from the values read: a version other than
-            // the one read with them would let the server take those values over a newer
-            // write.
-            Some(v) if key != "title" && !plugins.merges(&key) => {
+            // A data schema goes whole, built from the values read, and so does a plugin
+            // cleared whole: a version other than the one read with them would let the
+            // server take those values over a newer write.
+            Some(v) if key != "title" && (!plugins.merges(&key) || fields[&key].is_null()) => {
                 let read = current.version(&key)?;
                 if *v != read {
                     return Err(Failure::Local(format!(

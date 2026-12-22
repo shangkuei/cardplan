@@ -573,7 +573,7 @@ fn bad_flags_are_refused_before_any_read() {
 fn an_answer_without_the_plan_is_not_cardplans() {
     let mut odd = primed();
     odd["plan"] = Value::Null;
-    let server = Server::new(vec![(PRIME, odd), (SCHEMAS, merged())]);
+    let server = Server::new(vec![(PRIME, odd)]);
     let m = local_error(flags(&server, &["--title=t"]));
     assert!(m.contains("not cardplan's answer"), "{m}");
 }
@@ -749,7 +749,10 @@ fn flags_send_only_the_named_fields_of_a_plugin() {
     );
     assert_eq!(body_of(&p.unwrap())["ifVersion"], json!({"sprint": 1}));
     for (args, why) in [
-        (["--unset", "sprint.key"], "sprint.key cannot be cleared"),
+        (
+            ["--unset", "sprint.key"],
+            "sprint.key is required; unset every field of sprint to clear it",
+        ),
         (
             ["--unset", "sprint.moved"],
             "sprint.moved is set by the server",
@@ -817,10 +820,41 @@ fn unsetting_all_a_plugin_holds_clears_it_whole() {
     let refused = |more: &[&str]| local_error(flags(&planned(), &[&all[..], more].concat()));
     assert_eq!(
         refused(&["--set", "sprint.size=3"]),
-        "sprint.key cannot be cleared"
+        "sprint.key is required; unset every field of sprint to clear it"
     );
     assert_eq!(
         refused(&["--unset", "sprint.moved"]),
         "sprint.moved is set by the server"
     );
+}
+
+#[test]
+fn a_plugins_server_set_values_go_only_with_the_whole_group() {
+    let holding = |sprint: Value| {
+        let mut server = planned();
+        server.answers[0].1["card"]["fields"]["sprint"] = sprint;
+        server
+    };
+    let stamped = holding(json!({"_v": 2, "goal": "ship", "moved": "doing"}));
+    let sprint = |server: &Server, args: &[&str]| {
+        body_of(&flags(server, args).unwrap())["fields"]["sprint"].clone()
+    };
+    let unset = ["--unset", "sprint.goal"];
+    let retype = ["--unset", "sprint.goal", "--set", "type.name=op"];
+    assert_eq!(sprint(&stamped, &unset), json!({"goal": null}));
+    assert_eq!(sprint(&stamped, &retype), Value::Null);
+    let only_stamps = holding(json!({"_v": 2, "moved": "doing"}));
+    assert_eq!(sprint(&only_stamps, &retype), Value::Null);
+}
+
+#[test]
+fn a_plugin_cleared_whole_takes_only_the_version_read() {
+    let all = ["--unset", "sprint.key", "--unset", "sprint.goal"];
+    let given = |v: &str| flags(&planned(), &[&all[..], &["--if-version", v]].concat());
+    assert_eq!(
+        body_of(&given("sprint=2").unwrap())["ifVersion"],
+        json!({"sprint": 2})
+    );
+    let refused = local_error(given("sprint=3"));
+    assert!(refused.contains("sprint is at version 2"), "{refused}");
 }

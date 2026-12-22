@@ -939,8 +939,9 @@ pub enum CardCommand {
         /// the items replace the list.
         #[arg(long, value_name = "SCHEMA.FIELD=VALUE")]
         set: Vec<String>,
-        /// Clear a field: SCHEMA.FIELD. A data schema or a plugin with every field
-        /// cleared is cleared whole, as a type change that drops it needs.
+        /// Clear a field: SCHEMA.FIELD. A data schema with every field cleared is
+        /// cleared whole, as a type change that drops it needs; so is a plugin, when the
+        /// edit changes the type or clears a required field.
         #[arg(long, value_name = "SCHEMA.FIELD")]
         unset: Vec<String>,
         /// Merge the card into another card of the project.
