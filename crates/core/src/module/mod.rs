@@ -53,8 +53,10 @@ pub trait CardModule: Send + Sync + 'static {
     }
 
     /// The modules whose fields or work this one builds on. A plugin's hooks run after those
-    /// of the plugins it requires, and a type that lists it must list them too. Built-in
-    /// modules are always there; a plugin may name them for the record.
+    /// of the plugins it requires, and type settings that list it must list them too when they
+    /// are written. Settings stored before the plugin came to require another are not
+    /// checked again, so its hooks may then run without the other's. Built-in modules are
+    /// always there; a plugin may name them for the record.
     fn requires(&self) -> &'static [&'static str] {
         &[]
     }
