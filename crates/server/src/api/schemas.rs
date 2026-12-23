@@ -32,9 +32,16 @@ async fn listing<S: Store>(
                     .with_detail(json!({"path": "?raw", "reason": "expected 0 or 1"})));
             }
         };
-        let listed = schema::list(&read, &caller, &project, plan.as_deref(), raw)
-            .await?
-            .map_err(ApiError::from)?;
+        let listed = schema::list(
+            &read,
+            app.registry(),
+            &caller,
+            &project,
+            plan.as_deref(),
+            raw,
+        )
+        .await?
+        .map_err(ApiError::from)?;
         Ok(json_response(200, &listed))
     };
     run.await.unwrap_or_else(IntoResponse::into_response)

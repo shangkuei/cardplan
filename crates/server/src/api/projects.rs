@@ -86,7 +86,7 @@ pub async fn one<S: Store>(
     let run = async {
         let (read, caller) = reader(&app, &headers).await?;
         query(raw, &[])?;
-        let found = plan::plan(&read, &caller, &project, &slug)
+        let found = plan::plan(&read, app.registry(), &caller, &project, &slug)
             .await?
             .map_err(ApiError::from)?;
         Ok::<_, ApiError>(json_response(200, &found))
@@ -104,7 +104,7 @@ pub async fn export<S: Store>(
     let run = async {
         let (read, caller) = reader(&app, &headers).await?;
         query(raw, &[])?;
-        let text = export::export(&read, &caller, &project, &slug)
+        let text = export::export(&read, app.registry(), &caller, &project, &slug)
             .await?
             .map_err(ApiError::from)?;
         let kind = [(header::CONTENT_TYPE, YAML)];

@@ -1,7 +1,8 @@
 use cardplan_core::module::{
-    BUILTIN_ORDER, Behaviour, CardModule, DECISION_ON_DONE, ModuleSchema, Operation, PR_ON_REVIEW,
-    ReadSpec, Registry, RegistryError, StoredSchema,
+    BUILTIN_ORDER, Behaviour, CardModule, DECISION_ON_DONE, ModuleField, ModuleSchema, ModuleType,
+    Operation, PR_ON_REVIEW, ReadSpec, Registry, RegistryError, StoredSchema,
 };
+use cardplan_core::schema::{FieldType, ScalarType};
 use serde_json::Map;
 
 struct Plugin {
@@ -229,6 +230,11 @@ fn refuses_index_paths_outside_the_plugin_namespace() {
     assert_eq!(
         err,
         [
+            // It has no schema, so no field either.
+            RegistryError::IndexPathNotAField {
+                module: "extra".into(),
+                path: "extra.ok".into()
+            },
             RegistryError::IndexPathOutsideNamespace {
                 module: "extra".into(),
                 path: "plan.lane".into()
@@ -327,5 +333,80 @@ fn a_plugins_schema_must_be_versioned() {
     assert_eq!(
         Registry::new(vec![Box::new(Loose)], &[]).err(),
         Some(vec![RegistryError::Unversioned("loose".into())])
+    );
+}
+
+/// A plugin `mixed` with one field per name and type, and index paths.
+struct Mixed(ModuleSchema, &'static [&'static str]);
+
+impl Mixed {
+    fn new(fields: &[(&'static str, ModuleType)], paths: &'static [&'static str]) -> Mixed {
+        let fields = fields.iter().map(|(name, ty)| ModuleField {
+            name,
+            ty: *ty,
+            nullable: true,
+            server_managed: false,
+            max_length: None,
+        });
+        let schema = ModuleSchema {
+            name: "mixed",
+            versioned: true,
+            fields: Vec::leak(fields.collect()),
+        };
+        Mixed(schema, paths)
+    }
+}
+
+impl CardModule for Mixed {
+    fn name(&self) -> &'static str {
+        "mixed"
+    }
+    fn schema(&self) -> Option<&ModuleSchema> {
+        Some(&self.0)
+    }
+    fn index_paths(&self) -> &'static [&'static str] {
+        self.1
+    }
+}
+
+const TEXT: ModuleType = ModuleType::Plain(FieldType::Scalar(ScalarType::String));
+
+#[test]
+fn an_index_path_names_a_field_of_the_schema() {
+    let register = |paths| {
+        let plugin = Mixed::new(&[("key", TEXT)], paths);
+        Registry::new(vec![Box::new(plugin)], &[]).err()
+    };
+    assert_eq!(register(&["mixed.key"]), None);
+    assert_eq!(
+        register(&["mixed.nope"]),
+        Some(vec![RegistryError::IndexPathNotAField {
+            module: "mixed".into(),
+            path: "mixed.nope".into()
+        }])
+    );
+}
+
+#[test]
+fn a_plugins_fields_have_plain_types_and_names_a_path_can_hold() {
+    let fields = [
+        ("key", TEXT),
+        // The path `mixed.sub.key` would name the field `sub.key` of no one group.
+        ("sub.key", TEXT),
+        ("Key", TEXT),
+        ("_v", TEXT),
+        ("list", ModuleType::LinkItems),
+    ];
+    let plugin = Mixed::new(&fields, &[]);
+    assert_eq!(
+        Registry::new(vec![Box::new(plugin)], &[]).err(),
+        Some(
+            ["sub.key", "Key", "_v", "list"]
+                .map(|field| RegistryError::BadField {
+                    module: "mixed".into(),
+                    field: field.into()
+                })
+                .to_vec()
+        )
     );
 }

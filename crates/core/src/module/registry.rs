@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    Behaviour, CardModule, Operation, ReadSpec, RulePlace, SettingsIssue, builtin, valid_name,
+    Behaviour, CardModule, ModuleType, Operation, ReadSpec, RulePlace, SettingsIssue, builtin,
+    valid_name,
 };
 use crate::card::VERSION_KEY;
 use crate::schema::{RESERVED_NAMES, token};
@@ -39,6 +40,11 @@ pub enum RegistryError {
     SchemaNotOwn(String),
     /// An index path not under the module's own `<name>.` namespace.
     IndexPathOutsideNamespace { module: String, path: String },
+    /// A plugin's index path that names no field of its schema.
+    IndexPathNotAField { module: String, path: String },
+    /// A plugin's field whose name is outside `[a-z][a-z0-9_]*`, which an index path
+    /// could not hold, or whose type is the link list only the links module writes.
+    BadField { module: String, field: String },
     /// A plugin that asks for a read of the link graph.
     LinkRead(String),
     /// A plugin whose schema carries no version: its data could not be edited.
@@ -127,6 +133,14 @@ impl Registry {
             {
                 errors.push(RegistryError::Unversioned(name.into()));
             }
+            for field in plugin.schema().map(|s| s.fields).unwrap_or_default() {
+                if !valid_name(field.name) || field.ty == ModuleType::LinkItems {
+                    errors.push(RegistryError::BadField {
+                        module: name.into(),
+                        field: field.name.into(),
+                    });
+                }
+            }
             for b in plugin.behaviours() {
                 if behaviours.insert(*b, name).is_some() {
                     errors.push(RegistryError::DuplicateBehaviour((*b).into()));
@@ -144,6 +158,14 @@ impl Registry {
             for path in plugin.index_paths() {
                 if path.len() <= prefix.len() || !path.starts_with(&prefix) {
                     errors.push(RegistryError::IndexPathOutsideNamespace {
+                        module: name.into(),
+                        path: (*path).into(),
+                    });
+                } else if !plugin
+                    .schema()
+                    .is_some_and(|s| s.fields.iter().any(|f| f.name == &path[prefix.len()..]))
+                {
+                    errors.push(RegistryError::IndexPathNotAField {
                         module: name.into(),
                         path: (*path).into(),
                     });

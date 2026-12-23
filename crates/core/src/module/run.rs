@@ -3,7 +3,7 @@ use serde_json::Value;
 use super::schema::same_fields;
 use super::{
     Behaviour, CardHead, CardModule, DECISION_ON_DONE, Effect, IndexRow, Operation,
-    RECORD_DECISION, ReadSpec, Registry, Reject, Source, Write, WriteContext,
+    RECORD_DECISION, ReadSpec, Registry, Reject, Source, Write, WriteContext, value_rows,
 };
 use crate::card::Card;
 use crate::error::Error;
@@ -282,26 +282,13 @@ fn apply(
 
 /// Rows for the fields a data schema marks `x-indexed`: one per value.
 fn data_rows(schema: &DataSchema, value: Option<&Value>) -> Vec<IndexRow> {
-    let Some(value) = value else { return vec![] };
-    let mut out = Vec::new();
-    for (name, _) in schema.fields.iter().filter(|(_, f)| f.indexed) {
-        let path = format!("{}.{name}", schema.name);
-        let values = match value.get(name) {
-            Some(Value::Array(items)) => items.clone(),
-            Some(Value::Null) | None => vec![],
-            Some(v) => vec![v.clone()],
-        };
-        for value in values {
-            let row = IndexRow {
-                path: path.clone(),
-                value,
-            };
-            if !out.contains(&row) {
-                out.push(row);
-            }
-        }
-    }
-    out
+    schema
+        .fields
+        .iter()
+        .filter(|(_, f)| f.indexed)
+        .filter_map(|(name, _)| Some((name, value?.get(name)?)))
+        .flat_map(|(name, v)| value_rows(&format!("{}.{name}", schema.name), v))
+        .collect()
 }
 
 #[cfg(test)]

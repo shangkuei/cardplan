@@ -3,9 +3,9 @@ use serde_json::{Map, Value};
 use super::links::Links;
 use super::schema::{AUDIT, LIFECYCLE, PLAN, TYPE, WORKFLOW};
 use super::{
-    CardModule, DECISION_ON_DONE, Effect, IndexRow, ModuleSchema, Operation, PR_ON_REVIEW,
-    RECORD_DECISION, REQUIRE_FIELD, ReadSpec, Reject, RulePlace, SettingsIssue, Source,
-    WriteContext, builtin_schema, known_settings, valid_name,
+    CardModule, DECISION_ON_DONE, Effect, ModuleSchema, Operation, PR_ON_REVIEW, RECORD_DECISION,
+    REQUIRE_FIELD, ReadSpec, Reject, RulePlace, SettingsIssue, Source, WriteContext,
+    builtin_schema, known_settings, valid_name,
 };
 use crate::schema::RESERVED_NAMES;
 use crate::workflow::{RuleDef, StateClass, Workflow};
@@ -75,19 +75,6 @@ fn invalid(module: &'static str, path: String) -> Reject {
     Reject::new(module, "field_invalid").with_detail(path)
 }
 
-fn rows(value: &Value, schema: &str, fields: &[&str]) -> Vec<IndexRow> {
-    fields
-        .iter()
-        .filter_map(|f| {
-            let v = value.get(*f).filter(|v| !v.is_null())?;
-            Some(IndexRow {
-                path: format!("{schema}.{f}"),
-                value: v.clone(),
-            })
-        })
-        .collect()
-}
-
 struct Plan;
 
 impl CardModule for Plan {
@@ -122,9 +109,6 @@ impl CardModule for Plan {
             }
         }
         Ok(())
-    }
-    fn index_rows(&self, value: &Value) -> Vec<IndexRow> {
-        rows(value, "plan", &["lane", "phase"])
     }
 }
 
@@ -250,9 +234,6 @@ impl CardModule for Lifecycle {
     }
     fn index_paths(&self) -> &'static [&'static str] {
         &["lifecycle.merged_into"]
-    }
-    fn index_rows(&self, value: &Value) -> Vec<IndexRow> {
-        rows(value, "lifecycle", &["merged_into"])
     }
 }
 

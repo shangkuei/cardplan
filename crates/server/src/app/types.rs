@@ -204,6 +204,13 @@ pub(super) fn decide(
         body: definition.clone(),
         version,
     }];
-    changes.extend(reindex(&snapshot.cards, plan, None, &rows, &after)?);
+    changes.extend(reindex(
+        registry,
+        &snapshot.cards,
+        plan,
+        None,
+        &rows,
+        &after,
+    )?);
     Ok(Ok(changes))
 }
