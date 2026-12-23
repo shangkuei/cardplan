@@ -22,7 +22,7 @@ fn own(name: &str) -> Value {
         "initial": "todo",
         "states": [
             {"key": "todo", "label": "還沒開", "class": "open"},
-            {"key": "doing", "label": "進行中", "class": "active"},
+            {"key": "doing", "label": " 進行中 ", "class": "active"},
             {"key": "done", "label": "完成", "class": "done"},
         ],
         "transitions": [
@@ -52,6 +52,7 @@ async fn a_project_adds_a_workflow_and_reads_it_back() {
         (&json!("small"), &json!(false), &json!(1))
     );
     assert_eq!(added["transitions"][0]["from"], "*");
+    assert_eq!(added["states"][1]["label"], "進行中");
     let (_, list) = s.get(DEMO, SESSION).await;
     let list = list["workflows"].as_array().unwrap();
     assert_eq!(list.len(), 6);
@@ -90,6 +91,12 @@ async fn a_copy_takes_the_states_transitions_and_rules_of_its_source() {
     let source = &list["workflows"][2];
     assert_eq!(source["name"], "merge-pr");
     assert_eq!(mine["states"], source["states"]);
+    let sorted = |w: &Value| {
+        let mut list = w["transitions"].as_array().unwrap().clone();
+        list.sort_by_key(|t| t.to_string());
+        list
+    };
+    assert_eq!(sorted(&mine), sorted(source));
     assert_eq!(list["workflows"][5], mine);
     let again = json!({"name": "again", "copy_of": "mine"});
     let (status, again) = post(&s, DEMO, "w2", again).await;
@@ -141,6 +148,21 @@ async fn a_bad_workflow_is_refused_where_it_is_wrong() {
             "/transitions/1/rules/0/field",
         ),
         (with("/states", json!(vec![json!({}); 51])), "/states"),
+        (
+            with("/transitions", json!(vec![json!({}); 501])),
+            "/transitions",
+        ),
+        (
+            with("/transitions/1/rules", json!(vec![json!({}); 21])),
+            "/transitions/1/rules",
+        ),
+        (
+            with(
+                "/transitions/1/rules/0",
+                json!({"rule": "require_field", "field": "workflow.pr", "x": 1}),
+            ),
+            "/transitions/1/rules/0/x",
+        ),
     ] {
         let (status, err) = post(&s, DEMO, "w1", body).await;
         assert_eq!(
@@ -252,6 +274,7 @@ async fn plans_follow_the_projects_own_workflows() {
     let apply = "/api/v1/plans/demo/p/apply";
     let (status, err) = s.post_text(apply, &s.owner, Some("a1"), file).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    assert_eq!(err["detail"]["path"], "/plan/workflows/op", "{err}");
     let file = "plan: {workflows: {task: small}}";
     let (status, answer) = s.post_text(apply, &s.owner, Some("a2"), file).await;
     assert_eq!(status, StatusCode::OK, "{answer}");

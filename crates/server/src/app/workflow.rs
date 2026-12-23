@@ -196,25 +196,28 @@ impl AddLogic<'_> {
 
 /// The workflow `name` as the body writes it.
 fn written(name: &str, b: Map<String, Value>) -> Result<Workflow, Reject> {
-    let long = |key: &str| b.get(key).and_then(Value::as_array).map_or(0, Vec::len);
+    // Counted before the workflow is read, which compares the rules of one place.
     for (key, max) in [("states", MAX_STATES), ("transitions", MAX_TRANSITIONS)] {
-        if long(key) > max {
+        let items = b.get(key).and_then(Value::as_array);
+        if items.is_some_and(|l| l.len() > max) {
             return Err(invalid(&format!("/{key}"), &format!("at most {max}")));
+        }
+        for (i, item) in items.into_iter().flatten().enumerate() {
+            let rules = item.get("rules").and_then(Value::as_array);
+            if rules.is_some_and(|r| r.len() > MAX_RULES) {
+                let path = format!("/{key}/{i}/rules");
+                return Err(invalid(&path, &format!("at most {MAX_RULES}")));
+            }
         }
     }
     let read = Workflow::from_json(name, &Value::Object(b));
-    let workflow = read.map_err(|e| invalid(&e.path, &e.reason))?;
-    for (i, state) in workflow.states().iter().enumerate() {
+    let mut def = read.map_err(|e| invalid(&e.path, &e.reason))?.to_def();
+    for (i, state) in def.states.iter_mut().enumerate() {
         let label = Value::from(state.label.as_str());
-        short_text(&label, &format!("/states/{i}/label"), false)?;
+        let path = format!("/states/{i}/label");
+        state.label = short_text(&label, &path, false)?.unwrap_or_default();
     }
-    let states = workflow.states().iter().map(|s| &s.rules);
-    let moves = workflow.transitions().iter().map(|t| &t.rules);
-    if states.chain(moves).any(|rules| rules.len() > MAX_RULES) {
-        let reason = format!("at most {MAX_RULES} rules in one place");
-        return Err(invalid("", &reason));
-    }
-    Ok(workflow)
+    Workflow::new(def).map_err(|e| bug(&e.to_string()))
 }
 
 /// The workflow `source` names, as `name`.

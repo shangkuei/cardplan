@@ -12,6 +12,9 @@ pub struct WorkflowIssue {
     pub reason: String,
 }
 
+/// The most characters a state key may hold.
+const MAX_KEY: usize = 64;
+
 fn issue<T>(path: &str, reason: impl Into<String>) -> Result<T, WorkflowIssue> {
     Err(WorkflowIssue {
         path: path.to_owned(),
@@ -74,8 +77,9 @@ fn rule(value: &Value, path: &str) -> Result<RuleDef, WorkflowIssue> {
 fn state(value: &Value, path: &str) -> Result<StateDef, WorkflowIssue> {
     let map = object(value, path, &["key", "label", "class", "rules"])?;
     let key = text(map, path, "key")?;
-    if !valid_name(&key) {
-        let reason = "expected a lowercase letter, then lowercase letters, digits or underscores";
+    if !valid_name(&key) || key.len() > MAX_KEY {
+        let reason =
+            "expected a lowercase letter, then up to 63 lowercase letters, digits or underscores";
         return issue(&format!("{path}/key"), reason);
     }
     let Some(class) = StateClass::parse(&text(map, path, "class")?) else {
@@ -102,10 +106,12 @@ fn caller(value: &Value, path: &str) -> Result<Caller, WorkflowIssue> {
 
 fn transition(value: &Value, path: &str) -> Result<TransitionDef, WorkflowIssue> {
     let map = object(value, path, &["from", "to", "by", "rules"])?;
-    let by = match map.contains_key("by") {
-        true => list(map, path, "by", true, caller)?,
-        false => vec![Caller::Session, Caller::Owner],
-    };
+    // In one order and without repeats, as a stored transition reads.
+    let mut by = vec![Caller::Session, Caller::Owner];
+    if map.contains_key("by") {
+        let named = list(map, path, "by", true, caller)?;
+        by.retain(|c| named.contains(c));
+    }
     Ok(TransitionDef {
         from: text(map, path, "from")?,
         to: text(map, path, "to")?,
@@ -211,6 +217,9 @@ mod tests {
         assert_eq!(shown["transitions"][0]["by"], json!(["session", "owner"]));
         assert_eq!(shown["states"][2]["rules"], written()["states"][2]["rules"]);
         assert_eq!(Workflow::from_json("own", &shown).unwrap(), read);
+        let mut other = written();
+        other["transitions"][0]["by"] = json!(["owner", "session", "owner"]);
+        assert_eq!(Workflow::from_json("own", &other).unwrap(), read);
         for builtin in Workflow::builtins() {
             Workflow::from_json(builtin.name(), &builtin.to_json()).unwrap();
         }
@@ -221,6 +230,7 @@ mod tests {
         for (pointer, value, path) in [
             ("/states", json!({}), "/states"),
             ("/states/0/key", json!("To do"), "/states/0/key"),
+            ("/states/0/key", json!("a".repeat(65)), "/states/0/key"),
             ("/states/0/class", json!("later"), "/states/0/class"),
             ("/states/0/label", json!(1), "/states/0/label"),
             ("/states/2/rules", json!(["x"]), "/states/2/rules/0"),

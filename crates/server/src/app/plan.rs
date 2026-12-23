@@ -161,6 +161,13 @@ const SETTINGS: [&str; 11] = [
     "links",
 ];
 
+/// The keys a plan edit takes.
+fn body_keys() -> Vec<&'static str> {
+    let mut keys = SETTINGS.to_vec();
+    keys.push("ifVersion");
+    keys
+}
+
 /// Edits the settings of the route's plan (owner): body `{ifVersion: {plan: N}, …}` with
 /// any of [`SETTINGS`]; see [`PlanLogic`]. Answers 200 with the plan's version.
 pub async fn edit<S: WriteStore>(
@@ -625,7 +632,7 @@ pub(super) fn changed_settings(next: &PlanSettings, stored: &PlanDetail) -> Vec<
 }
 
 impl WriteLogic for PlanLogic {
-    fn plan_reads(&self, base: &Base, _: &WriteRequest) -> ReadPlan {
+    fn plan_reads(&self, base: &Base, request: &WriteRequest) -> ReadPlan {
         // A write refused before the body needs no reads.
         if base.auth.scope == Scope::Session || base.plan_archived {
             return ReadPlan::default();
@@ -633,7 +640,8 @@ impl WriteLogic for PlanLogic {
         ReadPlan {
             plan_edit: true,
             workflows: true,
-            project_workflows: true,
+            project_workflows: body(request, &body_keys())
+                .is_ok_and(|b| b.contains_key("workflows")),
             ..ReadPlan::default()
         }
     }
@@ -646,9 +654,7 @@ impl WriteLogic for PlanLogic {
         if base.plan_archived {
             return Err(plan_archived());
         }
-        let mut allowed = SETTINGS.to_vec();
-        allowed.push("ifVersion");
-        let b = body(request, &allowed)?;
+        let b = body(request, &body_keys())?;
         let stored = snapshot
             .plan
             .as_ref()
