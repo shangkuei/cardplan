@@ -1,6 +1,8 @@
 //! The CLI against a real server: what it writes comes back with the value and type
 //! the schemas give it.
 
+use cardplan_core::module::{CardModule, ModuleField, ModuleSchema, ModuleType};
+use cardplan_core::schema::{FieldType, ScalarType};
 use cardplan_server::api;
 use cardplan_server::app::secret::Secret;
 use cardplan_server::app::write::App;
@@ -32,6 +34,10 @@ struct Served {
 }
 
 fn serve() -> Served {
+    serve_with(plugins::enabled())
+}
+
+fn serve_with(plugins: Vec<Box<dyn CardModule>>) -> Served {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = TempDir(
@@ -49,7 +55,7 @@ fn serve() -> Served {
             .unwrap();
         store.migrate().await.unwrap();
         let token = token::bootstrap(&store, "owner").await.unwrap().token;
-        let registry = plugins::registry(&store.read().await.unwrap(), plugins::enabled())
+        let registry = plugins::registry(&store.read().await.unwrap(), plugins)
             .await
             .unwrap();
         let secret = Secret::new("s".repeat(32)).unwrap();
@@ -1372,4 +1378,152 @@ fn a_group_shared_by_two_projects_round_trips() {
     let out = s.ok(&["group", "edit", "1", "--reopen"]);
     assert_eq!(out, "Group 1 is as given; it is at version 3\n");
     assert!(s.ok(&["group", "ls"]).contains("open"));
+}
+
+#[test]
+fn a_plugins_fields_are_set_unset_and_edited_one_by_one() {
+    const fn field(name: &'static str, nullable: bool) -> ModuleField {
+        ModuleField {
+            name,
+            ty: ModuleType::Plain(FieldType::Scalar(ScalarType::String)),
+            nullable,
+            server_managed: false,
+            max_length: None,
+        }
+    }
+    static SPRINT: ModuleSchema = ModuleSchema {
+        name: "sprint",
+        versioned: true,
+        fields: &[
+            field("key", false),
+            field("goal", true),
+            ModuleField {
+                ty: ModuleType::CardRef,
+                ..field("after", true)
+            },
+        ],
+    };
+    struct Sprint;
+    impl CardModule for Sprint {
+        fn name(&self) -> &'static str {
+            "sprint"
+        }
+        fn schema(&self) -> Option<&ModuleSchema> {
+            Some(&SPRINT)
+        }
+    }
+    let s = serve_with(vec![Box::new(Sprint)]);
+    s.ok(&["project", "add", "demo"]);
+    s.ok(&["plan", "add", "r", "--title=Round", "--workflow=merge"]);
+    let types = s.file(
+        "type.json",
+        &json!({"types": {"code": {"modules": ["sprint"]}}}),
+    );
+    s.ok(&["schema", "put", "type", "--file", path(&types)]);
+    let sprint = || {
+        let shown: Value = serde_json::from_str(&s.ok(&["--json", "card", "show", "C1"])).unwrap();
+        shown["fields"]["sprint"].clone()
+    };
+    let add = [
+        "card",
+        "add",
+        "C1",
+        "--plan=r",
+        "--title=Planned",
+        "--type=code",
+        "--set=sprint.key=s1",
+        "--set=sprint.goal=ship",
+    ];
+    s.ok(&add);
+    assert_eq!(sprint(), json!({"key": "s1", "goal": "ship"}));
+    s.ok(&["card", "edit", "C1", "--set=sprint.key=s2"]);
+    assert_eq!(sprint(), json!({"key": "s2", "goal": "ship"}));
+    // Another card is given and shown by its code.
+    s.ok(&[
+        "card",
+        "add",
+        "C2",
+        "--plan=r",
+        "--title=Before",
+        "--type=code",
+        "--set=sprint.key=s1",
+    ]);
+    s.ok(&["card", "edit", "C1", "--set=sprint.after=C2"]);
+    assert_eq!(
+        sprint(),
+        json!({"key": "s2", "goal": "ship", "after": "C2"})
+    );
+    s.ok(&[
+        "card",
+        "edit",
+        "C1",
+        "--unset=sprint.goal",
+        "--unset=sprint.after",
+    ]);
+    assert_eq!(sprint(), json!({"key": "s2"}));
+    // The group deleted in the editor clears the data.
+    let script = s.dir.0.join("editor.sh");
+    std::fs::write(
+        &script,
+        "sed '/\"sprint\": {/,/}/d' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n",
+    )
+    .unwrap();
+    let editor = format!("sh {}", path(&script));
+    let out = s.cli_with(&["card", "edit", "C1"], &[("EDITOR", &editor)]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(sprint(), Value::Null);
+}
+
+#[test]
+fn a_cards_cycle_is_set_cleared_and_set_again() {
+    let s = serve();
+    s.ok(&["project", "add", "demo"]);
+    s.ok(&["plan", "add", "r", "--title=Round", "--workflow=merge"]);
+    let types = json!({"types": {"code": {"modules": ["cycle"]}, "op": {}}});
+    let types = s.file("type.json", &types);
+    s.ok(&["schema", "put", "type", "--file", path(&types)]);
+    for key in ["w51", "w52"] {
+        s.ok(&["group", "add", "cycle", key, "--title=Week"]);
+    }
+    let cycle = || {
+        let shown: Value = serde_json::from_str(&s.ok(&["--json", "card", "show", "C1"])).unwrap();
+        shown["fields"]["cycle"]["key"].clone()
+    };
+    let add = [
+        "card",
+        "add",
+        "C1",
+        "--plan=r",
+        "--title=Planned",
+        "--type=code",
+        "--set=cycle.key=w51",
+    ];
+    s.ok(&add);
+    assert_eq!(cycle(), "w51");
+    s.ok(&["card", "edit", "C1", "--unset=cycle.key"]);
+    assert_eq!(cycle(), Value::Null);
+    s.ok(&["card", "edit", "C1", "--set=cycle.key=w52"]);
+    assert_eq!(cycle(), "w52");
+    let out = s.cli(&["card", "edit", "C1", "--set=cycle.key=w99"]);
+    assert!(!out.status.success());
+    let shown = String::from_utf8(out.stderr).unwrap();
+    assert!(shown.contains("cycle.unknown"), "{shown}");
+    // A type without cycles takes the card once its cycle goes, and back again.
+    let retype = [
+        "card",
+        "edit",
+        "C1",
+        "--set=type.name=op",
+        "--unset=cycle.key",
+    ];
+    s.ok(&retype);
+    assert_eq!(cycle(), Value::Null);
+    s.ok(&[
+        "card",
+        "edit",
+        "C1",
+        "--set=type.name=code",
+        "--set=cycle.key=w51",
+    ]);
+    assert_eq!(cycle(), "w51");
 }
