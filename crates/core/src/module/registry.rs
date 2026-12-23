@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use super::{
     CardModule, ModuleType, Operation, ReadSpec, RulePlace, SettingsIssue, builtin, valid_name,
