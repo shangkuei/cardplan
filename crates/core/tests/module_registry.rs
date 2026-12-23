@@ -1,21 +1,17 @@
 use cardplan_core::module::{
-    BUILTIN_ORDER, Behaviour, CardModule, DECISION_ON_DONE, ModuleSchema, Operation, PR_ON_REVIEW,
-    ReadSpec, Registry, RegistryError, StoredSchema,
+    BUILTIN_ORDER, CardModule, ModuleField, ModuleSchema, ModuleType, Operation, ReadSpec,
+    Registry, RegistryError, StoredSchema,
 };
-use serde_json::Map;
+use cardplan_core::schema::{FieldType, ScalarType};
 
 struct Plugin {
     name: &'static str,
-    behaviours: &'static [&'static str],
     index_paths: &'static [&'static str],
 }
 
 impl CardModule for Plugin {
     fn name(&self) -> &'static str {
         self.name
-    }
-    fn behaviours(&self) -> &'static [&'static str] {
-        self.behaviours
     }
     fn index_paths(&self) -> &'static [&'static str] {
         self.index_paths
@@ -25,7 +21,6 @@ impl CardModule for Plugin {
 fn plugin(name: &'static str) -> Box<dyn CardModule> {
     Box::new(Plugin {
         name,
-        behaviours: &[],
         index_paths: &[],
     })
 }
@@ -187,39 +182,10 @@ fn refuses_a_plugin_that_owns_another_schema() {
 }
 
 #[test]
-fn refuses_duplicate_behaviours() {
-    let err = Registry::new(
-        vec![
-            Box::new(Plugin {
-                name: "one",
-                behaviours: &["shout", PR_ON_REVIEW],
-                index_paths: &[],
-            }),
-            Box::new(Plugin {
-                name: "two",
-                behaviours: &["shout"],
-                index_paths: &[],
-            }),
-        ],
-        &[],
-    )
-    .err()
-    .expect("refused");
-    assert_eq!(
-        err,
-        [
-            RegistryError::DuplicateBehaviour(PR_ON_REVIEW.into()),
-            RegistryError::DuplicateBehaviour("shout".into()),
-        ]
-    );
-}
-
-#[test]
 fn refuses_index_paths_outside_the_plugin_namespace() {
     let err = Registry::new(
         vec![Box::new(Plugin {
             name: "extra",
-            behaviours: &[],
             index_paths: &["extra.ok", "plan.lane", "extra"],
         })],
         &[],
@@ -229,6 +195,11 @@ fn refuses_index_paths_outside_the_plugin_namespace() {
     assert_eq!(
         err,
         [
+            // It has no schema, so no field either.
+            RegistryError::IndexPathNotAField {
+                module: "extra".into(),
+                path: "extra.ok".into()
+            },
             RegistryError::IndexPathOutsideNamespace {
                 module: "extra".into(),
                 path: "plan.lane".into()
@@ -239,41 +210,6 @@ fn refuses_index_paths_outside_the_plugin_namespace() {
             },
         ]
     );
-}
-
-#[test]
-fn builtin_behaviours_are_registered() {
-    let registry = Registry::new(vec![], &[]).unwrap();
-    let provider = |b| registry.provider(b).map(|m| m.name());
-    assert_eq!(provider(PR_ON_REVIEW), Some("workflow"));
-    assert_eq!(provider(DECISION_ON_DONE), Some("decision"));
-    assert_eq!(provider("nope"), None);
-}
-
-#[test]
-fn passes_each_module_only_its_own_active_behaviours() {
-    let registry = Registry::new(
-        vec![Box::new(Plugin {
-            name: "extra",
-            behaviours: &["shout"],
-            index_paths: &[],
-        })],
-        &[],
-    )
-    .unwrap();
-    let on = [PR_ON_REVIEW, "shout", DECISION_ON_DONE].map(|name| Behaviour {
-        name: name.into(),
-        settings: Map::new(),
-    });
-    let active = |name: &str| {
-        let module = registry.modules().find(|m| m.name() == name).unwrap();
-        let active = registry.active(module, &on).into_iter();
-        active.map(|b| b.name.as_str()).collect::<Vec<_>>()
-    };
-    assert_eq!(active("workflow"), [PR_ON_REVIEW]);
-    assert_eq!(active("decision"), [DECISION_ON_DONE]);
-    assert_eq!(active("extra"), ["shout"]);
-    assert!(active("plan").is_empty());
 }
 
 /// A plugin that asks for `spec` when a card is merged.
@@ -327,5 +263,80 @@ fn a_plugins_schema_must_be_versioned() {
     assert_eq!(
         Registry::new(vec![Box::new(Loose)], &[]).err(),
         Some(vec![RegistryError::Unversioned("loose".into())])
+    );
+}
+
+/// A plugin `mixed` with one field per name and type, and index paths.
+struct Mixed(ModuleSchema, &'static [&'static str]);
+
+impl Mixed {
+    fn new(fields: &[(&'static str, ModuleType)], paths: &'static [&'static str]) -> Mixed {
+        let fields = fields.iter().map(|(name, ty)| ModuleField {
+            name,
+            ty: *ty,
+            nullable: true,
+            server_managed: false,
+            max_length: None,
+        });
+        let schema = ModuleSchema {
+            name: "mixed",
+            versioned: true,
+            fields: Vec::leak(fields.collect()),
+        };
+        Mixed(schema, paths)
+    }
+}
+
+impl CardModule for Mixed {
+    fn name(&self) -> &'static str {
+        "mixed"
+    }
+    fn schema(&self) -> Option<&ModuleSchema> {
+        Some(&self.0)
+    }
+    fn index_paths(&self) -> &'static [&'static str] {
+        self.1
+    }
+}
+
+const TEXT: ModuleType = ModuleType::Plain(FieldType::Scalar(ScalarType::String));
+
+#[test]
+fn an_index_path_names_a_field_of_the_schema() {
+    let register = |paths| {
+        let plugin = Mixed::new(&[("key", TEXT)], paths);
+        Registry::new(vec![Box::new(plugin)], &[]).err()
+    };
+    assert_eq!(register(&["mixed.key"]), None);
+    assert_eq!(
+        register(&["mixed.nope"]),
+        Some(vec![RegistryError::IndexPathNotAField {
+            module: "mixed".into(),
+            path: "mixed.nope".into()
+        }])
+    );
+}
+
+#[test]
+fn a_plugins_fields_have_plain_types_and_names_a_path_can_hold() {
+    let fields = [
+        ("key", TEXT),
+        // The path `mixed.sub.key` would name the field `sub.key` of no one group.
+        ("sub.key", TEXT),
+        ("Key", TEXT),
+        ("_v", TEXT),
+        ("list", ModuleType::LinkItems),
+    ];
+    let plugin = Mixed::new(&fields, &[]);
+    assert_eq!(
+        Registry::new(vec![Box::new(plugin)], &[]).err(),
+        Some(
+            ["sub.key", "Key", "_v", "list"]
+                .map(|field| RegistryError::BadField {
+                    module: "mixed".into(),
+                    field: field.into()
+                })
+                .to_vec()
+        )
     );
 }

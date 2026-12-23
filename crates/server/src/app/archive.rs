@@ -1,7 +1,8 @@
 //! Archiving and unarchiving a card: the core decision run inside the store's transaction.
 
 use super::create::refusal;
-use super::hooks::{decisions_of, reads_decisions, writer_of};
+use super::hooks::{decisions_of, groups_of, reads_decisions, reads_groups, writer_of};
+use super::refs;
 use super::schema::undefined_refusal;
 use super::status::{
     Refs, bug, card_of, data_schemas, edge_of, end_of, field_invalid, field_refused, indexed_paths,
@@ -79,6 +80,13 @@ struct ArchiveLogic<'a> {
 }
 
 impl ArchiveLogic<'_> {
+    fn op(&self) -> Operation {
+        match self.archived {
+            true => Operation::Archive,
+            false => Operation::Unarchive,
+        }
+    }
+
     fn decide_inner(
         &self,
         snapshot: &Snapshot,
@@ -159,6 +167,7 @@ impl ArchiveLogic<'_> {
             phases: snapshot.phases.clone(),
         };
         let decisions = decisions_of(snapshot);
+        let groups = groups_of(snapshot);
         let input = ArchiveInput {
             // Sessions were refused above; the core checks again.
             writer: writer_of(snapshot, request),
@@ -166,7 +175,9 @@ impl ArchiveLogic<'_> {
             types: &types,
             plan: &plan,
             decisions: decisions.as_deref(),
+            groups: groups.as_deref(),
             links: &links,
+            refs: &refs::answers(self.registry, &[self.op()], snapshot),
             schemas: &schemas,
         };
         let archive = ArchiveRequest {
@@ -275,13 +286,9 @@ impl WriteLogic for ArchiveLogic<'_> {
         } else {
             (links_of(&card).iter().map(|l| l.to).collect(), vec![])
         };
-        let op = if self.archived {
-            Operation::Archive
-        } else {
-            Operation::Unarchive
-        };
-        ReadPlan {
-            plan_decisions: reads_decisions(self.registry, &[op]),
+        let mut reads = ReadPlan {
+            plan_decisions: reads_decisions(self.registry, &[self.op()]),
+            groups: reads_groups(self.registry, &[self.op()]),
             cards,
             incoming,
             card_plans: true,
@@ -289,7 +296,15 @@ impl WriteLogic for ArchiveLogic<'_> {
             plan_settings: true,
             decisions: true,
             ..ReadPlan::default()
-        }
+        };
+        refs::plan(
+            self.registry,
+            &[self.op()],
+            &Map::new(),
+            Some(head),
+            &mut reads,
+        );
+        reads
     }
 
     fn decide(&self, snapshot: &Snapshot, request: &WriteRequest) -> Result<Decision, Reject> {

@@ -66,16 +66,17 @@ impl<B: Backend> World<B> {
     }
 
     /// Project `demo` with plans `p1` (workflow `merge`, lane `l1`, phases `f1` and `f2`)
-    /// and `p2` (workflow `deferrable`), and type settings: `code` (PR on review, finish
-    /// links only to `decide`, data schema `extra` with an x-indexed `model` and a `tag`
-    /// not indexed), `op` (no behaviours), `decide` (decision on done) and `task` (finish
-    /// links only to `op`).
+    /// and `p2` (workflow `deferrable`), and types: `code` (a PR in review, finish links
+    /// only to `decide`, data schema `extra` with an x-indexed `model` and a `tag` not
+    /// indexed), `op`, `decide` (records a decision when done) and `task` (finish links
+    /// only to `op`).
     pub async fn demo() -> Self {
         let w = Self::new().await;
         w.ok(w.post("/api/v1/projects", "seed-project", json!({"slug": "demo"})))
             .await;
         for (slug, workflow) in [("p1", "merge"), ("p2", "deferrable")] {
-            let body = json!({"project": "demo", "slug": slug, "title": slug, "workflows": {"default": workflow}});
+            let body = json!({"project": "demo", "slug": slug, "title": slug, "workflows": {
+                "default": workflow, "code": format!("{workflow}-pr"), "decide": "deferrable-decide"}});
             w.ok(w.post("/api/v1/plans", &format!("seed-{slug}"), body))
                 .await;
         }
@@ -92,9 +93,9 @@ impl<B: Backend> World<B> {
         }});
         w.ok(w.put_schema("extra", "seed-extra", extra, 0)).await;
         let types = json!({"types": {
-            "code": {"schemas": ["extra"], "behaviours": ["pr_on_review"], "finish_targets": ["decide"]},
+            "code": {"schemas": ["extra"], "handled_by": "session", "finish_targets": ["decide"]},
             "op": {"schemas": []},
-            "decide": {"schemas": [], "behaviours": ["decision_on_done"]},
+            "decide": {"schemas": []},
             "task": {"schemas": [], "finish_targets": ["op"]},
         }});
         w.ok(w.put_schema("type", "seed-types", types, 0)).await;

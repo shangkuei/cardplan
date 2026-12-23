@@ -8,6 +8,8 @@
 
 mod cards;
 
+use super::edit::EDITS;
+use super::hooks::reads_groups;
 use super::milestone;
 use super::plan::{
     MAX_LINKS, MAX_SECTIONS, changed_settings, check_version, check_workflows, links_of, reject,
@@ -25,7 +27,7 @@ use crate::store::{
     PlanMilestone, ReadPlan, Reject, SchemaRow, Section, Snapshot, StoreError, WriteLogic,
     WriteRequest, WriteStore,
 };
-use cardplan_core::module::{Registry, TypeConfig};
+use cardplan_core::module::{Operation, Registry, TypeConfig};
 use cardplan_core::schema::{Layer, SchemaDef, check_project_change};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -379,7 +381,7 @@ struct Out {
 
 /// The project's own schema layers must hold what the file's `project_schemas` holds:
 /// the same definition or a compatible superset of it, and for the type settings, every
-/// type of the file with the same schemas, modules, behaviours and finish targets.
+/// type of the file with the same schemas, modules, `handled_by` and finish targets.
 /// Versions and preambles are not compared. Anything else is 422 `schema_mismatch`,
 /// listing each difference.
 fn check_project_schemas(snapshot: &Snapshot, value: &Value) -> Result<(), Reject> {
@@ -427,7 +429,7 @@ fn check_project_schemas(snapshot: &Snapshot, value: &Value) -> Result<(), Rejec
                     Some(h)
                         if set(&h.schemas) != set(&def.schemas)
                             || set(&h.modules) != set(&def.modules)
-                            || !h.same_behaviours(def)
+                            || h.handled_by != def.handled_by
                             || targets(&h.finish_targets) != targets(&def.finish_targets) =>
                     {
                         Some("differs")
@@ -971,6 +973,9 @@ impl WriteLogic for ApplyLogic<'_> {
                 plan_milestones: true,
                 plan_findings: true,
                 plan_decisions: true,
+                groups: cards
+                    && (reads_groups(self.registry, &[Operation::Create])
+                        || reads_groups(self.registry, &EDITS)),
                 project_cards: true,
                 project_plans: true,
                 next_card_id: cards,

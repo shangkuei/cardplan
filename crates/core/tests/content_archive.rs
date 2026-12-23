@@ -5,7 +5,8 @@ use cardplan_core::content::{
     ArchiveInput, ArchiveRequest, ContentDecision, ContentError, archive,
 };
 use cardplan_core::module::{
-    Caller, Edge, LinkEnd, LinkGraph, LinkKind, PlanSettings, Registry, TypeConfig, Writer,
+    Caller, Edge, LinkEnd, LinkGraph, LinkKind, PlanSettings, RefReads, Registry, TypeConfig,
+    Writer,
 };
 use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
 use cardplan_core::workflow::Workflow;
@@ -88,7 +89,9 @@ impl World {
             types: &self.types,
             plan: &self.plan,
             decisions: None,
+            groups: None,
             links: &self.links,
+            refs: &RefReads::default(),
             schemas: &self.schemas,
         };
         let request = ArchiveRequest {

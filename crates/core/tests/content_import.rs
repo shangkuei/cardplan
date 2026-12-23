@@ -3,7 +3,7 @@
 use cardplan_core::content::{ContentError, CreateInput, CreateRequest, Imported, import};
 use cardplan_core::error::Error;
 use cardplan_core::module::{
-    Caller, LinkEnd, LinkGraph, PlanSettings, Registry, TypeConfig, Writer,
+    Caller, LinkEnd, LinkGraph, PlanSettings, RefReads, Registry, TypeConfig, Writer,
 };
 use cardplan_core::workflow::Workflow;
 use serde_json::{Value, json};
@@ -42,7 +42,9 @@ fn run(fields: Value, imported: &Imported) -> Result<Value, ContentError> {
         types: &types,
         plan: &plan,
         decisions: None,
+        groups: None,
         links: &links,
+        refs: &RefReads::default(),
         schemas: &[],
     };
     let Value::Object(fields) = fields else {

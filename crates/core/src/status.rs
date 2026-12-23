@@ -7,9 +7,9 @@ use serde_json::{Map, Value};
 use crate::card::Card;
 use crate::error::{Error, FieldError, FieldReason};
 use crate::module::{
-    Caller, CardHead, Effect, HookError, InboxKind, IndexRow, LinkEnd, LinkGraph, LinkKind,
-    LinkedCard, NOTE_FIELD, Operation, PR_FIELD, PlanDecision, PlanSettings, ReadSpec, Registry,
-    Reject, Source, TypeConfig, Write, Writer, builtin_schema, gates_open, links_of,
+    Caller, CardHead, Effect, Group, HookError, InboxKind, IndexRow, LinkEnd, LinkGraph, LinkKind,
+    LinkedCard, NOTE_FIELD, Operation, PR_FIELD, PlanDecision, PlanSettings, ReadSpec, RefReads,
+    Registry, Reject, Source, TypeConfig, Write, Writer, builtin_schema, gates_open, links_of,
 };
 use crate::readiness::{CardStatus, LinkTarget, check_ready, readiness};
 use crate::schema::DataSchema;
@@ -87,10 +87,14 @@ pub struct StatusInput<'a> {
     pub types: &'a TypeConfig,
     /// The link reads [`plan_reads`] asked for.
     pub links: &'a LinkGraph,
+    /// The card reference reads [`plan_reads`] asked for.
+    pub refs: &'a RefReads,
     /// Present when [`plan_reads`] asked for [`ReadSpec::PlanSettings`].
     pub plan: Option<&'a PlanSettings>,
     /// Present when [`plan_reads`] asked for [`ReadSpec::PlanDecisions`].
     pub decisions: Option<&'a [PlanDecision]>,
+    /// Present when [`plan_reads`] asked for [`ReadSpec::Groups`].
+    pub groups: Option<&'a [Group]>,
     /// The merged data schemas the card's type applies, for validation and
     /// the card's full set of index rows.
     pub data: &'a [&'a DataSchema],
@@ -154,7 +158,7 @@ pub enum StatusError {
     GateOpen {
         cards: Vec<LinkedCard>,
     },
-    /// Refused by a module, such as `pr_required` or `decision_empty`.
+    /// Refused by a module, such as `field_required` or `decision_empty`.
     Rejected(Reject),
     /// The input or a module broke a rule of the write path (500).
     Bug(String),
@@ -326,7 +330,9 @@ pub fn decide(
         data: input.data,
         plan: input.plan,
         decisions: input.decisions,
+        groups: input.groups,
         links: Some(input.links),
+        refs: input.refs,
     };
     let readiness_and_gates = || {
         let start: Vec<(&LinkEnd, LinkTarget)> = links
@@ -479,7 +485,9 @@ pub fn import(
         data: input.data,
         plan: input.plan,
         decisions: input.decisions,
+        groups: input.groups,
         links: Some(input.links),
+        refs: input.refs,
     };
     let decided = registry
         .run(&write, draft, || Ok(()))
@@ -642,6 +650,6 @@ fn linked(end: &LinkEnd, kind: LinkKind) -> LinkedCard {
     LinkedCard {
         card: end.id,
         state: end.state.clone(),
-        kind,
+        kind: Some(kind),
     }
 }

@@ -90,8 +90,8 @@ pub enum Command {
     /// The cards that can start in every active plan: plan by plan, then by lane,
     /// then by how many cards each would unlock.
     Next {
-        /// Only the cards for you (types without the PR-on-review behaviour) or for an
-        /// agent (types with it). A card whose type its plan's type settings do not
+        /// Only the cards for you (types handled by the owner) or for an agent
+        /// (types handled by sessions). A card whose type its plan's type settings do not
         /// define is for neither: only `next` without --who lists it.
         #[arg(long, value_enum)]
         who: Option<Who>,
@@ -940,7 +940,8 @@ pub enum CardCommand {
         #[arg(long, value_name = "SCHEMA.FIELD=VALUE")]
         set: Vec<String>,
         /// Clear a field: SCHEMA.FIELD. A data schema with every field cleared is
-        /// cleared whole, as a type change that drops it needs.
+        /// cleared whole, as a type change that drops it needs; so is a plugin, when the
+        /// edit changes the type or clears a required field.
         #[arg(long, value_name = "SCHEMA.FIELD")]
         unset: Vec<String>,
         /// Merge the card into another card of the project.

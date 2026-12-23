@@ -681,36 +681,25 @@ async fn project_schemas_are_checked_not_written() {
 }
 
 #[tokio::test]
-async fn project_types_compare_the_settings_of_their_behaviours() {
+async fn project_types_compare_who_handles_them() {
     let s = rows().await;
-    let on = |behaviours: &str| {
+    let on = |extra: &str| {
         format!(
-            "project_schemas:\n  type:\n    version: 1\n    body: {{types: {{code: {{schemas: [extra], behaviours: [{behaviours}]}}}}}}\n"
+            "project_schemas:\n  type:\n    version: 1\n    body: {{types: {{code: {{schemas: [extra]{extra}}}}}}}\n"
         )
     };
-    sqlx::query(
-        r#"UPDATE schema_def SET body = '{"types": {"code": {"schemas": ["extra"], "behaviours":
-             ["decision_on_done", {"name": "pr_on_review", "settings": {"stage": "done"}}]}}}'
-           WHERE name = 'type' AND plan_id IS NULL"#,
-    )
-    .execute(s.store.pool())
-    .await
-    .unwrap();
-    let same =
-        "{name: pr_on_review, settings: {stage: done}}, {name: decision_on_done, settings: {}}";
-    let (status, body) = s.post_text(CHECK, &s.owner, None, &on(same)).await;
+    let (status, body) = s
+        .post_text(CHECK, &s.owner, None, &on(", handled_by: owner"))
+        .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    for other in [
-        "decision_on_done, pr_on_review",
-        "decision_on_done, {name: pr_on_review, settings: {stage: review}}",
-    ] {
-        let (status, body) = s.post_text(CHECK, &s.owner, None, &on(other)).await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-        assert_eq!(
-            body["detail"]["mismatches"],
-            json!([{"name": "type", "type": "code", "reason": "differs"}])
-        );
-    }
+    let (status, body) = s
+        .post_text(CHECK, &s.owner, None, &on(", handled_by: session"))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["detail"]["mismatches"],
+        json!([{"name": "type", "type": "code", "reason": "differs"}])
+    );
 }
 
 #[tokio::test]

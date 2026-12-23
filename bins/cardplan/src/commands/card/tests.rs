@@ -27,7 +27,7 @@ fn shown() -> Value {
         },
         "versions": {"lifecycle": 2, "links": 5, "workflow": 1, "type": 1, "demo": 3},
         "blocks": [{"ref": "demo/C9", "kind": "finish"}],
-        "behaviours": []
+        "handled_by": "owner"
     })
 }
 

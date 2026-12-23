@@ -14,7 +14,7 @@ use crate::store::{
     PlanWorkflowRows, ReadPlan, ReadStore, Reject, Rejection, Scope, Section, Snapshot, StoreError,
     WorkflowNames, WorkflowRows, WriteLogic, WriteRequest, WriteStore,
 };
-use cardplan_core::module::{RECORD_DECISION, valid_name};
+use cardplan_core::module::{RECORD_DECISION, Registry, valid_name};
 use cardplan_core::workflow::Workflow;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
@@ -24,6 +24,7 @@ use std::net::Ipv6Addr;
 /// missing plans answer as the plan's card listing does.
 pub async fn plan<S: ReadStore>(
     store: &S,
+    registry: &Registry,
     caller: &Caller,
     project: &str,
     plan: &str,
@@ -37,11 +38,20 @@ pub async fn plan<S: ReadStore>(
         .plan_detail(plan_id)
         .await?
         .ok_or_else(|| StoreError::Internal(format!("no plan {plan_id}")))?;
-    let mut cards =
-        match listing(store, caller, project, &set, plan_id, &Filters::default()).await? {
-            Ok(listed) => listed,
-            Err(r) => return Ok(Err(r)),
-        };
+    let mut cards = match listing(
+        store,
+        registry,
+        caller,
+        project,
+        &set,
+        plan_id,
+        &Filters::default(),
+    )
+    .await?
+    {
+        Ok(listed) => listed,
+        Err(r) => return Ok(Err(r)),
+    };
     let readable = readable(caller, project, &set);
     let wanted: BTreeSet<i64> = detail
         .milestones
@@ -65,7 +75,7 @@ pub async fn plan<S: ReadStore>(
         None => Value::Null,
     };
     let mut out = detail_json(&detail, cards["cards"].take(), code);
-    out["stats"] = super::stats::stats(store, &set, plan_id).await?.json();
+    out["stats"] = super::stats::stats(store, plan_id).await?.json();
     Ok(Ok(out))
 }
 

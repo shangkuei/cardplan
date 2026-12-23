@@ -7,9 +7,9 @@ use serde_json::{Map, Value};
 use crate::card::{Card, VERSION_KEY};
 use crate::error::{Error, FieldError, FieldReason};
 use crate::module::{
-    Caller, CardHead, DECISION_ON_DONE, HookError, IndexRow, LinkGraph, LinkKind, Operation,
-    PlanDecision, PlanSettings, RECORD_DECISION, Registry, Reject, Source, TypeConfig, Write,
-    Writer, builtin_schema,
+    Caller, CardHead, Group, HookError, IndexRow, LinkGraph, LinkKind, Operation, PlanDecision,
+    PlanSettings, RECORD_DECISION, RefReads, Registry, Reject, Source, TypeConfig, Write, Writer,
+    builtin_schema,
 };
 use crate::schema::{DataSchema, token};
 use crate::workflow::{PlanWorkflows, StateClass, Workflow};
@@ -44,9 +44,13 @@ pub struct CreateInput<'a> {
     pub plan: &'a PlanSettings,
     /// The plan's current decisions, when a module asked for them.
     pub decisions: Option<&'a [PlanDecision]>,
+    /// The groups open to the card's project, when a module asked for them.
+    pub groups: Option<&'a [Group]>,
     /// The cards the request links to, as [`LinkGraph::ends`] (cards of other projects
     /// left out), and the edges reachable from them.
     pub links: &'a LinkGraph,
+    /// The card reference reads the modules asked for.
+    pub refs: &'a RefReads,
     /// The plan's merged data schemas; the type picks the ones it applies.
     pub schemas: &'a [DataSchema],
 }
@@ -314,13 +318,14 @@ fn build(
         data: &data,
         plan: Some(input.plan),
         decisions: input.decisions,
+        groups: input.groups,
         links: Some(input.links),
+        refs: input.refs,
     };
     let decided = registry.run(&write, draft, || Ok(()))?;
     // No module asks for effects when a card is created. An import gives a card its
-    // source state at once; the server's snapshot mapping writes no type with the
-    // decision-on-done behaviour and no stored workflow has the `record_decision` rule,
-    // so no imported card reaches this either.
+    // source state at once; the server's snapshot mapping gives no type a
+    // workflow with the `record_decision` rule, so no imported card reaches this either.
     if !decided.effects.is_empty() {
         return Err(ContentError::Bug(
             "a module asked for effects on create".into(),
@@ -361,9 +366,13 @@ pub struct EditInput<'a> {
     pub plan: &'a PlanSettings,
     /// The plan's current decisions, when a module asked for them.
     pub decisions: Option<&'a [PlanDecision]>,
+    /// The groups open to the card's project, when a module asked for them.
+    pub groups: Option<&'a [Group]>,
     /// The cards the card links to before and after the write and the sources of its
     /// incoming links, the edges reachable from the new targets, and the incoming edges.
     pub links: &'a LinkGraph,
+    /// The card reference reads the modules asked for.
+    pub refs: &'a RefReads,
     /// The plan's merged data schemas, at least those the old and the new type apply.
     pub schemas: &'a [DataSchema],
     /// Whether the card ever recorded a decision.
@@ -589,7 +598,9 @@ pub fn edit(
         data: &data,
         plan: Some(input.plan),
         decisions: input.decisions,
+        groups: input.groups,
         links: Some(input.links),
+        refs: input.refs,
     };
     let decided = registry.run(&write, draft, || Ok(()))?;
     if !decided.effects.is_empty() {
@@ -613,7 +624,7 @@ pub fn edit(
 }
 
 /// A card's type changes only while it is in the open class with no decision history; a
-/// card that records decisions keeps that behaviour while finish links point at it, and a
+/// card that records decisions keeps doing so while finish links point at it, and a
 /// merged card never becomes one.
 fn check_type_change(input: &EditInput<'_>, card: &Card, draft: &Card) -> Result<(), ContentError> {
     let locked = || ContentError::Rejected(Reject::new("type", "type_locked"));
@@ -640,13 +651,9 @@ fn check_type_change(input: &EditInput<'_>, card: &Card, draft: &Card) -> Result
     Ok(())
 }
 
-/// Whether finishing `card` records a decision, by its workflow's rule or its type.
+/// Whether finishing `card` records a decision, by its workflow's rule.
 fn records_decision(input: &EditInput<'_>, card: &Card) -> bool {
     workflow_of(input, card).has_state_rule(RECORD_DECISION)
-        || CardHead::of(card)
-            .type_name
-            .and_then(|t| input.types.get(&t))
-            .is_some_and(|d| d.turns_on(DECISION_ON_DONE))
 }
 
 /// The workflow `card` follows by its type.
@@ -784,10 +791,14 @@ pub struct ArchiveInput<'a> {
     pub plan: &'a PlanSettings,
     /// The plan's current decisions, when a module asked for them.
     pub decisions: Option<&'a [PlanDecision]>,
+    /// The groups open to the card's project, when a module asked for them.
+    pub groups: Option<&'a [Group]>,
     /// The side the links module reads: the sources of incoming links with the incoming
     /// edges when archiving, the card's link targets when unarchiving. Empty for a card
     /// that is done or merged, since it stays closed and no link rule applies.
     pub links: &'a LinkGraph,
+    /// The card reference reads the modules asked for.
+    pub refs: &'a RefReads,
     /// The plan's merged data schemas, at least those the card's type applies.
     pub schemas: &'a [DataSchema],
 }
@@ -894,7 +905,9 @@ pub fn archive(
         data: &data,
         plan: Some(input.plan),
         decisions: input.decisions,
+        groups: input.groups,
         links: Some(input.links),
+        refs: input.refs,
     };
     let decided = registry.run(&write, draft, || Ok(()))?;
     if !decided.effects.is_empty() {

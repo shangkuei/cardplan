@@ -2,7 +2,9 @@
 //! transition, readiness, gate or PR checks.
 
 use cardplan_core::card::Card;
-use cardplan_core::module::{Caller, Effect, LinkEnd, LinkGraph, Registry, TypeConfig, Writer};
+use cardplan_core::module::{
+    Caller, Effect, LinkEnd, LinkGraph, RefReads, Registry, TypeConfig, Writer,
+};
 use cardplan_core::schema::DataSchema;
 use cardplan_core::status::{
     Auth, ClaimKeys, ImportedStatus, StatusDecision, StatusError, StatusInput, import,
@@ -13,8 +15,8 @@ use serde_json::json;
 fn types() -> TypeConfig {
     TypeConfig::parse(
         &json!({"types": {
-            "code": {"behaviours": ["pr_on_review"]},
-            "decide": {"behaviours": ["decision_on_done"]},
+            "code": {},
+            "decide": {},
         }}),
         &[],
     )
@@ -41,7 +43,10 @@ fn card(ty: &str) -> Card {
 }
 
 fn run(card: &Card, to: &str, note: &str) -> Result<StatusDecision, StatusError> {
-    let workflow = Workflow::deferrable();
+    let workflow = match card.fields["type"]["name"].as_str() {
+        Some("code") => Workflow::deferrable_pr(),
+        _ => Workflow::deferrable_decide(),
+    };
     let types = types();
     // The card it starts after is still open: the import does not check readiness.
     let links = LinkGraph {
@@ -74,6 +79,7 @@ fn run(card: &Card, to: &str, note: &str) -> Result<StatusDecision, StatusError>
         workflow: &workflow,
         types: &types,
         links: &links,
+        refs: &RefReads::default(),
         writer: Writer {
             caller: Caller::Owner,
             actor: "owner",
@@ -82,6 +88,7 @@ fn run(card: &Card, to: &str, note: &str) -> Result<StatusDecision, StatusError>
         },
         plan: None,
         decisions: None,
+        groups: None,
         data: &data,
         claims: &claims,
     };

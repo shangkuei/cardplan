@@ -1,5 +1,6 @@
 mod builtin;
 mod links;
+mod refs;
 mod registry;
 mod run;
 mod schema;
@@ -15,19 +16,13 @@ pub(crate) use builtin::{NOTE_FIELD, PR_FIELD};
 pub use links::{
     Blocked, Edge, Link, LinkEnd, LinkGraph, LinkKind, LinkedCard, blocks, gates_open, links_of,
 };
+pub use refs::{Ancestors, RefCard, RefReads, Referrers};
 pub use registry::{BUILTIN_ORDER, Registry, RegistryError, RuleIssue, StoredSchema};
 pub use run::{Decided, HookError};
 pub use schema::{ModuleField, ModuleSchema, ModuleType, builtin_schema, write_builtin};
 pub use type_config::{
-    Behaviour, FinishLink, Preamble, SettingsIssue, TypeConfig, TypeDef, TypeUse,
+    FinishLink, HandledBy, Preamble, SettingsIssue, TypeConfig, TypeDef, TypeUse,
 };
-
-/// The behaviour that requires a PR from the stage its `stage` setting names on: the
-/// workflow's review states and the done class (`review`, when it is not set), or the done
-/// class only (`done`).
-pub const PR_ON_REVIEW: &str = "pr_on_review";
-/// The behaviour that turns a finished card's note into a plan decision.
-pub const DECISION_ON_DONE: &str = "decision_on_done";
 
 /// The workflow rule that requires a card field, named by the setting `field`
 /// (`<schema>.<field>`), to have a value; with `this_write`, the write itself must send it.
@@ -43,7 +38,7 @@ pub enum RulePlace<'a> {
     Transition(&'a TransitionDef),
 }
 
-/// A card module: a built-in schema, a behaviour-only module or a plugin.
+/// A card module: a built-in schema, a module with rules only or a plugin.
 /// Modules are pure: no clock, no randomness and no I/O.
 ///
 /// The built-in modules serve every card. A plugin's write hooks run on the cards whose
@@ -52,31 +47,15 @@ pub trait CardModule: Send + Sync + 'static {
     /// The unique name; for a module with a schema, also its key in `fields`.
     fn name(&self) -> &'static str;
 
-    /// The schema this module owns, or `None` for a behaviour-only module.
+    /// The schema this module owns, or `None` for a module with rules only.
     fn schema(&self) -> Option<&ModuleSchema> {
         None
     }
 
     /// Whether a plugin's `check` and `validate` also run on cards of types that do not
-    /// list it, to guard what other cards hold. There it sees no behaviours, and
-    /// `on_change` is not called.
+    /// list it, to guard what other cards hold. `on_change` is not called there.
     fn every_type(&self) -> bool {
         false
-    }
-
-    /// The behaviours this module provides, which type settings can turn on.
-    fn behaviours(&self) -> &'static [&'static str] {
-        &[]
-    }
-
-    /// Checks the settings a type gives one of this module's behaviours. A module that
-    /// takes none leaves this alone.
-    fn check_settings(
-        &self,
-        _behaviour: &str,
-        settings: &Map<String, Value>,
-    ) -> Result<(), SettingsIssue> {
-        known_settings(settings, &[])
     }
 
     /// The workflow rules this module provides; a plugin's are named `<plugin>.<name>`.
@@ -97,7 +76,8 @@ pub trait CardModule: Send + Sync + 'static {
         known_settings(&rule.settings, &[])
     }
 
-    /// The `card_index` paths this module writes, each under `<name>.`.
+    /// The `card_index` paths this module writes, each under `<name>.`. A plugin's are
+    /// `<name>.<field>`, for a field of its schema.
     fn index_paths(&self) -> &'static [&'static str] {
         &[]
     }
@@ -124,12 +104,19 @@ pub trait CardModule: Send + Sync + 'static {
     }
 
     /// The `card_index` rows for this module's value, only called when the
-    /// card has a value for the module's schema.
-    fn index_rows(&self, _value: &Value) -> Vec<IndexRow> {
-        vec![]
+    /// card has a value for the module's schema: one for each value of each field in
+    /// `index_paths`. The store reads a plugin's values from those fields itself, so a
+    /// plugin does not override this.
+    fn index_rows(&self, value: &Value) -> Vec<IndexRow> {
+        let fields = self.index_paths().iter().filter_map(|path| {
+            let field = path.strip_prefix(self.name())?.strip_prefix('.')?;
+            Some((*path, value.get(field)?))
+        });
+        fields.flat_map(|(path, v)| value_rows(path, v)).collect()
     }
 
-    /// A computed display value for read views; it cannot refuse a write.
+    /// A computed display value for read views; it cannot refuse a write. A plugin's is
+    /// asked for on cards of the types `check` runs on.
     fn decorate(&self, _view: &ReadView<'_>) -> Option<Value> {
         None
     }
@@ -164,12 +151,21 @@ pub enum ReadSpec {
     PlanSettings,
     /// The plan's current decisions.
     PlanDecisions,
+    /// The groups of `dimension` open to the card's project.
+    Groups { dimension: &'static str },
     /// The cards the card links to, before and after the write.
     LinkTargets,
     /// The edges reachable from the targets of the card's links.
     LinkReachable,
     /// The edges that point at the card, with their source cards.
     LinkSources,
+    /// The cards reached by following the module's own card reference field `path`
+    /// (`<name>.<field>`, one of its index paths) from the written card's value after the
+    /// write, within the project.
+    AncestorsByPath { path: &'static str },
+    /// The other cards of the project, not archived and not merged, whose value at the module's
+    /// own card reference field `path` is the written card.
+    ReferrersByPath { path: &'static str },
 }
 
 impl ReadSpec {
@@ -180,6 +176,14 @@ impl ReadSpec {
             self,
             ReadSpec::LinkTargets | ReadSpec::LinkReachable | ReadSpec::LinkSources
         )
+    }
+
+    /// The card reference field the read follows.
+    pub(crate) fn ref_path(self) -> Option<&'static str> {
+        match self {
+            ReadSpec::AncestorsByPath { path } | ReadSpec::ReferrersByPath { path } => Some(path),
+            _ => None,
+        }
     }
 }
 
@@ -278,6 +282,16 @@ pub struct PlanDecision {
     pub card: Option<i64>,
 }
 
+/// A named group of cards, such as a cycle, that projects share.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    /// What kind of group it is; the core gives it no meaning.
+    pub dimension: String,
+    /// Unique in the dimension.
+    pub key: String,
+    pub closed: bool,
+}
+
 /// The plan's lanes and phases.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlanSettings {
@@ -311,13 +325,18 @@ pub struct Write<'a> {
     /// Present when a module asked for [`ReadSpec::PlanDecisions`]: the decisions stored
     /// before the write, without the ones it records itself.
     pub decisions: Option<&'a [PlanDecision]>,
+    /// Present when a module asked for [`ReadSpec::Groups`]: the groups open to the card's
+    /// project, of the dimensions asked for and maybe others.
+    pub groups: Option<&'a [Group]>,
     /// The links around the card, for the links module only: it holds what that module's
     /// rules need for this write, so it may be empty or partial.
     pub links: Option<&'a LinkGraph>,
+    /// The card reference reads the modules asked for.
+    pub refs: &'a RefReads,
 }
 
-/// A write as a module's hooks see it. Every module gets the same values except
-/// `behaviours` and `rules`, and every hook the same except `card`.
+/// A write as a module's hooks see it. Every module gets the same values except `rules`,
+/// and every hook the same except `card`.
 #[derive(Debug, Clone, Copy)]
 pub struct WriteContext<'a> {
     pub op: Operation,
@@ -335,11 +354,9 @@ pub struct WriteContext<'a> {
     pub old: &'a CardHead,
     /// The head of `card`.
     pub new: &'a CardHead,
-    /// The behaviours of this module the card's type turns on, with their settings.
-    pub behaviours: &'a [&'a Behaviour],
-    /// This module's workflow rules for this write, besides the behaviours. Only a status
-    /// write has any: the rules of the state it leaves the card in, entered or not, then
-    /// those of the transition it takes. An import takes no transition.
+    /// This module's workflow rules for this write. Only a status write has any:
+    /// the rules of the state it leaves the card in, entered or not, then those of the
+    /// transition it takes. An import takes no transition.
     pub rules: &'a [&'a RuleDef],
     pub writer: Writer<'a>,
     /// The workflow of the card's type, as the write leaves it.
@@ -356,17 +373,17 @@ pub struct WriteContext<'a> {
     /// Present when a module asked for [`ReadSpec::PlanDecisions`]: the decisions stored
     /// before the write, without the ones it records itself.
     pub decisions: Option<&'a [PlanDecision]>,
+    /// Present when a module asked for [`ReadSpec::Groups`]: the groups open to the card's
+    /// project, of the dimensions asked for and maybe others.
+    pub groups: Option<&'a [Group]>,
     /// The links around the card, for the links module only: it holds what that module's
     /// rules need for this write, so it may be empty or partial.
     pub links: Option<&'a LinkGraph>,
+    /// The card reference reads the modules asked for.
+    pub refs: &'a RefReads,
 }
 
 impl<'a> WriteContext<'a> {
-    /// This module's behaviour `name`, when the card's type turns it on.
-    pub fn behaviour(&self, name: &str) -> Option<&'a Behaviour> {
-        self.behaviours.iter().copied().find(|b| b.name == name)
-    }
-
     /// Whether the stored card was in a done state.
     pub fn was_done(&self) -> bool {
         done(self.old, self.stored_workflow)
@@ -445,6 +462,26 @@ impl Reject {
 pub struct IndexRow {
     pub path: String,
     pub value: Value,
+}
+
+/// The rows of a field's value at `path`: one per distinct value of a list, none for
+/// `null`.
+fn value_rows(path: &str, value: &Value) -> Vec<IndexRow> {
+    let values = match value {
+        Value::Array(items) => items.as_slice(),
+        Value::Null => &[],
+        v => std::slice::from_ref(v),
+    };
+    let mut out: Vec<IndexRow> = Vec::new();
+    for value in values {
+        if !out.iter().any(|r| r.value == *value) {
+            out.push(IndexRow {
+                path: path.to_owned(),
+                value: value.clone(),
+            });
+        }
+    }
+    out
 }
 
 /// A card as read views show it.

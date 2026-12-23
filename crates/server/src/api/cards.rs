@@ -58,7 +58,7 @@ pub async fn list<S: Store>(
     let run = async {
         let (read, caller) = reader(&app, &headers).await?;
         let filters = filters(raw)?;
-        let listed = card::plan_cards(&read, &caller, &project, &plan, &filters)
+        let listed = card::plan_cards(&read, app.registry(), &caller, &project, &plan, &filters)
             .await?
             .map_err(ApiError::from)?;
         Ok::<_, ApiError>(json_response(200, &listed))
@@ -76,7 +76,7 @@ pub async fn one<S: Store>(
     let run = async {
         let (read, caller) = reader(&app, &headers).await?;
         query(raw, &[])?;
-        let card = card::card(&read, &caller, &project, &code)
+        let card = card::card(&read, app.registry(), &caller, &project, &code)
             .await?
             .map_err(ApiError::from)?;
         Ok::<_, ApiError>(json_response(200, &card))

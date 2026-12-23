@@ -8,8 +8,8 @@ use cardplan_core::content::{
 };
 use cardplan_core::error::{Error, FieldReason};
 use cardplan_core::module::{
-    Caller, CardModule, LinkGraph, ModuleField, ModuleSchema, ModuleType, PlanSettings, Registry,
-    TypeConfig, Writer,
+    Caller, CardModule, LinkGraph, ModuleField, ModuleSchema, ModuleType, PlanSettings, RefReads,
+    Registry, TypeConfig, Writer,
 };
 use cardplan_core::schema::{FieldType, ScalarType};
 use cardplan_core::workflow::Workflow;
@@ -96,7 +96,9 @@ fn new_card(ty: &str, fields: Value) -> Result<ContentDecision, ContentError> {
         types: &types(),
         plan: &PlanSettings::default(),
         decisions: None,
+        groups: None,
         links: &LinkGraph::default(),
+        refs: &RefReads::default(),
         schemas: &[],
     };
     create(&registry(), &input, &request)
@@ -130,7 +132,9 @@ fn change_at(
         types: &types(),
         plan: &PlanSettings::default(),
         decisions: None,
+        groups: None,
         links: &LinkGraph::default(),
+        refs: &RefReads::default(),
         schemas: &[],
         decision_history: false,
         merge_target: None,

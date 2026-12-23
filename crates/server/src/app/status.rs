@@ -1,6 +1,7 @@
 //! Status and note writes: the core decision run inside the store's transaction.
 
-use super::hooks::{decisions_of, writer_of};
+use super::hooks::{decisions_of, groups_of, writer_of};
+use super::refs;
 use super::schema::undefined_refusal;
 use super::secret::{claim_hash, hex};
 use super::write::App;
@@ -11,8 +12,8 @@ use crate::store::{
 use cardplan_core::card::Card;
 use cardplan_core::error::{Error, FieldReason};
 use cardplan_core::module::{
-    self, DECISION_ON_DONE, Effect, InboxKind, LinkEnd, LinkGraph, LinkKind, LinkedCard,
-    NOTE_MAX_LENGTH, PlanSettings, ReadSpec, Registry, TypeConfig, TypeDef,
+    self, Effect, InboxKind, LinkEnd, LinkGraph, LinkKind, LinkedCard, NOTE_MAX_LENGTH, Operation,
+    PlanSettings, ReadSpec, Registry, TypeConfig,
 };
 use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
 use cardplan_core::status::{
@@ -291,7 +292,6 @@ pub(super) fn workflow_from(rows: &WorkflowRows) -> Result<Workflow, String> {
             key: s.key.clone(),
             label: s.label.clone(),
             class,
-            review: s.review,
             rules: rules(&s.rules).map_err(|e| format!("state {}: {e}", s.key))?,
         });
     }
@@ -325,11 +325,6 @@ fn rules(stored: &str) -> Result<Vec<RuleDef>, String> {
         .collect()
 }
 
-/// Whether finishing `head` records a decision, by its workflow or its type.
-pub(super) fn decides(head: &CardHead, def: Option<&TypeDef>) -> bool {
-    head.decides || def.is_some_and(|d| d.turns_on(DECISION_ON_DONE))
-}
-
 /// A loaded card as a link end, with its own plan's type settings.
 pub(super) fn end_of(
     head: &CardHead,
@@ -352,7 +347,7 @@ pub(super) fn end_with(
         .and_then(StateClass::parse)
         .ok_or_else(|| format!("card {} has no state class", head.id))?;
     let def = types.get(&head.type_name);
-    let records = decides(head, def);
+    let records = head.decides;
     let merged = head
         .fields
         .pointer("/lifecycle/merged_into")
@@ -375,6 +370,14 @@ pub(super) fn edge_of(e: &Edge) -> Result<module::Edge, String> {
         to: e.to,
         kind: LinkKind::parse(&e.kind).ok_or_else(|| format!("link kind {}", e.kind))?,
     })
+}
+
+/// `shown`, a card a refusal names, with the kind of the link that ties it in, if any.
+pub(super) fn with_kind(mut shown: Value, card: &LinkedCard) -> Value {
+    if let Some(kind) = card.kind {
+        shown["kind"] = Value::from(kind.as_str());
+    }
+    shown
 }
 
 /// Card ids as `project/CODE` references, from the loaded cards. Cards in plans the
@@ -412,17 +415,14 @@ impl Refs<'_> {
                     self.cards.iter().find(|h| h.id == c.card).ok_or_else(|| {
                         format!("refusal names card {} that is not loaded", c.card)
                     })?;
-                let kind = c.kind.as_str();
-                Ok(match self.plans {
-                    Some(plans) if !plans.contains(&head.plan_id) => {
-                        json!({"hidden": true, "kind": kind})
-                    }
+                let shown = match self.plans {
+                    Some(plans) if !plans.contains(&head.plan_id) => json!({"hidden": true}),
                     _ => json!({
                         "ref": format!("{}/{}", self.project, head.code),
                         "state": c.state,
-                        "kind": kind,
                     }),
-                })
+                };
+                Ok(with_kind(shown, c))
             })
             .collect()
     }
@@ -495,6 +495,9 @@ fn refusal(
         }
         StatusError::Rejected(r) => {
             let mut d = json!({ "cards": refs.cards(&r.cards)? });
+            if !r.path.is_empty() {
+                d["path"] = refs.path(&r.path)?;
+            }
             if let Some(text) = &r.detail {
                 d["message"] = Value::from(text.as_str());
             }
@@ -587,9 +590,15 @@ impl StatusLogic<'_> {
         }
         let schemas = data_schemas(&rows, Some(head.plan_id), &applied)?;
         let data: Vec<&DataSchema> = schemas.iter().collect();
+        // Only the cards a link rule looks at: the targets and the sources of incoming
+        // links.
+        let linked = |c: &&CardHead| {
+            reads.cards.contains(&c.id) || snapshot.incoming.iter().any(|e| e.from == c.id)
+        };
         let ends = snapshot
             .cards
             .iter()
+            .filter(linked)
             .map(|c| end_of(c, &rows, &snapshot.decided))
             .collect::<Result<_, _>>()?;
         let links = LinkGraph {
@@ -611,6 +620,7 @@ impl StatusLogic<'_> {
             phases: snapshot.phases.clone(),
         };
         let decisions = decisions_of(snapshot);
+        let groups = groups_of(snapshot);
         let input = StatusInput {
             auth: &auth,
             writer: writer_of(snapshot, request),
@@ -618,11 +628,13 @@ impl StatusLogic<'_> {
             workflow: &workflow,
             types: &types,
             links: &links,
+            refs: &refs::answers(self.registry, &[Operation::Status], snapshot),
             plan: reads
                 .specs
                 .contains(&ReadSpec::PlanSettings)
                 .then_some(&plan),
             decisions: decisions.as_deref(),
+            groups: groups.as_deref(),
             data: &data,
             claims: &claims,
         };
@@ -694,7 +706,7 @@ impl StatusLogic<'_> {
                 event
                     .skipped_gates
                     .iter()
-                    .map(|c| json!({"card": c.card, "state": c.state, "kind": c.kind.as_str()}))
+                    .map(|c| json!({"card": c.card, "state": c.state, "kind": c.kind.map(LinkKind::as_str)}))
                     .collect(),
             );
         }
@@ -793,16 +805,25 @@ impl WriteLogic for StatusLogic<'_> {
         }
         let reads = status::plan_reads(self.registry, Some(&card));
         let sources = reads.specs.contains(&ReadSpec::LinkSources);
-        ReadPlan {
+        let mut plan = ReadPlan {
             cards: reads.cards,
             incoming: if sources { vec![head.id] } else { vec![] },
             plan_settings: reads.specs.contains(&ReadSpec::PlanSettings),
             plan_decisions: reads.specs.contains(&ReadSpec::PlanDecisions),
+            groups: (reads.specs.iter()).any(|s| matches!(s, ReadSpec::Groups { .. })),
             card_plans: true,
             workflows: true,
             decisions: true,
             ..ReadPlan::default()
-        }
+        };
+        refs::plan(
+            self.registry,
+            &[Operation::Status],
+            &Map::new(),
+            Some(head),
+            &mut plan,
+        );
+        plan
     }
 
     fn decide(&self, snapshot: &Snapshot, request: &WriteRequest) -> Result<Decision, Reject> {
@@ -842,7 +863,6 @@ mod tests {
             label: key.into(),
             class: class.into(),
             initial: key == "todo",
-            review: false,
             rules: rules.into(),
         };
         let step = |from: &str, to: &str, session_ok, owner_ok| TransitionRow {

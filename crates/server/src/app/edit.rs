@@ -2,8 +2,9 @@
 
 use super::changes;
 use super::create::{refusal, target_codes};
-use super::hooks::{decisions_of, reads_decisions, writer_of};
+use super::hooks::{decisions_of, groups_of, reads_decisions, reads_groups, writer_of};
 use super::project::valid_title;
+use super::refs;
 use super::schema::undefined_refusal_of;
 use super::status::{
     Refs, bug, card_of, data_schemas, edge_of, end_of, field_invalid, field_refused, indexed_paths,
@@ -268,6 +269,13 @@ impl EditLogic<'_> {
             body.fields["lifecycle"]["merged_into"] = Value::from(target.id);
             merge_target = Some(target.id);
         }
+        let id_of = |code: &str| {
+            let card = snapshot.cards.iter().find(|c| c.code == code);
+            card.map(|c| c.id)
+        };
+        if let Err(path) = refs::to_ids(self.registry, &mut body.fields, id_of) {
+            return Ok(Err(field_invalid(&path)));
+        }
         let card = card_of(head)?;
         let rows: Vec<&SchemaRow> = base.schemas.iter().chain(&snapshot.schemas).collect();
         let workflows = workflows_of(snapshot)?;
@@ -332,6 +340,7 @@ impl EditLogic<'_> {
             phases: snapshot.phases.clone(),
         };
         let decisions = decisions_of(snapshot);
+        let groups = groups_of(snapshot);
         let input = EditInput {
             // Sessions were refused above; the core checks again.
             writer: writer_of(snapshot, request),
@@ -339,7 +348,9 @@ impl EditLogic<'_> {
             types: &types,
             plan: &plan,
             decisions: decisions.as_deref(),
+            groups: groups.as_deref(),
             links: &links,
+            refs: &refs::answers(self.registry, &EDITS, snapshot),
             schemas: &schemas,
             decision_history: snapshot.decision_history,
             merge_target: merge_target.and_then(|id| {
@@ -461,7 +472,7 @@ impl EditLogic<'_> {
 }
 
 /// The operations an edit can turn out to be.
-const EDITS: [Operation; 4] = [
+pub(super) const EDITS: [Operation; 4] = [
     Operation::Content,
     Operation::ChangeType,
     Operation::Merge,
@@ -489,8 +500,9 @@ impl WriteLogic for EditLogic<'_> {
                 let Ok(link) = parse_link(&request.body) else {
                     return ReadPlan::default();
                 };
-                return ReadPlan {
+                let mut reads = ReadPlan {
                     plan_decisions: reads_decisions(self.registry, &EDITS),
+                    groups: reads_groups(self.registry, &EDITS),
                     // The current targets give the codes the new list is written in.
                     cards: targets,
                     codes: vec![link.to],
@@ -503,18 +515,22 @@ impl WriteLogic for EditLogic<'_> {
                     decision_history: true,
                     ..ReadPlan::default()
                 };
+                refs::plan(self.registry, &EDITS, &Map::new(), Some(head), &mut reads);
+                return reads;
             }
         };
         let Ok(body) = body else {
             return ReadPlan::default();
         };
-        ReadPlan {
+        let mut reads = ReadPlan {
             plan_decisions: reads_decisions(self.registry, &EDITS),
+            groups: reads_groups(self.registry, &EDITS),
             cards: targets,
             codes: target_codes(&body.fields)
                 .unwrap_or_default()
                 .into_iter()
                 .map(|(_, c)| c)
+                .chain(refs::codes(self.registry, &body.fields))
                 .collect(),
             // The cycle path is only needed when links are written.
             codes_reachable: body.fields.get("links").is_some(),
@@ -526,7 +542,9 @@ impl WriteLogic for EditLogic<'_> {
             decision_history: true,
             merge_code: merge_code(&body.fields).ok().flatten(),
             ..ReadPlan::default()
-        }
+        };
+        refs::plan(self.registry, &EDITS, &body.fields, Some(head), &mut reads);
+        reads
     }
 
     fn decide(&self, snapshot: &Snapshot, request: &WriteRequest) -> Result<Decision, Reject> {

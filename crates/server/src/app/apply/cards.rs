@@ -6,9 +6,11 @@
 
 use super::super::changes;
 use super::super::create::{refusal, valid_code};
-use super::super::hooks::{decisions_of, writer_of};
+use super::super::edit::EDITS;
+use super::super::hooks::{decisions_of, groups_of, writer_of};
 use super::super::plan::reject;
 use super::super::project::{MAX_TITLE_CHARS, valid_title};
+use super::super::refs;
 use super::super::reservation::{number, valid_namespace};
 use super::super::schema::undefined_refusal_of;
 use super::super::status::{
@@ -25,8 +27,8 @@ use cardplan_core::content::{
     self, ContentError, CreateInput, CreateRequest, EditInput, EditRequest, MergeTarget,
 };
 use cardplan_core::module::{
-    self, Edge, Link, LinkEnd, LinkGraph, PlanSettings, RECORD_DECISION, Registry, TypeConfig,
-    builtin_schema, links_of,
+    self, Edge, Link, LinkEnd, LinkGraph, Operation, PlanSettings, RECORD_DECISION, Registry,
+    TypeConfig, builtin_schema, links_of,
 };
 use cardplan_core::workflow::StateClass;
 use serde_json::{Map, Value, json};
@@ -225,7 +227,7 @@ pub(super) fn cards(
     let codes: BTreeMap<i64, &str> = work.cards.iter().map(|c| (c.id, c.code.as_str())).collect();
     for card in &mut sent {
         let code = card.code.clone();
-        prepare(card, &ids, &codes).map_err(|r| named(r, &code))?;
+        prepare(registry, card, &ids, &codes).map_err(|r| named(r, &code))?;
     }
 
     let workflows = workflows_of(work).map_err(bug)?;
@@ -236,6 +238,7 @@ pub(super) fn cards(
         phases: work.phases.clone(),
     };
     let decisions = decisions_of(work);
+    let groups = groups_of(work);
     let writer = writer_of(work, request);
 
     // The batch's final state: every card of the project, the file's written over the
@@ -347,6 +350,13 @@ pub(super) fn cards(
         types: BTreeMap::from([(plan.row.id, types.clone())]),
         ends: BTreeMap::new(),
     };
+    let references = refs::Graph::new(
+        registry,
+        &[&EDITS[..], &[Operation::Create]].concat(),
+        &rows,
+        &heads.values().collect::<Vec<_>>(),
+        &sent.iter().map(|c| (ids[&c.code], &c.fields)).collect(),
+    );
     let mut inserted = 0;
     for card in sent {
         let id = ids[&card.code];
@@ -382,6 +392,7 @@ pub(super) fn cards(
             reachable: edges.clone(),
             incoming,
         };
+        let reads = references.answers(id);
         let mut names: Vec<String> = listed.iter().flat_map(|(_, n)| n.to_vec()).collect();
         names.sort();
         names.dedup();
@@ -419,7 +430,9 @@ pub(super) fn cards(
                     types: &types,
                     plan: &settings,
                     decisions: decisions.as_deref(),
+                    groups: groups.as_deref(),
                     links: &links,
+                    refs: &reads,
                     schemas: &schemas,
                 };
                 let request = CreateRequest {
@@ -440,7 +453,9 @@ pub(super) fn cards(
                             types: &types,
                             plan: &settings,
                             decisions: decisions.as_deref(),
+                            groups: groups.as_deref(),
                             links: &links,
+                            refs: &reads,
                             schemas: &schemas,
                             decision_history: false,
                             merge_target: merge_target(to),
@@ -487,7 +502,9 @@ pub(super) fn cards(
                     types: &types,
                     plan: &settings,
                     decisions: decisions.as_deref(),
+                    groups: groups.as_deref(),
                     links: &links,
+                    refs: &reads,
                     schemas: &schemas,
                     // Only a card's own decisions lock its type, not its status history.
                     decision_history: work.plan_recorded.contains(&stored.id),
@@ -878,6 +895,7 @@ fn reserve(
 /// [`Sent::merge`], the target as an id), and link targets turned from codes into ids.
 /// Links and a merge given as stored are left out.
 fn prepare(
+    registry: &Registry,
     card: &mut Sent,
     ids: &BTreeMap<String, i64>,
     codes: &BTreeMap<i64, &str>,
@@ -938,6 +956,17 @@ fn prepare(
             }
         }
     }
+    if let Some(stored) = &card.stored {
+        refs::keep_dangling(registry, &mut card.fields, stored, |id| {
+            codes.contains_key(&id)
+        });
+    }
+    refs::to_ids(registry, &mut card.fields, |code| ids.get(code).copied()).map_err(|path| {
+        invalid(
+            &format!("{}{path}", card.at),
+            "expected the code of a card of the project, or null",
+        )
+    })?;
     let Some(links) = card.fields.get("links") else {
         return Ok(());
     };

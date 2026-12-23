@@ -4,7 +4,7 @@ use cardplan_core::card::Card;
 use cardplan_core::error::{Error, FieldReason};
 use cardplan_core::module::{
     Caller, CardModule, Effect, InboxKind, IndexRow, LinkEnd, LinkGraph, LinkKind, LinkedCard,
-    Operation, PlanSettings, ReadSpec, Registry, TypeConfig, Writer,
+    Operation, PlanSettings, ReadSpec, RefReads, Registry, TypeConfig, Writer,
 };
 use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
 use cardplan_core::status::{
@@ -21,8 +21,8 @@ const EARLIER: &str = "2026-12-10T08:00:00.000Z";
 fn types() -> TypeConfig {
     TypeConfig::parse(
         &json!({"types": {
-            "code": {"behaviours": ["pr_on_review"]},
-            "decide": {"behaviours": ["decision_on_done"]},
+            "code": {},
+            "decide": {},
             "plain": {}
         }}),
         &[],
@@ -92,7 +92,8 @@ struct World {
 impl World {
     fn new(card: Card) -> World {
         let workflow = match card.fields["type"]["name"].as_str() {
-            Some("code") => Workflow::merge(),
+            Some("code") => Workflow::merge_pr(),
+            Some("decide") => Workflow::deferrable_decide(),
             _ => Workflow::deferrable(),
         };
         World {
@@ -145,8 +146,10 @@ impl World {
             workflow: &self.workflow,
             types: &self.types,
             links: &self.links,
+            refs: &RefReads::default(),
             plan,
             decisions: None,
+            groups: None,
             data: &data,
             claims: &self.keys,
         };
@@ -574,12 +577,12 @@ fn a_note_is_limited_to_200_characters() {
     }
 }
 
-// --- pr_required ---
+// --- field_required ---
 
 #[test]
 fn entering_review_without_a_pr_is_refused() {
     let world = World::new(claimed("code", "doing"));
-    assert_eq!(world.code(&to("review")), "pr_required");
+    assert_eq!(world.code(&to("review")), "field_required");
     let with_pr = StatusRequest {
         pr: Some(Some(12)),
         ..to("review")
@@ -596,12 +599,12 @@ fn clearing_the_pr_in_review_is_refused() {
         pr: Some(None),
         ..note_only(None)
     };
-    assert_eq!(world.code(&clear), "pr_required");
+    assert_eq!(world.code(&clear), "field_required");
     let clear_and_stay = StatusRequest {
         pr: Some(None),
         ..to("review")
     };
-    assert_eq!(world.code(&clear_and_stay), "pr_required");
+    assert_eq!(world.code(&clear_and_stay), "field_required");
 }
 
 #[test]
@@ -611,7 +614,7 @@ fn a_note_alone_does_not_check_the_pr() {
 }
 
 #[test]
-fn force_skips_pr_required() {
+fn force_skips_the_pr() {
     let world = World::new(claimed("code", "doing")).owner();
     let forced = StatusRequest {
         force: true,
@@ -621,10 +624,10 @@ fn force_skips_pr_required() {
 }
 
 #[test]
-fn pr_required_comes_before_the_gates() {
+fn a_missing_pr_comes_before_the_gates() {
     // A plan whose code cards can move from todo straight to review.
     let mut world = World::new(card("code", "todo")).owner();
-    let mut def = Workflow::merge().to_def();
+    let mut def = Workflow::merge_pr().to_def();
     def.transitions
         .push(cardplan_core::workflow::TransitionDef {
             from: "todo".into(),
@@ -637,7 +640,7 @@ fn pr_required_comes_before_the_gates() {
     link(&mut c, 2, Start);
     world.card = Some(c);
     let world = world.ends(vec![end(2, "plain", "todo")]);
-    assert_eq!(world.code(&to("review")), "pr_required");
+    assert_eq!(world.code(&to("review")), "field_required");
 }
 
 // --- readiness ---
@@ -660,7 +663,7 @@ fn claiming_a_card_that_is_not_ready_is_refused() {
                 vec![LinkedCard {
                     card: 3,
                     state: "doing".into(),
-                    kind: Start
+                    kind: Some(Start)
                 }]
             );
         }
@@ -727,7 +730,7 @@ fn an_open_gate_refuses_the_done_state() {
                 vec![LinkedCard {
                     card: 3,
                     state: "review".into(),
-                    kind: Finish
+                    kind: Some(Finish)
                 }]
             );
         }

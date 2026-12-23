@@ -3,9 +3,9 @@ use std::sync::{Arc, Mutex};
 use cardplan_core::card::Card;
 use cardplan_core::error::Error;
 use cardplan_core::module::{
-    Caller, CardModule, Decided, Effect, HookError, IndexRow, LinkGraph, ModuleField, ModuleSchema,
-    ModuleType, Operation, PlanDecision, PlanSettings, ReadSpec, Registry, Reject, Source,
-    TypeConfig, Write, WriteContext, Writer,
+    Caller, CardModule, Decided, Effect, Group, HookError, IndexRow, LinkGraph, ModuleField,
+    ModuleSchema, ModuleType, Operation, PlanDecision, PlanSettings, ReadSpec, RefReads, Registry,
+    Reject, Source, TypeConfig, Write, WriteContext, Writer,
 };
 use cardplan_core::schema::{FieldType, Layer, ScalarType, SchemaDef, merge};
 use cardplan_core::workflow::Workflow;
@@ -16,8 +16,8 @@ const NOW: &str = "2026-12-22T08:00:00.000Z";
 fn types() -> TypeConfig {
     TypeConfig::parse(
         &json!({"types": {
-            "code": {"preamble": "preamble", "behaviours": ["pr_on_review"]},
-            "decide": {"preamble": "op_preamble", "behaviours": ["decision_on_done"]},
+            "code": {"preamble": "preamble"},
+            "decide": {"preamble": "op_preamble"},
             "plain": {"modules": ["alpha", "beta", "extra", "noschema"]},
             "bare": {}
         }}),
@@ -46,11 +46,22 @@ fn card(type_name: &str, state: &str, note: Option<&str>, pr: Option<u64>) -> Ca
     card
 }
 
+/// The workflow the cards of the type `ty` follow when a case names none.
+fn follows(ty: &str) -> Workflow {
+    match ty {
+        "code" => Workflow::deferrable_pr(),
+        "decide" => Workflow::deferrable_decide(),
+        _ => Workflow::deferrable(),
+    }
+}
+
 struct Case {
-    workflow: Workflow,
+    /// `None` for the one the card's type follows.
+    workflow: Option<Workflow>,
     types: TypeConfig,
     plan: Option<PlanSettings>,
     decisions: Option<Vec<PlanDecision>>,
+    groups: Option<Vec<Group>>,
     op: Operation,
     source: Source,
     force: bool,
@@ -61,10 +72,11 @@ struct Case {
 impl Case {
     fn status() -> Case {
         Case {
-            workflow: Workflow::deferrable(),
+            workflow: None,
             types: types(),
             plan: None,
             decisions: None,
+            groups: None,
             op: Operation::Status,
             source: Source::Normal,
             force: false,
@@ -81,6 +93,8 @@ impl Case {
         data: &[&cardplan_core::schema::DataSchema],
         gates: impl FnOnce() -> Result<(), Reject>,
     ) -> Result<Decided, HookError> {
+        let ty = new.fields["type"]["name"].as_str().unwrap();
+        let workflow = self.workflow.clone().unwrap_or_else(|| follows(ty));
         let write = Write {
             op: self.op,
             source: self.source,
@@ -93,13 +107,15 @@ impl Case {
                 now: NOW,
                 write_id: "w1",
             },
-            workflow: &self.workflow,
-            stored_workflow: &self.workflow,
+            workflow: &workflow,
+            stored_workflow: &workflow,
             types: &self.types,
             data,
             plan: self.plan.as_ref(),
             decisions: self.decisions.as_deref(),
+            groups: self.groups.as_deref(),
             links: Some(&self.links),
+            refs: &RefReads::default(),
         };
         registry.run(&write, new, gates)
     }
@@ -121,13 +137,13 @@ fn effects(result: Result<Decided, HookError>) -> Vec<Effect> {
     result.unwrap().effects
 }
 
-// --- pr_required ---
+// --- a required PR ---
 
 #[test]
 fn entering_review_without_a_pr_is_refused() {
     let old = card("code", "doing", None, None);
     let new = card("code", "review", None, None);
-    assert_eq!(rejected(Case::status().run(&old, new)), "pr_required");
+    assert_eq!(rejected(Case::status().run(&old, new)), "field_required");
 }
 
 #[test]
@@ -149,7 +165,7 @@ fn clearing_the_pr_while_in_review_is_refused() {
         sent: &["workflow.pr"],
         ..Case::status()
     };
-    assert_eq!(rejected(case.run(&old, new)), "pr_required");
+    assert_eq!(rejected(case.run(&old, new)), "field_required");
 }
 
 #[test]
@@ -160,62 +176,29 @@ fn a_note_in_review_without_a_pr_is_not_checked() {
 }
 
 #[test]
-fn pr_required_applies_only_to_types_with_the_behaviour() {
+fn a_workflow_without_the_rule_needs_no_pr() {
     let old = card("plain", "doing", None, None);
     let new = card("plain", "review", None, None);
     Case::status().run(&old, new).unwrap();
 }
 
 #[test]
-fn a_pr_is_required_from_the_stage_on_in_every_workflow() {
-    let run = |workflow: &Workflow, on: Value, from: &str, to: &str| {
-        let types = json!({"types": {"code": {"behaviours": [on]}}});
+fn a_card_that_got_into_review_without_a_pr_needs_one_to_finish() {
+    for workflow in [Workflow::merge_pr(), Workflow::deferrable_pr()] {
+        let done = workflow.done_state().to_owned();
         let case = Case {
-            workflow: workflow.clone(),
-            types: TypeConfig::parse(&types, &[]).unwrap(),
+            workflow: Some(workflow),
             ..Case::status()
         };
-        case.run(
-            &card("code", from, None, None),
-            card("code", to, None, None),
-        )
-    };
-    let at = |stage: &str| json!({"name": "pr_on_review", "settings": {"stage": stage}});
-    for workflow in [Workflow::merge(), Workflow::deferrable()] {
-        let done = workflow.done_state();
-        for on in [json!("pr_on_review"), at("review")] {
-            run(&workflow, on.clone(), "todo", "doing").unwrap();
-            let entering = run(&workflow, on.clone(), "doing", "review");
-            assert_eq!(rejected(entering), "pr_required");
-            // A card already in review without a PR, by force or a changed type.
-            let finishing = run(&workflow, on, "review", done);
-            assert_eq!(rejected(finishing), "pr_required");
-        }
-        run(&workflow, at("done"), "doing", "review").unwrap();
-        let finishing = run(&workflow, at("done"), "review", done);
-        assert_eq!(rejected(finishing), "pr_required");
-    }
-
-    // The mark decides, not the name `review`.
-    let marking = |marked: &str| {
-        let mut def = Workflow::merge().to_def();
-        for s in &mut def.states {
-            s.review = s.key == marked;
-        }
-        Workflow::new(def).unwrap()
-    };
-    let other = marking("doing");
-    let entering = run(&other, json!("pr_on_review"), "todo", "doing");
-    assert_eq!(rejected(entering), "pr_required");
-    for workflow in [other, marking("none")] {
-        run(&workflow, json!("pr_on_review"), "doing", "review").unwrap();
-        let finishing = run(&workflow, json!("pr_on_review"), "review", "merged");
-        assert_eq!(rejected(finishing), "pr_required");
+        let old = card("code", "review", None, None);
+        let finishing = case.run(&old, card("code", &done, None, None));
+        assert_eq!(rejected(finishing), "field_required");
+        case.run(&old, card("code", &done, None, Some(12))).unwrap();
     }
 }
 
 #[test]
-fn pr_required_is_skipped_by_force_import_and_other_operations() {
+fn a_required_pr_is_skipped_by_force_import_and_other_operations() {
     let old = card("code", "doing", None, None);
     for case in [
         Case {
@@ -240,7 +223,7 @@ fn pr_required_is_skipped_by_force_import_and_other_operations() {
     }
 }
 
-// --- decision_on_done ---
+// --- record_decision ---
 
 #[test]
 fn finishing_a_decision_card_records_its_note() {
@@ -304,7 +287,7 @@ fn importing_a_finished_decision_records_it() {
 }
 
 #[test]
-fn cards_without_the_behaviour_record_nothing() {
+fn cards_of_a_workflow_without_the_rule_record_nothing() {
     let old = card("plain", "review", None, None);
     let new = card("plain", "done", None, None);
     assert!(effects(Case::status().run(&old, new)).is_empty());
@@ -621,7 +604,7 @@ fn checks_reject_before_gates_and_gates_before_on_change() {
     let old = card("code", "doing", None, None);
     let registry = Registry::new(vec![], &[]).unwrap();
     let gate = || Err(Reject::new("core", "gate_open"));
-    // pr_required (a module check) comes before the gates.
+    // field_required (a module check) comes before the gates.
     let result = Case::status().run_with(
         &registry,
         &old,
@@ -629,7 +612,7 @@ fn checks_reject_before_gates_and_gates_before_on_change() {
         &[],
         gate,
     );
-    assert_eq!(rejected(result), "pr_required");
+    assert_eq!(rejected(result), "field_required");
     // The gates come before decision_empty (an on_change rejection).
     let old = card("decide", "review", None, None);
     let result = Case::status().run_with(
@@ -710,7 +693,7 @@ fn modules_cannot_step_outside_their_rights() {
         "extra",
         Operation::Status,
     );
-    // Decisions belong to the module providing decision_on_done.
+    // Decisions belong to the module providing record_decision.
     bug(
         vec![Effect::RecordDecision {
             title: "t".into(),
@@ -792,11 +775,11 @@ impl CardModule for Watcher {
     fn name(&self) -> &'static str {
         "watcher"
     }
-    fn behaviours(&self) -> &'static [&'static str] {
-        &["watch"]
-    }
     fn reads(&self, _: Operation) -> Vec<ReadSpec> {
-        vec![ReadSpec::PlanDecisions]
+        vec![
+            ReadSpec::PlanDecisions,
+            ReadSpec::Groups { dimension: "cycle" },
+        ]
     }
     fn check(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {
         self.see("check", ctx);
@@ -822,9 +805,8 @@ impl Watcher {
             "count": [count(ctx.stored), count(ctx.card)],
             "states": [ctx.old.state, ctx.new.state],
             "data": ctx.data.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
-            "behaviours": ctx.behaviours.iter().map(|b| b.to_json()).collect::<Vec<_>>(),
-            "loud": ctx.behaviour("watch").map(|b| b.settings["loud"].clone()),
             "decisions": ctx.decisions.unwrap().iter().map(|d| d.ord).collect::<Vec<_>>(),
+            "groups": ctx.groups.unwrap().iter().map(|g| g.key.as_str()).collect::<Vec<_>>(),
         });
         self.0.lock().unwrap().push(seen.to_string());
     }
@@ -855,11 +837,15 @@ fn every_write_hook_sees_the_same_context() {
         .insert("extra".into(), json!({"_v": 2, "count": 2}));
     let case = Case {
         types: TypeConfig::parse(
-            &json!({"types": {"code": {"modules": ["extra", "watcher"], "behaviours": [
-                "pr_on_review", {"name": "watch", "settings": {"loud": true}}]}}}),
+            &json!({"types": {"code": {"modules": ["extra", "watcher"]}}}),
             &[],
         )
         .unwrap(),
+        groups: Some(vec![Group {
+            dimension: "cycle".into(),
+            key: "w52".into(),
+            closed: false,
+        }]),
         decisions: Some(vec![PlanDecision {
             id: 9,
             ord: 4,
@@ -885,9 +871,8 @@ fn every_write_hook_sees_the_same_context() {
             "count": [1, count],
             "states": ["todo", "doing"],
             "data": ["info"],
-            "behaviours": [{"name": "watch", "settings": {"loud": true}}],
-            "loud": true,
             "decisions": [4],
+            "groups": ["w52"],
         })
     };
     // Only `validate` sees the fields `on_change` set.
@@ -907,6 +892,12 @@ fn a_read_the_write_lacks_is_an_implementation_error() {
     let old = card("plain", "todo", None, None);
     let result = Case::status().run_with(&registry, &old, old.clone(), &[], || Ok(()));
     assert!(matches!(result, Err(HookError::Bug(m)) if m.contains("PlanDecisions")));
+    let case = Case {
+        decisions: Some(vec![]),
+        ..Case::status()
+    };
+    let result = case.run_with(&registry, &old, old.clone(), &[], || Ok(()));
+    assert!(matches!(result, Err(HookError::Bug(m)) if m.contains("Groups")));
 }
 
 #[test]
@@ -984,45 +975,4 @@ fn a_plugin_runs_only_on_cards_whose_type_lists_it() {
     assert_eq!(run("bare", true, None), (guard("saw:null"), None, 0));
     let held = Some(json!({"_v": 1, "count": 1}));
     assert_eq!(run("bare", true, held), (guard("saw:1"), Some(json!(1)), 0));
-}
-
-#[test]
-fn a_guard_sees_no_behaviours_on_a_type_that_does_not_list_it() {
-    struct Guard(Log);
-    impl CardModule for Guard {
-        fn name(&self) -> &'static str {
-            "guard"
-        }
-        fn behaviours(&self) -> &'static [&'static str] {
-            &["watch"]
-        }
-        fn every_type(&self) -> bool {
-            true
-        }
-        fn check(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {
-            let on = ctx.behaviours.len();
-            self.0.lock().unwrap().push(format!("{on}"));
-            Ok(())
-        }
-    }
-    let log: Log = Arc::default();
-    let registry = Registry::new(vec![Box::new(Guard(log.clone()))], &[]).unwrap();
-    // Settings stored before the plugin came may turn its behaviour on without listing it.
-    let case = Case {
-        types: TypeConfig::parse(
-            &json!({"types": {
-                "stale": {"behaviours": ["watch"]},
-                "listed": {"modules": ["guard"], "behaviours": ["watch"]}
-            }}),
-            &[],
-        )
-        .unwrap(),
-        ..Case::status()
-    };
-    for ty in ["stale", "listed"] {
-        let old = card(ty, "todo", None, None);
-        case.run_with(&registry, &old, old.clone(), &[], || Ok(()))
-            .unwrap();
-    }
-    assert_eq!(*log.lock().unwrap(), ["0", "1"]);
 }

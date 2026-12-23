@@ -31,7 +31,7 @@ pub(super) fn decide(
         .map(|r| r.name.as_str())
         .collect();
 
-    // The layer itself: its shape, its schemas, its modules and its behaviours.
+    // The layer itself: its shape, its schemas and its modules.
     let outer = match plan {
         Some(_) => project.type_names(),
         None => vec![],
@@ -204,6 +204,13 @@ pub(super) fn decide(
         body: definition.clone(),
         version,
     }];
-    changes.extend(reindex(&snapshot.cards, plan, None, &rows, &after)?);
+    changes.extend(reindex(
+        registry,
+        &snapshot.cards,
+        plan,
+        None,
+        &rows,
+        &after,
+    )?);
     Ok(Ok(changes))
 }

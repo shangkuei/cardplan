@@ -75,8 +75,6 @@ pub struct StateDef {
     pub label: String,
     /// The class of the state.
     pub class: StateClass,
-    /// Whether the work is under review in this state. Only an active state may be one.
-    pub review: bool,
     /// Rules for every status write that enters the state, whichever way it comes.
     pub rules: Vec<RuleDef>,
 }
@@ -124,8 +122,6 @@ pub enum WorkflowError {
     UnknownInitial(String),
     /// The initial state is not in the open class.
     InitialNotOpen(String),
-    /// A review state is not in the active class.
-    ReviewNotActive(String),
     /// No state is in the done class.
     NoDoneState,
     /// A transition names a state that does not exist.
@@ -159,7 +155,6 @@ impl fmt::Display for WorkflowError {
             Self::DuplicateState(k) => write!(f, "duplicate state {k:?}"),
             Self::UnknownInitial(k) => write!(f, "initial state {k:?} is not a state"),
             Self::InitialNotOpen(k) => write!(f, "initial state {k:?} is not in the open class"),
-            Self::ReviewNotActive(k) => write!(f, "review state {k:?} is not in the active class"),
             Self::NoDoneState => write!(f, "no state is in the done class"),
             Self::UnknownTransitionState(k) => write!(f, "transition names unknown state {k:?}"),
             Self::SelfTransition(k) => write!(f, "transition from {k:?} to itself"),
@@ -275,9 +270,6 @@ impl Workflow {
                 return Err(WorkflowError::InitialNotOpen(def.initial.clone()));
             }
             Some(_) => {}
-        }
-        if let Some(s) = (def.states.iter()).find(|s| s.review && s.class != StateClass::Active) {
-            return Err(WorkflowError::ReviewNotActive(s.key.clone()));
         }
         if !def.states.iter().any(|s| s.class == StateClass::Done) {
             return Err(WorkflowError::NoDoneState);
@@ -481,11 +473,6 @@ impl Workflow {
         rules.any(|r| r.rule == name)
     }
 
-    /// Whether `key` is one of this workflow's review states.
-    pub fn in_review(&self, key: &str) -> bool {
-        self.def.states.iter().any(|s| s.key == key && s.review)
-    }
-
     /// Checks a status write from `from` to `to` for `actor`.
     ///
     /// Both keys must be states of this workflow, even with force. Writing the current
@@ -550,8 +537,9 @@ impl From<Workflow> for PlanWorkflows {
     }
 }
 
+/// Whether a state of the built-in workflows with a PR needs it.
 fn needs_pr(state: &StateDef) -> bool {
-    state.review || state.class == StateClass::Done
+    state.key == "review" || state.class == StateClass::Done
 }
 
 fn require_pr() -> RuleDef {
@@ -574,7 +562,6 @@ fn builtin(
                 key: key.to_owned(),
                 label: label.to_owned(),
                 class,
-                review: key == "review",
                 rules: vec![],
             })
             .collect(),

@@ -1,6 +1,7 @@
 //! Schemas: listing what a project or plan uses, and writing a data schema layer or
 //! the type settings of a layer.
 
+use super::plugins;
 use super::status::{card_of, data_schemas, indexed_paths, segment, types_of};
 use super::token::{Caller, ReadScope};
 use super::types;
@@ -11,7 +12,7 @@ use crate::store::{
 };
 use cardplan_core::error::{Error, Incompatibility, IncompatibleReason};
 use cardplan_core::module::{
-    BUILTIN_ORDER, Behaviour, ModuleSchema, ModuleType, Registry, TypeConfig, builtin_schema,
+    BUILTIN_ORDER, ModuleSchema, ModuleType, Registry, TypeConfig, builtin_schema,
 };
 use cardplan_core::schema::{
     DataSchema, FieldType, Layer, SchemaDef, check_initial_extension, check_plan_change,
@@ -30,6 +31,7 @@ pub const TYPE: &str = "type";
 /// is [`Rejection::NotFound`] for owners.
 pub async fn list<S: ReadStore>(
     store: &S,
+    registry: &Registry,
     caller: &Caller,
     project: &str,
     plan: Option<&str>,
@@ -77,13 +79,18 @@ pub async fn list<S: ReadStore>(
             })
             .collect()
     } else {
-        merged(&rows, plan_id).map_err(StoreError::Internal)?
+        merged(registry, &rows, plan_id).map_err(StoreError::Internal)?
     };
     Ok(Ok(json!({ "schemas": listed })))
 }
 
-/// The merged schemas in scope: built-in, then the type settings, then data schemas.
-fn merged(rows: &[&SchemaRow], plan: Option<i64>) -> Result<Vec<Value>, String> {
+/// The merged schemas in scope: built-in, then those of the plugins a type lists, then
+/// the type settings, then data schemas.
+fn merged(
+    registry: &Registry,
+    rows: &[&SchemaRow],
+    plan: Option<i64>,
+) -> Result<Vec<Value>, String> {
     let mut out: Vec<Value> = BUILTIN_ORDER
         .iter()
         .filter_map(|name| builtin_schema(name))
@@ -94,6 +101,17 @@ fn merged(rows: &[&SchemaRow], plan: Option<i64>) -> Result<Vec<Value>, String> 
         .any(|r| r.name == TYPE && (r.plan_id.is_none() || r.plan_id == plan))
     {
         let types = types_of(rows, plan)?;
+        for plugin in plugins::used(registry, &types) {
+            let Some(schema) = plugin.schema() else {
+                continue;
+            };
+            let mut definition = module_json(schema);
+            for path in plugin.index_paths() {
+                let field = path.split_once('.').map_or("", |(_, f)| f);
+                definition["properties"][field]["x-indexed"] = Value::Bool(true);
+            }
+            out.push(json!({"name": schema.name, "kind": "plugin", "definition": definition}));
+        }
         out.push(json!({"name": TYPE, "kind": "config", "definition": config_json(&types)}));
     }
     let names: Vec<String> = rows
@@ -158,13 +176,14 @@ pub fn data_json(schema: &DataSchema) -> Value {
     out
 }
 
-/// A built-in schema: its fields, with which are nullable and which only the server
-/// writes. Link targets are card codes.
+/// A module's schema: its fields, with which are nullable and which only the server
+/// writes. Link targets and card references are card codes.
 pub fn module_json(schema: &ModuleSchema) -> Value {
     let mut properties = Map::new();
     for f in schema.fields {
         let mut field = match f.ty {
             ModuleType::Plain(ty) => type_json(ty),
+            ModuleType::CardRef => json!({"type": "string"}),
             ModuleType::LinkItems => json!({
                 "type": "array",
                 "items": {"type": "object", "properties": {
@@ -202,7 +221,7 @@ pub fn config_json(types: &TypeConfig) -> Value {
                     "schemas": def.schemas,
                     "modules": def.modules,
                     "preamble": preamble,
-                    "behaviours": def.behaviours.iter().map(Behaviour::to_json).collect::<Vec<_>>(),
+                    "handled_by": def.handled_by.as_str(),
                     "finish_targets": def.finish_targets,
                 }),
             )
@@ -325,13 +344,9 @@ fn reason_json(reason: &IncompatibleReason) -> Value {
         R::UnknownSchema(s) => ("unknown_schema", Some(s.as_str().into())),
         R::CardsDoNotConform(codes) => ("cards_do_not_conform", Some(codes.clone().into())),
         R::TypeInUse => ("type_in_use", None),
-        R::BehavioursChanged => ("behaviours_changed", None),
         R::SchemaRemoved(s) => ("schema_removed", Some(s.as_str().into())),
         R::LinksDoNotConform(codes) => ("links_do_not_conform", Some(codes.clone().into())),
-        R::UnknownBehaviour(b) => ("unknown_behaviour", Some(b.as_str().into())),
-        R::BadSetting(why) => ("bad_setting", Some(why.as_str().into())),
         R::UnknownModule(m) => ("unknown_module", Some(m.as_str().into())),
-        R::ModuleNotListed(m) => ("module_not_listed", Some(m.as_str().into())),
         R::ModuleRemoved(m) => ("module_removed", Some(m.as_str().into())),
     };
     match arg {
@@ -611,6 +626,7 @@ impl PutLogic<'_> {
             version,
         }];
         changes.extend(reindex(
+            self.registry,
             &snapshot.cards,
             plan_id,
             Some(&self.name),
@@ -626,6 +642,7 @@ impl PutLogic<'_> {
 /// apply it. The paths depend only on the plan and the type, so each pair is worked out
 /// once.
 pub(super) fn reindex(
+    registry: &Registry,
     cards: &[CardHead],
     plan: Option<i64>,
     schema: Option<&str>,
@@ -640,11 +657,11 @@ pub(super) fn reindex(
         else {
             return Ok::<_, String>(vec![]);
         };
-        Ok(indexed_paths(&data_schemas(
-            rows,
-            Some(plan),
-            &defined(rows, &def.schemas),
-        )?))
+        let data = data_schemas(rows, Some(plan), &defined(rows, &def.schemas))?;
+        let mut paths = indexed_paths(&data);
+        paths.extend(plugins::index_paths(registry, def));
+        paths.sort();
+        Ok(paths)
     };
     // Per plan and type: the cards to reindex and their new paths, in first-seen order.
     let mut groups: Vec<(Vec<i64>, Vec<String>)> = Vec::new();

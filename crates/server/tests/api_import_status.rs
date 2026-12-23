@@ -4,7 +4,10 @@
 mod common;
 
 use axum::http::StatusCode;
-use cardplan_core::module::{CardModule, Operation, ReadSpec, Reject, Source, WriteContext};
+use cardplan_core::module::{
+    CardModule, ModuleField, ModuleSchema, ModuleType, Operation, ReadSpec, RefCard, Reject,
+    Source, WriteContext,
+};
 use common::{server, server_with};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -75,6 +78,18 @@ async fn untouched_plan_on(s: common::Server) -> common::Server {
         sqlx::query(sql).execute(s.store.pool()).await.unwrap();
     }
     s
+}
+
+/// Makes the seed project's `decision` cards record a decision when they finish.
+async fn decisions_are_recorded(s: &common::Server) {
+    sqlx::query(
+        "INSERT INTO plan_workflow (plan_id, type, workflow_id)
+         SELECT p.id, 'decision', w.id FROM plan p, workflow w
+          WHERE p.project_id = 3 AND w.name = 'deferrable-decide'",
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
 }
 
 async fn status_only(s: &common::Server, key: &str, body: Value) -> (StatusCode, Value) {
@@ -259,13 +274,7 @@ async fn the_query_names_the_plan_only_with_status_only() {
 #[tokio::test]
 async fn a_decision_card_done_in_the_source_records_its_decision_at_the_source_time() {
     let s = with_untouched_plan().await;
-    sqlx::query(
-        "UPDATE schema_def SET body = json_set(body, '$.types.decision.behaviours',
-           json('[\"decision_on_done\"]')) WHERE project_id = 3 AND name = 'type'",
-    )
-    .execute(s.store.pool())
-    .await
-    .unwrap();
+    decisions_are_recorded(&s).await;
     let (status, answer) = status_only(&s, "d1", snapshot()).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["decisions"], 1, "{answer}");
@@ -283,13 +292,7 @@ async fn a_decision_card_done_in_the_source_records_its_decision_at_the_source_t
 
     // A decision finished with no note is refused, and nothing is written.
     let s = with_untouched_plan().await;
-    sqlx::query(
-        "UPDATE schema_def SET body = json_set(body, '$.types.decision.behaviours',
-           json('[\"decision_on_done\"]')) WHERE project_id = 3 AND name = 'type'",
-    )
-    .execute(s.store.pool())
-    .await
-    .unwrap();
+    decisions_are_recorded(&s).await;
     let mut empty = snapshot();
     empty["plans"][0]["collections"]["status"][6]["data"]["note"] = json!("");
     let (status, answer) = status_only(&s, "d2", empty).await;
@@ -378,13 +381,7 @@ async fn a_status_event_a_moved_state_or_a_note_alone_is_not_clean() {
 #[tokio::test]
 async fn a_card_without_a_source_time_takes_the_write_time_for_its_event_and_decision() {
     let s = with_untouched_plan().await;
-    sqlx::query(
-        "UPDATE schema_def SET body = json_set(body, '$.types.decision.behaviours',
-           json('[\"decision_on_done\"]')) WHERE project_id = 3 AND name = 'type'",
-    )
-    .execute(s.store.pool())
-    .await
-    .unwrap();
+    decisions_are_recorded(&s).await;
     let mut snap = snapshot();
     // S7's status and card documents carry no time at all.
     for collection in ["status", "cards"] {
@@ -414,14 +411,14 @@ async fn a_card_without_a_source_time_takes_the_write_time_for_its_event_and_dec
 #[tokio::test]
 async fn recorded_decisions_are_numbered_in_the_order_they_were_decided() {
     let s = with_untouched_plan().await;
-    for sql in [
-        "UPDATE schema_def SET body = json_set(body, '$.types.decision.behaviours',
-           json('[\"decision_on_done\"]')) WHERE project_id = 3 AND name = 'type'",
-        // S1 is a decision card too, done on 2026-01-05.
+    decisions_are_recorded(&s).await;
+    // S1 is a decision card too, done on 2026-01-05.
+    sqlx::query(
         "UPDATE card SET fields = json_set(fields, '$.type.name', 'decision') WHERE code = 'S1'",
-    ] {
-        sqlx::query(sql).execute(s.store.pool()).await.unwrap();
-    }
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
     // S7 comes after S1 in the plan but was decided earlier.
     let mut snap = snapshot();
     snap["plans"][0]["collections"]["status"][6]["data"]["updatedAt"] =
@@ -475,21 +472,58 @@ async fn links_from_other_plans_are_read_and_bad_link_items_are_left_out() {
     assert_eq!(x1["fields"]["workflow"]["state"], "todo", "{x1}");
 }
 
-/// Asks for both plan reads on every write, and keeps what `validate` saw.
-struct Watcher(Arc<Mutex<Vec<Value>>>);
+static WATCHER: ModuleSchema = ModuleSchema {
+    name: "watcher",
+    versioned: true,
+    fields: &[ModuleField {
+        name: "up",
+        ty: ModuleType::CardRef,
+        nullable: true,
+        server_managed: false,
+        max_length: None,
+    }],
+};
+
+/// Asks for the plan and reference reads on every write, and keeps what `validate` saw.
+struct Watcher(Arc<Mutex<Vec<Value>>>, Arc<Mutex<Vec<References>>>);
+
+/// A card, the cards its references lead to, and the cards that name it.
+type References = (i64, Vec<(i64, String)>, Vec<(i64, String)>);
 
 impl CardModule for Watcher {
     fn name(&self) -> &'static str {
         "watcher"
     }
+    fn schema(&self) -> Option<&ModuleSchema> {
+        Some(&WATCHER)
+    }
+    fn index_paths(&self) -> &'static [&'static str] {
+        &["watcher.up"]
+    }
     fn every_type(&self) -> bool {
         true
     }
     fn reads(&self, _: Operation) -> Vec<ReadSpec> {
-        vec![ReadSpec::PlanSettings, ReadSpec::PlanDecisions]
+        vec![
+            ReadSpec::PlanSettings,
+            ReadSpec::PlanDecisions,
+            ReadSpec::AncestorsByPath { path: "watcher.up" },
+            ReadSpec::ReferrersByPath { path: "watcher.up" },
+        ]
     }
     fn validate(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {
         assert_eq!(ctx.source, Source::Import);
+        let ids = |cards: &[RefCard]| {
+            cards
+                .iter()
+                .map(|c| (c.id, c.state.clone()))
+                .collect::<Vec<_>>()
+        };
+        let above = ids(&ctx.refs.ancestors("watcher.up").unwrap().cards);
+        let below = ids(&ctx.refs.referrers("watcher.up").unwrap().cards);
+        if !above.is_empty() || !below.is_empty() {
+            self.1.lock().unwrap().push((ctx.card.id, above, below));
+        }
         self.0.lock().unwrap().push(json!({
             "op": format!("{:?}", ctx.op),
             "write": ctx.writer.write_id,
@@ -504,7 +538,9 @@ impl CardModule for Watcher {
 #[tokio::test]
 async fn module_hooks_see_the_import_and_the_plans_rows() {
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let s = untouched_plan_on(server_with(vec![Box::new(Watcher(seen.clone()))]).await).await;
+    let refs = Arc::new(Mutex::new(Vec::new()));
+    let watcher = Watcher(seen.clone(), refs.clone());
+    let s = untouched_plan_on(server_with(vec![Box::new(watcher)]).await).await;
     let created = std::mem::take(&mut *seen.lock().unwrap());
     assert!(!created.is_empty());
     let lanes = created[0]["lanes"].clone();
@@ -514,8 +550,49 @@ async fn module_hooks_see_the_import_and_the_plans_rows() {
         json!({"op": "Create", "write": "c1", "actor": "artifact", "lanes": lanes, "decisions": 0});
     assert!(created.iter().all(|c| *c == import), "{created:?}");
 
+    // `S1` names `S2`, and every type lists the plugin.
+    let id = async |code: &str| -> i64 {
+        sqlx::query_scalar("SELECT id FROM card WHERE project_id = 3 AND code = ?")
+            .bind(code)
+            .fetch_one(s.store.pool())
+            .await
+            .unwrap()
+    };
+    let (from, to) = (id("S1").await, id("S2").await);
+    sqlx::query("UPDATE card SET fields = json_set(fields, '$.watcher', json(?)) WHERE id = ?")
+        .bind(json!({"_v": 1, "up": to}).to_string())
+        .bind(from)
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let (_, listed) = s.get("/api/v1/schemas/seed", &s.owner).await;
+    let shown = listed["schemas"].as_array().unwrap().iter();
+    let mut types = shown.clone().find(|x| x["kind"] == "config").unwrap()["definition"].clone();
+    for def in types["types"].as_object_mut().unwrap().values_mut() {
+        def["modules"] = json!(["watcher"]);
+    }
+    sqlx::query("UPDATE schema_def SET body = ? WHERE project_id = 3 AND name = 'type'")
+        .bind(types.to_string())
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+
     let (status, answer) = status_only(&s, "s1", snapshot()).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
+    let mut found = refs.lock().unwrap().clone();
+    found.sort();
+    // Each sees the other in the state the import leaves it in.
+    let state = async |id: i64| -> (i64, String) {
+        let state = sqlx::query_scalar("SELECT state FROM card WHERE id = ?")
+            .bind(id)
+            .fetch_one(s.store.pool())
+            .await
+            .unwrap();
+        (id, state)
+    };
+    let (one, two) = (state(from).await, state(to).await);
+    assert!(one.1 != "todo" && two.1 != "todo", "{one:?} {two:?}");
+    assert_eq!(found, [(from, vec![two], vec![]), (to, vec![], vec![one])]);
     let written = seen.lock().unwrap().clone();
     let import =
         json!({"op": "Status", "write": "s1", "actor": "artifact", "lanes": lanes, "decisions": 1});

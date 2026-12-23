@@ -6,7 +6,7 @@ use cardplan_core::content::{
 };
 use cardplan_core::error::Error;
 use cardplan_core::module::{
-    Caller, Edge, LinkEnd, LinkGraph, LinkKind, PlanSettings, RECORD_DECISION, Registry,
+    Caller, Edge, LinkEnd, LinkGraph, LinkKind, PlanSettings, RECORD_DECISION, RefReads, Registry,
     TypeConfig, Writer,
 };
 use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
@@ -17,7 +17,7 @@ fn types() -> TypeConfig {
     TypeConfig::parse(
         &json!({"types": {
             "code": {"schemas": ["extra"], "finish_targets": ["decide"]},
-            "decide": {"behaviours": ["decision_on_done"]},
+            "decide": {},
             "plain": {},
             "noted": {"schemas": ["note"]}
         }}),
@@ -81,7 +81,10 @@ impl World {
         World {
             owner: true,
             card: card(),
-            workflows: Workflow::deferrable().into(),
+            workflows: PlanWorkflows {
+                default: Workflow::deferrable(),
+                types: BTreeMap::from([("decide".into(), Workflow::deferrable_decide())]),
+            },
             types: types(),
             plan: PlanSettings {
                 lanes: vec!["l1".into()],
@@ -155,7 +158,9 @@ impl World {
             types: &self.types,
             plan: &self.plan,
             decisions: None,
+            groups: None,
             links: &self.links,
+            refs: &RefReads::default(),
             schemas: &self.schemas,
             decision_history: self.history,
             merge_target,

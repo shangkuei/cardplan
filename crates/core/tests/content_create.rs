@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
+
 use cardplan_core::content::{ContentError, CreateInput, CreateRequest, create};
 use cardplan_core::error::{Error, FieldReason};
 use cardplan_core::module::{
-    Caller, IndexRow, LinkEnd, LinkGraph, PlanSettings, Registry, TypeConfig, Writer,
+    Caller, IndexRow, LinkEnd, LinkGraph, PlanSettings, RefReads, Registry, TypeConfig, Writer,
 };
 use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
 use cardplan_core::workflow::{PlanWorkflows, StateClass, Workflow};
@@ -11,7 +13,7 @@ fn types() -> TypeConfig {
     TypeConfig::parse(
         &json!({"types": {
             "code": {"schemas": ["extra"], "finish_targets": ["decide"]},
-            "decide": {"behaviours": ["decision_on_done"]},
+            "decide": {},
             "plain": {}
         }}),
         &[],
@@ -58,7 +60,10 @@ impl World {
     fn new() -> World {
         World {
             owner: true,
-            workflows: Workflow::deferrable().into(),
+            workflows: PlanWorkflows {
+                default: Workflow::deferrable(),
+                types: BTreeMap::from([("decide".into(), Workflow::deferrable_decide())]),
+            },
             types: types(),
             plan: PlanSettings {
                 lanes: vec!["l1".into()],
@@ -98,7 +103,9 @@ impl World {
             types: &self.types,
             plan: &self.plan,
             decisions: None,
+            groups: None,
             links: &self.links,
+            refs: &RefReads::default(),
             schemas: &self.schemas,
         };
         create(&Registry::new(vec![], &[]).unwrap(), &input, &request)
@@ -334,8 +341,7 @@ fn a_new_card_follows_the_workflow_of_its_type() {
     def.initial = "new".into();
     def.states[0].key = "new".into();
     def.transitions.clear();
-    world.workflows.types =
-        std::collections::BTreeMap::from([("plain".into(), Workflow::new(def).unwrap())]);
+    world.workflows.types = BTreeMap::from([("plain".into(), Workflow::new(def).unwrap())]);
     let state = |ty: &str| {
         let d = world.run(json!({"type": {"name": ty}})).unwrap();
         d.card.fields["workflow"]["state"].clone()

@@ -55,7 +55,7 @@ pub struct Placeholders<'a> {
     pub plan: &'a str,
     /// `{PAGE_URL}`: the card's page.
     pub page_url: &'a str,
-    /// `{DONE_STATE}`: the done-class state of the plan's workflow.
+    /// `{DONE_STATE}`: the done-class state of the workflow the card follows.
     pub done_state: &'a str,
 }
 
@@ -203,11 +203,11 @@ in this environment). Only touch card {REF}. In order:
      see below.
   3. Right after you open the PR:
      cardplan status {REF} review --pr N --note \"PR #N\"
-     If it is refused as pr_required, run it again with the right --pr N.
+     If it is refused as field_required, run it again with the right --pr N.
   4. Only after I explicitly say to merge and the squash commit is read back
      from main:
      cardplan status {REF} {DONE_STATE} --note \"已合併 PR #N\"
-     If it is refused as pr_required, run it again with --pr N.
+     If it is refused as field_required, run it again with --pr N.
 ",
     inbox_flags!(),
     "Never merge the PR yourself unless I say so.

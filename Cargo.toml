@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/server", "bins/cardplan"]
+members = ["crates/core", "crates/server", "crates/plugins/*", "bins/cardplan"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,6 +14,8 @@ repository = "https://github.com/shangkuei/cardplan"
 askama = { version = "0.16.1", default-features = false, features = ["derive", "std"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 cardplan-core = { path = "crates/core" }
+cardplan-plugin-cycle = { path = "crates/plugins/cycle" }
+cardplan-plugin-hierarchy = { path = "crates/plugins/hierarchy" }
 clap = { version = "4", features = ["derive"] }
 getrandom = "0.4"
 hmac = "0.13"
