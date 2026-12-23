@@ -3,7 +3,7 @@
 mod common;
 
 use axum::http::StatusCode;
-use common::{SESSION, Server, server};
+use common::{SESSION, Server, moves, server};
 use serde_json::{Value, json};
 
 const DEMO: &str = "/api/v1/workflows/demo";
@@ -249,7 +249,8 @@ async fn plans_follow_the_projects_own_workflows() {
     let (_, prime) = s.get("/api/v1/cards/demo/S1/prime", &s.owner).await;
     assert_eq!(prime["plan"]["workflow"], "small");
     // The move to `doing` is a session's alone.
-    assert_eq!(prime["allowed_next"], json!(["done"]));
+    assert_eq!(moves(&prime), json!(["done"]));
+    assert_eq!(prime["allowed_next"][0]["missing"], json!(["extra.model"]));
     // The stored transition from any state takes its rule along.
     let done = json!({"to": "done", "ifVersion": {"workflow": 1}});
     let (status, err) = post(&s, "/api/v1/cards/demo/S1/status", "c2", done.clone()).await;

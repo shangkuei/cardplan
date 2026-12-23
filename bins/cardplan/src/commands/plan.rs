@@ -246,7 +246,7 @@ pub(super) fn workflows(args: &[String]) -> Result<Value, Failure> {
 }
 
 /// The plan's default workflow, then those of single types: `merge (code: merge-pr)`.
-fn workflow_names(workflows: &Value) -> String {
+pub(super) fn workflow_names(workflows: &Value) -> String {
     let own: Vec<String> = (workflows.as_object().into_iter().flatten())
         .filter(|(ty, _)| *ty != "default")
         .map(|(ty, name)| format!("{}: {}", output::cell(&json!(ty)), output::cell(name)))
@@ -479,7 +479,11 @@ fn patch(original: &Value, edited: &Value, version: u64) -> Result<Option<Value>
 }
 
 /// `KEY=VALUE` of a `flag`.
-fn pair<'a>(flag: &str, arg: &'a str, form: &str) -> Result<(&'a str, &'a str), Failure> {
+pub(super) fn pair<'a>(
+    flag: &str,
+    arg: &'a str,
+    form: &str,
+) -> Result<(&'a str, &'a str), Failure> {
     arg.split_once('=')
         .filter(|(k, v)| !k.is_empty() && !v.is_empty())
         .ok_or_else(|| Failure::Local(format!("--{flag} `{arg}` is not {form}")))
@@ -524,6 +528,7 @@ pub fn prepare(
         lede,
         revision,
         workflows: given_workflows,
+        moves,
         lane_label,
         preamble_file,
         op_preamble_file,
@@ -592,6 +597,9 @@ pub fn prepare(
             }
             if !given_workflows.is_empty() {
                 set("workflows", workflows(given_workflows)?)?;
+            }
+            if !moves.is_empty() {
+                set("state_map", super::workflow::state_map(moves)?)?;
             }
             for (key, file) in files {
                 if file.is_some() && unset.iter().any(|u| u == key) {

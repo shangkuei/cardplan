@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use cardplan_core::card::Card;
 use cardplan_core::module::{
     Caller, CardModule, Effect, LinkGraph, RECORD_DECISION, REQUIRE_FIELD, RefReads, Registry,
-    RegistryError, Reject, RuleIssue, TypeConfig, WriteContext, Writer,
+    RegistryError, Reject, RuleIssue, TypeConfig, WriteContext, Writer, missing_fields,
 };
 use cardplan_core::status::{
     Auth, ClaimKeys, ImportedStatus, StatusDecision, StatusError, StatusInput, StatusRequest,
@@ -553,4 +553,52 @@ fn a_workflow_with_a_bad_rule_anywhere_stops_every_status_write() {
             assert!(matches!(result, Err(StatusError::Bug(_))), "{result:?}");
         }
     }
+}
+
+// --- missing_fields ---
+
+#[test]
+fn missing_fields_names_what_a_move_still_needs() {
+    let wf = on_state("doing", require("workflow.pr"));
+    let missing = |wf: &Workflow, card: &Card, to: &str| missing_fields(wf, card, to);
+    assert_eq!(
+        missing(&wf, &card("todo", json!({})), "doing"),
+        ["workflow.pr"]
+    );
+    let filled = card("todo", json!({"pr": 7}));
+    assert!(missing(&wf, &filled, "doing").is_empty());
+    assert!(missing(&wf, &card("doing", json!({})), "done").is_empty());
+
+    // The write itself must send it, whatever the card holds.
+    let sent = rule(
+        REQUIRE_FIELD,
+        json!({"field": "workflow.pr", "this_write": true}),
+    );
+    let wf = on_state("doing", sent);
+    assert_eq!(missing(&wf, &filled, "doing"), ["workflow.pr"]);
+
+    // A transition's rule counts only for that move, and a field is named once.
+    let mut both = on_move("todo", "doing", require("workflow.pr")).to_def();
+    let mut states = both.states.iter_mut();
+    let doing = states.find(|s| s.key == "doing").unwrap();
+    doing.rules.push(require("workflow.pr"));
+    doing.rules.push(require("effort.level"));
+    let both = Workflow::new(both).unwrap();
+    assert_eq!(
+        missing(&both, &card("todo", json!({})), "doing"),
+        ["workflow.pr", "effort.level"]
+    );
+}
+
+#[test]
+fn missing_fields_asks_for_the_note_a_decision_records() {
+    let wf = on_state("done", record());
+    for note in [json!({}), json!({"note": "  "})] {
+        assert_eq!(
+            missing_fields(&wf, &card("doing", note), "done"),
+            ["workflow.note"]
+        );
+    }
+    assert!(missing_fields(&wf, &card("doing", json!({"note": "Use A."})), "done").is_empty());
+    assert!(missing_fields(&wf, &card("done", json!({})), "done").is_empty());
 }

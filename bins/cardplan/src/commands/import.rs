@@ -211,7 +211,7 @@ pub fn verify(
     (checks, failure)
 }
 
-/// The initial state of a card type; `None` when this CLI does not know its workflow.
+/// The initial state of a card type; `None` when its workflow is not one the server lists.
 type Initial = Box<dyn Fn(&str) -> Option<String>>;
 
 /// The initial states of a plan's cards by type, and its cards.
@@ -229,11 +229,15 @@ fn read_plan(
         .filter(|w| w.contains_key("default"))
         .ok_or_else(not_cardplan)?
         .clone();
+    // The project's own workflows, read only when the plan uses one.
+    let builtin = |name: &Value| Workflow::builtins().iter().any(|w| *name == w.name());
+    let own = match workflows.values().all(builtin) {
+        true => None,
+        false => Some(super::workflow::listed(get, project)?),
+    };
     let initial: Initial = Box::new(move |ty| {
         let name = workflows.get(ty).or_else(|| workflows.get("default"))?;
-        (Workflow::builtins().into_iter())
-            .find(|w| *name == w.name())
-            .map(|w| w.initial().to_owned())
+        super::workflow::initial(own.as_ref(), name.as_str()?)
     });
     let listed = get(&format!("{base}/cards"))?;
     let cards = listed["cards"].as_array().ok_or_else(not_cardplan)?;
@@ -371,8 +375,8 @@ fn check_card(
         );
     }
 
-    // A card with no source state stays in the initial state; a workflow this CLI does
-    // not know leaves that state unknown, so it is not compared.
+    // A card with no source state stays in the initial state; a workflow the server
+    // does not list leaves that state unknown, so it is not compared.
     if let Some(state) = card.state.as_deref().or(initial) {
         compare(
             "state",
@@ -880,14 +884,19 @@ mod tests {
         let mut get = |path: &str| -> Result<Value, Failure> {
             Ok(match path {
                 "/api/v1/plans/demo/main" => {
-                    json!({"plan": {"workflows": {"default": "own", "code": "merge-pr"}}})
+                    json!({"plan": {"workflows": {
+                        "default": "own", "code": "merge-pr", "task": "gone"}}})
+                }
+                "/api/v1/workflows/demo" => {
+                    json!({"workflows": [{"name": "own", "initial": "new"}]})
                 }
                 _ => json!({"cards": []}),
             })
         };
         let (initial, _) = read_plan("demo", "main", &mut get).unwrap();
         assert_eq!(initial("code").as_deref(), Some("todo"));
-        assert_eq!(initial("op"), None);
+        assert_eq!(initial("op").as_deref(), Some("new"));
+        assert_eq!(initial("task"), None);
     }
 
     #[test]

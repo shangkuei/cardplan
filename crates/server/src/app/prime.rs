@@ -9,6 +9,7 @@ use crate::store::index::card_ref;
 use crate::store::{CardHead, PlanRow, ReadStore, Rejection, SchemaRow, Scope, StoreError};
 use cardplan_core::module::{
     self, CardModule, Link, LinkKind, Preamble, ReadView, Registry, RuleIssue, TypeDef, gates_open,
+    missing_fields,
 };
 use cardplan_core::prompt::{Placeholders, PreambleKind, Preambles, compose};
 use cardplan_core::readiness::{CardStatus, LinkTarget, Readiness, readiness};
@@ -183,6 +184,10 @@ pub async fn prime<S: ReadStore>(
         }
         _ => vec![],
     };
+    // What each move still needs, for a write to send or an edit to fill in first.
+    let allowed_next: Vec<Value> = (allowed_next.iter())
+        .map(|to| json!({"to": to, "missing": missing_fields(&workflow, &card, to)}))
+        .collect();
 
     let mut prime = json!({
         "ref": format!("{project}/{}", head.code),
@@ -487,10 +492,9 @@ fn stay_done(workflow: &Workflow, state: &str, moves: Vec<String>, stuck: bool) 
 /// between the open and parked classes); in the workflow's state order. A card that waits
 /// on others may not start, but may make the other moves. The caller checks the rest:
 /// whether a session holds an active card's claim, links that keep a done card done, and
-/// bad stored data (an unknown gate included), which leaves no move. Refusals that depend
-/// on the write's own content are not reflected: a rule may need a field
-/// (`field_required`), and a decision card's move into the done class may need a note
-/// (`decision_empty`).
+/// bad stored data (an unknown gate included), which leaves no move. A move that a rule
+/// refuses until a field has a value (`field_required`, `decision_empty`) is listed; the
+/// caller names those fields.
 fn allowed_next(
     workflow: &Workflow,
     state: &str,

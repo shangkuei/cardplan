@@ -6,7 +6,7 @@ mod common;
 
 use axum::http::StatusCode;
 use cardplan_server::app::plugins;
-use common::{Server, server, server_with};
+use common::{Server, moves, server, server_with};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -337,7 +337,7 @@ async fn prime_offers_no_way_back_from_done_under_a_closed_parent() {
 
     let next = async || {
         let uri = "/api/v1/cards/demo/R1/prime";
-        w.0.get(uri, &w.0.owner).await.1["allowed_next"].clone()
+        moves(&w.0.get(uri, &w.0.owner).await.1)
     };
     assert_eq!(next().await, json!(["todo", "shipped"]));
     ok(w.file("P1", "archive").await);
