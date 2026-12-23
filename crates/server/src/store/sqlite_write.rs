@@ -1478,13 +1478,14 @@ async fn write(
                 let project = auth
                     .project_id
                     .ok_or_else(|| internal("a workflow insert without a project route"))?;
-                let id = q!("insert_workflow")
+                // No row when a workflow of no project has the name: plans find both by it.
+                let row = q!("insert_workflow")
                     .bind(project)
                     .bind(&rows.name)
-                    .fetch_one(&mut *tx)
-                    .await?
-                    .try_get(0)?;
-                put_workflow_rows(tx, id, rows).await?;
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                let row = row.ok_or(Failure::Conflict(Constraint::WorkflowNameTaken))?;
+                put_workflow_rows(tx, row.try_get(0)?, rows).await?;
             }
             Change::EditPlan { id, settings } => {
                 admin("edit plans")?;

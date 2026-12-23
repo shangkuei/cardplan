@@ -14,6 +14,7 @@ use crate::store::{
 use cardplan_core::module::{self, REQUIRE_FIELD, Registry, builtin_schema};
 use cardplan_core::workflow::{RuleDef, Workflow};
 use serde_json::{Map, Value, json};
+use std::collections::HashMap;
 
 /// The most states and transitions a workflow may have.
 const MAX_STATES: usize = 50;
@@ -147,7 +148,8 @@ impl WriteLogic for AddLogic<'_> {
 
 impl AddLogic<'_> {
     /// Refuses a rule no module provides or whose settings it does not take, and a
-    /// required field that no schema of the project has: no card could ever fill it.
+    /// required field that no schema of the project has. A field only one plan adds does
+    /// not count, since every plan of the project may use the workflow.
     fn check_rules(&self, workflow: &Workflow, schemas: &[SchemaRow]) -> Result<(), Reject> {
         if let Err(issues) = self.registry.check_rules(workflow) {
             let first = issues
@@ -159,20 +161,31 @@ impl AddLogic<'_> {
         let states = states.map(|(i, s)| (format!("/states/{i}"), &s.rules));
         let moves = workflow.transitions().iter().enumerate();
         let moves = moves.map(|(i, t)| (format!("/transitions/{i}"), &t.rules));
+        // Each field is looked up once, however many rules name it.
+        let mut known: HashMap<&str, bool> = HashMap::new();
         for (at, rules) in states.chain(moves) {
             for (i, rule) in rules.iter().enumerate() {
-                if rule.rule == REQUIRE_FIELD && !self.has_field(rule, schemas)? {
+                if rule.rule != REQUIRE_FIELD {
+                    continue;
+                }
+                let field = rule.settings.get("field").and_then(Value::as_str);
+                let field = field.unwrap_or_default();
+                let has = match known.get(field) {
+                    Some(has) => *has,
+                    None => self.has_field(field, schemas)?,
+                };
+                known.insert(field, has);
+                if !has {
                     let path = format!("{at}/rules/{i}/field");
-                    return Err(invalid(&path, "no schema of the project has this field"));
+                    return Err(invalid(&path, "no project schema has this field"));
                 }
             }
         }
         Ok(())
     }
 
-    fn has_field(&self, rule: &RuleDef, schemas: &[SchemaRow]) -> Result<bool, Reject> {
-        let path = rule.settings.get("field").and_then(Value::as_str);
-        let Some((schema, field)) = path.and_then(|p| p.split_once('.')) else {
+    fn has_field(&self, path: &str, schemas: &[SchemaRow]) -> Result<bool, Reject> {
+        let Some((schema, field)) = path.split_once('.') else {
             return Ok(false);
         };
         // The rule's own check covers the built-in fields.

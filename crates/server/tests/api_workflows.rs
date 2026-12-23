@@ -26,7 +26,7 @@ fn own(name: &str) -> Value {
             {"key": "done", "label": "完成", "class": "done"},
         ],
         "transitions": [
-            {"from": "todo", "to": "doing"},
+            {"from": "todo", "to": "doing", "by": ["session"]},
             {"from": "*", "to": "done", "by": ["owner"],
              "rules": [{"rule": "require_field", "field": "extra.model"}]},
         ],
@@ -136,6 +136,14 @@ async fn a_bad_workflow_is_refused_where_it_is_wrong() {
         (with("/states/0/class", json!("later")), "/states/0/class"),
         (with("/transitions/0/to", json!("gone")), "/transitions"),
         (
+            with(
+                "/states/1",
+                json!({"key": "doing", "label": "進行中", "class": "active",
+                       "rules": [{"rule": "require_field", "field": "extra.nope"}]}),
+            ),
+            "/states/1/rules/0/field",
+        ),
+        (
             with("/transitions/1/rules/0/rule", json!("fly")),
             "/transitions/1/rules/0/rule",
         ),
@@ -231,7 +239,8 @@ async fn plans_follow_the_projects_own_workflows() {
     assert_eq!(status, 201, "{answer}");
     let (_, prime) = s.get("/api/v1/cards/demo/S1/prime", &s.owner).await;
     assert_eq!(prime["plan"]["workflow"], "small");
-    assert_eq!(prime["allowed_next"], json!(["doing", "done"]));
+    // The move to `doing` is a session's alone.
+    assert_eq!(prime["allowed_next"], json!(["done"]));
     // The stored transition from any state takes its rule along.
     let done = json!({"to": "done", "ifVersion": {"workflow": 1}});
     let (status, err) = post(&s, "/api/v1/cards/demo/S1/status", "c2", done.clone()).await;
@@ -278,4 +287,73 @@ async fn plans_follow_the_projects_own_workflows() {
     let file = "plan: {workflows: {task: small}}";
     let (status, answer) = s.post_text(apply, &s.owner, Some("a2"), file).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
+}
+
+#[tokio::test]
+async fn projects_with_one_name_follow_their_own_workflow() {
+    let s = server().await;
+    let mut theirs = own("small");
+    theirs["states"][0]["key"] = json!("new");
+    theirs["initial"] = json!("new");
+    theirs["transitions"] = json!([{"from": "new", "to": "doing"}, {"from": "*", "to": "done"}]);
+    for (project, workflow, first) in [("demo", own("small"), "todo"), ("other", theirs, "new")] {
+        let path = format!("/api/v1/workflows/{project}");
+        let (status, answer) = post(&s, &path, &format!("w-{project}"), workflow).await;
+        assert_eq!(status, 201, "{answer}");
+        let plan = json!({"project": project, "slug": "p", "title": "P",
+                          "workflows": {"default": "small", "code": "small"}});
+        let (status, answer) = post(&s, "/api/v1/plans", &format!("p-{project}"), plan).await;
+        assert_eq!(status, 201, "{answer}");
+        let path = format!("/api/v1/plans/{project}/p");
+        let edit =
+            json!({"ifVersion": {"plan": 1}, "workflows": {"default": "small", "op": "small"}});
+        let key = format!("e-{project}");
+        let sent = s.send("PATCH", &path, Some(&s.owner), Some(&key), Some(edit));
+        let (status, answer) = sent.await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let initial: Vec<String> = sqlx::query_scalar(
+            "SELECT s.key FROM plan p JOIN project r ON r.id = p.project_id
+               JOIN workflow_state s ON s.is_initial = 1 AND (s.workflow_id = p.workflow_id
+                 OR s.workflow_id IN (SELECT workflow_id FROM plan_workflow WHERE plan_id = p.id))
+              WHERE r.slug = ?1 AND p.slug = 'p'",
+        )
+        .bind(project)
+        .fetch_all(s.store.pool())
+        .await
+        .unwrap();
+        assert_eq!(initial, [first]);
+    }
+}
+
+#[tokio::test]
+async fn a_name_that_a_workflow_of_no_project_has_is_taken() {
+    let s = server().await;
+    sqlx::query("INSERT INTO workflow (name) VALUES ('small')")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let (status, err) = post(&s, DEMO, "w1", own("small")).await;
+    assert_eq!(status, 409, "{err}");
+    assert_eq!(err["detail"]["constraint"], "workflow_name_taken");
+}
+
+#[tokio::test]
+async fn a_project_has_at_most_200_workflows() {
+    let s = server().await;
+    for sql in [
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200)
+         INSERT INTO workflow (name, project_id) SELECT '1/w' || i, 1 FROM n",
+        "INSERT INTO workflow_state (workflow_id, key, label, class, ord, is_initial, rules)
+         SELECT w.id, s.key, s.label, s.class, s.ord, s.is_initial, s.rules
+           FROM workflow w JOIN workflow_state s ON s.workflow_id = 1
+          WHERE w.project_id = 1",
+    ] {
+        sqlx::query(sql).execute(s.store.pool()).await.unwrap();
+    }
+    let (status, err) = post(&s, DEMO, "w1", own("small")).await;
+    assert_eq!(
+        (status, &err["detail"]["path"]),
+        (422, &json!("/name")),
+        "{err}"
+    );
 }
