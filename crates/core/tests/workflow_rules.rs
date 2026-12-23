@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use cardplan_core::card::Card;
 use cardplan_core::module::{
-    Caller, CardModule, Effect, LinkGraph, RECORD_DECISION, REQUIRE_FIELD, Registry, RegistryError,
-    Reject, RuleIssue, TypeConfig, WriteContext, Writer,
+    Caller, CardModule, Effect, LinkGraph, RECORD_DECISION, REQUIRE_FIELD, RefReads, Registry,
+    RegistryError, Reject, RuleIssue, TypeConfig, WriteContext, Writer,
 };
 use cardplan_core::status::{
     Auth, ClaimKeys, ImportedStatus, StatusDecision, StatusError, StatusInput, StatusRequest,
@@ -119,6 +119,7 @@ fn with_input<T>(workflow: &Workflow, card: &Card, f: impl FnOnce(&StatusInput<'
         )
         .unwrap(),
         links: &LinkGraph::default(),
+        refs: &RefReads::default(),
         plan: None,
         decisions: None,
         data: &[],

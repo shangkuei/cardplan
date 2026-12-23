@@ -13,7 +13,9 @@ use crate::store::{
 };
 use cardplan_core::content::{self, ContentError, CreateInput, CreateRequest, Imported};
 use cardplan_core::import::{self, CardImport, Import, PlanImport};
-use cardplan_core::module::{self, LinkEnd, LinkGraph, Registry, TypeConfig, Writer};
+use cardplan_core::module::{
+    self, LinkEnd, LinkGraph, Operation, RefReads, Registry, TypeConfig, Writer,
+};
 use cardplan_core::schema::DataSchema;
 use cardplan_core::workflow::{PlanWorkflows, Workflow};
 use serde_json::{Map, Value, json};
@@ -415,6 +417,7 @@ impl ImportLogic<'_> {
         for (_, card) in &order {
             ends.push(end_of(ids[card.code.as_str()], card, &workflow)?);
         }
+        let no_refs = RefReads::none(&self.registry.reads(Operation::Create));
         let graph = LinkGraph {
             ends,
             // The mapping refused cycles; nothing stored is reachable in an empty project.
@@ -469,6 +472,8 @@ impl ImportLogic<'_> {
                 // The project is empty: no decision is stored yet.
                 decisions: Some(&[]),
                 links: &graph,
+                // The mapping writes no plugin's fields.
+                refs: &no_refs,
                 schemas,
             };
             let request = CreateRequest {

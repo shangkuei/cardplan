@@ -7,9 +7,9 @@ use super::sqlite::{
 };
 use super::{
     Auth, Base, CardHead, CardRef, Change, Constraint, DEFAULT, Decision, Edge, IMPORT_VIA,
-    Identity, InboxItem, NumberItem, Outcome, PlanUse, PlanWorkflowRows, Receipt, Rejection,
-    Resolved, SchemaRow, Scope, Snapshot, SqliteStore, StateRow, StoreError, TransitionRow,
-    WorkflowNames, WorkflowRows, WriteLogic, WriteRequest, WriteStore,
+    Identity, InboxItem, NumberItem, Outcome, PlanUse, PlanWorkflowRows, Receipt, RefStart,
+    Rejection, Resolved, SchemaRow, Scope, Snapshot, SqliteStore, StateRow, StoreError,
+    TransitionRow, WorkflowNames, WorkflowRows, WriteLogic, WriteRequest, WriteStore,
 };
 use serde_json::{Map, Value};
 use sqlx::sqlite::SqliteRow;
@@ -277,6 +277,63 @@ async fn decide(
                 merge_chain.push((row.try_get(0)?, row.try_get(1)?));
             }
         }
+    }
+    let mut ref_chains = Vec::new();
+    for (path, start) in &plan.ref_chains {
+        let mut next: Option<i64> = match start {
+            None => None,
+            Some(RefStart::Id(id)) => Some(*id),
+            Some(RefStart::NamedBy(id)) => {
+                let row = q!("ref_next").bind(id).bind(path);
+                let row = row.fetch_optional(&mut *tx).await?;
+                row.map(|r| r.try_get(0)).transpose()?
+            }
+            Some(RefStart::Code(code)) => q!("card_id_by_code")
+                .bind(project)
+                .bind(code)
+                .fetch_optional(&mut *tx)
+                .await?
+                .map(|r| r.try_get(0))
+                .transpose()?,
+        };
+        let mut chain = Vec::new();
+        while let Some(id) = next.filter(|id| !chain.contains(id)) {
+            if !cards.iter().any(|c: &CardHead| c.id == id) {
+                match card_head(tx, id).await? {
+                    Some(card) if Some(card.project_id) == project => cards.push(card),
+                    _ => break,
+                }
+            }
+            chain.push(id);
+            // What the route's card names is the write's to change.
+            if base.card.as_ref().is_some_and(|c| c.id == id) {
+                break;
+            }
+            let row = q!("ref_next").bind(id).bind(path);
+            let row = row.fetch_optional(&mut *tx).await?;
+            next = row.map(|r| r.try_get(0)).transpose()?;
+        }
+        ref_chains.push((path.clone(), chain));
+    }
+    let mut referrers = Vec::new();
+    for (path, to) in &plan.referrers {
+        let mut ids = Vec::new();
+        for row in q!("referrers")
+            .bind(to)
+            .bind(path)
+            .fetch_all(&mut *tx)
+            .await?
+        {
+            let card = head(&row)?;
+            if Some(card.project_id) != project {
+                break;
+            }
+            ids.push(card.id);
+            if !cards.iter().any(|c: &CardHead| c.id == card.id) {
+                cards.push(card);
+            }
+        }
+        referrers.push((path.clone(), ids));
     }
     plan.reachable_from.sort_unstable();
     plan.reachable_from.dedup();
@@ -584,6 +641,8 @@ async fn decide(
         numbers,
         merge_chain,
         merge_plan_archived,
+        ref_chains,
+        referrers,
         incoming,
         workflows,
         lanes,

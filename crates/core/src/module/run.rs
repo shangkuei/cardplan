@@ -71,6 +71,8 @@ impl Registry {
                 ReadSpec::LinkTargets | ReadSpec::LinkReachable | ReadSpec::LinkSources => {
                     write.links.is_some()
                 }
+                ReadSpec::AncestorsByPath { path } => write.refs.ancestors(path).is_some(),
+                ReadSpec::ReferrersByPath { path } => write.refs.referrers(path).is_some(),
             };
             if !present {
                 return Err(HookError::Bug(format!(
@@ -229,6 +231,7 @@ fn context<'a>(
         plan: write.plan,
         decisions: write.decisions,
         links: write.links,
+        refs: write.refs,
     }
 }
 
@@ -297,7 +300,7 @@ mod tests {
 
     use super::*;
     use crate::module::schema::{LIFECYCLE, PLAN, TYPE, WORKFLOW};
-    use crate::module::{Caller, ModuleSchema, TypeConfig, Writer};
+    use crate::module::{Caller, ModuleSchema, RefReads, TypeConfig, Writer};
     use crate::workflow::Workflow;
 
     /// A module in a built-in's place that sets fields in `on_change`.
@@ -314,6 +317,11 @@ mod tests {
             Ok(vec![Effect::SetOwnFields(self.2.clone())])
         }
     }
+
+    static NO_REFS: RefReads = RefReads {
+        ancestors: vec![],
+        referrers: vec![],
+    };
 
     fn write<'a>(
         op: Operation,
@@ -340,6 +348,7 @@ mod tests {
             plan: None,
             decisions: None,
             links: None,
+            refs: &NO_REFS,
         }
     }
 

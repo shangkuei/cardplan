@@ -5,7 +5,6 @@ use crate::store::{ReadStore, StoreError};
 use cardplan_core::module::{
     CardModule, ModuleType, Registry, RegistryError, StoredSchema, TypeConfig, TypeDef,
 };
-use cardplan_core::schema::FieldType;
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 use std::fmt;
@@ -83,6 +82,11 @@ impl Stored {
             }
             RegistryError::LinkRead(n) => {
                 format!("plugin {n} reads the link graph, which only the links module may")
+            }
+            RegistryError::RefRead { module, path } => {
+                format!(
+                    "plugin {module} follows card references at {path}, which is not an indexed card reference field of its own"
+                )
             }
             RegistryError::Unversioned(n) => format!("plugin {n} has a schema with no version"),
         }
@@ -200,16 +204,14 @@ pub(super) fn indexed_type(
     registry: &Registry,
     types: &TypeConfig,
     path: &str,
-) -> Option<FieldType> {
+) -> Option<ModuleType> {
     let (name, field) = path.split_once('.')?;
     let plugin = registry.plugin(name)?;
     if !plugin.index_paths().contains(&path) || !types.iter().any(|(_, d)| d.uses(name)) {
         return None;
     }
-    match plugin.schema()?.fields.iter().find(|f| f.name == field)?.ty {
-        ModuleType::Plain(ty) => Some(ty),
-        ModuleType::LinkItems => None,
-    }
+    let field = plugin.schema()?.fields.iter().find(|f| f.name == field)?;
+    Some(field.ty)
 }
 
 /// The plugins with a schema that some type of `types` lists, by name.

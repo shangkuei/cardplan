@@ -176,13 +176,14 @@ pub fn data_json(schema: &DataSchema) -> Value {
     out
 }
 
-/// A built-in schema: its fields, with which are nullable and which only the server
-/// writes. Link targets are card codes.
+/// A module's schema: its fields, with which are nullable and which only the server
+/// writes. Link targets and card references are card codes.
 pub fn module_json(schema: &ModuleSchema) -> Value {
     let mut properties = Map::new();
     for f in schema.fields {
         let mut field = match f.ty {
             ModuleType::Plain(ty) => type_json(ty),
+            ModuleType::CardRef => json!({"type": "string"}),
             ModuleType::LinkItems => json!({
                 "type": "array",
                 "items": {"type": "object", "properties": {

@@ -1,6 +1,7 @@
 //! Status and note writes: the core decision run inside the store's transaction.
 
 use super::hooks::{decisions_of, writer_of};
+use super::refs;
 use super::schema::undefined_refusal;
 use super::secret::{claim_hash, hex};
 use super::write::App;
@@ -12,7 +13,7 @@ use cardplan_core::card::Card;
 use cardplan_core::error::{Error, FieldReason};
 use cardplan_core::module::{
     self, DECISION_ON_DONE, Effect, InboxKind, LinkEnd, LinkGraph, LinkKind, LinkedCard,
-    NOTE_MAX_LENGTH, PlanSettings, ReadSpec, Registry, TypeConfig, TypeDef,
+    NOTE_MAX_LENGTH, Operation, PlanSettings, ReadSpec, Registry, TypeConfig, TypeDef,
 };
 use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
 use cardplan_core::status::{
@@ -495,6 +496,9 @@ fn refusal(
         }
         StatusError::Rejected(r) => {
             let mut d = json!({ "cards": refs.cards(&r.cards)? });
+            if !r.path.is_empty() {
+                d["path"] = refs.path(&r.path)?;
+            }
             if let Some(text) = &r.detail {
                 d["message"] = Value::from(text.as_str());
             }
@@ -587,9 +591,15 @@ impl StatusLogic<'_> {
         }
         let schemas = data_schemas(&rows, Some(head.plan_id), &applied)?;
         let data: Vec<&DataSchema> = schemas.iter().collect();
+        // Only the cards a link rule looks at: the targets and the sources of incoming
+        // links.
+        let linked = |c: &&CardHead| {
+            reads.cards.contains(&c.id) || snapshot.incoming.iter().any(|e| e.from == c.id)
+        };
         let ends = snapshot
             .cards
             .iter()
+            .filter(linked)
             .map(|c| end_of(c, &rows, &snapshot.decided))
             .collect::<Result<_, _>>()?;
         let links = LinkGraph {
@@ -618,6 +628,7 @@ impl StatusLogic<'_> {
             workflow: &workflow,
             types: &types,
             links: &links,
+            refs: &refs::answers(self.registry, &[Operation::Status], snapshot),
             plan: reads
                 .specs
                 .contains(&ReadSpec::PlanSettings)
@@ -793,7 +804,7 @@ impl WriteLogic for StatusLogic<'_> {
         }
         let reads = status::plan_reads(self.registry, Some(&card));
         let sources = reads.specs.contains(&ReadSpec::LinkSources);
-        ReadPlan {
+        let mut plan = ReadPlan {
             cards: reads.cards,
             incoming: if sources { vec![head.id] } else { vec![] },
             plan_settings: reads.specs.contains(&ReadSpec::PlanSettings),
@@ -802,7 +813,15 @@ impl WriteLogic for StatusLogic<'_> {
             workflows: true,
             decisions: true,
             ..ReadPlan::default()
-        }
+        };
+        refs::plan(
+            self.registry,
+            &[Operation::Status],
+            &Map::new(),
+            Some(head),
+            &mut plan,
+        );
+        plan
     }
 
     fn decide(&self, snapshot: &Snapshot, request: &WriteRequest) -> Result<Decision, Reject> {
