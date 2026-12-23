@@ -1,6 +1,6 @@
 //! Adding a card to a plan: the core decision run inside the store's transaction.
 
-use super::hooks::{decisions_of, reads_decisions, writer_of};
+use super::hooks::{decisions_of, groups_of, reads_decisions, reads_groups, writer_of};
 use super::project::valid_title;
 use super::refs;
 use super::schema::undefined_refusal;
@@ -197,6 +197,7 @@ impl CreateLogic<'_> {
             phases: snapshot.phases.clone(),
         };
         let decisions = decisions_of(snapshot);
+        let groups = groups_of(snapshot);
         let input = CreateInput {
             // Sessions were refused above; the core checks again.
             writer: writer_of(snapshot, request),
@@ -206,6 +207,7 @@ impl CreateLogic<'_> {
             types: &types,
             plan: &plan,
             decisions: decisions.as_deref(),
+            groups: groups.as_deref(),
             links: &links,
             refs: &refs::answers(self.registry, &[Operation::Create], snapshot),
             schemas: &schemas,
@@ -332,6 +334,7 @@ impl WriteLogic for CreateLogic<'_> {
         };
         let mut reads = ReadPlan {
             plan_decisions: reads_decisions(self.registry, &[Operation::Create]),
+            groups: reads_groups(self.registry, &[Operation::Create]),
             codes: target_codes(&body.fields)
                 .unwrap_or_default()
                 .into_iter()

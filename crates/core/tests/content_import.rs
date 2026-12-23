@@ -42,6 +42,7 @@ fn run(fields: Value, imported: &Imported) -> Result<Value, ContentError> {
         types: &types,
         plan: &plan,
         decisions: None,
+        groups: None,
         links: &links,
         refs: &RefReads::default(),
         schemas: &[],

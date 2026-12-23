@@ -85,6 +85,7 @@ fn run(card: &Card, to: &str, note: &str) -> Result<StatusDecision, StatusError>
         },
         plan: None,
         decisions: None,
+        groups: None,
         data: &data,
         claims: &claims,
     };

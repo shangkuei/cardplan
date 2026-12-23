@@ -19,10 +19,16 @@ path = "src/lib.rs"
 name = "cardplan-server"
 path = "src/main.rs"
 
+[features]
+default = ["plugin-cycle"]
+# One feature for each plugin; app/plugins.rs registers what is on.
+plugin-cycle = ["dep:cardplan-plugin-cycle"]
+
 [dependencies]
 askama.workspace = true
 axum.workspace = true
 cardplan-core.workspace = true
+cardplan-plugin-cycle = { workspace = true, optional = true }
 getrandom.workspace = true
 hmac.workspace = true
 jsonwebtoken.workspace = true

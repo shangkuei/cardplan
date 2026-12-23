@@ -148,6 +148,7 @@ impl World {
             refs: &RefReads::default(),
             plan,
             decisions: None,
+            groups: None,
             data: &data,
             claims: &self.keys,
         };

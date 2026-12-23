@@ -21,11 +21,16 @@ impl CardModule for Watcher {
         true
     }
     fn reads(&self, _: Operation) -> Vec<ReadSpec> {
-        vec![ReadSpec::PlanSettings, ReadSpec::PlanDecisions]
+        vec![
+            ReadSpec::PlanSettings,
+            ReadSpec::PlanDecisions,
+            ReadSpec::Groups { dimension: "cycle" },
+        ]
     }
     fn validate(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {
         assert!(ctx.writer.now.ends_with('Z'), "{}", ctx.writer.now);
         let decisions = ctx.decisions.expect("the decisions it asked for");
+        let groups = ctx.groups.expect("the groups it asked for");
         self.0.lock().unwrap().push(json!({
             "op": format!("{:?}", ctx.op),
             "code": ctx.card.code,
@@ -34,6 +39,7 @@ impl CardModule for Watcher {
             "write": ctx.writer.write_id,
             "lanes": ctx.plan.expect("the settings it asked for").lanes,
             "decisions": decisions.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(),
+            "groups": groups.iter().map(|g| json!([g.key, g.closed])).collect::<Vec<_>>(),
             "data": ctx.data.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
         }));
         Ok(())
@@ -41,7 +47,7 @@ impl CardModule for Watcher {
 }
 
 /// The server with the watcher, and plan `p1` with a lane, a current decision, a
-/// superseded one and a reopened one.
+/// superseded one and a reopened one, two cycles open to the project and one that is not.
 async fn watched() -> (Server, Seen) {
     let seen = Seen::default();
     let s = server_with(vec![Box::new(Watcher(seen.clone()))]).await;
@@ -50,6 +56,10 @@ async fn watched() -> (Server, Seen) {
         "INSERT INTO decision (id, plan_id, ord, title, body, superseded_by, reopened_at) VALUES
            (1, 1, 1, 'kept', 'b', NULL, NULL), (2, 1, 2, 'replaced', 'b', 1, NULL),
            (3, 1, 3, 'reopened', 'b', NULL, 't')",
+        "INSERT INTO card_group (id, dimension, key, title, ord, closed_at) VALUES
+           (1, 'cycle', 'w51', 'Week 51', 1, 't'), (2, 'cycle', 'w52', 'Week 52', 2, NULL),
+           (3, 'cycle', 'far', 'Far', 3, NULL)",
+        "INSERT INTO card_group_project (group_id, project_id) VALUES (1, 1), (2, 1), (3, 2)",
     ] {
         sqlx::query(sql).execute(s.store.pool()).await.unwrap();
     }
@@ -60,7 +70,8 @@ async fn watched() -> (Server, Seen) {
 fn saw(op: &str, code: &str, key: &str, data: &[&str]) -> Value {
     json!({
         "op": op, "code": code, "actor": "owner", "session": false, "write": key,
-        "lanes": ["ui"], "decisions": ["kept"], "data": data,
+        "lanes": ["ui"], "decisions": ["kept"],
+        "groups": [["w51", true], ["w52", false]], "data": data,
     })
 }
 

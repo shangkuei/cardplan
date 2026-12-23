@@ -8,6 +8,8 @@
 
 mod cards;
 
+use super::edit::EDITS;
+use super::hooks::reads_groups;
 use super::milestone;
 use super::plan::{
     MAX_LINKS, MAX_SECTIONS, changed_settings, check_version, check_workflows, links_of, reject,
@@ -25,7 +27,7 @@ use crate::store::{
     PlanMilestone, ReadPlan, Reject, SchemaRow, Section, Snapshot, StoreError, WriteLogic,
     WriteRequest, WriteStore,
 };
-use cardplan_core::module::{Registry, TypeConfig};
+use cardplan_core::module::{Operation, Registry, TypeConfig};
 use cardplan_core::schema::{Layer, SchemaDef, check_project_change};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -971,6 +973,9 @@ impl WriteLogic for ApplyLogic<'_> {
                 plan_milestones: true,
                 plan_findings: true,
                 plan_decisions: true,
+                groups: cards
+                    && (reads_groups(self.registry, &[Operation::Create])
+                        || reads_groups(self.registry, &EDITS)),
                 project_cards: true,
                 project_plans: true,
                 next_card_id: cards,
