@@ -80,10 +80,12 @@ impl SqliteStore {
 
     /// Refuses a database that some migration of this version has not run on.
     pub async fn check_migrated(&self) -> Result<(), StoreError> {
+        // An empty database has no table of them.
+        let unread = |e: sqlx::Error| StoreError::Internal(format!("{e} (has migrate run?)"));
         let applied: Vec<i64> = q!("applied_migrations")
             .fetch_all(&self.pool)
             .await
-            .map_err(db)?
+            .map_err(unread)?
             .iter()
             .map(|row| row.try_get(0).map_err(db))
             .collect::<Result<_, _>>()?;

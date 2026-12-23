@@ -1195,7 +1195,10 @@ async fn write(
                 // Checked before the insert too, so another project's keys are never hit.
                 in_project(
                     new_project(fields),
-                    &format!("new card {}", fields["code"]["value"]),
+                    &format!(
+                        "new card {}",
+                        fields["code"]["value"].as_str().unwrap_or_default()
+                    ),
                 )?;
                 let row = q!("insert_card")
                     .bind(id)

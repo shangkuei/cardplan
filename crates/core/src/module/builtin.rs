@@ -82,8 +82,11 @@ impl CardModule for Code {
         let code = ctx.card.code();
         // Only a new card gets a code. Its request names it at the top level, so that is
         // where a bad one is.
-        let kept = ctx.op != Operation::Create && code == ctx.stored.code();
-        if kept || valid_code(code) {
+        let fits = match ctx.op {
+            Operation::Create => valid_code(code),
+            _ => code == ctx.stored.code(),
+        };
+        if fits {
             Ok(())
         } else {
             Err(invalid(CODE_KEY, "/code".into()))

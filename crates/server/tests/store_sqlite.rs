@@ -753,38 +753,11 @@ async fn the_pool_holds_a_read_per_connection_up_to_its_set_size() {
 
 /// Every migration before the one that moves the code into the fields, then `sql`, then
 /// that migration.
-async fn move_codes(sql: &str) -> (sqlx::SqlitePool, Result<(), sqlx::Error>) {
-    let options = sqlx::sqlite::SqliteConnectOptions::new()
-        .filename(temp_db())
-        .create_if_missing(true)
-        .foreign_keys(true);
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(options)
-        .await
-        .unwrap();
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../migrations/sqlite");
-    let mut files: Vec<_> = std::fs::read_dir(dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
-    files.sort();
-    let at = files
-        .iter()
-        .position(|p| p.ends_with("0011_card_code_module.sql"))
-        .unwrap();
-    let run = async |sql: String| {
-        sqlx::raw_sql(AssertSqlSafe(sql))
-            .execute(&pool)
-            .await
-            .map(|_| ())
-    };
-    for file in &files[..at] {
-        run(std::fs::read_to_string(file).unwrap()).await.unwrap();
-    }
-    run(sql.to_owned()).await.unwrap();
-    let mut tx = pool.begin().await.unwrap();
-    let moved = sqlx::raw_sql(AssertSqlSafe(std::fs::read_to_string(&files[at]).unwrap()))
+async fn move_codes(sql: &str) -> (SqliteStore, Result<(), sqlx::Error>) {
+    let (store, migration) = before("0011_card_code_module.sql").await;
+    exec(&store, sql).await;
+    let mut tx = store.pool().begin().await.unwrap();
+    let moved = sqlx::raw_sql(AssertSqlSafe(migration))
         .execute(&mut *tx)
         .await
         .map(|_| ());
@@ -792,7 +765,7 @@ async fn move_codes(sql: &str) -> (sqlx::SqlitePool, Result<(), sqlx::Error>) {
         Ok(()) => tx.commit().await.unwrap(),
         Err(_) => tx.rollback().await.unwrap(),
     }
-    (pool, moved)
+    (store, moved)
 }
 
 const OLD_CARDS: &str = r#"
@@ -811,11 +784,11 @@ const OLD_CARDS: &str = r#"
 
 #[tokio::test]
 async fn the_code_of_a_stored_card_moves_into_its_fields() {
-    let (pool, moved) = move_codes(OLD_CARDS).await;
+    let (store, moved) = move_codes(OLD_CARDS).await;
     moved.unwrap();
     let rows: Vec<(i64, String, String)> =
         sqlx::query_as("SELECT id, code, fields FROM card ORDER BY id")
-            .fetch_all(&pool)
+            .fetch_all(store.pool())
             .await
             .unwrap();
     let codes: Vec<(i64, &str)> = rows.iter().map(|r| (r.0, r.1.as_str())).collect();
@@ -824,7 +797,7 @@ async fn the_code_of_a_stored_card_moves_into_its_fields() {
     assert_eq!(fields["code"], json!({"_v": 1, "value": "A1"}));
     assert_eq!(fields["workflow"], json!({"_v": 3, "state": "todo"}));
     let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM card_index")
-        .fetch_one(&pool)
+        .fetch_one(store.pool())
         .await
         .unwrap();
     assert_eq!(kept, 1);
@@ -839,7 +812,7 @@ async fn the_code_of_a_stored_card_moves_into_its_fields() {
             "NOT NULL constraint failed: card.code",
         ),
     ] {
-        let err = sqlx::query(change).execute(&pool).await.unwrap_err();
+        let err = sqlx::query(change).execute(store.pool()).await.unwrap_err();
         assert!(err.to_string().contains(refused), "{err}");
     }
 }
@@ -864,11 +837,11 @@ async fn a_data_schema_or_field_named_code_stops_the_move() {
             "no_card_may_hold_other_code_data",
         ),
     ] {
-        let (pool, moved) = move_codes(&format!("{OLD_CARDS}{sql}")).await;
+        let (store, moved) = move_codes(&format!("{OLD_CARDS}{sql}")).await;
         let err = moved.unwrap_err().to_string();
         assert!(err.contains(constraint), "{err}");
         let code: String = sqlx::query_scalar("SELECT code FROM card WHERE id = 2")
-            .fetch_one(&pool)
+            .fetch_one(store.pool())
             .await
             .unwrap();
         assert_eq!(code, "A2");
@@ -887,4 +860,14 @@ async fn a_database_behind_the_migrations_does_not_start() {
     let started = start::sqlite(&path, LOCK_WAIT, secret, vec![]).await;
     let err = started.err().unwrap().to_string();
     assert!(err.contains("run migrate first"), "{err}");
+}
+
+#[tokio::test]
+async fn an_empty_database_does_not_start() {
+    let path = temp_db();
+    std::fs::write(&path, "").unwrap();
+    let secret = Secret::new("s".repeat(32)).unwrap();
+    let started = start::sqlite(&path, LOCK_WAIT, secret, vec![]).await;
+    let err = started.err().unwrap().to_string();
+    assert!(err.contains("has migrate run?"), "{err}");
 }
