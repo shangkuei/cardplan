@@ -31,7 +31,7 @@ pub async fn edit<S: WriteStore>(
 }
 
 /// Order: scope, the workflow (404 `not_found`; a built-in one is 422 `workflow_locked`),
-/// body, `ifVersion.workflow`, then the cards that follow it, archived ones included. New
+/// the body's keys, `ifVersion.workflow`, its parts, then the cards that follow it, archived ones included. New
 /// states, transitions, labels and rules hold from now on, and no stored card is checked
 /// against them. The change is refused (422 `workflow_locked`) while a card is in a state
 /// it removes that `state_map` does not send to a state of the same class, while a card is
@@ -75,6 +75,9 @@ impl WriteLogic for EditLogic<'_> {
         let rows = rows.ok_or_else(not_found)?;
         let mut b = body(request, &keys())?;
         let if_version = b.remove("ifVersion");
+        // Before the parts left out are filled in from what is stored now, which a stale
+        // body may not fit.
+        check_version_of("workflow", if_version.as_ref(), rows.version, true)?;
         let map = state_map(b.remove("state_map").as_ref())?;
         let stored = workflow_from(rows).map_err(|m| bug(&m))?;
         let now = stored.to_json();
@@ -89,7 +92,6 @@ impl WriteLogic for EditLogic<'_> {
         }
         .check_rules(&next, &base.schemas)?;
         let next = stored_order(&next)?;
-        check_version_of("workflow", if_version.as_ref(), rows.version, true)?;
         check_map(&map, &stored, &next)?;
         if next == stored {
             // Nothing changes: no version, no event, only the receipt.

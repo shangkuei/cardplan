@@ -142,6 +142,10 @@ async fn additions_labels_and_field_rules_hold_at_once() {
     assert_eq!((status, same), (200, answer));
     let (status, err) = send(&s, "PATCH", FLOW, "e3", body).await;
     assert_eq!((status, &err["code"]), (409, &json!("version_conflict")));
+    // Also when what is sent does not fit what is stored by now.
+    let stale = json!({"ifVersion": {"workflow": 1}, "states": states()});
+    let (status, err) = send(&s, "PATCH", FLOW, "e5", stale).await;
+    assert_eq!((status, &err["code"]), (409, &json!("version_conflict")));
     let (status, err) = send(&s, "PATCH", FLOW, "e4", json!({"initial": "todo"})).await;
     assert_eq!((status, &err["code"]), (400, &json!("if_version_missing")));
 }

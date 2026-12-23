@@ -333,6 +333,22 @@ async fn an_archived_card_is_refused_and_an_archived_plan_takes_nothing() {
 }
 
 #[tokio::test]
+async fn a_card_that_only_a_change_of_workflow_moved_is_clean() {
+    let s = with_untouched_plan().await;
+    sqlx::query(
+        "INSERT INTO event (write_id, seq, kind, project_id, card_id, actor, via, created_at,
+                            payload)
+         SELECT 'old', 0, 'status', 3, id, 'owner', 'cli', 't', '{\"op\": \"state_map\"}'
+           FROM card WHERE code = 'S6'",
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (status, answer) = status_only(&s, "m1", snapshot()).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+}
+
+#[tokio::test]
 async fn a_type_that_applies_an_undefined_schema_refuses_its_cards() {
     let s = with_untouched_plan().await;
     sqlx::query(

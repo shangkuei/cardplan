@@ -410,7 +410,8 @@ pub struct Snapshot {
     /// When asked for, whether the route card ever recorded a decision.
     pub decision_history: bool,
     /// When asked for, the route plan's cards that have a status event or recorded a
-    /// decision, by id.
+    /// decision, by id. A change of workflow that moved a card (`state_map`) is no such
+    /// event.
     pub plan_history: Vec<i64>,
     /// When asked for, the live reserved numbers `(card, namespace, value, key)` of the
     /// route plan's cards, in the order an export lists them.
