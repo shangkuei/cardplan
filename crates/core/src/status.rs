@@ -158,7 +158,7 @@ pub enum StatusError {
     GateOpen {
         cards: Vec<LinkedCard>,
     },
-    /// Refused by a module, such as `pr_required` or `decision_empty`.
+    /// Refused by a module, such as `field_required` or `decision_empty`.
     Rejected(Reject),
     /// The input or a module broke a rule of the write path (500).
     Bug(String),

@@ -569,8 +569,8 @@ async fn a_merged_cards_lane_stays_and_a_stored_workflow_is_no_change() {
     assert_eq!(err["detail"], json!({"path": "/lanes", "keys": ["a"]}));
     for sql in [
         "INSERT INTO workflow (id, name) VALUES (99, 'custom')",
-        "INSERT INTO workflow_state (workflow_id, key, label, class, ord, is_initial, is_review, rules)
-           SELECT 99, key, label, class, ord, is_initial, is_review, rules
+        "INSERT INTO workflow_state (workflow_id, key, label, class, ord, is_initial, rules)
+           SELECT 99, key, label, class, ord, is_initial, rules
              FROM workflow_state WHERE workflow_id = 1",
     ] {
         exec(&s, sql).await;

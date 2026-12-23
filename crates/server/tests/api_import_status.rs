@@ -80,6 +80,18 @@ async fn untouched_plan_on(s: common::Server) -> common::Server {
     s
 }
 
+/// Makes the seed project's `decision` cards record a decision when they finish.
+async fn decisions_are_recorded(s: &common::Server) {
+    sqlx::query(
+        "INSERT INTO plan_workflow (plan_id, type, workflow_id)
+         SELECT p.id, 'decision', w.id FROM plan p, workflow w
+          WHERE p.project_id = 3 AND w.name = 'deferrable-decide'",
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+}
+
 async fn status_only(s: &common::Server, key: &str, body: Value) -> (StatusCode, Value) {
     s.send("POST", STATUS, Some(&s.owner), Some(key), Some(body))
         .await
@@ -262,13 +274,7 @@ async fn the_query_names_the_plan_only_with_status_only() {
 #[tokio::test]
 async fn a_decision_card_done_in_the_source_records_its_decision_at_the_source_time() {
     let s = with_untouched_plan().await;
-    sqlx::query(
-        "UPDATE schema_def SET body = json_set(body, '$.types.decision.behaviours',
-           json('[\"decision_on_done\"]')) WHERE project_id = 3 AND name = 'type'",
-    )
-    .execute(s.store.pool())
-    .await
-    .unwrap();
+    decisions_are_recorded(&s).await;
     let (status, answer) = status_only(&s, "d1", snapshot()).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["decisions"], 1, "{answer}");
@@ -286,13 +292,7 @@ async fn a_decision_card_done_in_the_source_records_its_decision_at_the_source_t
 
     // A decision finished with no note is refused, and nothing is written.
     let s = with_untouched_plan().await;
-    sqlx::query(
-        "UPDATE schema_def SET body = json_set(body, '$.types.decision.behaviours',
-           json('[\"decision_on_done\"]')) WHERE project_id = 3 AND name = 'type'",
-    )
-    .execute(s.store.pool())
-    .await
-    .unwrap();
+    decisions_are_recorded(&s).await;
     let mut empty = snapshot();
     empty["plans"][0]["collections"]["status"][6]["data"]["note"] = json!("");
     let (status, answer) = status_only(&s, "d2", empty).await;
@@ -381,13 +381,7 @@ async fn a_status_event_a_moved_state_or_a_note_alone_is_not_clean() {
 #[tokio::test]
 async fn a_card_without_a_source_time_takes_the_write_time_for_its_event_and_decision() {
     let s = with_untouched_plan().await;
-    sqlx::query(
-        "UPDATE schema_def SET body = json_set(body, '$.types.decision.behaviours',
-           json('[\"decision_on_done\"]')) WHERE project_id = 3 AND name = 'type'",
-    )
-    .execute(s.store.pool())
-    .await
-    .unwrap();
+    decisions_are_recorded(&s).await;
     let mut snap = snapshot();
     // S7's status and card documents carry no time at all.
     for collection in ["status", "cards"] {
@@ -417,14 +411,14 @@ async fn a_card_without_a_source_time_takes_the_write_time_for_its_event_and_dec
 #[tokio::test]
 async fn recorded_decisions_are_numbered_in_the_order_they_were_decided() {
     let s = with_untouched_plan().await;
-    for sql in [
-        "UPDATE schema_def SET body = json_set(body, '$.types.decision.behaviours',
-           json('[\"decision_on_done\"]')) WHERE project_id = 3 AND name = 'type'",
-        // S1 is a decision card too, done on 2026-01-05.
+    decisions_are_recorded(&s).await;
+    // S1 is a decision card too, done on 2026-01-05.
+    sqlx::query(
         "UPDATE card SET fields = json_set(fields, '$.type.name', 'decision') WHERE code = 'S1'",
-    ] {
-        sqlx::query(sql).execute(s.store.pool()).await.unwrap();
-    }
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
     // S7 comes after S1 in the plan but was decided earlier.
     let mut snap = snapshot();
     snap["plans"][0]["collections"]["status"][6]["data"]["updatedAt"] =

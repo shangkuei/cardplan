@@ -7,7 +7,7 @@
 //! is never sent again under another identity; the token itself is never stored. The
 //! session is `CARDPLAN_SESSION`, or `default`.
 //!
-//! A state file holds the claim id, the latest version of each key, the plan's workflow
+//! A state file holds the claim id, the latest version of each key, the card's workflow
 //! and at most one pending write. Every read, comparison and update happens inside the
 //! card's lock, and the file is written whole to a temporary file and renamed into place.
 

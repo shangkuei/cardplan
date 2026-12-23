@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::module::NOTE_MAX_LENGTH;
 use crate::schema::{Layer, SchemaDef, check_schema_name, token};
-use crate::workflow::Workflow;
+use crate::workflow::{PlanWorkflows, Workflow};
 
 /// The `format` a snapshot declares.
 pub const FORMAT: &str = "cardplan-artifact-snapshot/1";
@@ -60,8 +60,8 @@ pub struct PlanImport {
     pub slug: String,
     pub title: String,
     pub revision: Option<String>,
-    /// The built-in workflow its cards follow.
-    pub workflow: &'static str,
+    /// The built-in workflows its cards follow.
+    pub workflows: PlanWorkflows,
     pub preamble: Option<String>,
     pub op_preamble: Option<String>,
     /// Lanes in board order.
@@ -238,7 +238,8 @@ pub fn map(snapshot: &Value, plugins: &[&str]) -> Result<Import, Vec<Issue>> {
     if !cx.issues.is_empty() {
         return Err(cx.issues);
     }
-    let mapped: Vec<PlanImport> = mapped.into_iter().map(|(_, p)| p).collect();
+    let mut mapped: Vec<PlanImport> = mapped.into_iter().map(|(_, p)| p).collect();
+    database::follow_pr_workflow(&mut mapped);
     let (types, definition) = database::settings(&schema, &mapped);
     // The data schema's field names must not be the server's plugins' names either.
     if let Err(e) = SchemaDef::parse(&definition, Layer::Project, plugins) {
@@ -554,7 +555,7 @@ impl Cx {
             slug,
             title,
             revision,
-            workflow: "deferrable",
+            workflows: PlanWorkflows::from(Workflow::deferrable()),
             preamble: None,
             op_preamble: None,
             lanes: lanes.unwrap_or_default(),
