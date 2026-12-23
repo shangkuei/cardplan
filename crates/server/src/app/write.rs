@@ -1,5 +1,7 @@
 //! The single write path: every business write goes through [`App::write`].
 
+pub use crate::store::CLAIM_KEY;
+
 use super::secret::{Secret, claim_hash};
 use crate::store::{
     Base, Decision, Identity, Outcome, ReadPlan, Reject, Rejection, Route, Snapshot, StoreError,
@@ -9,9 +11,6 @@ use cardplan_core::module::Registry;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
-
-/// The response key that carries a claim id. Receipts never store it.
-pub const CLAIM_KEY: &str = "claimId";
 
 /// Committed writes kept for slow subscribers before they miss some.
 const PUBLISH_CAPACITY: usize = 1024;
