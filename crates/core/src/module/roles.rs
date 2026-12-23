@@ -161,12 +161,13 @@ impl Registry {
     }
 }
 
-/// The type of the field `name` of the module's own schema.
+/// The type of the field `name` of the module's own schema; a link or card reference field
+/// has none that a role could have.
 fn own_field(module: &dyn CardModule, name: &str) -> Option<FieldType> {
     let field = module.schema()?.fields.iter().find(|f| f.name == name)?;
     match field.ty {
         ModuleType::Plain(ty) => Some(ty),
-        ModuleType::LinkItems => None,
+        ModuleType::LinkItems | ModuleType::CardRef => None,
     }
 }
 

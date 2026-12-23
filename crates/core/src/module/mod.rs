@@ -10,7 +10,8 @@ mod type_config;
 use serde_json::{Map, Value};
 
 use crate::card::Card;
-use crate::schema::{DataSchema, FieldType, Role, valid_name};
+pub use crate::schema::valid_name;
+use crate::schema::{DataSchema, FieldType, Role};
 use crate::workflow::{RuleDef, StateClass, StateDef, TransitionDef, Workflow};
 
 pub(crate) use builtin::{NOTE_FIELD, PR_FIELD};
