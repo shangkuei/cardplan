@@ -771,7 +771,7 @@ async fn move_codes(sql: &str) -> (sqlx::SqlitePool, Result<(), sqlx::Error>) {
     files.sort();
     let at = files
         .iter()
-        .position(|p| p.ends_with("0007_card_code_module.sql"))
+        .position(|p| p.ends_with("0011_card_code_module.sql"))
         .unwrap();
     let run = async |sql: String| {
         sqlx::raw_sql(AssertSqlSafe(sql))

@@ -918,6 +918,7 @@ mod tests {
             state: "todo".into(),
             class: Some("open".into()),
             archived: false,
+            decides: false,
         };
         assert_eq!(card_of(&head).unwrap().code(), "A1");
         head.fields = json!({});
