@@ -15,6 +15,7 @@ askama = { version = "0.16.1", default-features = false, features = ["derive", "
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 cardplan-core = { path = "crates/core" }
 cardplan-plugin-cycle = { path = "crates/plugins/cycle" }
+cardplan-plugin-hierarchy = { path = "crates/plugins/hierarchy" }
 clap = { version = "4", features = ["derive"] }
 getrandom = "0.4"
 hmac = "0.13"

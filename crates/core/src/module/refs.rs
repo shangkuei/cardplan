@@ -1,4 +1,4 @@
-use super::ReadSpec;
+use super::{LinkedCard, ReadSpec};
 use crate::workflow::StateClass;
 
 /// A card around the written one, as a reference check sees it.
@@ -11,6 +11,17 @@ pub struct RefCard {
     pub class: Option<StateClass>,
     pub archived: bool,
     pub merged: bool,
+}
+
+impl RefCard {
+    /// The card as a refusal names it.
+    pub fn named(&self) -> LinkedCard {
+        LinkedCard {
+            card: self.id,
+            state: self.state.clone(),
+            kind: None,
+        }
+    }
 }
 
 /// The cards the written card reaches by following one card reference field.
