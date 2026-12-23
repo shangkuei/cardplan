@@ -310,16 +310,22 @@ impl TypeConfig {
         }
     }
 
-    /// Checks that `registry` has every plugin this layer lists. Issues name `plan`.
+    /// Checks that `registry` has every plugin this layer lists, and that a type lists what
+    /// its plugins require. Issues name `plan`.
     pub fn check_modules(&self, plan: Option<&str>, registry: &Registry) -> Result<(), Error> {
         let mut issues = Vec::new();
         for (name, def) in &self.types {
             for (i, module) in def.modules.iter().enumerate() {
-                if registry.plugin(module).is_none() {
-                    issues.push(issue(
-                        &format!("/types/{}/modules/{i}", token(name)),
-                        IncompatibleReason::UnknownModule(module.clone()),
-                    ));
+                let at = format!("/types/{}/modules/{i}", token(name));
+                let Some(plugin) = registry.plugin(module) else {
+                    let unknown = IncompatibleReason::UnknownModule(module.clone());
+                    issues.push(issue(&at, unknown));
+                    continue;
+                };
+                let required = plugin.requires().iter();
+                for r in required.filter(|r| registry.plugin(r).is_some() && !def.uses(r)) {
+                    let unlisted = IncompatibleReason::ModuleNotListed((*r).to_owned());
+                    issues.push(issue(&at, unlisted));
                 }
             }
         }
