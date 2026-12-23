@@ -51,9 +51,6 @@ impl CardModule for Sprint {
     fn schema(&self) -> Option<&ModuleSchema> {
         Some(&SPRINT)
     }
-    fn behaviours(&self) -> &'static [&'static str] {
-        &["carry_over"]
-    }
     fn index_paths(&self) -> &'static [&'static str] {
         &["sprint.key", "sprint.size", "sprint.tags"]
     }
@@ -164,12 +161,6 @@ async fn type_settings_list_registered_plugins() {
             json!({"schemas": ["extra"]}),
             "/types/code/modules",
             "module_removed",
-            "sprint",
-        ),
-        (
-            json!({"schemas": ["extra"], "behaviours": ["carry_over"]}),
-            "/types/code/behaviours/0",
-            "module_not_listed",
             "sprint",
         ),
     ]
@@ -339,7 +330,7 @@ async fn project_types_in_a_plan_file_compare_their_plugins() {
         ("w2", "[]", StatusCode::UNPROCESSABLE_ENTITY),
     ] {
         let file = format!(
-            "project_schemas:\n  type: {{version: 2, body: {{types: {{code: {{schemas: [extra], behaviours: [], modules: {modules}}}}}}}}}\n"
+            "project_schemas:\n  type: {{version: 2, body: {{types: {{code: {{schemas: [extra], modules: {modules}}}}}}}}}\n"
         );
         let (got, answer) = s
             .post_text("/api/v1/plans/demo/p1/apply", &s.owner, Some(key), &file)

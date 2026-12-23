@@ -1,11 +1,10 @@
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use super::links::Links;
 use super::schema::{AUDIT, LIFECYCLE, PLAN, TYPE, WORKFLOW};
 use super::{
-    CardModule, DECISION_ON_DONE, Effect, ModuleSchema, Operation, PR_ON_REVIEW, RECORD_DECISION,
-    REQUIRE_FIELD, ReadSpec, Reject, RulePlace, SettingsIssue, Source, WriteContext,
-    builtin_schema, known_settings, valid_name,
+    CardModule, Effect, ModuleSchema, Operation, RECORD_DECISION, REQUIRE_FIELD, ReadSpec, Reject,
+    RulePlace, SettingsIssue, Source, WriteContext, builtin_schema, known_settings, valid_name,
 };
 use crate::schema::RESERVED_NAMES;
 use crate::workflow::{RuleDef, StateClass, Workflow};
@@ -22,13 +21,6 @@ pub(super) fn modules() -> Vec<Box<dyn CardModule>> {
         Box::new(Decision),
     ]
 }
-
-/// The setting of `pr_on_review` that says from which stage on a card must have a PR, and
-/// its values: from the review states on (when it is not set), or only when done. Stages,
-/// not state names, so the check finds its states in every workflow.
-const PR_STAGE: &str = "stage";
-const FROM_REVIEW: &str = "review";
-const FROM_DONE: &str = "done";
 
 /// The settings of `require_field`.
 const FIELD: &str = "field";
@@ -140,23 +132,6 @@ impl CardModule for WorkflowModule {
     fn schema(&self) -> Option<&ModuleSchema> {
         Some(&WORKFLOW)
     }
-    fn behaviours(&self) -> &'static [&'static str] {
-        &[PR_ON_REVIEW]
-    }
-    fn check_settings(
-        &self,
-        _behaviour: &str,
-        settings: &Map<String, Value>,
-    ) -> Result<(), SettingsIssue> {
-        known_settings(settings, &[PR_STAGE])?;
-        match settings.get(PR_STAGE).map(Value::as_str) {
-            None | Some(Some(FROM_REVIEW | FROM_DONE)) => Ok(()),
-            _ => Err(SettingsIssue {
-                key: PR_STAGE.into(),
-                detail: "expected review or done".into(),
-            }),
-        }
-    }
     fn rules(&self) -> &'static [&'static str] {
         &[REQUIRE_FIELD]
     }
@@ -179,23 +154,7 @@ impl CardModule for WorkflowModule {
         }
     }
     fn check(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {
-        require_fields(ctx)?;
-        let Some(on) = ctx.behaviour(PR_ON_REVIEW) else {
-            return Ok(());
-        };
-        let from_done = on.settings.get(PR_STAGE).and_then(Value::as_str) == Some(FROM_DONE);
-        let needs_pr = |state: &str| {
-            ctx.workflow.class_of(state) == Some(StateClass::Done)
-                || !from_done && ctx.workflow.in_review(state)
-        };
-        let applies = ctx.op == Operation::Status
-            && ctx.source == Source::Normal
-            && !ctx.force
-            && (ctx.moves() || ctx.sent.contains(&PR_FIELD));
-        if applies && ctx.new.pr.is_none() && ctx.new.state.as_deref().is_some_and(needs_pr) {
-            return Err(Reject::new("workflow", "pr_required"));
-        }
-        Ok(())
+        require_fields(ctx)
     }
 }
 
@@ -254,9 +213,6 @@ impl CardModule for Decision {
     fn name(&self) -> &'static str {
         "decision"
     }
-    fn behaviours(&self) -> &'static [&'static str] {
-        &[DECISION_ON_DONE]
-    }
     fn rules(&self) -> &'static [&'static str] {
         &[RECORD_DECISION]
     }
@@ -282,8 +238,7 @@ impl CardModule for Decision {
     }
     fn on_change(&self, ctx: &WriteContext<'_>) -> Result<Vec<Effect>, Reject> {
         // The rule stands on every done state, so the class tells when it applies.
-        let by_rule = ctx.workflow.has_state_rule(RECORD_DECISION);
-        if !by_rule && ctx.behaviour(DECISION_ON_DONE).is_none() {
+        if !ctx.workflow.has_state_rule(RECORD_DECISION) {
             return Ok(vec![]);
         }
         match (ctx.was_done(), ctx.is_done()) {

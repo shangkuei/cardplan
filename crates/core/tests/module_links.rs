@@ -15,7 +15,7 @@ fn types() -> TypeConfig {
     TypeConfig::parse(
         &json!({"types": {
             "code": {"finish_targets": ["decide"]},
-            "decide": {"behaviours": ["decision_on_done"]},
+            "decide": {},
             "plain": {},
             "solo": {"finish_targets": []}
         }}),

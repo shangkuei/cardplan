@@ -75,7 +75,7 @@ pub async fn plan<S: ReadStore>(
         None => Value::Null,
     };
     let mut out = detail_json(&detail, cards["cards"].take(), code);
-    out["stats"] = super::stats::stats(store, &set, plan_id).await?.json();
+    out["stats"] = super::stats::stats(store, plan_id).await?.json();
     Ok(Ok(out))
 }
 

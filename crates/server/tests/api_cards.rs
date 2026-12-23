@@ -4,7 +4,7 @@ mod common;
 
 use axum::http::StatusCode;
 use cardplan_server::store::AdminStore;
-use common::{SESSION, Server, server};
+use common::{SESSION, Server, follow, server};
 use serde_json::{Value, json};
 
 /// The fixture plus `extra.model` and `extra.n` marked x-indexed, and in p1: A2 (waits on
@@ -219,11 +219,11 @@ async fn card_reads_follow_the_read_scope() {
 }
 
 #[tokio::test]
-async fn one_card_shows_what_it_blocks_and_its_behaviours() {
+async fn one_card_shows_what_it_blocks_and_who_handles_it() {
     let s = cards().await;
     sqlx::query(
         r#"UPDATE schema_def SET body = '{"types": {"code": {"schemas": ["extra"],
-             "behaviours": ["pr_on_review"]}, "op": {"schemas": []}}}' WHERE name = 'type'"#,
+             "handled_by": "session"}, "op": {"schemas": []}}}' WHERE name = 'type'"#,
     )
     .execute(s.store.pool())
     .await
@@ -235,7 +235,7 @@ async fn one_card_shows_what_it_blocks_and_its_behaviours() {
     assert!(card.get("readiness").is_none() && card.get("waits_on").is_none());
     // A2 waits on A1 through a start link; A3's merge is not a block.
     assert_eq!(card["blocks"], json!([{"ref": "demo/A2", "kind": "start"}]));
-    assert_eq!(card["behaviours"], json!(["pr_on_review"]));
+    assert_eq!(card["handled_by"], "session");
     let (status, card) = s.get("/api/v1/cards/demo/A2", &s.owner).await;
     assert_eq!(status, StatusCode::OK, "{card}");
     // A4 links to A2 through a finish link but is archived, so it blocks nothing.
@@ -265,7 +265,7 @@ async fn one_card_shows_what_it_blocks_and_its_behaviours() {
     assert_eq!(card["blocks"], json!([]));
     let (status, card) = s.get("/api/v1/cards/demo/O1", &s.owner).await;
     assert_eq!(status, StatusCode::OK, "{card}");
-    assert_eq!(card["behaviours"], json!([]));
+    assert_eq!(card["handled_by"], "owner");
     // Query parameters are refused.
     let (status, err) = s.get("/api/v1/cards/demo/A1?full=1", &s.owner).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
@@ -392,10 +392,9 @@ async fn a_filter_on_a_schema_that_does_not_merge_is_not_indexed() {
 #[tokio::test]
 async fn a_done_decision_card_blocks_until_its_decision_is_valid() {
     let s = cards().await;
+    follow(&s, 1, "op", "deferrable-decide").await;
     for sql in [
-        r#"UPDATE schema_def SET body = '{"types": {"code": {"schemas": ["extra"]},
-             "op": {"schemas": [], "behaviours": ["decision_on_done"]}}}' WHERE name = 'type'"#,
-        r#"UPDATE card SET fields = json_set(fields, '$.workflow.state', 'merged') WHERE code = 'O1'"#,
+        r#"UPDATE card SET fields = json_set(fields, '$.workflow.state', 'done') WHERE code = 'O1'"#,
         r#"UPDATE card SET fields = json_set(fields, '$.links.items',
              json('[{"to": 1, "kind": "start"}, {"to": 6, "kind": "finish"}]')) WHERE code = 'A2'"#,
     ] {
@@ -483,7 +482,7 @@ async fn type_settings_that_do_not_parse_leave_reads_up() {
     assert_eq!(card["blocks"], json!([{"ref": "demo/A2", "kind": "start"}]));
     let (status, card) = s.get("/api/v1/cards/demo/B1", &s.owner).await;
     assert_eq!(status, StatusCode::OK, "{card}");
-    assert_eq!(card["behaviours"], json!([]));
+    assert_eq!(card["handled_by"], json!(null));
     assert_eq!(card["blocks"], Value::Null);
     let (status, list) = s.get("/api/v1/plans/demo/p2/cards", &s.owner).await;
     assert_eq!(status, StatusCode::OK, "{list}");

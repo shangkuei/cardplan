@@ -153,20 +153,12 @@ pub enum IncompatibleReason {
     CardsDoNotConform(Vec<String>),
     /// A type that has cards is missing from new type settings.
     TypeInUse,
-    /// The behaviours of a type that has cards, or their settings, changed.
-    BehavioursChanged,
     /// A type that has cards no longer applies this data schema.
     SchemaRemoved(String),
     /// Existing finish links leave the new `finish_targets`; lists the source cards.
     LinksDoNotConform(Vec<String>),
-    /// A type turns on a behaviour no registered module provides.
-    UnknownBehaviour(String),
-    /// A behaviour's module refuses one of its settings; says what is wrong.
-    BadSetting(String),
     /// A type's `modules` names a plugin that is not registered.
     UnknownModule(String),
-    /// A type turns on a behaviour of this plugin without listing the plugin.
-    ModuleNotListed(String),
     /// A type that has cards no longer lists this plugin.
     ModuleRemoved(String),
 }

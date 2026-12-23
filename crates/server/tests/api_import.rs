@@ -75,6 +75,11 @@ async fn a_snapshot_imports_every_card_with_its_state_note_time_and_links() {
             .any(|r| r["reason"] == "status_missing" && r["card"] == "T1"),
         "{answer}"
     );
+    let (_, plan) = s.get("/api/v1/plans/seed/main", &s.owner).await;
+    assert_eq!(
+        plan["plan"]["workflows"],
+        json!({"default": "deferrable", "code": "deferrable-pr"})
+    );
 
     let (status, card) = s.get("/api/v1/cards/seed/S2", &s.owner).await;
     assert_eq!(status, StatusCode::OK, "{card}");

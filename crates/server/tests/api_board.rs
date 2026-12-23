@@ -5,7 +5,7 @@ mod common;
 
 use axum::http::StatusCode;
 use cardplan_server::store::AdminStore;
-use common::{SESSION, Server, server};
+use common::{SESSION, Server, follow, server};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 
@@ -67,11 +67,13 @@ async fn setup() -> Server {
         card(11, "B2", 2, "code", "todo", &starts(&[1])),
         card(12, "C1", 4, "code", "todo", "{}"),
     ];
+    follow(&s, 1, "code", "merge-pr").await;
+    follow(&s, 1, "decide", "deferrable-decide").await;
     let mut sql = vec![
         r#"UPDATE schema_def SET body = '{"types": {
-             "code": {"schemas": ["extra"], "behaviours": ["pr_on_review"]},
+             "code": {"schemas": ["extra"], "handled_by": "session"},
              "op": {"schemas": []},
-             "decide": {"schemas": [], "behaviours": ["decision_on_done"]}}}'
+             "decide": {"schemas": []}}}'
            WHERE name = 'type'"#
             .to_owned(),
         "INSERT INTO plan (id, project_id, slug, title, workflow_id, status, created_at, updated_at)
@@ -292,7 +294,7 @@ async fn a_plan_with_bad_type_settings_sends_its_cards_to_no_one() {
     let (_, next) = s.get("/api/v1/next", &s.owner).await;
     let b1 = &next["cards"][5];
     assert_eq!(b1["code"], "B1", "{next}");
-    assert_eq!((&b1["who"], &b1["decide"]), (&Value::Null, &Value::Null));
+    assert_eq!((&b1["who"], &b1["decide"]), (&Value::Null, &json!(false)));
     let (_, agent) = s.get("/api/v1/next?who=agent", &s.owner).await;
     assert_eq!(codes(&agent["cards"]), ["A4", "A1", "A5"]);
 }
@@ -419,7 +421,7 @@ async fn plans_count_their_cards_by_readiness() {
 }
 
 #[tokio::test]
-async fn bad_stored_data_counts_as_unknown_and_bad_type_settings_as_ready() {
+async fn bad_stored_data_counts_as_unknown_and_bad_type_settings_change_nothing() {
     let s = setup().await;
     // A state outside the workflow and a start link to no card of the project.
     let rows = [
@@ -444,7 +446,7 @@ async fn bad_stored_data_counts_as_unknown_and_bad_type_settings_as_ready() {
     let (_, plan) = s.get("/api/v1/plans/demo/p1", &s.owner).await;
     assert_eq!(plan["stats"]["unknown"], 2, "{plan}");
     assert_eq!(plan["stats"]["to_decide"], 1, "{plan}");
-    // Type settings for p1 that do not parse: D1 is no longer known as a decision.
+    // Type settings for p1 that do not parse: the workflow still tells D1 is a decision.
     sqlx::query(
         "INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at)
            VALUES (1, 1, 'type', '{\"types\": 3}', 1, 't')",
@@ -455,7 +457,7 @@ async fn bad_stored_data_counts_as_unknown_and_bad_type_settings_as_ready() {
     let (_, plan) = s.get("/api/v1/plans/demo/p1", &s.owner).await;
     assert_eq!(
         (&plan["stats"]["to_decide"], &plan["stats"]["ready"]),
-        (&json!(0), &json!(5)),
+        (&json!(1), &json!(4)),
         "{plan}"
     );
 }

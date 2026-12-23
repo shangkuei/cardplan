@@ -17,7 +17,7 @@ use cardplan_core::module::{
     self, LinkEnd, LinkGraph, Operation, RefReads, Registry, TypeConfig, Writer,
 };
 use cardplan_core::schema::DataSchema;
-use cardplan_core::workflow::{PlanWorkflows, Workflow};
+use cardplan_core::workflow::Workflow;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -353,13 +353,6 @@ impl ImportLogic<'_> {
         let next_plan = snapshot.next_plan_id.ok_or("no plan id read")?;
         let next_card = snapshot.next_card_id.ok_or("no card id read")?;
         let next_decision = snapshot.next_decision_id.ok_or("no decision id read")?;
-        let workflow = Workflow::deferrable();
-        // The mapping gives every plan the deferrable workflow; the states are checked
-        // against it.
-        if let Some(plan) = import.plans.iter().find(|p| p.workflow != workflow.name()) {
-            return Err(format!("plan {} has workflow {}", plan.slug, plan.workflow));
-        }
-
         // The settings first: the data schema, then the type settings that apply it.
         let rows = [
             SchemaRow {
@@ -414,8 +407,9 @@ impl ImportLogic<'_> {
             .collect();
         let codes: BTreeMap<i64, &str> = ids.iter().map(|(c, id)| (*id, *c)).collect();
         let mut ends = Vec::new();
-        for (_, card) in &order {
-            ends.push(end_of(ids[card.code.as_str()], card, &workflow)?);
+        for (i, card) in &order {
+            let workflow = import.plans[*i].workflows.of(Some(&card.type_name));
+            ends.push(end_of(ids[card.code.as_str()], card, workflow)?);
         }
         let no_refs = RefReads::none(&self.registry.reads(Operation::Create));
         let graph = LinkGraph {
@@ -443,7 +437,6 @@ impl ImportLogic<'_> {
             .map(|id| types_of(&refs, Some(*id)))
             .collect::<Result<_, _>>()?;
         let mut type_schemas: BTreeMap<(i64, String), Vec<DataSchema>> = BTreeMap::new();
-        let follows = PlanWorkflows::from(workflow.clone());
         for (n, (i, card)) in order.iter().enumerate() {
             let plan_id = plan_ids[*i];
             let plan = &import.plans[*i];
@@ -467,7 +460,7 @@ impl ImportLogic<'_> {
                 writer,
                 project_id,
                 plan_id,
-                workflows: &follows,
+                workflows: &plan.workflows,
                 types,
                 plan: &settings,
                 // The project is empty: no decision is stored yet.
@@ -541,6 +534,7 @@ impl ImportLogic<'_> {
                 .iter()
                 .map(|(k, v)| (k.clone(), Value::from(*v)))
                 .collect();
+            let workflow = plan.workflows.of(Some(&card.type_name));
             let state = card
                 .state
                 .clone()
@@ -621,7 +615,11 @@ fn plan_changes(
     plan: &PlanImport,
     next_decision: &mut i64,
 ) -> Vec<Change> {
-    let workflows = WorkflowNames::from([(DEFAULT.to_owned(), plan.workflow.to_owned())]);
+    let own = plan.workflows.types.iter().map(|(ty, w)| (ty.as_str(), w));
+    let workflows: WorkflowNames = std::iter::once((DEFAULT, &plan.workflows.default))
+        .chain(own)
+        .map(|(ty, w)| (ty.to_owned(), w.name().to_owned()))
+        .collect();
     let mut changes = vec![
         Change::InsertPlan {
             id,

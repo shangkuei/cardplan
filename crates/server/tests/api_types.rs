@@ -40,7 +40,7 @@ fn seeded() -> Value {
 async fn an_owner_adds_types_at_both_layers() {
     let s = server().await;
     let mut types = seeded();
-    types["task"] = json!({"schemas": ["extra"], "behaviours": ["pr_on_review"],
+    types["task"] = json!({"schemas": ["extra"], "handled_by": "session",
                            "preamble": "op_preamble", "finish_targets": ["op"]});
     let (status, answer) = s.put_types("type", "w1", types, 1).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
@@ -91,49 +91,39 @@ async fn an_owner_adds_types_at_both_layers() {
 }
 
 #[tokio::test]
-async fn a_behaviour_setting_is_listed_and_applies_to_the_types_cards() {
+async fn who_handles_a_type_is_listed_and_shown_on_its_cards() {
     let s = server().await;
-    let on = json!([{"name": "pr_on_review", "settings": {"stage": "done"}}]);
     let mut types = seeded();
-    types["task"] = json!({"behaviours": on});
-    types["plain"] = json!({"behaviours": ["pr_on_review"]});
+    types["task"] = json!({"handled_by": "session"});
     let (status, answer) = s.put_types("type", "w1", types, 1).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let (_, list) = s.get("/api/v1/schemas/demo/plans/p1", &s.owner).await;
-    let listed = list["schemas"].as_array().unwrap().iter();
-    let config = listed.clone().find(|e| e["kind"] == "config").unwrap();
+    let mut listed = list["schemas"].as_array().unwrap().iter();
+    let config = listed.find(|e| e["kind"] == "config").unwrap();
     let types = &config["definition"]["types"];
-    assert_eq!(types["task"]["behaviours"], on);
-    assert_eq!(types["plain"]["behaviours"], json!(["pr_on_review"]));
+    assert_eq!(types["task"]["handled_by"], "session");
+    assert_eq!(types["op"]["handled_by"], "owner");
 
-    let post = async |path: &str, key: &str, body: Value| {
-        let path = format!("/api/v1/{path}");
-        s.send("POST", &path, Some(&s.owner), Some(key), Some(body))
-            .await
-    };
-    let new = json!({"code": "T1", "title": "T", "fields": {"type": {"name": "task"}}});
-    let (status, answer) = post("plans/demo/p1/cards", "w2", new).await;
-    assert_eq!(status, StatusCode::CREATED, "{answer}");
-    let to = |state: &str, pr: Value, version: u64| json!({"to": state, "pr": pr, "ifVersion": {"workflow": version}});
-    for (key, state, version) in [("w3", "doing", 1), ("w4", "review", 2)] {
-        let body = to(state, json!(null), version);
-        let (status, answer) = post("cards/demo/T1/status", key, body).await;
-        assert_eq!(status, StatusCode::OK, "{answer}");
+    for (code, ty, by) in [("T1", "task", "session"), ("T2", "op", "owner")] {
+        let new = json!({"code": code, "title": "T", "fields": {"type": {"name": ty}}});
+        let uri = "/api/v1/plans/demo/p1/cards";
+        let (status, answer) = s
+            .send(
+                "POST",
+                uri,
+                Some(&s.owner),
+                Some(&format!("n{code}")),
+                Some(new),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+        let (_, card) = s.get(&format!("/api/v1/cards/demo/{code}"), &s.owner).await;
+        assert_eq!(card["handled_by"], by);
+        let (_, prime) = s
+            .get(&format!("/api/v1/cards/demo/{code}/prime"), &s.owner)
+            .await;
+        assert_eq!(prime["handled_by"], by);
     }
-    let finish = |pr: Value| to("merged", pr, 3);
-    let (status, err) = post("cards/demo/T1/status", "w5", finish(json!(null))).await;
-    assert_eq!(
-        (status, &err["code"]),
-        (StatusCode::UNPROCESSABLE_ENTITY, &json!("pr_required")),
-        "{err}"
-    );
-    let (status, answer) = post("cards/demo/T1/status", "w6", finish(json!(12))).await;
-    assert_eq!(status, StatusCode::OK, "{answer}");
-
-    let (_, card) = s.get("/api/v1/cards/demo/T1", &s.owner).await;
-    assert_eq!(card["behaviours"], json!(["pr_on_review"]));
-    let (_, prime) = s.get("/api/v1/cards/demo/T1/prime", &s.owner).await;
-    assert_eq!(prime["behaviours"], json!(["pr_on_review"]));
 }
 
 #[tokio::test]
@@ -232,7 +222,7 @@ async fn layers_never_share_a_type_name() {
 }
 
 #[tokio::test]
-async fn settings_name_only_known_schemas_and_behaviours() {
+async fn settings_name_only_known_schemas_and_handlers() {
     let s = server().await;
     for (types, reason, path) in [
         (
@@ -241,14 +231,14 @@ async fn settings_name_only_known_schemas_and_behaviours() {
             "/types/code/schemas/1",
         ),
         (
-            json!({"code": {"schemas": ["extra"], "behaviours": ["fly"]}, "op": {}}),
-            "unknown_behaviour",
-            "/types/code/behaviours/0",
+            json!({"code": {"schemas": ["extra"], "handled_by": "robot"}, "op": {}}),
+            "malformed",
+            "/types/code/handled_by",
         ),
         (
-            json!({"x": {"behaviours": [{"name": "pr_on_review", "settings": {"when": "x"}}]}}),
-            "bad_setting",
-            "/types/x/behaviours/0/settings/when",
+            json!({"x": {"behaviours": ["pr_on_review"]}}),
+            "unsupported_keyword",
+            "/types/x/behaviours",
         ),
         (
             json!({"code": {"schemas": "extra"}}),
@@ -290,11 +280,6 @@ async fn types_with_cards_keep_their_rules() {
     for (code, reason, path) in [
         (json!(null), "type_in_use", "/types/code"),
         (
-            json!({"schemas": ["extra"], "behaviours": ["pr_on_review"]}),
-            "behaviours_changed",
-            "/types/code/behaviours",
-        ),
-        (
             json!({"schemas": []}),
             "schema_removed",
             "/types/code/schemas",
@@ -316,8 +301,9 @@ async fn types_with_cards_keep_their_rules() {
         let (got, at, _) = first_issue(&err);
         assert_eq!((got, at), (reason, path), "{err}");
     }
-    // Optional schemas and a new preamble are fine, and `op` has no cards.
-    let types = json!({"code": {"schemas": ["loose", "extra"], "preamble": "preamble"}});
+    // Optional schemas, a new preamble and a new handler are fine, and `op` has no cards.
+    let types = json!({"code": {"schemas": ["loose", "extra"], "preamble": "preamble",
+                                "handled_by": "session"}});
     let (status, err) = s.put_types("type", "w2", types, 1).await;
     assert_eq!(status, StatusCode::OK, "{err}");
 }
@@ -463,19 +449,6 @@ async fn plan_types_with_cards_keep_their_rules() {
             &json!("p1")
         )
     );
-    let (status, err) = s
-        .put_types(
-            "plans/p1/type",
-            "w4",
-            json!({"pt": {"finish_targets": null, "behaviours": ["pr_on_review"]}}),
-            1,
-        )
-        .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
-    assert_eq!(
-        first_issue(&err),
-        ("behaviours_changed", "/types/pt/behaviours", &json!("p1"))
-    );
     // A new indexed schema on the plan type reindexes its cards.
     s.sql(
         r#"INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at)
@@ -614,9 +587,9 @@ async fn more_refusals_name_their_scope() {
             "/types/x/schemas/0",
         ),
         (
-            json!({"behaviours": ["fly"]}),
-            "unknown_behaviour",
-            "/types/x/behaviours/0",
+            json!({"handled_by": "robot"}),
+            "malformed",
+            "/types/x/handled_by",
         ),
     ] {
         let (status, err) = s.put_types("plans/p1/type", "w3", json!({"x": x}), 1).await;

@@ -7,7 +7,7 @@ use super::project::plans;
 use super::status::types_of;
 use super::token::Caller;
 use crate::store::{CardHead, PlanRow, ReadStore, SchemaRow, StoreError};
-use cardplan_core::module::{Behaviour, DECISION_ON_DONE, LinkKind, PR_ON_REVIEW};
+use cardplan_core::module::{HandledBy, LinkKind};
 use cardplan_core::readiness::Readiness;
 use cardplan_core::workflow::StateClass;
 use serde_json::{Value, json};
@@ -16,9 +16,9 @@ use std::collections::{BTreeSet, HashMap};
 /// Who a card that can start goes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Who {
-    /// The owner: cards whose type lacks `pr_on_review` (ops, decisions).
+    /// The owner: cards whose type the owner handles.
     You,
-    /// A session: cards whose type has `pr_on_review`.
+    /// A session: cards whose type a session handles.
     Agent,
 }
 
@@ -52,7 +52,7 @@ struct Seen<'a> {
     ready: Option<Readiness>,
     /// `None` when the plan's type settings do not parse (logged) or do not define the
     /// card's type.
-    behaviours: Option<&'a [Behaviour]>,
+    handled_by: Option<HandledBy>,
 }
 
 impl Seen<'_> {
@@ -83,16 +83,16 @@ impl Seen<'_> {
 /// The cards of every active plan `caller` reads, project by project, with the cards
 /// their links name (`others`, by project, so a link resolves only within its card's
 /// project), the plans the caller reads in each project (`None` for
-/// all), lane orders and type behaviours.
+/// all), lane orders and who handles each type.
 struct Sweep {
     plans: Vec<PlanRow>,
     heads: Vec<CardHead>,
     others: HashMap<i64, HashMap<i64, CardHead>>,
     readable: HashMap<String, Option<Vec<i64>>>,
     lanes: HashMap<i64, HashMap<String, i64>>,
-    /// Behaviours by plan and type; a plan whose type settings do not parse has no entry,
-    /// and neither has a type its settings do not define.
-    behaviours: HashMap<i64, HashMap<String, Vec<Behaviour>>>,
+    /// Who handles the cards, by plan and type; a plan whose type settings do not parse has
+    /// no entry, and neither has a type its settings do not define.
+    handled_by: HashMap<i64, HashMap<String, HandledBy>>,
 }
 
 async fn sweep<S: ReadStore>(store: &S, caller: &Caller) -> Result<Sweep, StoreError> {
@@ -105,7 +105,7 @@ async fn sweep<S: ReadStore>(store: &S, caller: &Caller) -> Result<Sweep, StoreE
     let mut heads = Vec::new();
     let mut readable_of = HashMap::new();
     let mut lanes = HashMap::new();
-    let mut behaviours = HashMap::new();
+    let mut handled_by = HashMap::new();
     let mut others = HashMap::new();
     let mut first = 0;
     let projects: BTreeSet<&str> = plans.iter().map(|p| p.project.as_str()).collect();
@@ -125,10 +125,10 @@ async fn sweep<S: ReadStore>(store: &S, caller: &Caller) -> Result<Sweep, StoreE
                             continue;
                         }
                         if let Some(d) = types.get(&card.type_name) {
-                            on.insert(card.type_name.clone(), d.behaviours.clone());
+                            on.insert(card.type_name.clone(), d.handled_by);
                         }
                     }
-                    behaviours.insert(plan.id, on);
+                    handled_by.insert(plan.id, on);
                 }
                 // Bad type settings leave who a card goes to unknown; the cards still show.
                 Err(m) => eprintln!(
@@ -153,7 +153,7 @@ async fn sweep<S: ReadStore>(store: &S, caller: &Caller) -> Result<Sweep, StoreE
         others,
         readable: readable_of,
         lanes,
-        behaviours,
+        handled_by,
     })
 }
 
@@ -187,18 +187,18 @@ impl Sweep {
             let lane_ord = lane
                 .and_then(|l| self.lanes.get(&plan.id)?.get(l).copied())
                 .unwrap_or(i64::MAX);
-            let behaviours = self
-                .behaviours
+            let handled_by = self
+                .handled_by
                 .get(&plan.id)
                 .and_then(|types| types.get(&head.type_name))
-                .map(Vec::as_slice);
+                .copied();
             out.push(Seen {
                 head,
                 plan,
                 plan_ord,
                 lane_ord,
                 ready,
-                behaviours,
+                handled_by,
             });
         }
         out
@@ -244,13 +244,15 @@ pub async fn next<S: ReadStore>(
                 .push(s.head);
         }
     }
-    let has = |s: &Seen, b: &str| s.behaviours.map(|on| on.iter().any(|x| x.name == b));
     let mut ready: Vec<(&Seen, Option<Who>, usize)> = seen
         .iter()
         .filter(|s| s.ready == Some(Readiness::Ready))
         .filter(|s| phase.is_none_or(|p| s.phase() == Some(p)))
         .map(|s| {
-            let to = has(s, PR_ON_REVIEW).map(|agent| if agent { Who::Agent } else { Who::You });
+            let to = s.handled_by.map(|by| match by {
+                HandledBy::Session => Who::Agent,
+                HandledBy::Owner => Who::You,
+            });
             let unlocks = sources
                 .get(&(s.head.project_id, s.head.id))
                 .map_or(0, |list| {
@@ -278,10 +280,7 @@ pub async fn next<S: ReadStore>(
             card["phase"] = s.phase().map_or(Value::Null, Value::from);
             card["type"] = Value::from(s.head.type_name.clone());
             card["who"] = to.map_or(Value::Null, |w| Value::from(w.as_str()));
-            card["decide"] = match s.head.decides {
-                true => Value::from(true),
-                false => has(s, DECISION_ON_DONE).map_or(Value::Null, Value::from),
-            };
+            card["decide"] = Value::from(s.head.decides);
             card["unlocks"] = Value::from(unlocks);
             card
         })

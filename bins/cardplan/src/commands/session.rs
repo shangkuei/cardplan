@@ -258,7 +258,7 @@ fn epoch_seconds(at: &str) -> Option<i64> {
 }
 
 /// Primes `card`: reads it with the claim id kept for it (`claim` wins when given), keeps
-/// the versions and the plan's workflow it answers, and drops the kept claim id once the
+/// the versions and the card's workflow it answers, and drops the kept claim id once the
 /// card is no longer claimed. Answers the server's JSON plus `pending`: the summary of
 /// the write still to be sent again for this card, or null; and a warning for each key
 /// the server answered lower than kept (its data was likely reset or rolled back).
@@ -389,15 +389,10 @@ pub fn prime_text(primed: &Value) -> String {
         field("/plan/workflow"),
         field("/plan/done_state")
     ));
-    let behaviours: Vec<String> = list("/behaviours").into_iter().map(output::cell).collect();
     out.push_str(&format!(
-        "type: {}  behaviours: {}\n",
+        "type: {}  handled by: {}\n",
         field("/card/fields/type/name"),
-        if behaviours.is_empty() {
-            "-".into()
-        } else {
-            behaviours.join(", ")
-        }
+        field("/handled_by")
     ));
     let claimed = if primed.pointer("/card/fields/workflow/claimed") == Some(&Value::Bool(true)) {
         match primed.pointer("/card/fields/workflow/claimed_at") {

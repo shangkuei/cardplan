@@ -381,7 +381,7 @@ struct Out {
 
 /// The project's own schema layers must hold what the file's `project_schemas` holds:
 /// the same definition or a compatible superset of it, and for the type settings, every
-/// type of the file with the same schemas, modules, behaviours and finish targets.
+/// type of the file with the same schemas, modules, `handled_by` and finish targets.
 /// Versions and preambles are not compared. Anything else is 422 `schema_mismatch`,
 /// listing each difference.
 fn check_project_schemas(snapshot: &Snapshot, value: &Value) -> Result<(), Reject> {
@@ -429,7 +429,7 @@ fn check_project_schemas(snapshot: &Snapshot, value: &Value) -> Result<(), Rejec
                     Some(h)
                         if set(&h.schemas) != set(&def.schemas)
                             || set(&h.modules) != set(&def.modules)
-                            || !h.same_behaviours(def)
+                            || h.handled_by != def.handled_by
                             || targets(&h.finish_targets) != targets(&def.finish_targets) =>
                     {
                         Some("differs")
