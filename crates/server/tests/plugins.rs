@@ -245,6 +245,27 @@ async fn a_plan_layer_field_may_not_take_a_plugins_name() {
 }
 
 #[tokio::test]
+async fn type_settings_list_what_a_plugin_requires() {
+    let needs = |name, others| Box::new(Needs(name, others)) as Box<dyn CardModule>;
+    let s = server_with(vec![needs("alpha", &["beta"]), needs("beta", &[])]).await;
+    let write = async |key: &str, modules: serde_json::Value| {
+        let code = json!({"schemas": ["extra"], "modules": modules});
+        let types = json!({"types": {"code": code, "op": {"schemas": []}}});
+        let body = json!({"definition": types, "ifVersion": 1});
+        s.put("/api/v1/schemas/demo/type", &s.owner, key, body)
+            .await
+    };
+    let (status, err) = write("w1", json!(["alpha"])).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    let issue = json!({
+        "path": "/types/code/modules/0", "reason": "module_not_listed", "detail": "beta",
+    });
+    assert_eq!(err["detail"]["issues"], json!([issue]), "{err}");
+    let (status, answer) = write("w2", json!(["alpha", "beta"])).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+}
+
+#[tokio::test]
 async fn type_settings_may_not_list_a_plugins_name() {
     let s = server_with(vec![plugin("shout")]).await;
     let (status, err) = s
