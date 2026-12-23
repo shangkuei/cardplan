@@ -1,8 +1,8 @@
 SELECT pl.id, p.slug, pl.slug, pl.title,
        (SELECT json_group_object(m.type, m.name)
-          FROM (SELECT 'default' AS type, w.name
+          FROM (SELECT 'default' AS type, substr(w.name, instr(w.name, '/') + 1) AS name
                 UNION ALL
-                SELECT pw.type, o.name
+                SELECT pw.type, substr(o.name, instr(o.name, '/') + 1)
                   FROM plan_workflow pw JOIN workflow o ON o.id = pw.workflow_id
                  WHERE pw.plan_id = pl.id) m), pl.status, pl.version, pl.created_at,
        pl.updated_at

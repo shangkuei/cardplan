@@ -145,8 +145,10 @@ pub struct PlanWorkflowRows {
 /// A workflow as stored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkflowRows {
-    /// Workflow name.
+    /// Workflow name, as clients give it.
     pub name: String,
+    /// Its version; a built-in stays at 1.
+    pub version: i64,
     /// States in display order.
     pub states: Vec<StateRow>,
     /// Transitions.
@@ -256,6 +258,8 @@ pub struct ReadPlan {
     pub card_plans: bool,
     /// Whether to load the workflows of the route card's plan (or the route's plan).
     pub workflows: bool,
+    /// Whether to load the workflows the route's project defines.
+    pub project_workflows: bool,
     /// Whether to load the lanes and phases of the route card's plan (or the route's plan).
     pub plan_settings: bool,
     /// Whether to check which loaded cards hold a valid decision.
@@ -408,6 +412,8 @@ pub struct Snapshot {
     pub incoming: Vec<Edge>,
     /// The workflows of the route card's plan (or the route's plan), when asked for.
     pub workflows: Option<PlanWorkflowRows>,
+    /// The workflows the route's project defines, by name, when asked for.
+    pub project_workflows: Vec<WorkflowRows>,
     /// The lane keys of the route card's plan (or the route's plan) in display order,
     /// when asked for.
     pub lanes: Vec<String>,
@@ -567,6 +573,8 @@ pub enum Change {
         /// Indexed data and plugin field paths.
         indexed: Vec<String>,
     },
+    /// Adds a workflow to the route's project (owner only).
+    InsertWorkflow(WorkflowRows),
     /// Insert a plan into the route's project. Only owners and web writes may add plans.
     InsertPlan {
         /// Id, from [`Snapshot::next_plan_id`].
@@ -906,6 +914,8 @@ pub enum Constraint {
     FindingOrdTaken,
     /// Group key in a dimension.
     GroupKeyTaken,
+    /// Workflow name in a project.
+    WorkflowNameTaken,
     /// Reserved number.
     ReservationTaken,
     /// Token binding.
@@ -928,6 +938,7 @@ impl Constraint {
             Self::DecisionOrdTaken => "decision_ord_taken",
             Self::FindingOrdTaken => "finding_ord_taken",
             Self::GroupKeyTaken => "group_key_taken",
+            Self::WorkflowNameTaken => "workflow_name_taken",
             Self::ReservationTaken => "reservation_taken",
             Self::TokenScopeTaken => "token_scope_taken",
             Self::MilestoneDepExists => "milestone_dep_exists",

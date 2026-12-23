@@ -9,6 +9,7 @@ use cardplan_server::store::{
     CardEvent, CardGroup, CardHead, Edge, InboxRow, IndexRow, PlanDecision, PlanDetail,
     PlanFinding, PlanMilestone, PlanRow, PlanWorkflowRows, ProjectRow, ProjectSchemas, ReadStore,
     Reads, RecentEvent, ReservationRow, SqliteRead, SqliteStore, StoreError, TokenRow,
+    WorkflowRows,
 };
 use common::server;
 use serde_json::json;
@@ -106,6 +107,10 @@ impl ReadStore for Interleaving {
     }
     async fn workflows(&self, plan: i64) -> Result<PlanWorkflowRows, StoreError> {
         self.inner.workflows(plan).await
+    }
+
+    async fn project_workflows(&self, project: i64) -> Result<Vec<WorkflowRows>, StoreError> {
+        self.inner.project_workflows(project).await
     }
     async fn preambles(&self, plan: i64) -> Result<(Option<String>, Option<String>), StoreError> {
         self.inner.preambles(plan).await

@@ -5,8 +5,8 @@
 
 use cardplan_core::card::Card;
 use cardplan_core::module::{
-    CardModule, ModuleField, ModuleSchema, ModuleType, Operation, ReadSpec, RefCard, Reject,
-    WriteContext,
+    CardModule, ModuleField, ModuleSchema, ModuleType, Operation, ReadSpec, RefCard, RefReads,
+    Reject, WriteContext,
 };
 use cardplan_core::workflow::StateClass;
 use serde_json::Value;
@@ -81,7 +81,7 @@ impl CardModule for Hierarchy {
 
         let (was, is) = (in_sight(ctx.stored), in_sight(ctx.card));
         let opens = is && !ctx.is_done() && (!was || ctx.was_done());
-        if let Some(parent) = parent.filter(|p| (set || opens) && (p.archived || p.merged)) {
+        if let Some(parent) = parent.filter(|p| (set || opens) && closed(p)) {
             return Err(Reject::new(NAME, "hierarchy.parent_closed")
                 .with_cards(vec![parent.named()])
                 .with_detail("the parent is archived or merged; bring it back, or name another"));
@@ -102,6 +102,12 @@ impl CardModule for Hierarchy {
         }
         Ok(())
     }
+
+    /// A card does not open again under a closed parent.
+    fn stays_done(&self, refs: &RefReads) -> bool {
+        let above = refs.ancestors(PATH);
+        above.and_then(|a| a.cards.first()).is_some_and(closed)
+    }
 }
 
 /// The parent the stored card has. One held by a card whose type did not list the plugin
@@ -110,6 +116,11 @@ fn parent_of(ctx: &WriteContext<'_>) -> Option<i64> {
     let listed = ctx.old.type_name.as_deref().and_then(|t| ctx.types.get(t));
     listed.filter(|t| t.uses(NAME))?;
     ctx.stored.live(NAME)?.get(PARENT)?.as_i64()
+}
+
+/// A parent that takes no unfinished card.
+fn closed(parent: &RefCard) -> bool {
+    parent.archived || parent.merged
 }
 
 /// Neither archived nor merged.

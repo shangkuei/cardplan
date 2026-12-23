@@ -1,6 +1,7 @@
 //! What a session reads about its card: `prime` and the composed opening prompt.
 
 use super::card::{Around, around, bad_card, card_json, class, link_json, load, merged, reserved};
+use super::refs;
 use super::secret::{claim_hash, hex};
 use super::status::{card_of, data_schemas, end_of, types_of, workflow_in};
 use super::token::Caller;
@@ -148,11 +149,31 @@ pub async fn prime<S: ReadStore>(
     let active = class(&head).is_ok_and(|c| c == StateClass::Active);
     let theirs = !(session && active && !holds);
     // A done card that links to an archived card that is not closed may not leave the
-    // done class: the write answers `card_archived`.
-    let stuck = link_targets(&head, LinkKind::Start)
+    // done class: the write answers `card_archived`. A module may refuse it too.
+    let mut stuck = link_targets(&head, LinkKind::Start)
         .chain(link_targets(&head, LinkKind::Finish))
         .filter_map(|id| others.get(&id))
         .any(|t| t.archived && !merged(t) && class(t).is_ok_and(|c| c != StateClass::Done));
+    // The modules whose checks run on the card.
+    let shown = |m: &&dyn CardModule| {
+        registry.plugin(m.name()).is_none()
+            || m.every_type()
+            || def.as_ref().is_some_and(|d| d.uses(m.name()))
+    };
+    // Read only for a card that some move takes out of the done class.
+    let done = |s: &str| workflow.class_of(s) == Some(StateClass::Done);
+    let mut states = workflow.states().iter();
+    if !stuck
+        && writable
+        && done(&head.state)
+        && states.any(|s| !done(&s.key) && workflow.transition(&head.state, &s.key).is_some())
+    {
+        let refs = refs::followed(store, registry, &head).await?;
+        stuck = registry
+            .modules()
+            .filter(shown)
+            .any(|m| m.stays_done(&refs));
+    }
     let allowed_next = match (&ready, writable && theirs) {
         (Some(ready), true) => {
             let moves = allowed_next(&workflow, &head.state, ready, !gates.is_empty(), session);
@@ -183,11 +204,6 @@ pub async fn prime<S: ReadStore>(
         "decisions": decisions,
         "allowed_next": allowed_next,
     });
-    let shown = |m: &&dyn CardModule| {
-        registry.plugin(m.name()).is_none()
-            || m.every_type()
-            || def.as_ref().is_some_and(|d| d.uses(m.name()))
-    };
     let modules: Map<String, Value> = registry
         .modules()
         .filter(shown)

@@ -479,6 +479,7 @@ impl ApplyLogic<'_> {
         out: &mut Out,
     ) -> Result<(), Reject> {
         let empty = Map::new();
+        let own = &work.project_workflows.clone();
         let sent = match f.get("plan") {
             Some(v) => object(v, "/plan", &PLAN_KEYS)?,
             None => &empty,
@@ -492,9 +493,9 @@ impl ApplyLogic<'_> {
                         .map(|(ty, name)| (ty.clone(), Value::from(name.as_str())))
                         .collect();
                     all.extend(sent.clone());
-                    scalar_setting(&mut next, plan, key, &Value::Object(all), "/plan")?;
+                    scalar_setting(&mut next, plan, key, &Value::Object(all), "/plan", own)?;
                 }
-                _ => scalar_setting(&mut next, plan, key, value, "/plan")?,
+                _ => scalar_setting(&mut next, plan, key, value, "/plan", own)?,
             }
         }
         let key_of = |a: &Section, b: &Section| a.key == b.key;
@@ -947,6 +948,8 @@ impl WriteLogic for ApplyLogic<'_> {
                 .and_then(Value::as_array)
                 .is_some_and(|c| !c.is_empty())
         });
+        let workflows =
+            (f.as_ref().and_then(|f| f.get("plan"))).is_some_and(|p| p.get("workflows").is_some());
         // The numbers the cards name, to find the ones taken already.
         let numbers = f
             .as_ref()
@@ -980,6 +983,7 @@ impl WriteLogic for ApplyLogic<'_> {
                 project_plans: true,
                 next_card_id: cards,
                 workflows: true,
+                project_workflows: workflows,
                 decisions: cards,
                 plan_reserved: cards,
                 plan_recorded: cards,

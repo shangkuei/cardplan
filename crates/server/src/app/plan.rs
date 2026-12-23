@@ -161,6 +161,13 @@ const SETTINGS: [&str; 11] = [
     "links",
 ];
 
+/// The keys a plan edit takes.
+fn body_keys() -> Vec<&'static str> {
+    let mut keys = SETTINGS.to_vec();
+    keys.push("ifVersion");
+    keys
+}
+
 /// Edits the settings of the route's plan (owner): body `{ifVersion: {plan: N}, …}` with
 /// any of [`SETTINGS`]; see [`PlanLogic`]. Answers 200 with the plan's version.
 pub async fn edit<S: WriteStore>(
@@ -472,11 +479,13 @@ pub(super) fn stored_settings(stored: &PlanDetail) -> PlanSettings {
 }
 
 /// The workflows at `path`: `{default: name, <type>: name}`, whole. A name is a built-in
-/// workflow, or the one the type already follows; a type left out follows the default.
+/// workflow, one of the project's (`own`), or the one the type already follows; a type
+/// left out follows the default.
 pub(super) fn workflows_setting(
     value: &Value,
     path: &str,
     stored: Option<&WorkflowNames>,
+    own: &[WorkflowRows],
 ) -> Result<WorkflowNames, Reject> {
     let Value::Object(map) = value else {
         return Err(invalid(path, "expected a workflow name by type"));
@@ -490,7 +499,9 @@ pub(super) fn workflows_setting(
     let builtins = Workflow::builtins();
     let known = |ty: &str, name: &str| {
         let follows = stored.and_then(|s| s.get(ty).or_else(|| s.get(DEFAULT)));
-        builtins.iter().any(|w| w.name() == name) || follows.is_some_and(|w| w == name)
+        builtins.iter().any(|w| w.name() == name)
+            || own.iter().any(|w| w.name == name)
+            || follows.is_some_and(|w| w == name)
     };
     map.iter()
         .map(|(ty, name)| {
@@ -502,7 +513,7 @@ pub(super) fn workflows_setting(
                 Some(name) if known(ty, name) => Ok((ty.clone(), name.to_owned())),
                 _ => Err(invalid(
                     &at,
-                    "expected a built-in workflow, or the one the type follows",
+                    "expected a built-in workflow or one of the project's",
                 )),
             }
         })
@@ -511,14 +522,15 @@ pub(super) fn workflows_setting(
 
 /// The types whose cards, in `states` by type and state, do not fit the workflow `next`
 /// gives them: it must have each state in the same class, and record decisions as the
-/// stored one does.
+/// stored one does. `own` holds the project's workflows.
 pub(super) fn locked_types(
     stored: &PlanWorkflowRows,
+    own: &[WorkflowRows],
     next: &WorkflowNames,
     states: &[(String, String)],
 ) -> Result<BTreeSet<String>, String> {
     let rows = std::iter::once(&stored.default).chain(stored.types.iter().map(|(_, r)| r));
-    let rows: Vec<&WorkflowRows> = rows.collect();
+    let rows: Vec<&WorkflowRows> = rows.chain(own).collect();
     let mut locked = BTreeSet::new();
     for (ty, state) in states {
         let old = workflow_in(stored, ty)?;
@@ -546,7 +558,8 @@ pub(super) fn locked_types(
 pub(super) fn check_workflows(snapshot: &Snapshot, next: &WorkflowNames) -> Result<(), Reject> {
     let stored = snapshot.workflows.as_ref();
     let stored = stored.ok_or_else(|| bug("a plan edit without its workflows"))?;
-    let locked = locked_types(stored, next, &snapshot.plan_use.states).map_err(|m| bug(&m))?;
+    let own = &snapshot.project_workflows;
+    let locked = locked_types(stored, own, next, &snapshot.plan_use.states).map_err(|m| bug(&m))?;
     if locked.is_empty() {
         return Ok(());
     }
@@ -562,6 +575,7 @@ pub(super) fn scalar_setting(
     key: &str,
     value: &Value,
     prefix: &str,
+    own: &[WorkflowRows],
 ) -> Result<(), Reject> {
     let same = match key {
         "title" => same_text(Some(value), Some(&stored.row.title)),
@@ -586,7 +600,7 @@ pub(super) fn scalar_setting(
         "preamble" => next.preamble = long_text(value, &path, MAX_LONG_TEXT)?,
         "op_preamble" => next.op_preamble = long_text(value, &path, MAX_LONG_TEXT)?,
         "workflows" => {
-            next.workflows = workflows_setting(value, &path, Some(&stored.row.workflows))?;
+            next.workflows = workflows_setting(value, &path, Some(&stored.row.workflows), own)?;
         }
         _ => {}
     }
@@ -618,7 +632,7 @@ pub(super) fn changed_settings(next: &PlanSettings, stored: &PlanDetail) -> Vec<
 }
 
 impl WriteLogic for PlanLogic {
-    fn plan_reads(&self, base: &Base, _: &WriteRequest) -> ReadPlan {
+    fn plan_reads(&self, base: &Base, request: &WriteRequest) -> ReadPlan {
         // A write refused before the body needs no reads.
         if base.auth.scope == Scope::Session || base.plan_archived {
             return ReadPlan::default();
@@ -626,6 +640,8 @@ impl WriteLogic for PlanLogic {
         ReadPlan {
             plan_edit: true,
             workflows: true,
+            project_workflows: body(request, &body_keys())
+                .is_ok_and(|b| b.contains_key("workflows")),
             ..ReadPlan::default()
         }
     }
@@ -638,13 +654,12 @@ impl WriteLogic for PlanLogic {
         if base.plan_archived {
             return Err(plan_archived());
         }
-        let mut allowed = SETTINGS.to_vec();
-        allowed.push("ifVersion");
-        let b = body(request, &allowed)?;
+        let b = body(request, &body_keys())?;
         let stored = snapshot
             .plan
             .as_ref()
             .ok_or_else(|| bug("a plan edit without its plan"))?;
+        let own = &snapshot.project_workflows;
         let mut next = stored_settings(stored);
         for (key, value) in &b {
             let path = format!("/{key}");
@@ -652,7 +667,7 @@ impl WriteLogic for PlanLogic {
                 "lanes" => next.lanes = Some(sections_of(value, &path, &stored.lanes)?),
                 "phases" => next.phases = Some(sections_of(value, &path, &stored.phases)?),
                 "links" => next.links = Some(links_of(value, &path, &stored.links)?),
-                _ => scalar_setting(&mut next, stored, key, value, "")?,
+                _ => scalar_setting(&mut next, stored, key, value, "", own)?,
             }
         }
         let current = stored.row.version;

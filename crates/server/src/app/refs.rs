@@ -4,7 +4,7 @@
 use super::card::merged;
 use super::status::types_of;
 use crate::store::index::card_ref;
-use crate::store::{CardHead, ReadPlan, RefStart, SchemaRow, Snapshot};
+use crate::store::{CardHead, ReadPlan, ReadStore, RefStart, SchemaRow, Snapshot, StoreError};
 use cardplan_core::module::{
     Ancestors, ModuleType, Operation, ReadSpec, RefCard, RefReads, Referrers, Registry, TypeConfig,
 };
@@ -178,6 +178,46 @@ pub(super) fn answers(registry: &Registry, ops: &[Operation], snapshot: &Snapsho
         ReadSpec::ReferrersByPath { path } => found(&snapshot.referrers, path),
         _ => None,
     })
+}
+
+/// The references a status write of the stored card `head` follows, read outside a write.
+/// Cards that name it are not read.
+pub(super) async fn followed<S: ReadStore>(
+    store: &S,
+    registry: &Registry,
+    head: &CardHead,
+) -> Result<RefReads, StoreError> {
+    let specs = specs(registry, &[Operation::Status]);
+    let (mut known, mut chains) = (BTreeMap::new(), Vec::new());
+    for spec in &specs {
+        let ReadSpec::AncestorsByPath { path } = spec else {
+            continue;
+        };
+        let (mut at, mut chain) = (head.id, Vec::new());
+        loop {
+            let rows = store.index_of(at).await?;
+            let named = rows.iter().find(|r| r.path == *path);
+            let Some(id) = named.and_then(|r| r.value.parse::<i64>().ok()) else {
+                break;
+            };
+            if chain.contains(&id) {
+                break;
+            }
+            let found = store.cards_by_ids(head.project_id, &[id]).await?;
+            let Some(card) = found.first() else { break };
+            known.insert(id, seen(card));
+            chain.push(id);
+            at = id;
+        }
+        chains.push((*path, chain));
+    }
+    Ok(build(&specs, &known, Some(head.id), |spec| match spec {
+        ReadSpec::AncestorsByPath { path } => {
+            let chain = chains.iter().find(|(p, _)| *p == path);
+            chain.map(|(_, ids)| ids.clone())
+        }
+        _ => None,
+    }))
 }
 
 /// The reads of `specs` for the card `written`, `None` for a new one: `ids` gives the

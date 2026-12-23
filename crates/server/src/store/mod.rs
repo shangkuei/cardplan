@@ -475,6 +475,11 @@ pub trait ReadStore: Send + Sync {
         &self,
         plan: i64,
     ) -> impl Future<Output = Result<PlanWorkflowRows, StoreError>> + Send;
+    /// The workflows the project `project` defines, by name.
+    fn project_workflows(
+        &self,
+        project: i64,
+    ) -> impl Future<Output = Result<Vec<WorkflowRows>, StoreError>> + Send;
     /// The plan's two shared opening texts, `(preamble, op_preamble)`.
     fn preambles(
         &self,
