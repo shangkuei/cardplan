@@ -952,6 +952,11 @@ fn prepare(
             }
         }
     }
+    if let Some(stored) = &card.stored {
+        refs::keep_dangling(registry, &mut card.fields, stored, |id| {
+            codes.contains_key(&id)
+        });
+    }
     refs::to_ids(registry, &mut card.fields, |code| ids.get(code).copied()).map_err(|path| {
         invalid(
             &format!("{}{path}", card.at),

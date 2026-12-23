@@ -184,7 +184,7 @@ pub enum ReadSpec {
     /// (`<name>.<field>`, one of its index paths) from the written card's value after the
     /// write, within the project.
     AncestorsByPath { path: &'static str },
-    /// The cards of the project, not archived and not merged, whose value at the module's
+    /// The other cards of the project, not archived and not merged, whose value at the module's
     /// own card reference field `path` is the written card.
     ReferrersByPath { path: &'static str },
 }

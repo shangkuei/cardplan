@@ -512,3 +512,43 @@ async fn a_card_above_or_below_has_the_class_its_types_workflow_gives() {
         assert_eq!(w.last(), seen(Operation::Content, &above, &below));
     }
 }
+
+#[tokio::test]
+async fn a_card_that_names_itself_is_not_below_itself_on_any_route() {
+    let w = world().await;
+    refused(&w.up("A1", json!("A1")).await, "tree.loop");
+    assert_eq!(w.last(), seen(Operation::Content, &["1 open"], &[]));
+    let file = "cards:\n  - {code: A1, fields: {tree: {up: A1}}}\n";
+    refused(&w.apply(file).await, "tree.loop");
+    assert_eq!(w.last(), seen(Operation::Content, &["1 open"], &[]));
+
+    // One stored before the plugin refused it: the write that clears it sees no card below.
+    sqlx::raw_sql(
+        "UPDATE card SET fields = json_set(fields, '$.tree', json('{\"_v\":1,\"up\":1}')) WHERE id = 1;
+         INSERT INTO card_index (card_id, path, value) VALUES (1, 'tree.up', '1')",
+    )
+    .execute(w.s.store.pool())
+    .await
+    .unwrap();
+    let (status, answer) = w.up("A1", Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(w.last(), seen(Operation::Content, &[], &[]));
+}
+
+#[tokio::test]
+async fn an_export_with_a_reference_to_no_card_applies_with_no_change() {
+    let w = world().await;
+    sqlx::query(
+        "UPDATE card SET fields = json_set(fields, '$.tree', json('{\"_v\":1,\"up\":99}')) WHERE id = 1",
+    )
+    .execute(w.s.store.pool())
+    .await
+    .unwrap();
+    let uri = "/api/v1/plans/demo/p1/export";
+    let (_, _, bytes) = w.s.get_raw(uri, &w.s.owner).await;
+    let file = String::from_utf8(bytes).unwrap();
+    assert!(file.contains("up: null"), "{file}");
+    let (status, answer) = w.apply(&file).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["changes"]["cards"]["changed"], json!([]), "{answer}");
+}

@@ -19,7 +19,9 @@ pub struct Ancestors {
     /// The field, as in [`ReadSpec::AncestorsByPath`].
     pub path: String,
     /// The card the write leaves in the field, then the card that one names, and so on.
-    /// Stops before a card it already holds; the written card itself may be in it.
+    /// Stops before a card it already holds. The written card itself may be in it, to tell
+    /// a loop: read its state and marks from the write context, not here.
+    /// A reference that a module changes in `on_change` is not followed.
     pub cards: Vec<RefCard>,
 }
 
@@ -38,7 +40,7 @@ impl Ancestors {
 pub struct Referrers {
     /// The field, as in [`ReadSpec::ReferrersByPath`].
     pub path: String,
-    /// By id, without the archived and merged ones.
+    /// By id, without the archived and merged ones and the written card itself.
     pub cards: Vec<RefCard>,
 }
 

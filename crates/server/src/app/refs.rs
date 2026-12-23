@@ -53,6 +53,26 @@ pub(super) fn to_ids(
     Ok(())
 }
 
+/// Takes out of the fields a plan file sends for the stored card `head` each null that
+/// stands for a reference to a card that is not `known`: the export writes one as null, so
+/// it is no change.
+pub(super) fn keep_dangling(
+    registry: &Registry,
+    sent: &mut Map<String, Value>,
+    head: &CardHead,
+    known: impl Fn(i64) -> bool,
+) {
+    for (plugin, field) in ref_fields(registry) {
+        let dangling =
+            stored_at(Some(head), &format!("{plugin}.{field}")).is_some_and(|id| !known(id));
+        let group = sent.get_mut(plugin).and_then(Value::as_object_mut);
+        if let Some(group) = group.filter(|g| dangling && g.get(field).is_some_and(Value::is_null))
+        {
+            group.remove(field);
+        }
+    }
+}
+
 /// Turns the ids in the plugin group `name` of a card read into what `shown` makes of
 /// them.
 pub(super) fn to_codes(
@@ -152,17 +172,20 @@ pub(super) fn answers(registry: &Registry, ops: &[Operation], snapshot: &Snapsho
         let ids = read.iter().find(|(p, _)| p == path);
         ids.map(|(_, ids)| ids.clone())
     };
-    build(&specs, &known, |spec| match spec {
+    let written = snapshot.base.card.as_ref().map(|c| c.id);
+    build(&specs, &known, written, |spec| match spec {
         ReadSpec::AncestorsByPath { path } => found(&snapshot.ref_chains, path),
         ReadSpec::ReferrersByPath { path } => found(&snapshot.referrers, path),
         _ => None,
     })
 }
 
-/// The reads of `specs`: `ids` gives the cards of each, and `known` holds them.
+/// The reads of `specs` for the card `written`, `None` for a new one: `ids` gives the
+/// cards of each, and `known` holds them.
 fn build(
     specs: &[ReadSpec],
     known: &BTreeMap<i64, RefCard>,
+    written: Option<i64>,
     ids: impl Fn(ReadSpec) -> Option<Vec<i64>>,
 ) -> RefReads {
     let mut out = RefReads::default();
@@ -177,7 +200,7 @@ fn build(
             ReadSpec::ReferrersByPath { path } => out.referrers.push(Referrers {
                 path: (*path).to_owned(),
                 cards: cards
-                    .filter(|c| !c.archived && !c.merged)
+                    .filter(|c| !c.archived && !c.merged && Some(c.id) != written)
                     .cloned()
                     .collect(),
             }),
@@ -282,7 +305,7 @@ impl Graph {
 
     /// The reads of card `id`.
     pub(super) fn answers(&self, id: i64) -> RefReads {
-        build(&self.specs, &self.known, |spec| match spec {
+        build(&self.specs, &self.known, Some(id), |spec| match spec {
             ReadSpec::AncestorsByPath { path } => {
                 let (to, mut chain) = (&self.to[path], Vec::new());
                 let mut next = to.get(&id);
