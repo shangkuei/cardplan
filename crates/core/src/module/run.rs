@@ -107,8 +107,10 @@ impl Registry {
             .filter(|(m, rules)| used(*m) || m.every_type() || !rules.is_empty())
             .collect();
 
+        let provided = def.map(|d| self.role_schemas(d)).unwrap_or_default();
+        let roles: Vec<&DataSchema> = write.data.iter().copied().chain(&provided).collect();
         let before = draft.clone();
-        let candidate = context(write, &before, &old, &new);
+        let candidate = context(write, &before, &old, &new, &roles);
         for (module, rules) in &checking {
             let ctx = WriteContext { rules, ..candidate };
             module.check(&ctx).map_err(|r| self.refused(*module, r))?;
@@ -141,7 +143,7 @@ impl Registry {
         }
 
         // The head holds only the title and checked fields, so `new` still fits the draft.
-        let last = context(write, &draft, &old, &new);
+        let last = context(write, &draft, &old, &new, &roles);
         for (module, rules) in &checking {
             let ctx = WriteContext { rules, ..last };
             module
@@ -220,6 +222,7 @@ fn context<'a>(
     card: &'a Card,
     old: &'a CardHead,
     new: &'a CardHead,
+    roles: &'a [&'a DataSchema],
 ) -> WriteContext<'a> {
     WriteContext {
         op: write.op,
@@ -236,6 +239,7 @@ fn context<'a>(
         stored_workflow: write.stored_workflow,
         types: write.types,
         data: write.data,
+        roles,
         plan: write.plan,
         decisions: write.decisions,
         groups: write.groups,

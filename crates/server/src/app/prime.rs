@@ -68,8 +68,10 @@ pub async fn prime<S: ReadStore>(
     let merged_schemas = applied_schemas(&rows, &head, def.as_ref());
     let schemas_ok = merged_schemas.is_ok();
     let schemas = merged_schemas.unwrap_or_default();
+    let provided = def.as_ref().map(|d| registry.role_schemas(d));
+    let provided = provided.unwrap_or_default();
     let roles: Map<String, Value> = card
-        .roles(&schemas.iter().collect::<Vec<_>>())
+        .roles(&schemas.iter().chain(&provided).collect::<Vec<_>>())
         .into_iter()
         .map(|(role, value)| (role.as_str().to_owned(), value))
         .collect();
@@ -221,6 +223,7 @@ pub async fn prime<S: ReadStore>(
 /// `None`).
 pub async fn prompt<S: ReadStore>(
     store: &S,
+    registry: &Registry,
     caller: &Caller,
     project: &str,
     code: &str,
@@ -240,7 +243,8 @@ pub async fn prompt<S: ReadStore>(
         .map_err(|m| bad_card(&head, &m))
         .ok();
     let def = types.as_ref().and_then(|t| t.get(&head.type_name));
-    let schemas = applied_schemas(&rows, &head, def).unwrap_or_default();
+    let mut schemas = applied_schemas(&rows, &head, def).unwrap_or_default();
+    schemas.extend(def.map(|d| registry.role_schemas(d)).unwrap_or_default());
     let (preamble, op_preamble) = store.preambles(head.plan_id).await?;
     let preambles = Preambles {
         preamble: preamble.as_deref(),

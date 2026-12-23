@@ -5,7 +5,7 @@ use super::status::{card_of, data_schemas, types_of};
 use crate::store::{Change, Reject, SchemaRow, Snapshot};
 use cardplan_core::error::Error;
 use cardplan_core::module::{FinishLink, Registry, TypeConfig, TypeUse};
-use cardplan_core::schema::{DataSchema, check_type_roles};
+use cardplan_core::schema::DataSchema;
 use serde_json::Value;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
@@ -175,7 +175,8 @@ pub(super) fn decide(
         return refuse(e);
     }
 
-    // Each role at most once per type, in every scope the layer reaches.
+    // Each role at most once per type, and each one a plugin needs, in every scope the
+    // layer reaches.
     let scopes: Vec<Option<i64>> = match plan {
         Some(p) => vec![Some(p)],
         None => std::iter::once(None)
@@ -185,14 +186,21 @@ pub(super) fn decide(
     for scope in scopes {
         let types = types_of(&after, scope)?;
         let was = types_of(&rows, scope)?;
-        for (name, def) in types.iter() {
-            // A type whose schema list stays keeps the roles it had.
-            if was.get(name).is_some_and(|w| w.schemas == def.schemas) {
+        // The other layer's types are not this write's to refuse.
+        for (name, def) in types.iter().filter(|(n, _)| new.get(n).is_some()) {
+            // A type whose schemas and modules stay keeps the roles it had, but a schema may
+            // have given up one that its modules need.
+            let same = (was.get(name))
+                .is_some_and(|w| w.schemas == def.schemas && w.modules == def.modules);
+            if same && def.modules.is_empty() {
                 continue;
             }
             let merged = data_schemas(&after, scope, &defined(&after, &def.schemas))?;
-            let refs: Vec<&DataSchema> = merged.iter().collect();
-            if let Err(e) = check_type_roles(&refs) {
+            let checked = match same {
+                true => Ok(()),
+                false => registry.check_role_providers(def, &merged),
+            };
+            if let Err(e) = checked.and_then(|()| registry.check_needed_roles(name, def, &merged)) {
                 return refuse(with_plan(e, scope));
             }
         }

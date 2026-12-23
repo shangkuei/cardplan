@@ -2,6 +2,7 @@ mod builtin;
 mod links;
 mod refs;
 mod registry;
+mod roles;
 mod run;
 mod schema;
 mod type_config;
@@ -9,7 +10,8 @@ mod type_config;
 use serde_json::{Map, Value};
 
 use crate::card::Card;
-use crate::schema::DataSchema;
+pub use crate::schema::valid_name;
+use crate::schema::{DataSchema, FieldType, Role};
 use crate::workflow::{RuleDef, StateClass, StateDef, TransitionDef, Workflow};
 
 pub(crate) use builtin::{NOTE_FIELD, PR_FIELD};
@@ -59,6 +61,29 @@ pub trait CardModule: Send + Sync + 'static {
     /// `every_type` or a workflow rule runs on a card whose type does not list it. Built-in
     /// modules are always there; a plugin may name them for the record.
     fn requires(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// The roles a plugin defines, each named `<plugin>.<name>`, with the type of the fields
+    /// that may have it. A role keeps its type for good, as data schemas may hold it.
+    fn roles(&self) -> &'static [(&'static str, FieldType)] {
+        &[]
+    }
+
+    /// The roles this module gives its own fields, as (role, field), each once: built-in
+    /// roles or ones a plugin defines. In one type, a role has one provider: a module or a
+    /// data schema field with `x-role`.
+    fn provides(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+
+    /// The roles a plugin reads with [`WriteContext::role`], whoever provides them. Type
+    /// settings that list it are refused when nothing in the type does. A data schema may
+    /// still give a role up later, and settings stored before the plugin came to need a role
+    /// are not checked again, so the role can be without a value then, as it can where
+    /// `every_type` or a workflow rule runs the checks on a card whose type does not list
+    /// the plugin.
+    fn needs(&self) -> &'static [&'static str] {
         &[]
     }
 
@@ -381,6 +406,8 @@ pub struct WriteContext<'a> {
     /// the rules of the state it leaves the card in, entered or not, then those of the
     /// transition it takes. An import takes no transition.
     pub rules: &'a [&'a RuleDef],
+    /// `data`, then the roles the card's modules provide.
+    pub(crate) roles: &'a [&'a DataSchema],
     pub writer: Writer<'a>,
     /// The workflow of the card's type, as the write leaves it.
     pub workflow: &'a Workflow,
@@ -406,6 +433,20 @@ pub struct WriteContext<'a> {
     pub refs: &'a RefReads,
 }
 
+/// `value` with its whole floats as integers, where they fit.
+fn whole(value: Value) -> Value {
+    match value {
+        Value::Array(items) => items.into_iter().map(whole).collect(),
+        Value::Number(ref n) if n.is_f64() => match n.as_f64() {
+            Some(f) if f.fract() == 0.0 && f >= -(2f64.powi(63)) && f < 2f64.powi(63) => {
+                Value::from(f as i64)
+            }
+            _ => value,
+        },
+        _ => value,
+    }
+}
+
 impl<'a> WriteContext<'a> {
     /// Whether the stored card was in a done state.
     pub fn was_done(&self) -> bool {
@@ -415,6 +456,17 @@ impl<'a> WriteContext<'a> {
     /// Whether the write leaves the card in a done state.
     pub fn is_done(&self) -> bool {
         done(self.new, self.workflow)
+    }
+
+    /// The value `card` (this write's `stored` or `card`) has for `role`, whichever field
+    /// of its new type provides it, so `stored` may show no value when the write changes
+    /// the type. `None` when that is empty, when nothing provides the role, and for a name
+    /// that is no role. Whole numbers come as integers, however they are stored (`9.0` as
+    /// `9`), so `as_i64` reads any that fits.
+    pub fn role(&self, card: &Card, role: &str) -> Option<Value> {
+        card.roles(self.roles)
+            .remove(&Role::parse(role)?)
+            .map(whole)
     }
 
     /// Whether the write moves the card to another state.
@@ -512,11 +564,4 @@ fn value_rows(path: &str, value: &Value) -> Vec<IndexRow> {
 #[derive(Debug, Clone, Copy)]
 pub struct ReadView<'a> {
     pub card: &'a Card,
-}
-
-/// Module and type names: `[a-z][a-z0-9_]*`.
-pub fn valid_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_lowercase())
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }

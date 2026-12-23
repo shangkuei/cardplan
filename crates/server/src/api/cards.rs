@@ -350,9 +350,16 @@ pub async fn prompt<S: Store>(
     let run = async {
         let (read, caller) = reader(&app, &headers).await?;
         query(raw, &[])?;
-        let text = session_read::prompt(&read, &caller, &project, &code, app.public_url())
-            .await?
-            .map_err(ApiError::from)?;
+        let text = session_read::prompt(
+            &read,
+            app.registry(),
+            &caller,
+            &project,
+            &code,
+            app.public_url(),
+        )
+        .await?
+        .map_err(ApiError::from)?;
         let kind = [(header::CONTENT_TYPE, "text/plain; charset=utf-8")];
         Ok::<_, ApiError>((kind, text).into_response())
     };
