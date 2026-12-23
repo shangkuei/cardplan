@@ -6,7 +6,7 @@ use super::super::refs;
 use super::super::schema::undefined_refusal;
 use super::super::status::{
     bug, card_of, data_schemas, end_of, error_detail, field_invalid, indexed_paths, types_of,
-    workflows_of,
+    with_kind, workflows_of,
 };
 use super::super::write::App;
 use super::{ACTOR, issue, refused, reject};
@@ -419,7 +419,7 @@ fn detail(error: &StatusError, snapshot: &Snapshot) -> Value {
             let cards: Vec<Value> = r
                 .cards
                 .iter()
-                .map(|c| json!({"ref": code(c.card), "state": c.state, "kind": c.kind.as_str()}))
+                .map(|c| with_kind(json!({"ref": code(c.card), "state": c.state}), c))
                 .collect();
             let mut out = json!({"code": r.code, "message": r.detail, "cards": cards});
             if !r.path.is_empty() {

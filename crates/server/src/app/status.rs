@@ -372,6 +372,14 @@ pub(super) fn edge_of(e: &Edge) -> Result<module::Edge, String> {
     })
 }
 
+/// `shown`, a card a refusal names, with the kind of the link that ties it in, if any.
+pub(super) fn with_kind(mut shown: Value, card: &LinkedCard) -> Value {
+    if let Some(kind) = card.kind {
+        shown["kind"] = Value::from(kind.as_str());
+    }
+    shown
+}
+
 /// Card ids as `project/CODE` references, from the loaded cards. Cards in plans the
 /// caller cannot read show only that they are hidden and how they are linked.
 pub(super) struct Refs<'a> {
@@ -407,17 +415,14 @@ impl Refs<'_> {
                     self.cards.iter().find(|h| h.id == c.card).ok_or_else(|| {
                         format!("refusal names card {} that is not loaded", c.card)
                     })?;
-                let kind = c.kind.as_str();
-                Ok(match self.plans {
-                    Some(plans) if !plans.contains(&head.plan_id) => {
-                        json!({"hidden": true, "kind": kind})
-                    }
+                let shown = match self.plans {
+                    Some(plans) if !plans.contains(&head.plan_id) => json!({"hidden": true}),
                     _ => json!({
                         "ref": format!("{}/{}", self.project, head.code),
                         "state": c.state,
-                        "kind": kind,
                     }),
-                })
+                };
+                Ok(with_kind(shown, c))
             })
             .collect()
     }
@@ -701,7 +706,7 @@ impl StatusLogic<'_> {
                 event
                     .skipped_gates
                     .iter()
-                    .map(|c| json!({"card": c.card, "state": c.state, "kind": c.kind.as_str()}))
+                    .map(|c| json!({"card": c.card, "state": c.state, "kind": c.kind.map(LinkKind::as_str)}))
                     .collect(),
             );
         }

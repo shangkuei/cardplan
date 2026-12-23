@@ -5,7 +5,9 @@ use super::hooks::{groups_of, reads_groups, writer_of};
 use super::plan::{MAX_LONG_TEXT, long_text, sections_of, short_text};
 use super::project::{valid_slug, valid_title};
 use super::schema::TYPE;
-use super::status::{bug, data_schemas, error_detail, field_invalid, indexed_paths, types_of};
+use super::status::{
+    bug, data_schemas, error_detail, field_invalid, indexed_paths, types_of, with_kind,
+};
 use super::write::App;
 use crate::store::{
     Base, CardRef, Change, DEFAULT, Decision, EventRow, Outcome, PlanSettings, ReadPlan, Reject,
@@ -503,7 +505,9 @@ impl ImportLogic<'_> {
                             let cards: Vec<Value> = r
                                 .cards
                                 .iter()
-                                .map(|c| json!({"ref": code(&c.card), "state": c.state, "kind": c.kind.as_str()}))
+                                .map(|c| {
+                                    with_kind(json!({"ref": code(&c.card), "state": c.state}), c)
+                                })
                                 .collect();
                             let path: Vec<&str> = r.path.iter().map(code).collect();
                             json!({"code": r.code, "message": r.detail, "cards": cards, "path": path})
