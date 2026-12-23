@@ -14,14 +14,15 @@ use crate::store::{
 use cardplan_core::module::{self, REQUIRE_FIELD, Registry, builtin_schema};
 use cardplan_core::workflow::{RuleDef, Workflow};
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 
 /// The most states and transitions a workflow may have.
 const MAX_STATES: usize = 50;
-const MAX_TRANSITIONS: usize = 500;
+const MAX_TRANSITIONS: usize = 200;
 
 /// The most rules a state or transition may have.
-const MAX_RULES: usize = 20;
+const MAX_RULES: usize = 10;
 
 /// The most workflows a project may define.
 const MAX_WORKFLOWS: usize = 200;
@@ -161,21 +162,23 @@ impl AddLogic<'_> {
         let states = states.map(|(i, s)| (format!("/states/{i}"), &s.rules));
         let moves = workflow.transitions().iter().enumerate();
         let moves = moves.map(|(i, t)| (format!("/transitions/{i}"), &t.rules));
-        // Each field is looked up once, however many rules name it.
-        let mut known: HashMap<&str, bool> = HashMap::new();
+        // Each schema is read once, however many rules name its fields.
+        let mut known: HashMap<&str, HashSet<String>> = HashMap::new();
         for (at, rules) in states.chain(moves) {
             for (i, rule) in rules.iter().enumerate() {
-                if rule.rule != REQUIRE_FIELD {
+                let field = rule.settings.get("field").and_then(Value::as_str);
+                let Some((schema, field)) = field.and_then(|f| f.split_once('.')) else {
+                    continue;
+                };
+                // The rule's own check covers the built-in fields.
+                if rule.rule != REQUIRE_FIELD || builtin_schema(schema).is_some() {
                     continue;
                 }
-                let field = rule.settings.get("field").and_then(Value::as_str);
-                let field = field.unwrap_or_default();
-                let has = match known.get(field) {
-                    Some(has) => *has,
-                    None => self.has_field(field, schemas)?,
+                let fields = match known.entry(schema) {
+                    Entry::Occupied(e) => e.into_mut(),
+                    Entry::Vacant(e) => e.insert(self.fields_of(schema, schemas)?),
                 };
-                known.insert(field, has);
-                if !has {
+                if !fields.contains(field) {
                     let path = format!("{at}/rules/{i}/field");
                     return Err(invalid(&path, "no project schema has this field"));
                 }
@@ -184,26 +187,22 @@ impl AddLogic<'_> {
         Ok(())
     }
 
-    fn has_field(&self, path: &str, schemas: &[SchemaRow]) -> Result<bool, Reject> {
-        let Some((schema, field)) = path.split_once('.') else {
-            return Ok(false);
-        };
-        // The rule's own check covers the built-in fields.
-        if builtin_schema(schema).is_some() {
-            return Ok(true);
+    /// The fields clients may write in a plugin's or the project's schema `name`; none when
+    /// there is no such schema.
+    fn fields_of(&self, name: &str, schemas: &[SchemaRow]) -> Result<HashSet<String>, Reject> {
+        if let Some(plugin) = self.registry.plugin(name) {
+            let fields = plugin.schema().into_iter().flat_map(|s| s.fields);
+            let sent = fields.filter(|f| !f.server_managed);
+            return Ok(sent.map(|f| f.name.to_string()).collect());
         }
-        if let Some(plugin) = self.registry.plugin(schema) {
-            let mut fields = plugin.schema().into_iter().flat_map(|s| s.fields);
-            return Ok(fields.any(|f| f.name == field && !f.server_managed));
+        let own = |r: &&SchemaRow| r.plan_id.is_none() && r.name == name;
+        let rows: Vec<&SchemaRow> = schemas.iter().filter(own).collect();
+        if rows.is_empty() {
+            return Ok(HashSet::new());
         }
-        let rows: Vec<&SchemaRow> = schemas.iter().filter(|r| r.plan_id.is_none()).collect();
-        if !rows.iter().any(|r| r.name == schema) {
-            return Ok(false);
-        }
-        let read = data_schemas(&rows, None, &[schema.to_owned()]).map_err(|m| bug(&m))?;
-        Ok(read
-            .iter()
-            .any(|s| s.fields.iter().any(|(name, _)| name == field)))
+        let read = data_schemas(&rows, None, &[name.to_owned()]).map_err(|m| bug(&m))?;
+        let fields = read.into_iter().flat_map(|s| s.fields);
+        Ok(fields.map(|(name, _)| name).collect())
     }
 }
 

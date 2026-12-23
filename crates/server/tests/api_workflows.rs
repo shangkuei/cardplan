@@ -157,11 +157,11 @@ async fn a_bad_workflow_is_refused_where_it_is_wrong() {
         ),
         (with("/states", json!(vec![json!({}); 51])), "/states"),
         (
-            with("/transitions", json!(vec![json!({}); 501])),
+            with("/transitions", json!(vec![json!({}); 201])),
             "/transitions",
         ),
         (
-            with("/transitions/1/rules", json!(vec![json!({}); 21])),
+            with("/transitions/1/rules", json!(vec![json!({}); 11])),
             "/transitions/1/rules",
         ),
         (
@@ -354,6 +354,28 @@ async fn a_project_has_at_most_200_workflows() {
     assert_eq!(
         (status, &err["detail"]["path"]),
         (422, &json!("/name")),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn a_field_only_a_plan_adds_cannot_be_required() {
+    let s = server().await;
+    let layer = r#"{"properties": {"only_here": {"type": "string"}}}"#;
+    sqlx::query(
+        "INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at)
+         VALUES (1, 1, 'extra', ?1, 1, '2026-01-01T00:00:00Z')",
+    )
+    .bind(layer)
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let mut body = own("small");
+    body["transitions"][1]["rules"][0]["field"] = json!("extra.only_here");
+    let (status, err) = post(&s, DEMO, "w1", body).await;
+    assert_eq!(
+        (status, &err["detail"]["path"]),
+        (422, &json!("/transitions/1/rules/0/field")),
         "{err}"
     );
 }
