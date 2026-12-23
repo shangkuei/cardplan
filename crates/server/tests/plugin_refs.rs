@@ -475,3 +475,40 @@ async fn a_card_above_or_below_with_bad_data_does_not_stop_a_write() {
     let round = json!(["demo/A1", "demo/N1", {"hidden": true}, "demo/A1"]);
     assert_eq!(answer.1["detail"]["path"], round, "{}", answer.1);
 }
+
+#[tokio::test]
+async fn a_card_above_or_below_has_the_class_its_types_workflow_gives() {
+    let w = world().await;
+    // Only `code` cards end in `done`; the rest of the plan ends in `merged`.
+    sqlx::query(
+        "INSERT INTO plan_workflow (plan_id, type, workflow_id)
+         SELECT p.id, 'code', w.id FROM plan p, workflow w
+          WHERE p.slug = 'p1' AND w.name = 'deferrable'",
+    )
+    .execute(w.s.store.pool())
+    .await
+    .unwrap();
+    for (code, up) in [("N1", "A1"), ("N2", "N1")] {
+        let (status, answer) = w.add(code, json!(up)).await;
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+    }
+    sqlx::query(
+        "UPDATE card SET fields = json_set(fields, '$.workflow.state', 'done') WHERE id = 3",
+    )
+    .execute(w.s.store.pool())
+    .await
+    .unwrap();
+    let order = json!({"plan": {"order": 1}});
+    for (code, above, below) in [
+        ("A1", vec![], vec!["3 done"]),
+        ("N2", vec!["3 done", "1 open"], vec![]),
+    ] {
+        let (status, answer) = w.edit(code, order.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(w.last(), seen(Operation::Content, &above, &below));
+        let file = format!("cards:\n  - {{code: {code}, fields: {{plan: {{order: 2}}}}}}\n");
+        let (status, answer) = w.apply(&file).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(w.last(), seen(Operation::Content, &above, &below));
+    }
+}

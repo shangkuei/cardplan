@@ -92,7 +92,7 @@ fn new_card(ty: &str, fields: Value) -> Result<ContentDecision, ContentError> {
         writer: WRITER,
         project_id: 1,
         plan_id: 10,
-        workflow: &Workflow::deferrable(),
+        workflows: &Workflow::deferrable().into(),
         types: &types(),
         plan: &PlanSettings::default(),
         decisions: None,
@@ -127,7 +127,7 @@ fn change_at(
     };
     let input = EditInput {
         writer: WRITER,
-        workflow: &Workflow::deferrable(),
+        workflows: &Workflow::deferrable().into(),
         types: &types(),
         plan: &PlanSettings::default(),
         decisions: None,

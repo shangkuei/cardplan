@@ -64,7 +64,7 @@ async fn an_export_holds_the_plans_whole_content() {
     assert_eq!(
         doc["plan"],
         json!({
-            "project": "demo", "slug": "p1", "title": "P1", "workflow": "merge",
+            "project": "demo", "slug": "p1", "title": "P1", "workflows": {"default": "merge"},
             "kicker": "K", "lede": "L", "revision": "r2", "lane_label": "Order",
             "preamble": "pre\nline two\n", "op_preamble": "op",
         })

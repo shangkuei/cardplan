@@ -8,7 +8,7 @@ use super::{
 use crate::card::Card;
 use crate::error::Error;
 use crate::schema::DataSchema;
-use crate::workflow::{RuleDef, StateClass};
+use crate::workflow::RuleDef;
 
 /// The outcome of the hooks: the card to commit, the effects the store
 /// applies besides the card, and the card's index rows.
@@ -225,6 +225,7 @@ fn context<'a>(
         rules: &[],
         writer: write.writer,
         workflow: write.workflow,
+        stored_workflow: write.stored_workflow,
         types: write.types,
         data: write.data,
         plan: write.plan,
@@ -241,10 +242,7 @@ fn apply(
     draft: &mut Card,
     asked: Vec<(&dyn CardModule, bool, Effect)>,
 ) -> Result<Vec<Effect>, HookError> {
-    let done = |head: &CardHead| {
-        head.state.as_deref().and_then(|s| ctx.workflow.class_of(s)) == Some(StateClass::Done)
-    };
-    let (was_done, is_done) = (done(ctx.old), done(ctx.new));
+    let (was_done, is_done) = (ctx.was_done(), ctx.is_done());
     let mut decided = false;
     let mut out = Vec::new();
     for (module, decides, effect) in asked {
@@ -344,6 +342,7 @@ mod tests {
                 write_id: "w1",
             },
             workflow,
+            stored_workflow: workflow,
             types,
             data: &[],
             plan: None,

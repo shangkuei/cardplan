@@ -1435,7 +1435,7 @@ async fn incoming_edges_bring_their_sources_with_the_workflow_plans_and_decision
     logic.reads = ReadPlan {
         incoming: vec![1, 999],
         card_plans: true,
-        workflow: true,
+        workflows: true,
         decisions: true,
         ..ReadPlan::default()
     };
@@ -1455,7 +1455,7 @@ async fn incoming_edges_bring_their_sources_with_the_workflow_plans_and_decision
     assert_eq!(snap.decided, [2]);
     // Card A2 lives in plan 2, so its plan's rows come along.
     assert!(snap.schemas.iter().any(|s| s.plan_id == Some(2)));
-    let workflow = snap.workflow.unwrap();
+    let workflow = snap.workflows.unwrap().default;
     assert_eq!(workflow.name, "deferrable");
     assert!(workflow.states.iter().any(|s| s.key == "todo" && s.initial));
     assert!(
@@ -1546,7 +1546,7 @@ async fn workflow_and_decisions_load_only_when_asked() {
         .await
         .unwrap();
     let snap = logic.seen.lock().unwrap()[0].clone();
-    assert!(snap.workflow.is_none());
+    assert!(snap.workflows.is_none());
     assert!(snap.decided.is_empty());
 }
 

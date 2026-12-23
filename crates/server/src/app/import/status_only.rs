@@ -6,7 +6,7 @@ use super::super::refs;
 use super::super::schema::undefined_refusal;
 use super::super::status::{
     bug, card_of, data_schemas, end_of, error_detail, field_invalid, indexed_paths, types_of,
-    workflow_of,
+    workflows_of,
 };
 use super::super::write::App;
 use super::{ACTOR, issue, refused, reject};
@@ -126,7 +126,7 @@ impl StatusOnly<'_> {
 
         // Only untouched cards take a source status: in the initial state with no note,
         // no claim, no status event and no recorded decision. Listed in id order.
-        let workflow = workflow_of(snapshot)?;
+        let workflows = workflows_of(snapshot)?;
         let set = |h: &CardHead, key: &str| {
             h.fields
                 .pointer(&format!("/workflow/{key}"))
@@ -137,7 +137,7 @@ impl StatusOnly<'_> {
             .iter()
             .filter(|c| c.plan_id == plan_id)
             .filter(|h| {
-                h.state != workflow.initial()
+                h.state != workflows.of(Some(&h.type_name)).initial()
                     || set(h, "claim_hash")
                     || set(h, "note")
                     || snapshot.plan_history.contains(&h.id)
@@ -217,8 +217,9 @@ impl StatusOnly<'_> {
         // lacks refuses its own card below.
         for card in &plan.cards {
             if let Some(to) = card.state.as_deref() {
-                let id = heads[card.code.as_str()].id;
-                references.moves(id, to, workflow.class_of(to));
+                let head = &heads[card.code.as_str()];
+                let workflow = workflows.of(Some(&head.type_name));
+                references.moves(head.id, to, workflow.class_of(to));
             }
         }
         let mut changes = Vec::new();
@@ -262,7 +263,7 @@ impl StatusOnly<'_> {
                 auth: &auth,
                 writer: writer_of(snapshot, request),
                 card: Some(&stored),
-                workflow: &workflow,
+                workflow: workflows.of(Some(&head.type_name)),
                 types: &types,
                 links: &links,
                 refs: &references.answers(head.id),
@@ -452,7 +453,7 @@ impl WriteLogic for StatusOnly<'_> {
         ReadPlan {
             project_cards: true,
             card_plans: true,
-            workflow: true,
+            workflows: true,
             decisions: true,
             plan_history: true,
             plan_settings: true,

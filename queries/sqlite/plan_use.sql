@@ -1,4 +1,4 @@
-SELECT 'card', NULL, NULL WHERE EXISTS (SELECT 1 FROM card WHERE plan_id = ?1)
+SELECT 'state', type, state FROM card WHERE plan_id = ?1
 UNION
 SELECT 'lane', CAST(json_extract(fields, '$.plan.lane') AS TEXT), NULL
   FROM card WHERE plan_id = ?1 AND json_extract(fields, '$.plan.lane') IS NOT NULL

@@ -2,7 +2,7 @@
 
 use super::{
     CardGroup, CardHead, Edge, PlanDecision, PlanDetail, PlanFinding, PlanMilestone, Section,
-    StoreError,
+    StoreError, WorkflowNames,
 };
 use serde_json::Value;
 use std::future::Future;
@@ -134,7 +134,16 @@ pub struct TransitionRow {
     pub rules: String,
 }
 
-/// The workflow of a plan as stored.
+/// The workflows of a plan as stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanWorkflowRows {
+    /// The workflow of every type not in `types`.
+    pub default: WorkflowRows,
+    /// The types with a workflow of their own.
+    pub types: Vec<(String, WorkflowRows)>,
+}
+
+/// A workflow as stored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkflowRows {
     /// Workflow name.
@@ -246,8 +255,8 @@ pub struct ReadPlan {
     pub plans: Vec<i64>,
     /// Whether to load the schema rows of the plans of every loaded card too.
     pub card_plans: bool,
-    /// Whether to load the workflow of the route card's plan (or the route's plan).
-    pub workflow: bool,
+    /// Whether to load the workflows of the route card's plan (or the route's plan).
+    pub workflows: bool,
     /// Whether to load the lanes and phases of the route card's plan (or the route's plan).
     pub plan_settings: bool,
     /// Whether to check which loaded cards hold a valid decision.
@@ -398,8 +407,8 @@ pub struct Snapshot {
     pub referrers: Vec<(String, Vec<i64>)>,
     /// Edges into the cards of [`ReadPlan::incoming`].
     pub incoming: Vec<Edge>,
-    /// The workflow of the route card's plan (or the route's plan), when asked for.
-    pub workflow: Option<WorkflowRows>,
+    /// The workflows of the route card's plan (or the route's plan), when asked for.
+    pub workflows: Option<PlanWorkflowRows>,
     /// The lane keys of the route card's plan (or the route's plan) in display order,
     /// when asked for.
     pub lanes: Vec<String>,
@@ -449,8 +458,8 @@ pub struct Snapshot {
 /// What a plan's cards (archived and merged included) and milestones use.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlanUse {
-    /// Whether the plan has any card.
-    pub has_cards: bool,
+    /// The type and state of its cards, each pair once.
+    pub states: Vec<(String, String)>,
     /// Lane keys named by a card's `plan.lane` or a milestone's lane, sorted.
     pub lanes: Vec<String>,
     /// Phase keys named by a card's `plan.phase`, sorted.
@@ -468,8 +477,8 @@ pub struct PlanSettings {
     pub lede: Option<String>,
     /// Revision label.
     pub revision: Option<String>,
-    /// Name of a stored workflow.
-    pub workflow: String,
+    /// Names of stored workflows by type.
+    pub workflows: WorkflowNames,
     /// Board heading of the lanes.
     pub lane_label: String,
     /// Shared opening text for types that use `preamble`.
@@ -567,8 +576,8 @@ pub enum Change {
         slug: String,
         /// Title.
         title: String,
-        /// Name of a stored workflow.
-        workflow: String,
+        /// Names of stored workflows by type.
+        workflows: WorkflowNames,
     },
     /// Rewrite the settings of the route project's plan `id` and raise its version by
     /// one. Owners only. Lanes and phases not in a given list are deleted, the rest are

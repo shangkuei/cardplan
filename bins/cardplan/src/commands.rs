@@ -357,7 +357,7 @@ pub fn read(command: &Command, default: Option<&str>) -> Result<Option<Read>, Fa
                 columns: &[
                     ("PLAN", "/slug"),
                     ("TITLE", "/title"),
-                    ("WORKFLOW", "/workflow"),
+                    ("WORKFLOW", "/workflows/default"),
                     ("STATUS", "/status"),
                     ("OPEN", "/stats/open"),
                     ("READY", "/stats/ready"),
@@ -548,23 +548,26 @@ pub fn prepare(
         Command::Plan(PlanCommand::Add {
             plan,
             title,
-            workflow,
+            workflows,
             write,
         }) => {
             let p = target::plan(plan, default)?;
-            let b =
-                json!({"project": p.project, "slug": p.plan, "title": title, "workflow": workflow});
+            let b = json!({
+                "project": p.project, "slug": p.plan, "title": title,
+                "workflows": plan::workflows(workflows)?,
+            });
+            let mut rerun = vec![
+                "plan".into(),
+                "add".into(),
+                p.full(),
+                format!("--title={title}"),
+            ];
+            rerun.extend(workflows.iter().map(|w| format!("--workflow={w}")));
             let w = Write {
                 method: Method::Post,
                 path: "/api/v1/plans".into(),
                 body: body(&b),
-                rerun: vec![
-                    "plan".into(),
-                    "add".into(),
-                    p.full(),
-                    format!("--title={title}"),
-                    format!("--workflow={workflow}"),
-                ],
+                rerun,
                 content: false,
                 media: Media::Json,
             };

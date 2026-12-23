@@ -329,7 +329,7 @@ pub async fn load(client: &Client, pool: &SqlitePool, data: &Dataset) -> Result<
             "POST",
             "/api/v1/plans",
             json!({"project": project, "slug": slug, "title": format!("Bench plan {slug}"),
-                   "workflow": plan.workflow}),
+                   "workflows": {"default": plan.workflow}}),
         )
         .await?;
         let keyed = |prefix: &str, n: usize| {

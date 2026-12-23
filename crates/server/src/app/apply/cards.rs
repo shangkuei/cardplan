@@ -15,7 +15,7 @@ use super::super::reservation::{number, valid_namespace};
 use super::super::schema::undefined_refusal_of;
 use super::super::status::{
     Refs, card_of, data_schemas, end_with, indexed_paths, link_changes, segment, types_of,
-    workflow_of,
+    workflows_of,
 };
 use super::{Out, invalid, list, object, under};
 use crate::store::index::card_ref;
@@ -27,9 +27,10 @@ use cardplan_core::content::{
     self, ContentError, CreateInput, CreateRequest, EditInput, EditRequest, MergeTarget,
 };
 use cardplan_core::module::{
-    Edge, Link, LinkEnd, LinkGraph, Operation, PlanSettings, Registry, TypeConfig, builtin_schema,
-    links_of,
+    self, Edge, Link, LinkEnd, LinkGraph, Operation, PlanSettings, RECORD_DECISION, Registry,
+    TypeConfig, builtin_schema, links_of,
 };
+use cardplan_core::workflow::StateClass;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -229,7 +230,7 @@ pub(super) fn cards(
         prepare(registry, card, &ids, &codes).map_err(|r| named(r, &code))?;
     }
 
-    let workflow = workflow_of(work).map_err(bug)?;
+    let workflows = workflows_of(work).map_err(bug)?;
     let rows: Vec<&SchemaRow> = work.schemas.iter().collect();
     let types = types_of(&rows, Some(plan.row.id)).map_err(bug)?;
     let settings = PlanSettings {
@@ -238,10 +239,6 @@ pub(super) fn cards(
     };
     let decisions = decisions_of(work);
     let writer = writer_of(work, request);
-    let initial = workflow.initial().to_owned();
-    let initial_class = workflow
-        .class_of(&initial)
-        .ok_or_else(|| bug("the initial state has no class"))?;
 
     // The batch's final state: every card of the project, the file's written over the
     // stored ones, as the link checks see them.
@@ -258,7 +255,10 @@ pub(super) fn cards(
                 let head = heads
                     .get_mut(&stored.id)
                     .ok_or_else(|| bug("a stored card is not loaded"))?;
-                if let Some(name) = type_name {
+                if let Some(name) = type_name.filter(|n| *n != head.type_name) {
+                    // The state stays: a type that would move the card is refused below.
+                    let new = workflows.of(Some(&name));
+                    head.decides = new.has_state_rule(RECORD_DECISION);
                     head.type_name = name;
                 }
                 if let Some(items) = items {
@@ -274,6 +274,8 @@ pub(super) fn cards(
             }
             None => {
                 let id = ids[&card.code];
+                let type_name = type_name.unwrap_or_default();
+                let follows = workflows.of(Some(&type_name));
                 heads.insert(
                     id,
                     CardHead {
@@ -283,14 +285,16 @@ pub(super) fn cards(
                         title_v: 1,
                         fields: json!({
                             "links": {"items": items.unwrap_or(Value::Array(vec![]))},
-                            "workflow": {"state": initial},
+                            "workflow": {"state": follows.initial()},
                             "lifecycle": {"merged_into": card.merge.clone().unwrap_or(Value::Null)},
                         }),
                         project_id,
                         plan_id: plan.row.id,
-                        type_name: type_name.unwrap_or_default(),
-                        state: initial.clone(),
-                        class: Some(initial_class.as_str().to_owned()),
+                        type_name,
+                        state: follows.initial().to_owned(),
+                        // A workflow starts in an open state.
+                        class: Some(StateClass::Open.as_str().to_owned()),
+                        decides: follows.has_state_rule(RECORD_DECISION),
                         archived: false,
                     },
                 );
@@ -421,7 +425,7 @@ pub(super) fn cards(
                     writer,
                     project_id,
                     plan_id: plan.row.id,
-                    workflow: &workflow,
+                    workflows: &workflows,
                     types: &types,
                     plan: &settings,
                     decisions: decisions.as_deref(),
@@ -443,7 +447,7 @@ pub(super) fn cards(
                         let versions = created.card.versions();
                         let input = EditInput {
                             writer,
-                            workflow: &workflow,
+                            workflows: &workflows,
                             types: &types,
                             plan: &settings,
                             decisions: decisions.as_deref(),
@@ -491,7 +495,7 @@ pub(super) fn cards(
                 }
                 let input = EditInput {
                     writer,
-                    workflow: &workflow,
+                    workflows: &workflows,
                     types: &types,
                     plan: &settings,
                     decisions: decisions.as_deref(),
@@ -561,21 +565,30 @@ pub(super) fn cards(
                 (decided, current.title_v)
             }
         };
-        // An apply does not touch status: a merge or unmerge that would move the card's
-        // workflow is refused, as the card's own edit with `--force` or `--unmerge` does it.
-        let moved = match &card.stored {
-            Some(_) => decided.versions.contains_key("workflow"),
-            None => false,
-        };
-        if card.merge.is_some() && moved {
+        // An apply does not touch status: a merge, an unmerge or a new type that would move
+        // the card's workflow is refused, as the card's own edit does it.
+        let moved = (card.stored.as_ref()).filter(|_| decided.versions.contains_key("workflow"));
+        if let Some(stored) = moved {
+            // Only a merge or unmerge moves an active card; a new type is refused there.
+            let (field, message) = if stored.class.as_deref() == Some(StateClass::Active.as_str()) {
+                (
+                    "lifecycle/merged_into",
+                    "an apply does not unmerge an active card (that moves it to the start); use card edit --unmerge",
+                )
+            } else {
+                (
+                    "type/name",
+                    "an apply does not give a card a type whose workflow lacks its state (that moves it to the start); use card edit",
+                )
+            };
             return Err(named(
                 Reject {
                     status: 422,
                     code: "card_active".into(),
                     detail: json!({
-                        "path": format!("{}/fields/lifecycle/merged_into", card.at),
+                        "path": format!("{}/fields/{field}", card.at),
                         "cards": [],
-                        "message": "an apply does not unmerge an active card (that moves it to the start); use card edit --unmerge",
+                        "message": message,
                     }),
                 },
                 &card.code,
@@ -605,7 +618,7 @@ pub(super) fn cards(
         match &card.stored {
             None => {
                 event.card = Some(CardRef::New(inserted));
-                event.to_state = Some(initial.clone());
+                event.to_state = module::CardHead::of(&decided.card).state;
                 if let (Some(to), Some(p)) =
                     (content::merge_of(&decided.card), event.payload.as_mut())
                 {

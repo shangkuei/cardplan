@@ -94,7 +94,7 @@ async fn migrations_run_from_empty_with_all_tables_and_no_pragma() {
     .await
     .unwrap()
     .get(0);
-    assert_eq!(tables, 24);
+    assert_eq!(tables, 25);
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../migrations/sqlite");
     for entry in std::fs::read_dir(dir).unwrap() {
         let sql = std::fs::read_to_string(entry.unwrap().path()).unwrap();
@@ -172,8 +172,8 @@ async fn seeded_workflows_match_the_core_builtins() {
     }
 }
 
-#[tokio::test]
-async fn adding_rules_keeps_stored_workflows_plans_and_their_meaning() {
+/// A store with the migrations before `name`, and that migration.
+async fn before(name: &str) -> (SqliteStore, String) {
     let store = SqliteStore::open(&temp_db(), TIMEOUT).await.unwrap();
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../migrations/sqlite");
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -181,14 +181,41 @@ async fn adding_rules_keeps_stored_workflows_plans_and_their_meaning() {
         .map(|e| e.unwrap().path())
         .collect();
     files.sort();
-    let rules = files
-        .iter()
-        .position(|f| f.ends_with("0006_workflow_rules.sql"))
-        .unwrap();
-    let run = async |file: &PathBuf| exec(&store, &std::fs::read_to_string(file).unwrap()).await;
-    for file in &files[..rules] {
-        run(file).await;
+    let at = files.iter().position(|f| f.ends_with(name)).unwrap();
+    for file in &files[..at] {
+        exec(&store, &std::fs::read_to_string(file).unwrap()).await;
     }
+    let next = std::fs::read_to_string(&files[at]).unwrap();
+    (store, next)
+}
+
+#[tokio::test]
+async fn workflows_by_type_leave_stored_plans_and_cards_on_the_plans_own() {
+    let (store, by_type) = before("0008_plan_type_workflows.sql").await;
+    exec(
+        &store,
+        r#"INSERT INTO project (id, slug, name, created_at) VALUES (1, 'demo', 'Demo', 't');
+           INSERT INTO plan (id, project_id, slug, title, workflow_id, created_at, updated_at)
+             VALUES (1, 1, 'p1', 'P1', 2, 't', 't');
+           INSERT INTO card (id, code, title, fields) VALUES
+             (1, 'A1', 'A1', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1},
+               "type": {"_v": 1, "name": "code"}, "workflow": {"_v": 1, "state": "done"},
+               "lifecycle": {"_v": 1}, "links": {"_v": 1, "items": []},
+               "audit": {"updated_at": "t"}}');"#,
+    )
+    .await;
+    exec(&store, &by_type).await;
+    let read = store.read().await.unwrap();
+    let plans = read.plans(Some("demo")).await.unwrap();
+    let names: Vec<_> = plans[0].workflows.iter().collect();
+    assert_eq!(names, [(&"default".to_owned(), &"deferrable".to_owned())]);
+    let card = read.card("demo", "A1").await.unwrap().unwrap();
+    assert_eq!((card.class.as_deref(), card.decides), (Some("done"), false));
+}
+
+#[tokio::test]
+async fn adding_rules_keeps_stored_workflows_plans_and_their_meaning() {
+    let (store, rules) = before("0006_workflow_rules.sql").await;
     exec(
         &store,
         "INSERT INTO workflow (id, name) VALUES (9, 'custom');
@@ -201,7 +228,7 @@ async fn adding_rules_keeps_stored_workflows_plans_and_their_meaning() {
            VALUES (1, 1, 'p1', 'P1', 9, 't', 't');",
     )
     .await;
-    run(&files[rules]).await;
+    exec(&store, &rules).await;
     let moves: Vec<(String, bool, bool, String)> = sqlx::query(
         "SELECT t.from_key, t.session_ok, t.owner_ok, t.rules FROM workflow_transition t
            JOIN plan p ON p.workflow_id = t.workflow_id ORDER BY t.from_key",
@@ -225,6 +252,31 @@ async fn adding_rules_keeps_stored_workflows_plans_and_their_meaning() {
         .await
         .unwrap();
     assert!(broken.is_empty());
+}
+
+#[tokio::test]
+async fn deciding_workflows_are_those_with_the_rule_on_a_state() {
+    let store = store_at(&temp_db()).await;
+    exec(
+        &store,
+        r#"INSERT INTO workflow (id, name) VALUES (90, 'own'), (91, 'other');
+           INSERT INTO workflow_state (workflow_id, key, label, class, ord, is_initial, rules) VALUES
+             (90, 'todo', 'todo', 'open', 1, 1, '[]'),
+             (90, 'done', 'done', 'done', 2, 0,
+               '[{"rule": "require_field", "field": "workflow.pr"}, {"rule": "record_decision"}]'),
+             (91, 'todo', 'todo', 'open', 1, 1, '[]'),
+             (91, 'done', 'done', 'done', 2, 0,
+               '[{"rule": "require_field", "field": "record_decision"}]');"#,
+    )
+    .await;
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT w.name FROM deciding_workflow d JOIN workflow w ON w.id = d.workflow_id
+          ORDER BY w.name",
+    )
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(names, ["deferrable-decide", "own"]);
 }
 
 #[tokio::test]

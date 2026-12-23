@@ -6,7 +6,7 @@ use super::refs;
 use super::schema::undefined_refusal;
 use super::status::{
     Refs, bug, data_schemas, end_of, error_detail, field_invalid, field_refused, indexed_paths,
-    plan_archived, refused_at, segment, types_of, workflow_of,
+    plan_archived, refused_at, segment, types_of, workflows_of,
 };
 use super::write::App;
 use crate::store::{
@@ -174,7 +174,7 @@ impl CreateLogic<'_> {
             return Ok(Err(field_invalid(&path)));
         }
         let rows: Vec<&SchemaRow> = base.schemas.iter().chain(&snapshot.schemas).collect();
-        let workflow = workflow_of(snapshot)?;
+        let workflows = workflows_of(snapshot)?;
         let types = types_of(&rows, Some(plan_id))?;
         let ty = type_name(&body.fields).unwrap_or_default();
         let applied: Vec<String> = types.get(ty).map(|d| d.schemas.clone()).unwrap_or_default();
@@ -202,7 +202,7 @@ impl CreateLogic<'_> {
             writer: writer_of(snapshot, request),
             project_id,
             plan_id,
-            workflow: &workflow,
+            workflows: &workflows,
             types: &types,
             plan: &plan,
             decisions: decisions.as_deref(),
@@ -324,7 +324,7 @@ impl WriteLogic for CreateLogic<'_> {
                 .chain(refs::codes(self.registry, &body.fields))
                 .collect(),
             card_plans: true,
-            workflow: true,
+            workflows: true,
             plan_settings: true,
             decisions: true,
             ..ReadPlan::default()

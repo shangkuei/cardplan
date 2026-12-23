@@ -3,9 +3,8 @@
 
 use super::card::{bad_card, card_json, merged, targets};
 use super::project::plan_json;
-use super::status::types_of;
+use super::status::{decides, types_of};
 use crate::store::{PlanRow, ProjectSchemas, ReadStore, SchemaRow, StoreError};
-use cardplan_core::module::DECISION_ON_DONE;
 use cardplan_core::readiness::Readiness;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -15,7 +14,7 @@ use std::collections::HashMap;
 pub struct Stats {
     /// Not started, every start dependency closed, and not a decision card.
     pub ready: u64,
-    /// Ready cards whose type records a decision when done; not in `ready`.
+    /// Ready cards that record a decision when done; not in `ready`.
     pub to_decide: u64,
     /// Not started, waiting on start dependencies.
     pub wait: u64,
@@ -95,11 +94,8 @@ pub async fn stats<S: ReadStore>(
             Some(Readiness::Later) => out.later += 1,
             Some(Readiness::Wait(_)) => out.wait += 1,
             Some(Readiness::Ready) => {
-                let decides = types
-                    .as_ref()
-                    .and_then(|t| t.get(&head.type_name))
-                    .is_some_and(|d| d.turns_on(DECISION_ON_DONE));
-                if decides {
+                let def = types.as_ref().and_then(|t| t.get(&head.type_name));
+                if decides(head, def) {
                     out.to_decide += 1;
                 } else {
                     out.ready += 1;

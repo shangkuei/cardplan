@@ -6,21 +6,21 @@ use super::schema::undefined_refusal;
 use super::secret::{claim_hash, hex};
 use super::write::App;
 use crate::store::{
-    Base, CardHead, Change, Decision, Edge, EventRow, Outcome, ReadPlan, Reject, SchemaRow, Scope,
-    Snapshot, StoreError, WorkflowRows, WriteLogic, WriteRequest, WriteStore,
+    Base, CardHead, Change, Decision, Edge, EventRow, Outcome, PlanWorkflowRows, ReadPlan, Reject,
+    SchemaRow, Scope, Snapshot, StoreError, WorkflowRows, WriteLogic, WriteRequest, WriteStore,
 };
 use cardplan_core::card::Card;
 use cardplan_core::error::{Error, FieldReason};
 use cardplan_core::module::{
     self, DECISION_ON_DONE, Effect, InboxKind, LinkEnd, LinkGraph, LinkKind, LinkedCard,
-    NOTE_MAX_LENGTH, Operation, PlanSettings, ReadSpec, Registry, TypeConfig,
+    NOTE_MAX_LENGTH, Operation, PlanSettings, ReadSpec, Registry, TypeConfig, TypeDef,
 };
 use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
 use cardplan_core::status::{
     self, Auth, ClaimKeys, StatusDecision, StatusError, StatusInput, StatusRequest,
 };
 use cardplan_core::workflow::{
-    RuleDef, StateClass, StateDef, TransitionDef, Workflow, WorkflowDef,
+    PlanWorkflows, RuleDef, StateClass, StateDef, TransitionDef, Workflow, WorkflowDef,
 };
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -248,12 +248,32 @@ pub(super) fn data_schemas(
         .collect()
 }
 
-pub(super) fn workflow_of(snapshot: &Snapshot) -> Result<Workflow, String> {
-    let rows = snapshot
-        .workflow
-        .as_ref()
-        .ok_or("no workflow for the card")?;
-    workflow_from(rows)
+/// The workflow cards of `type_name` follow in the route's plan.
+pub(super) fn workflow_of(snapshot: &Snapshot, type_name: &str) -> Result<Workflow, String> {
+    workflow_in(stored_workflows(snapshot)?, type_name)
+}
+
+/// The workflow cards of `type_name` follow, of a plan's stored ones.
+pub(super) fn workflow_in(rows: &PlanWorkflowRows, type_name: &str) -> Result<Workflow, String> {
+    let own = rows.types.iter().find(|(ty, _)| ty == type_name);
+    workflow_from(own.map_or(&rows.default, |(_, rows)| rows))
+}
+
+/// Every workflow of the route's plan.
+pub(super) fn workflows_of(snapshot: &Snapshot) -> Result<PlanWorkflows, String> {
+    let rows = stored_workflows(snapshot)?;
+    let types = rows.types.iter();
+    Ok(PlanWorkflows {
+        default: workflow_from(&rows.default)?,
+        types: types
+            .map(|(ty, rows)| Ok((ty.clone(), workflow_from(rows)?)))
+            .collect::<Result<_, String>>()?,
+    })
+}
+
+fn stored_workflows(snapshot: &Snapshot) -> Result<&PlanWorkflowRows, String> {
+    let rows = snapshot.workflows.as_ref();
+    rows.ok_or_else(|| "no workflows were read".to_owned())
 }
 
 /// A stored workflow as the core's.
@@ -306,6 +326,11 @@ fn rules(stored: &str) -> Result<Vec<RuleDef>, String> {
         .collect()
 }
 
+/// Whether finishing `head` records a decision, by its workflow or its type.
+pub(super) fn decides(head: &CardHead, def: Option<&TypeDef>) -> bool {
+    head.decides || def.is_some_and(|d| d.turns_on(DECISION_ON_DONE))
+}
+
 /// A loaded card as a link end, with its own plan's type settings.
 pub(super) fn end_of(
     head: &CardHead,
@@ -328,7 +353,7 @@ pub(super) fn end_with(
         .and_then(StateClass::parse)
         .ok_or_else(|| format!("card {} has no state class", head.id))?;
     let def = types.get(&head.type_name);
-    let records = def.is_some_and(|d| d.turns_on(DECISION_ON_DONE));
+    let records = decides(head, def);
     let merged = head
         .fields
         .pointer("/lifecycle/merged_into")
@@ -543,7 +568,7 @@ impl StatusLogic<'_> {
         let card = card_of(head)?;
         let reads = status::plan_reads(self.registry, Some(&card));
         let rows: Vec<&SchemaRow> = base.schemas.iter().chain(&snapshot.schemas).collect();
-        let workflow = workflow_of(snapshot)?;
+        let workflow = workflow_of(snapshot, &head.type_name)?;
         let types = types_of(&rows, Some(head.plan_id))?;
         let applied: Vec<String> = types
             .get(&head.type_name)
@@ -785,7 +810,7 @@ impl WriteLogic for StatusLogic<'_> {
             plan_settings: reads.specs.contains(&ReadSpec::PlanSettings),
             plan_decisions: reads.specs.contains(&ReadSpec::PlanDecisions),
             card_plans: true,
-            workflow: true,
+            workflows: true,
             decisions: true,
             ..ReadPlan::default()
         };

@@ -183,6 +183,25 @@ async fn a_claimed_card_or_one_with_history_is_not_clean_and_nothing_is_written(
 }
 
 #[tokio::test]
+async fn a_source_state_is_one_of_the_workflow_of_the_cards_type() {
+    let s = with_untouched_plan().await;
+    // S5 is an operator card, deferred in the source; `merge` has no such state.
+    sqlx::query(
+        "INSERT INTO plan_workflow (plan_id, type, workflow_id)
+         SELECT p.id, 'operator', w.id FROM plan p, workflow w
+          WHERE p.project_id = 3 AND w.name = 'merge'",
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (status, answer) = status_only(&s, "w1", snapshot()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(answer["code"], "field_invalid", "{answer}");
+    let at = "/plans/0/collections/cards/4";
+    assert_eq!(answer["detail"]["path"], at, "{answer}");
+}
+
+#[tokio::test]
 async fn every_source_card_must_name_a_card_of_the_plan() {
     let s = with_untouched_plan().await;
     let mut snap = snapshot();

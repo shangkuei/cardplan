@@ -194,7 +194,7 @@ pub fn verify(
             Some((initial, cards)) => checks.extend(check_plan(
                 plan,
                 &import.schema,
-                initial.as_deref(),
+                &initial,
                 only.is_some(),
                 &cards,
             )),
@@ -211,37 +211,44 @@ pub fn verify(
     (checks, failure)
 }
 
-/// A plan's initial state, when its workflow is a built-in one, and its cards.
+/// The initial state of a card type; `None` when this CLI does not know its workflow.
+type Initial = Box<dyn Fn(&str) -> Option<String>>;
+
+/// The initial states of a plan's cards by type, and its cards.
 fn read_plan(
     project: &str,
     plan: &str,
     get: &mut Get<'_>,
-) -> Result<(Option<String>, Vec<Value>), Failure> {
+) -> Result<(Initial, Vec<Value>), Failure> {
     let base = format!("/api/v1/plans/{}/{}", encode(project), encode(plan));
-    // The stored plan's workflow, which a status-only import writes by.
+    // The stored plan's workflows, which a status-only import writes by.
     let stored = get(&base)?;
-    let workflow = stored
-        .pointer("/plan/workflow")
-        .and_then(Value::as_str)
-        .ok_or_else(not_cardplan)?;
-    let initial = Workflow::builtins()
-        .into_iter()
-        .find(|w| w.name() == workflow)
-        .map(|w| w.initial().to_owned());
+    let workflows = stored
+        .pointer("/plan/workflows")
+        .and_then(Value::as_object)
+        .filter(|w| w.contains_key("default"))
+        .ok_or_else(not_cardplan)?
+        .clone();
+    let initial: Initial = Box::new(move |ty| {
+        let name = workflows.get(ty).or_else(|| workflows.get("default"))?;
+        (Workflow::builtins().into_iter())
+            .find(|w| *name == w.name())
+            .map(|w| w.initial().to_owned())
+    });
     let listed = get(&format!("{base}/cards"))?;
     let cards = listed["cards"].as_array().ok_or_else(not_cardplan)?;
     Ok((initial, cards.clone()))
 }
 
 /// Checks a plan's cards as read against the snapshot's: every snapshot card in its
-/// order, then the plan's cards the snapshot does not have. `initial` is the plan's
-/// initial state. A status-only import may leave a card that stays in its initial state
+/// order, then the plan's cards the snapshot does not have. `initial` gives a
+/// type's initial state. A status-only import may leave a card that stays in its initial state
 /// with no note as it was, time included, and leaves the plan's other cards alone, so
 /// those are listed but do not count as differing.
 pub fn check_plan(
     plan: &PlanImport,
     schema: &str,
-    initial: Option<&str>,
+    initial: &dyn Fn(&str) -> Option<String>,
     status_only: bool,
     cards: &[Value],
 ) -> Vec<Check> {
@@ -255,6 +262,8 @@ pub fn check_plan(
         .iter()
         .map(|card| match find(&card.code) {
             Some(found) => {
+                let initial = initial(&card.type_name);
+                let initial = initial.as_deref();
                 // Whether the import wrote it shows in who last wrote its audit.
                 let kept = status_only
                     && card.note.is_empty()
@@ -616,7 +625,7 @@ mod tests {
         check_plan(
             &import.plans[0],
             &import.schema,
-            Some("todo"),
+            &|_| Some("todo".into()),
             status_only,
             cards,
         )
@@ -755,7 +764,7 @@ mod tests {
         let found = check_plan(
             &import.plans[0],
             &import.schema,
-            Some("todo"),
+            &|_| Some("todo".into()),
             false,
             &[a1(), card],
         );
@@ -834,7 +843,13 @@ mod tests {
         let import = import();
         let mut card = a1();
         card["fields"]["workflow"]["state"] = json!("queued");
-        let found = check_plan(&import.plans[0], &import.schema, None, true, &[card, a2()]);
+        let found = check_plan(
+            &import.plans[0],
+            &import.schema,
+            &|_| None,
+            true,
+            &[card, a2()],
+        );
         assert_eq!(failed(&found), 0, "{found:?}");
         // A2's source state may be that workflow's initial one, which the import leaves
         // alone, so a time no import wrote is kept.
@@ -843,7 +858,13 @@ mod tests {
         let mut card = a2();
         card["fields"]["workflow"]["note"] = json!("");
         card["fields"]["audit"] = json!({"updated_at": "2026-12-01T00:00:00.000Z"});
-        let found = check_plan(&import.plans[0], &import.schema, None, true, &[a1(), card]);
+        let found = check_plan(
+            &import.plans[0],
+            &import.schema,
+            &|_| None,
+            true,
+            &[a1(), card],
+        );
         assert_eq!(found[1].part("time"), "kept", "{found:?}");
     }
 
@@ -855,6 +876,21 @@ mod tests {
     }
 
     #[test]
+    fn a_cards_initial_state_follows_the_workflow_of_its_type() {
+        let mut get = |path: &str| -> Result<Value, Failure> {
+            Ok(match path {
+                "/api/v1/plans/demo/main" => {
+                    json!({"plan": {"workflows": {"default": "own", "code": "merge-pr"}}})
+                }
+                _ => json!({"cards": []}),
+            })
+        };
+        let (initial, _) = read_plan("demo", "main", &mut get).unwrap();
+        assert_eq!(initial("code").as_deref(), Some("todo"));
+        assert_eq!(initial("op"), None);
+    }
+
+    #[test]
     fn a_plan_that_cannot_be_read_keeps_the_plans_read_before_it() {
         let mut import = import();
         let mut second = import.plans[0].clone();
@@ -862,7 +898,9 @@ mod tests {
         import.plans.push(second);
         let mut get = |path: &str| -> Result<Value, Failure> {
             match path {
-                "/api/v1/plans/demo/main" => Ok(json!({"plan": {"workflow": "deferrable"}})),
+                "/api/v1/plans/demo/main" => {
+                    Ok(json!({"plan": {"workflows": {"default": "deferrable"}}}))
+                }
                 "/api/v1/plans/demo/main/cards" => Ok(json!({"cards": [a1(), a2()]})),
                 _ => Err(Failure::Local("timed out".into())),
             }

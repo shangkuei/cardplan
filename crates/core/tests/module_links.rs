@@ -99,6 +99,7 @@ fn run(
             write_id: "w1",
         },
         workflow: &workflow,
+        stored_workflow: &workflow,
         types: &types,
         data: &[],
         plan: Some(&PlanSettings::default()),
