@@ -6,7 +6,7 @@ mod common;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use cardplan_server::store::AdminStore;
-use common::{SESSION, Server, WHOLE, follow, server};
+use common::{SESSION, Server, WHOLE, follow, moves, server};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -137,15 +137,15 @@ async fn a_session_is_offered_moves_on_a_claimed_card_only_with_its_claim() {
     let prime = format!("{A1}/prime");
     let (code, got) = get_claimed(&s, &prime, Some(&claim)).await;
     assert_eq!(code, StatusCode::OK, "{got}");
-    assert_eq!(got["allowed_next"], json!(["review"]), "{got}");
+    assert_eq!(moves(&got), json!(["review"]), "{got}");
     for other in [None, Some("not-the-claim")] {
         let (code, got) = get_claimed(&s, &prime, other).await;
         assert_eq!(code, StatusCode::OK, "{got}");
-        assert_eq!(got["allowed_next"], json!([]), "{other:?}: {got}");
+        assert_eq!(moves(&got), json!([]), "{other:?}: {got}");
     }
     // The owner moves without a claim.
     let (_, got) = s.get(&prime, &s.owner).await;
-    assert_eq!(got["allowed_next"], json!(["review"]), "{got}");
+    assert_eq!(moves(&got), json!(["review"]), "{got}");
 }
 
 #[tokio::test]
@@ -321,7 +321,7 @@ async fn prime_gives_the_session_everything_at_once() {
         json!([{"title": "Old", "body": "old body"}, {"title": "Kept", "body": "kept body"}])
     );
     // Gates are open, so the done class is left out; todo -> doing is the claim.
-    assert_eq!(prime["allowed_next"], json!(["doing"]));
+    assert_eq!(moves(&prime), json!(["doing"]));
 }
 
 #[tokio::test]
@@ -335,7 +335,7 @@ async fn prime_of_a_waiting_card_may_not_start() {
         json!([{"ref": "demo/A1", "state": "todo"}, {"ref": "demo/A0", "state": "review"}])
     );
     // The card's workflow has no parked state, so starting was the only move.
-    assert_eq!(prime["allowed_next"], json!([]));
+    assert_eq!(moves(&prime), json!([]));
     assert_eq!(prime["gates_open"], json!([]));
     assert_eq!(prime["reserved"], json!({}));
 }
@@ -353,7 +353,7 @@ async fn prime_leaves_the_done_class_in_once_gates_are_met() {
     let (_, prime) = s.get(&format!("{A1}/prime"), &s.owner).await;
     assert_eq!(prime["gates_open"], json!([]), "{prime}");
     assert_eq!(prime["readiness"], "doing");
-    assert_eq!(prime["allowed_next"], json!(["doing", "merged"]));
+    assert_eq!(moves(&prime), json!(["doing", "merged"]));
     // The owner sees cards in every plan.
     assert_eq!(
         prime["unlocks"],
@@ -372,7 +372,7 @@ async fn prime_of_an_archived_or_merged_card_allows_nothing() {
     .await
     .unwrap();
     let (_, prime) = s.get(&format!("{A1}/prime"), SESSION).await;
-    assert_eq!(prime["allowed_next"], json!([]), "{prime}");
+    assert_eq!(moves(&prime), json!([]), "{prime}");
     sqlx::query(
         "UPDATE card SET fields = json_set(fields, '$.lifecycle.merged_into', 5) WHERE id = 3",
     )
@@ -381,7 +381,7 @@ async fn prime_of_an_archived_or_merged_card_allows_nothing() {
     .unwrap();
     let (_, prime) = s.get("/api/v1/cards/demo/A0/prime", SESSION).await;
     assert_eq!(prime["readiness"], "closed", "{prime}");
-    assert_eq!(prime["allowed_next"], json!([]));
+    assert_eq!(moves(&prime), json!([]));
 }
 
 #[tokio::test]
@@ -466,7 +466,7 @@ async fn a_linked_card_with_bad_data_allows_nothing() {
     let (code, prime) = s.get(&format!("{A1}/prime"), &s.owner).await;
     assert_eq!(code, StatusCode::OK, "{prime}");
     assert_eq!(prime["gates_open"], json!([]));
-    assert_eq!(prime["allowed_next"], json!([]));
+    assert_eq!(moves(&prime), json!([]));
 }
 
 #[tokio::test]
@@ -479,9 +479,9 @@ async fn a_session_is_offered_no_move_on_an_unclaimed_active_card() {
     .await
     .unwrap();
     let (_, prime) = s.get(&format!("{A1}/prime"), SESSION).await;
-    assert_eq!(prime["allowed_next"], json!([]), "{prime}");
+    assert_eq!(moves(&prime), json!([]), "{prime}");
     let (_, prime) = s.get(&format!("{A1}/prime"), &s.owner).await;
-    assert_eq!(prime["allowed_next"], json!(["review"]), "{prime}");
+    assert_eq!(moves(&prime), json!(["review"]), "{prime}");
 }
 
 #[tokio::test]
@@ -497,7 +497,7 @@ async fn the_prompt_reads_past_bad_type_settings() {
     let (code, prime) = s.get(&format!("{A1}/prime"), &s.owner).await;
     assert_eq!(code, StatusCode::OK, "{prime}");
     assert_eq!(prime["handled_by"], json!(null));
-    assert_eq!(prime["allowed_next"], json!([]));
+    assert_eq!(moves(&prime), json!([]));
     let (code, _, _) = get_text(&s, "/api/v1/cards/demo/ZZ/prompt", &s.owner).await;
     assert_eq!(code, StatusCode::NOT_FOUND);
     let (code, _, _) = get_text(&s, "/api/v1/cards/demo/ZZ/prompt", SESSION).await;
@@ -516,7 +516,7 @@ async fn a_type_listing_an_undefined_schema_allows_nothing() {
     .unwrap();
     let a3 = "/api/v1/cards/demo/A3";
     let (_, prime) = s.get(&format!("{a3}/prime"), &s.owner).await;
-    assert_eq!(prime["allowed_next"], json!(["doing"]), "{prime}");
+    assert_eq!(moves(&prime), json!(["doing"]), "{prime}");
     // `code` now lists `later`, which has a plan layer only.
     for sql in [
         r#"UPDATE schema_def SET body = json_set(body, '$.types.code.schemas',
@@ -528,7 +528,7 @@ async fn a_type_listing_an_undefined_schema_allows_nothing() {
     }
     let (code, prime) = s.get(&format!("{a3}/prime"), &s.owner).await;
     assert_eq!(code, StatusCode::OK, "{prime}");
-    assert_eq!(prime["allowed_next"], json!([]), "{prime}");
+    assert_eq!(moves(&prime), json!([]), "{prime}");
     let (code, answer) = post(
         &s,
         &format!("{a3}/status"),
@@ -552,7 +552,7 @@ async fn bad_data_behind_a_start_target_or_a_schema_allows_nothing() {
     .await
     .unwrap();
     let (_, prime) = s.get("/api/v1/cards/demo/A3/prime", &s.owner).await;
-    assert_eq!(prime["allowed_next"], json!(["doing"]), "{prime}");
+    assert_eq!(moves(&prime), json!(["doing"]), "{prime}");
     // A plan layer of `extra` that does not merge with the project layer.
     sqlx::query(
         "INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at)
@@ -563,7 +563,7 @@ async fn bad_data_behind_a_start_target_or_a_schema_allows_nothing() {
     .unwrap();
     let (code, prime) = s.get("/api/v1/cards/demo/A3/prime", &s.owner).await;
     assert_eq!(code, StatusCode::OK, "{prime}");
-    assert_eq!(prime["allowed_next"], json!([]), "{prime}");
+    assert_eq!(moves(&prime), json!([]), "{prime}");
 
     // B2 (p2) waits on A1 (p1); p1's own type settings are fine but A1's plan layer of
     // type settings does not parse.
@@ -572,11 +572,7 @@ async fn bad_data_behind_a_start_target_or_a_schema_allows_nothing() {
         .await
         .unwrap();
     let (_, prime) = s.get("/api/v1/cards/demo/B2/prime", &s.owner).await;
-    assert_eq!(
-        prime["allowed_next"],
-        json!(["doing", "deferred"]),
-        "{prime}"
-    );
+    assert_eq!(moves(&prime), json!(["doing", "deferred"]), "{prime}");
     sqlx::query(
         "INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at)
          VALUES (1, 1, 'type', '{\"types\": 1}', 1, 't')",
@@ -586,7 +582,7 @@ async fn bad_data_behind_a_start_target_or_a_schema_allows_nothing() {
     .unwrap();
     let (code, prime) = s.get("/api/v1/cards/demo/B2/prime", &s.owner).await;
     assert_eq!(code, StatusCode::OK, "{prime}");
-    assert_eq!(prime["allowed_next"], json!([]), "{prime}");
+    assert_eq!(moves(&prime), json!([]), "{prime}");
 }
 
 #[tokio::test]
@@ -597,7 +593,7 @@ async fn an_archived_plan_takes_no_status_write_and_offers_no_move() {
         .await
         .unwrap();
     let (_, prime) = s.get(&format!("{A1}/prime"), SESSION).await;
-    assert_eq!(prime["allowed_next"], json!([]), "{prime}");
+    assert_eq!(moves(&prime), json!([]), "{prime}");
     let (code, answer) = post(
         &s,
         &format!("{A1}/status"),

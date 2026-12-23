@@ -14,6 +14,7 @@ pub use crate::schema::valid_name;
 use crate::schema::{DataSchema, FieldType, Role};
 use crate::workflow::{RuleDef, StateClass, StateDef, TransitionDef, Workflow};
 
+pub use builtin::missing_fields;
 pub(crate) use builtin::{NOTE_FIELD, PR_FIELD};
 pub use links::{
     Blocked, Edge, Link, LinkEnd, LinkGraph, LinkKind, LinkedCard, blocks, gates_open, links_of,

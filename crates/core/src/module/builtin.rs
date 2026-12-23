@@ -6,7 +6,7 @@ use super::{
     CardModule, Effect, ModuleSchema, Operation, RECORD_DECISION, REQUIRE_FIELD, ReadSpec, Reject,
     RulePlace, SettingsIssue, Source, WriteContext, builtin_schema, known_settings, valid_name,
 };
-use crate::card::valid_code;
+use crate::card::{Card, valid_code};
 use crate::schema::{CODE_KEY, RESERVED_NAMES};
 use crate::workflow::{RuleDef, StateClass, Workflow};
 
@@ -207,6 +207,39 @@ fn require_fields(ctx: &WriteContext<'_>) -> Result<(), Reject> {
         }
     }
     Ok(())
+}
+
+/// The fields the rules on a move of `card` to the state `to` ask for and it still lacks,
+/// each once: those of `require_field` with no value, or that the write itself must send,
+/// and the note a recorded decision takes. The owner's force skips only the former.
+pub fn missing_fields(workflow: &Workflow, card: &Card, to: &str) -> Vec<String> {
+    let value = |path: &str| {
+        let (schema, field) = path.split_once('.')?;
+        card.live(schema)?.get(field)
+    };
+    let from = value("workflow.state").and_then(Value::as_str);
+    let from = from.unwrap_or_default();
+    let state = workflow.state(to).into_iter().flat_map(|s| &s.rules);
+    let step = workflow.transition(from, to).into_iter();
+    let mut missing: Vec<String> = Vec::new();
+    for rule in state.chain(step.flat_map(|t| &t.rules)) {
+        let (path, this_write) = match rule.rule.as_str() {
+            REQUIRE_FIELD => (
+                rule.settings.get(FIELD).and_then(Value::as_str),
+                rule.settings.get(THIS_WRITE) == Some(&Value::Bool(true)),
+            ),
+            // A card that is done already keeps its decision.
+            RECORD_DECISION if workflow.class_of(from) != Some(StateClass::Done) => {
+                (Some(NOTE_FIELD), false)
+            }
+            _ => continue,
+        };
+        let path = path.unwrap_or_default();
+        if (this_write || !filled(value(path))) && !missing.iter().any(|m| m == path) {
+            missing.push(path.to_owned());
+        }
+    }
+    missing
 }
 
 struct Lifecycle;

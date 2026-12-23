@@ -278,3 +278,9 @@ pub async fn follow(s: &Server, plan_id: i64, ty: &str, workflow: &str) {
     .await
     .unwrap();
 }
+
+/// The states a prime's `allowed_next` offers, in order.
+pub fn moves(prime: &Value) -> Value {
+    let next = prime["allowed_next"].as_array().unwrap().iter();
+    next.map(|m| m["to"].clone()).collect()
+}

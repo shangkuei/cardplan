@@ -224,7 +224,10 @@ pub fn run(cli: &Cli, env: &Env) -> Result<(), Failure> {
                             Some(view) => Some(view),
                             None => match group::view(command, &mut get)? {
                                 Some(view) => Some(view),
-                                None => session::view(command, &mut get)?,
+                                None => match workflow::view(command, default, &mut get)? {
+                                    Some(view) => Some(view),
+                                    None => session::view(command, &mut get)?,
+                                },
                             },
                         },
                     },
@@ -337,7 +340,13 @@ impl Read {
             .map(|item| {
                 self.columns
                     .iter()
-                    .map(|(_, at)| output::cell(item.pointer(at).unwrap_or(&Value::Null)))
+                    .map(
+                        |(_, at)| match (*at, item.pointer(at).unwrap_or(&Value::Null)) {
+                            // A map of card types, shown as `plan show` does.
+                            ("/workflows", map) => plan::workflow_names(map),
+                            (_, value) => output::cell(value),
+                        },
+                    )
                     .collect()
             })
             .collect();
@@ -357,7 +366,7 @@ pub fn read(command: &Command, default: Option<&str>) -> Result<Option<Read>, Fa
                 columns: &[
                     ("PLAN", "/slug"),
                     ("TITLE", "/title"),
-                    ("WORKFLOW", "/workflows/default"),
+                    ("WORKFLOW", "/workflows"),
                     ("STATUS", "/status"),
                     ("OPEN", "/stats/open"),
                     ("READY", "/stats/ready"),
@@ -514,6 +523,9 @@ pub fn prepare(
     if let Some(prepared) = rows::prepare(command, default, get)? {
         return Ok(prepared);
     }
+    if let Some(prepared) = workflow::prepare(command, default, get)? {
+        return Ok(prepared);
+    }
     if let Some(prepared) = group::prepare(command, default, get)? {
         return Ok(prepared);
     }
@@ -642,6 +654,7 @@ pub fn prepare(
             unreachable!("rows::prepare and rows::view handle these")
         }
         Command::Group(_) => unreachable!("group::prepare and group::view handle these"),
+        Command::Workflow(_) => unreachable!("workflow::prepare and workflow::view handle these"),
         Command::Inbox { command: Some(_) } => unreachable!("session::prepare handles it"),
         Command::Reserve(_) => unreachable!("reserve::prepare handles it"),
         Command::Login
@@ -747,6 +760,9 @@ fn done_line(command: &Command, response: &Value, default: Option<&str>) -> Stri
     if let Some(line) = rows::done_line(command, response, default) {
         return line;
     }
+    if let Some(line) = workflow::done_line(command, response) {
+        return line;
+    }
     if let Some(line) = group::done_line(command, response) {
         return line;
     }
@@ -758,8 +774,9 @@ fn done_line(command: &Command, response: &Value, default: Option<&str>) -> Stri
         | Command::Decision(_)
         | Command::Milestone(_)
         | Command::Finding(_)
-        | Command::Group(_) => {
-            unreachable!("run handles reads first, and card, rows and group lines their writes")
+        | Command::Group(_)
+        | Command::Workflow(_) => {
+            unreachable!("run handles reads first, and these lines their own writes")
         }
         Command::Project(_) => format!("Added project {}", output::cell(&response["slug"])),
         Command::Apply(a) => plan::applied_line(&a.plan, response, default),
@@ -804,6 +821,7 @@ mod report;
 mod reserve;
 mod rows;
 mod session;
+mod workflow;
 
 #[cfg(test)]
 mod tests;

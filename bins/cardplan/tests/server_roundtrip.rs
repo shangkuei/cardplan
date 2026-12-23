@@ -629,7 +629,7 @@ fn prime_keeps_versions_per_token_and_session_and_cache_clear_drops_them() {
     assert!(out.status.success(), "{out:?}");
     let primed: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(primed["pending"], Value::Null, "{primed}");
-    assert_eq!(primed["allowed_next"], json!(["doing"]), "{primed}");
+    assert_eq!(moves(&primed), json!(["doing"]), "{primed}");
     let files = state_files(&s);
     assert_eq!(files.len(), 1, "{files:?}");
     assert!(files[0].ends_with("demo/C1/one.json"), "{files:?}");
@@ -650,10 +650,10 @@ fn prime_keeps_versions_per_token_and_session_and_cache_clear_drops_them() {
     let claim = claimed["claimId"].as_str().unwrap().to_owned();
     let out = as_agent("two", None, &["--json", "prime", "C1"]);
     let primed: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(primed["allowed_next"], json!([]), "{primed}");
+    assert_eq!(moves(&primed), json!([]), "{primed}");
     let out = as_agent("two", Some(&claim), &["--json", "prime", "C1"]);
     let primed: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(primed["allowed_next"], json!(["review"]), "{primed}");
+    assert_eq!(moves(&primed), json!(["review"]), "{primed}");
     let text = String::from_utf8(as_agent("two", Some(&claim), &["prime", "C1"]).stdout).unwrap();
     assert!(text.starts_with("demo/C1  Build\n"), "{text}");
     assert!(text.contains("allowed next: review\n"), "{text}");
@@ -757,7 +757,7 @@ fn a_session_claims_reports_and_resends_a_kept_write_first() {
     ]));
     assert!(claimed["claimId"].is_string(), "{claimed}");
     let primed = json_of(&as_agent(&["--json", "prime", "demo/C1"]));
-    assert_eq!(primed["allowed_next"], json!(["review"]), "{primed}");
+    assert_eq!(moves(&primed), json!(["review"]), "{primed}");
     assert_eq!(primed["card"]["fields"]["workflow"]["note"], "start");
 
     let out = as_agent(&["note", "demo/C1", "halfway"]);
@@ -1526,4 +1526,78 @@ fn a_cards_cycle_is_set_cleared_and_set_again() {
         "--set=cycle.key=w51",
     ]);
     assert_eq!(cycle(), "w51");
+}
+
+#[test]
+fn a_projects_own_workflow_round_trips() {
+    let s = serve();
+    s.ok(&["project", "add", "demo", "--repo=owner/demo"]);
+    let out = s.ok(&["workflow", "add", "calm", "--copy-of", "merge-pr"]);
+    assert_eq!(out, "Added workflow calm\n");
+    let shown = s.ok(&["workflow", "show", "calm"]);
+    assert!(shown.contains("require_field field=workflow.pr"), "{shown}");
+
+    // What `show --json` prints is what `edit` and `add` read.
+    let mut file: Value =
+        serde_json::from_str(&s.ok(&["--json", "workflow", "show", "calm"])).unwrap();
+    let states = file["states"].as_array_mut().unwrap();
+    let doing = states.iter_mut().find(|s| s["key"] == "doing").unwrap();
+    doing["key"] = json!("build");
+    doing["label"] = json!("施工中");
+    for step in file["transitions"].as_array_mut().unwrap() {
+        for end in ["from", "to"] {
+            if step[end] == "doing" {
+                step[end] = json!("build");
+            }
+        }
+    }
+    let kept = s.file("calm.json", &file);
+    let edit = ["workflow", "edit", "calm", "-f", path(&kept)];
+    let out = s.ok(&edit);
+    assert_eq!(out, "Workflow calm is as given; it is at version 2\n");
+    // The file still holds the version it was read at.
+    let stale = s.cli(&edit);
+    assert!(!stale.status.success(), "{stale:?}");
+    s.ok(&["workflow", "add", "calmer", "-f", path(&kept)]);
+    let listed = s.ok(&["workflow", "ls"]);
+    assert!(
+        listed.contains("calmer") && listed.contains("built-in"),
+        "{listed}"
+    );
+
+    let types = s.file("type.json", &json!({"types": {"code": {}}}));
+    s.ok(&["schema", "put", "type", "--file", path(&types)]);
+    // A plan takes it up, its cards move along, and prime names what a move needs.
+    s.ok(&["plan", "add", "demo/w", "--title=W", "--workflow=merge-pr"]);
+    s.ok(&[
+        "card",
+        "add",
+        "W1",
+        "--plan=w",
+        "--title=One",
+        "--type=code",
+    ]);
+    owner_status(&s, "W1", json!({"to": "doing", "force": true}));
+    let args = ["--workflow=merge-pr", "--workflow=code=calm"];
+    let edit = [&["plan", "edit", "demo/w"][..], &args].concat();
+    assert!(!s.cli(&edit).status.success());
+    s.ok(&[&edit[..], &["--move=doing=build"]].concat());
+    let text = s.ok(&["prime", "W1"]);
+    assert!(text.contains("state: build"), "{text}");
+    assert!(text.contains("review (needs workflow.pr)"), "{text}");
+    s.ok(&[
+        "plan",
+        "edit",
+        "demo/w",
+        "--workflow=merge-pr",
+        "--workflow=code=calm",
+    ]);
+    let plans = s.ok(&["plan", "ls"]);
+    assert!(plans.contains("merge-pr (code: calm)"), "{plans}");
+}
+
+/// The states a prime's `allowed_next` offers, in order.
+fn moves(prime: &Value) -> Value {
+    let next = prime["allowed_next"].as_array().unwrap().iter();
+    next.map(|m| m["to"].clone()).collect()
 }

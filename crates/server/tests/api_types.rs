@@ -1,7 +1,7 @@
 mod common;
 
 use axum::http::StatusCode;
-use common::{Server, extra, names, server};
+use common::{Server, extra, moves, names, server};
 use serde_json::{Value, json};
 
 impl Server {
@@ -165,7 +165,7 @@ async fn a_status_write_follows_the_stored_rules_and_callers() {
     // A rule no module provides, on any state, stops every move, and none is offered.
     let next = async || {
         let (_, prime) = s.get("/api/v1/cards/demo/T1/prime", &s.owner).await;
-        prime["allowed_next"].clone()
+        moves(&prime)
     };
     assert_eq!(next().await, json!(["doing", "merged"]));
     s.sql(r#"UPDATE workflow_state SET rules = '[{"rule": "gone.rule"}]' WHERE key = 'todo'"#)

@@ -424,7 +424,16 @@ pub fn prime_text(primed: &Value) -> String {
     }
     let next: Vec<String> = list("/allowed_next")
         .into_iter()
-        .map(output::cell)
+        .map(|m| {
+            let missing = m["missing"].as_array().into_iter().flatten();
+            let missing: Vec<String> = missing.map(output::cell).collect();
+            // An older server lists plain state names.
+            let to = output::cell(m.get("to").unwrap_or(m));
+            match missing.is_empty() {
+                true => to,
+                false => format!("{to} (needs {})", missing.join(", ")),
+            }
+        })
         .collect();
     out.push_str(&format!(
         "allowed next: {}\n",
@@ -783,12 +792,14 @@ mod tests {
     }
 
     #[test]
-    fn prime_text_says_when_a_list_is_unknown_and_keeps_decision_lines() {
+    fn prime_text_names_missing_fields_and_unknown_lists_and_keeps_decision_lines() {
         let primed = json!({
             "ref": "demo/C1",
             "plan": {"project": "demo", "plan": "r", "workflow": "merge"},
             "card": {"title": "One", "fields": {"workflow": {"state": "todo", "claimed": false}}},
             "waits_on": [],
+            "allowed_next": [{"to": "doing", "missing": []},
+                             {"to": "done", "missing": ["workflow.pr", "workflow.note"]}],
             "blocks": null,
             "decisions": [{"title": "Storage", "body": "Use SQLite.\n\nReason:\tsmall."}],
             "versions": {},
@@ -800,6 +811,12 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("waits on: -\n"), "{text}");
+        let next = "allowed next: doing, done (needs workflow.pr, workflow.note)\n";
+        assert!(text.contains(next), "{text}");
+        let mut older = primed.clone();
+        older["allowed_next"] = json!(["doing", "done"]);
+        let text_of_older = prime_text(&older);
+        assert!(text_of_older.contains("allowed next: doing, done\n"));
         assert!(
             text.contains("  - Storage:\n      Use SQLite.\n\n      Reason:\tsmall.\n"),
             "{text}"

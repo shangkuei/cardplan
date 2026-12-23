@@ -55,6 +55,10 @@ pub enum Command {
     /// A plan's findings (test results).
     #[command(subcommand)]
     Finding(FindingCommand),
+    /// Workflows: the states a card moves through, the moves between them, and the rules
+    /// on both. The built-in ones never change; a project adds its own.
+    #[command(subcommand)]
+    Workflow(WorkflowCommand),
     /// Named groups of cards, such as cycles, that projects share.
     #[command(subcommand)]
     Group(GroupCommand),
@@ -438,8 +442,9 @@ pub enum PlanCommand {
         plan: String,
         #[arg(long)]
         title: String,
-        /// A built-in workflow, such as merge; TYPE=NAME gives the cards of one type
-        /// their own. Repeat it for each; one without TYPE is needed.
+        /// A built-in workflow, such as merge, or one of the project's; TYPE=NAME gives
+        /// the cards of one type their own. Repeat it for each; one without TYPE is
+        /// needed.
         #[arg(long = "workflow", value_name = "[TYPE=]NAME", required = true)]
         workflows: Vec<String>,
         #[command(flatten)]
@@ -479,11 +484,15 @@ pub struct PlanEdit {
     /// The plan's revision label.
     #[arg(long)]
     pub revision: Option<String>,
-    /// A built-in workflow; TYPE=NAME gives the cards of one type their own. Repeat it
-    /// for each: those given replace the plan's, so one without TYPE is needed. The
-    /// plan's cards must fit the new ones.
+    /// A built-in workflow, or one of the project's; TYPE=NAME gives the cards of one
+    /// type their own. Repeat it for each: those given replace the plan's, so one without
+    /// TYPE is needed. The plan's cards must fit the new ones; see --move.
     #[arg(long = "workflow", value_name = "[TYPE=]NAME")]
     pub workflows: Vec<String>,
+    /// Move the cards in state FROM, which their new workflow does not have, to its state
+    /// TO of the same class. Repeat it for each.
+    #[arg(long = "move", value_name = "FROM=TO", requires = "workflows")]
+    pub moves: Vec<String>,
     /// What the plan calls its lanes.
     #[arg(long)]
     pub lane_label: Option<String>,
@@ -517,7 +526,7 @@ pub struct PlanEdit {
         value_name = "FILE",
         requires = "write_id",
         conflicts_with_all = [
-            "title", "kicker", "lede", "revision", "workflows", "lane_label",
+            "title", "kicker", "lede", "revision", "workflows", "moves", "lane_label",
             "preamble_file", "op_preamble_file", "lanes", "phases", "links", "unset",
             "if_version",
         ]
@@ -808,6 +817,71 @@ pub struct GroupFields {
     /// Its place in the dimension; a new group goes last when left out.
     #[arg(long, value_name = "N")]
     pub order: Option<u64>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum WorkflowCommand {
+    /// List the built-in workflows and the project's own.
+    Ls {
+        /// Project slug; the default project when left out.
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Show a workflow's states, moves and rules; with --json, what `add` and `edit` read.
+    Show {
+        name: String,
+        /// Project slug; the default project when left out.
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Add a workflow to a project (owner), as a copy of another or from a file. A rerun
+    /// sends a saved request: the name, `--project` and `--from-file` only.
+    #[command(group(ArgGroup::new("source").required(true).args(["copy_of", "file", "from_file"])))]
+    Add {
+        /// Lowercase words joined by hyphens; not a built-in workflow's name.
+        name: String,
+        /// Project slug; the default project when left out.
+        #[arg(long)]
+        project: Option<String>,
+        /// Copy this workflow, a built-in one or the project's.
+        #[arg(long, value_name = "NAME")]
+        copy_of: Option<String>,
+        /// The workflow (JSON), as `workflow show --json` prints one: `initial`, `states`
+        /// and `transitions`. Its name and version are not read.
+        #[arg(short, long, value_name = "FILE")]
+        file: Option<PathBuf>,
+        /// Send this request body as it is (what a rerun line names).
+        #[arg(long, value_name = "FILE", requires = "write_id")]
+        from_file: Option<PathBuf>,
+        #[command(flatten)]
+        write: WriteOpts,
+    },
+    /// Change a workflow of the project (owner) to what a file says. The cards that follow
+    /// it stay as they are, unless a state they are in goes away; see --move. A rerun
+    /// sends a saved request: the name, `--project` and `--from-file` only.
+    #[command(group(ArgGroup::new("source").required(true).args(["file", "from_file"])))]
+    Edit {
+        name: String,
+        /// Project slug; the default project when left out.
+        #[arg(long)]
+        project: Option<String>,
+        /// The workflow (JSON), as `workflow show --json` prints it, with any of
+        /// `initial`, `states` and `transitions`; a part left out stays.
+        #[arg(short, long, value_name = "FILE")]
+        file: Option<PathBuf>,
+        /// Move the cards in state FROM, which goes away, to state TO of the same class.
+        /// Repeat it for each.
+        #[arg(long = "move", value_name = "FROM=TO", conflicts_with = "from_file")]
+        moves: Vec<String>,
+        /// The workflow's version; the file's when it has one, else read from the server.
+        #[arg(long, value_name = "V", conflicts_with = "from_file")]
+        if_version: Option<u64>,
+        /// Send this request body as it is (what a rerun line names).
+        #[arg(long, value_name = "FILE", requires = "write_id")]
+        from_file: Option<PathBuf>,
+        #[command(flatten)]
+        write: WriteOpts,
+    },
 }
 
 #[derive(Debug, Subcommand)]

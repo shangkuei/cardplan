@@ -142,6 +142,7 @@ fn flags_patch_the_named_settings_against_the_plan_version() {
         &[
             "--title=Round one",
             "--workflow=deferrable",
+            "--move=review=doing",
             &format!("--preamble-file={}", preamble.display()),
             "--unset=kicker",
             "--unset=links",
@@ -158,6 +159,7 @@ fn flags_patch_the_named_settings_against_the_plan_version() {
         json!({
             "title": "Round one",
             "workflows": {"default": "deferrable"},
+            "state_map": {"review": "doing"},
             "preamble": "Read the plan first.\n",
             "kicker": null,
             "links": [],
