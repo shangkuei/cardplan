@@ -1,3 +1,7 @@
+mod json;
+
+pub use json::WorkflowIssue;
+
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 

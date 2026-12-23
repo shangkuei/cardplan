@@ -27,4 +27,5 @@ pub mod stats;
 pub mod status;
 pub mod token;
 mod types;
+pub mod workflow;
 pub mod write;

@@ -869,6 +869,7 @@ mod tests {
         };
         WorkflowRows {
             name: "custom".into(),
+            version: 1,
             states: vec![
                 state("todo", "open", "[]"),
                 state("held", "parked", "[]"),

@@ -298,7 +298,7 @@ fn text<'a>(body: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>, 
     }
 }
 
-fn required<'a>(body: &'a Map<String, Value>, key: &str) -> Result<&'a str, Reject> {
+pub(super) fn required<'a>(body: &'a Map<String, Value>, key: &str) -> Result<&'a str, Reject> {
     text(body, key)?.ok_or_else(|| invalid(&format!("/{key}"), "required"))
 }
 
@@ -381,7 +381,8 @@ impl ProjectLogic {
         let title = title(&b, "title")?.ok_or_else(|| invalid("/title", "required"))?;
         let workflows = b.get("workflows");
         let workflows = workflows.ok_or_else(|| invalid("/workflows", "required"))?;
-        let workflows = workflows_setting(workflows, "/workflows", None)?;
+        let workflows =
+            workflows_setting(workflows, "/workflows", None, &snapshot.project_workflows)?;
         let id = snapshot
             .next_plan_id
             .ok_or_else(|| bug("no plan id read"))?;
@@ -425,6 +426,7 @@ impl WriteLogic for ProjectLogic {
         ReadPlan {
             next_project_id: matches!(self.0, Op::Project),
             next_plan_id: matches!(self.0, Op::Plan),
+            project_workflows: matches!(self.0, Op::Plan),
             ..ReadPlan::default()
         }
     }
