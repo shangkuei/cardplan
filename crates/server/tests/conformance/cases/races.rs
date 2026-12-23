@@ -165,7 +165,7 @@ pub async fn two_write_ids_take_one_slug_at_once<B: Backend>() {
         ),
         (
             "/api/v1/plans",
-            json!({"project": "demo", "slug": "twin", "title": "Twin", "workflow": "merge"}),
+            json!({"project": "demo", "slug": "twin", "title": "Twin", "workflows": {"default": "merge"}}),
             "plan_slug_taken",
         ),
         (

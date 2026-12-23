@@ -20,7 +20,7 @@ const SETTINGS: [&str; 11] = [
     "kicker",
     "lede",
     "revision",
-    "workflow",
+    "workflows",
     "lane_label",
     "preamble",
     "op_preamble",
@@ -225,6 +225,39 @@ fn list<'a>(shown: &'a Value, key: &str) -> &'a [Value] {
     shown[key].as_array().map_or(&[], Vec::as_slice)
 }
 
+/// The workflows `--workflow` flags give: NAME for the default, TYPE=NAME for one type.
+pub(super) fn workflows(args: &[String]) -> Result<Value, Failure> {
+    let mut out = Map::new();
+    for arg in args {
+        let (ty, name) = match arg.contains('=') {
+            true => pair("workflow", arg, "NAME or TYPE=NAME")?,
+            false => ("default", arg.as_str()),
+        };
+        if out.insert(ty.to_owned(), Value::from(name)).is_some() {
+            return Err(Failure::Local(format!("--workflow {ty} is given twice")));
+        }
+    }
+    if !out.contains_key("default") {
+        return Err(Failure::Local(
+            "--workflow: give one without TYPE, for the cards of the other types".into(),
+        ));
+    }
+    Ok(Value::Object(out))
+}
+
+/// The plan's default workflow, then those of single types: `merge (code: merge-pr)`.
+fn workflow_names(workflows: &Value) -> String {
+    let own: Vec<String> = (workflows.as_object().into_iter().flatten())
+        .filter(|(ty, _)| *ty != "default")
+        .map(|(ty, name)| format!("{}: {}", output::cell(&json!(ty)), output::cell(name)))
+        .collect();
+    let default = output::cell(&workflows["default"]);
+    match own.is_empty() {
+        true => default,
+        false => format!("{default} ({})", own.join(", ")),
+    }
+}
+
 /// A plan for people: its head and settings, then each list, then its cards.
 fn show(plan: &PlanRef, shown: &Value) -> String {
     let at = |p: &str| output::cell(shown.pointer(p).unwrap_or(&Value::Null));
@@ -236,7 +269,7 @@ fn show(plan: &PlanRef, shown: &Value) -> String {
     }
     out.push_str(&format!(
         "workflow: {}  status: {}  version: {}\n",
-        at("/plan/workflow"),
+        workflow_names(&shown["plan"]["workflows"]),
         at("/plan/status"),
         at("/plan/version"),
     ));
@@ -490,7 +523,7 @@ pub fn prepare(
         kicker,
         lede,
         revision,
-        workflow,
+        workflows: given_workflows,
         lane_label,
         preamble_file,
         op_preamble_file,
@@ -510,14 +543,14 @@ pub fn prepare(
         ("kicker", kicker),
         ("lede", lede),
         ("revision", revision),
-        ("workflow", workflow),
         ("lane_label", lane_label),
     ];
     let files = [
         ("preamble", preamble_file),
         ("op_preamble", op_preamble_file),
     ];
-    let flags = texts.iter().any(|(_, v)| v.is_some())
+    let flags = !given_workflows.is_empty()
+        || texts.iter().any(|(_, v)| v.is_some())
         || files.iter().any(|(_, v)| v.is_some())
         || !lanes.is_empty()
         || !phases.is_empty()
@@ -556,6 +589,9 @@ pub fn prepare(
                 if let Some(v) = value {
                     set(key, Value::from(v.as_str()))?;
                 }
+            }
+            if !given_workflows.is_empty() {
+                set("workflows", workflows(given_workflows)?)?;
             }
             for (key, file) in files {
                 if file.is_some() && unset.iter().any(|u| u == key) {

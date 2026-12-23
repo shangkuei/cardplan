@@ -8,14 +8,14 @@ use super::schema::TYPE;
 use super::status::{bug, data_schemas, error_detail, field_invalid, indexed_paths, types_of};
 use super::write::App;
 use crate::store::{
-    Base, CardRef, Change, Decision, EventRow, Outcome, PlanSettings, ReadPlan, Reject, SchemaRow,
-    Scope, Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
+    Base, CardRef, Change, DEFAULT, Decision, EventRow, Outcome, PlanSettings, ReadPlan, Reject,
+    SchemaRow, Scope, Snapshot, StoreError, WorkflowNames, WriteLogic, WriteRequest, WriteStore,
 };
 use cardplan_core::content::{self, ContentError, CreateInput, CreateRequest, Imported};
 use cardplan_core::import::{self, CardImport, Import, PlanImport};
 use cardplan_core::module::{self, LinkEnd, LinkGraph, Registry, TypeConfig, Writer};
 use cardplan_core::schema::DataSchema;
-use cardplan_core::workflow::Workflow;
+use cardplan_core::workflow::{PlanWorkflows, Workflow};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -439,6 +439,7 @@ impl ImportLogic<'_> {
             .map(|id| types_of(&refs, Some(*id)))
             .collect::<Result<_, _>>()?;
         let mut type_schemas: BTreeMap<(i64, String), Vec<DataSchema>> = BTreeMap::new();
+        let follows = PlanWorkflows::from(workflow.clone());
         for (n, (i, card)) in order.iter().enumerate() {
             let plan_id = plan_ids[*i];
             let plan = &import.plans[*i];
@@ -462,7 +463,7 @@ impl ImportLogic<'_> {
                 writer,
                 project_id,
                 plan_id,
-                workflow: &workflow,
+                workflows: &follows,
                 types,
                 plan: &settings,
                 // The project is empty: no decision is stored yet.
@@ -613,12 +614,13 @@ fn plan_changes(
     plan: &PlanImport,
     next_decision: &mut i64,
 ) -> Vec<Change> {
+    let workflows = WorkflowNames::from([(DEFAULT.to_owned(), plan.workflow.to_owned())]);
     let mut changes = vec![
         Change::InsertPlan {
             id,
             slug: plan.slug.clone(),
             title: plan.title.trim().to_owned(),
-            workflow: plan.workflow.to_owned(),
+            workflows: workflows.clone(),
         },
         Change::EditPlan {
             id,
@@ -627,7 +629,7 @@ fn plan_changes(
                 kicker: None,
                 lede: None,
                 revision: given(&plan.revision).map(|r| r.trim().to_owned()),
-                workflow: plan.workflow.to_owned(),
+                workflows: workflows.clone(),
                 lane_label: LANE_LABEL.into(),
                 preamble: given(&plan.preamble).map(str::to_owned),
                 op_preamble: given(&plan.op_preamble).map(str::to_owned),
@@ -642,7 +644,7 @@ fn plan_changes(
             plan_id: Some(id),
             payload: Some(json!({
                 "op": "import", "slug": plan.slug, "title": plan.title.trim(),
-                "workflow": plan.workflow,
+                "workflows": workflows,
             })),
             ..EventRow::default()
         }),

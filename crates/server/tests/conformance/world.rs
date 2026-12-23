@@ -75,8 +75,7 @@ impl<B: Backend> World<B> {
         w.ok(w.post("/api/v1/projects", "seed-project", json!({"slug": "demo"})))
             .await;
         for (slug, workflow) in [("p1", "merge"), ("p2", "deferrable")] {
-            let body =
-                json!({"project": "demo", "slug": slug, "title": slug, "workflow": workflow});
+            let body = json!({"project": "demo", "slug": slug, "title": slug, "workflows": {"default": workflow}});
             w.ok(w.post("/api/v1/plans", &format!("seed-{slug}"), body))
                 .await;
         }

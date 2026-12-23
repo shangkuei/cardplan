@@ -4,7 +4,7 @@ use cardplan_core::module::{
     Caller, IndexRow, LinkEnd, LinkGraph, PlanSettings, Registry, TypeConfig, Writer,
 };
 use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
-use cardplan_core::workflow::{StateClass, Workflow};
+use cardplan_core::workflow::{PlanWorkflows, StateClass, Workflow};
 use serde_json::{Map, Value, json};
 
 fn types() -> TypeConfig {
@@ -47,7 +47,7 @@ fn end(id: i64, ty: &str, state: &str) -> LinkEnd {
 
 struct World {
     owner: bool,
-    workflow: Workflow,
+    workflows: PlanWorkflows,
     types: TypeConfig,
     plan: PlanSettings,
     links: LinkGraph,
@@ -58,7 +58,7 @@ impl World {
     fn new() -> World {
         World {
             owner: true,
-            workflow: Workflow::deferrable(),
+            workflows: Workflow::deferrable().into(),
             types: types(),
             plan: PlanSettings {
                 lanes: vec!["l1".into()],
@@ -94,7 +94,7 @@ impl World {
             },
             project_id: 1,
             plan_id: 10,
-            workflow: &self.workflow,
+            workflows: &self.workflows,
             types: &self.types,
             plan: &self.plan,
             decisions: None,
@@ -324,4 +324,22 @@ fn required_data_fields_must_be_sent() {
         .run(json!({"type": {"name": "code"}, "extra": {"model": "m"}}))
         .unwrap();
     assert_eq!(d.card.fields["extra"]["model"], "m");
+}
+
+#[test]
+fn a_new_card_follows_the_workflow_of_its_type() {
+    let mut world = World::new();
+    let mut def = Workflow::deferrable().to_def();
+    def.name = "own".into();
+    def.initial = "new".into();
+    def.states[0].key = "new".into();
+    def.transitions.clear();
+    world.workflows.types =
+        std::collections::BTreeMap::from([("plain".into(), Workflow::new(def).unwrap())]);
+    let state = |ty: &str| {
+        let d = world.run(json!({"type": {"name": ty}})).unwrap();
+        d.card.fields["workflow"]["state"].clone()
+    };
+    assert_eq!(state("plain"), "new");
+    assert_eq!(state("code"), "todo");
 }

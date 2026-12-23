@@ -237,13 +237,13 @@ async fn a_file_is_refused_before_anything_is_written() {
         assert_eq!(body["code"], "field_invalid", "{file}: {body}");
         assert_eq!(body["detail"]["path"], path, "{file}: {body}");
     }
-    let (status, body) = s
-        .post_text(APPLY, &s.owner, Some("w"), "plan: {workflow: deferrable}")
-        .await;
+    let file = "plan: {workflows: {default: merge, code: deferrable-decide}}";
+    let (status, body) = s.post_text(APPLY, &s.owner, Some("w"), file).await;
     assert_eq!(
         (status, &body["code"]),
         (StatusCode::UNPROCESSABLE_ENTITY, &json!("workflow_locked"))
     );
+    assert_eq!(body["detail"], json!({"types": ["code"]}));
     let (status, body) = s.post_text(APPLY, SESSION, Some("w"), "plan: {}").await;
     assert_eq!(
         (status, &body["code"]),
@@ -539,15 +539,15 @@ async fn a_plan_with_no_cards_takes_another_workflow() {
             "/api/v1/plans/demo/p4/apply",
             &s.owner,
             Some("w1"),
-            "plan: {workflow: deferrable}",
+            "plan: {workflows: {default: deferrable}}",
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["changes"]["plan"], json!(["workflow"]));
+    assert_eq!(body["changes"]["plan"], json!(["workflows"]));
     let payload = s.payloads().await.pop().unwrap();
     assert_eq!(
         (&payload["op"], &payload["changed"]),
-        (&json!("apply"), &json!(["workflow"]))
+        (&json!("apply"), &json!(["workflows"]))
     );
 }
 

@@ -10,7 +10,7 @@ const PLAN: &str = "/api/v1/plans/demo/round1";
 fn read() -> Value {
     json!({
         "plan": {
-            "project": "demo", "slug": "round1", "title": "Round 1", "workflow": "merge",
+            "project": "demo", "slug": "round1", "title": "Round 1", "workflows": {"default": "merge"},
             "status": "active", "version": 4, "created_at": "2026-12-12T00:00:00.000Z",
             "updated_at": "2026-12-12T00:00:00.000Z", "kicker": "Build", "lede": "Why.\n",
             "revision": null, "lane_label": "Lane", "preamble": null, "op_preamble": null
@@ -157,7 +157,7 @@ fn flags_patch_the_named_settings_against_the_plan_version() {
         body_of(&p),
         json!({
             "title": "Round one",
-            "workflow": "deferrable",
+            "workflows": {"default": "deferrable"},
             "preamble": "Read the plan first.\n",
             "kicker": null,
             "links": [],
@@ -455,6 +455,45 @@ fn show_says_how_many_cards_it_could_not_place() {
         .text;
     assert!(
         text.contains("2 cards the server could not place"),
+        "{text}"
+    );
+}
+
+#[test]
+fn workflow_flags_name_the_default_and_single_types() {
+    let args = |given: &[&str]| given.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        workflows(&args(&["code=merge-pr", "merge", "op=deferrable"])).unwrap(),
+        json!({"default": "merge", "code": "merge-pr", "op": "deferrable"})
+    );
+    for (given, says) in [
+        (&["code=merge-pr"][..], "without TYPE"),
+        (&["merge", "deferrable"], "default is given twice"),
+        (
+            &["merge", "code=merge", "code=merge-pr"],
+            "code is given twice",
+        ),
+        (&["merge", "code="], "TYPE=NAME"),
+        (&["merge", "=merge"], "TYPE=NAME"),
+    ] {
+        let message = local_error(workflows(&args(given)));
+        assert!(message.contains(says), "{given:?}: {message}");
+    }
+}
+
+#[test]
+fn a_plan_shows_the_workflows_of_single_types_after_its_default() {
+    let mut shown = read();
+    let plan = PlanRef {
+        project: "demo".into(),
+        plan: "round1".into(),
+    };
+    assert!(show(&plan, &shown).contains("workflow: merge  status"));
+    shown["plan"]["workflows"] =
+        json!({"default": "merge", "code": "merge-pr", "op": "deferrable"});
+    let text = show(&plan, &shown);
+    assert!(
+        text.contains("workflow: merge (code: merge-pr, op: deferrable)  status"),
         "{text}"
     );
 }

@@ -10,8 +10,8 @@ mod cards;
 
 use super::milestone;
 use super::plan::{
-    MAX_LINKS, MAX_SECTIONS, changed_settings, check_version, links_of, reject, same_text,
-    scalar_setting, sections_of, stored_settings,
+    MAX_LINKS, MAX_SECTIONS, changed_settings, check_version, check_workflows, links_of, reject,
+    same_text, scalar_setting, sections_of, stored_settings,
 };
 use super::plan_rows::{self, plan_of};
 use super::project::{bug, invalid};
@@ -50,7 +50,7 @@ const PLAN_KEYS: [&str; 10] = [
     "project",
     "slug",
     "title",
-    "workflow",
+    "workflows",
     "kicker",
     "lede",
     "revision",
@@ -483,7 +483,17 @@ impl ApplyLogic<'_> {
         };
         let mut next = stored_settings(plan);
         for (key, value) in sent {
-            scalar_setting(&mut next, plan, key, value, "/plan")?;
+            match value {
+                // An apply deletes no row: a type the file leaves out keeps its workflow.
+                Value::Object(sent) if key == "workflows" => {
+                    let mut all: Map<String, Value> = (plan.row.workflows.iter())
+                        .map(|(ty, name)| (ty.clone(), Value::from(name.as_str())))
+                        .collect();
+                    all.extend(sent.clone());
+                    scalar_setting(&mut next, plan, key, &Value::Object(all), "/plan")?;
+                }
+                _ => scalar_setting(&mut next, plan, key, value, "/plan")?,
+            }
         }
         let key_of = |a: &Section, b: &Section| a.key == b.key;
         for (part, stored, slot) in [
@@ -526,13 +536,17 @@ impl ApplyLogic<'_> {
             }
         }
         let changed = changed_settings(&next, plan);
-        // A file that holds cards counts: new ones would start in the old workflow.
+        // A file that holds cards counts: new ones would start in the old workflows.
         let adds_cards = f
             .get("cards")
             .and_then(Value::as_array)
             .is_some_and(|c| !c.is_empty());
-        if changed.contains(&"workflow") && (work.plan_use.has_cards || adds_cards) {
-            return Err(reject(422, "workflow_locked", Value::Null));
+        if changed.contains(&"workflows") {
+            if adds_cards {
+                let message = "a file with cards does not change the plan's workflows; change them first, without cards";
+                return Err(reject(422, "workflow_locked", json!({"message": message})));
+            }
+            check_workflows(work, &next.workflows)?;
         }
         if let Some(lanes) = &next.lanes {
             work.lanes = lanes.iter().map(|s| s.key.clone()).collect();
@@ -960,7 +974,7 @@ impl WriteLogic for ApplyLogic<'_> {
                 project_cards: true,
                 project_plans: true,
                 next_card_id: cards,
-                workflow: cards,
+                workflows: true,
                 decisions: cards,
                 plan_reserved: cards,
                 plan_recorded: cards,

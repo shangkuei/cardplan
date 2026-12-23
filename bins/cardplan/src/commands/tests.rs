@@ -69,7 +69,7 @@ fn plan_add_pins_the_project_it_resolved() {
     assert_eq!(p.write.rerun[2], "demo/round4");
     assert_eq!(
         body_of(&p),
-        json!({"project": "demo", "slug": "round4", "title": "第四輪", "workflow": "merge"})
+        json!({"project": "demo", "slug": "round4", "title": "第四輪", "workflows": {"default": "merge"}})
     );
     assert_rerun_sends_the_same_bytes(&args, Some("demo"));
 }
@@ -364,7 +364,7 @@ fn plan_ls_prints_each_plans_counts() {
     let r = read(&parse(&["plan", "ls"]).command, Some("demo"))
         .unwrap()
         .unwrap();
-    let listed = json!({"plans": [{"slug": "r1", "title": "Round", "workflow": "merge",
+    let listed = json!({"plans": [{"slug": "r1", "title": "Round", "workflows": {"default": "merge"},
         "status": "active", "stats": {"open": 7, "ready": 4, "to_decide": 1, "wait": 2,
         "doing": 1, "later": 0, "closed": 2, "done": 1, "merged": 1, "unknown": 0}}]});
     let table = r.table(&listed);

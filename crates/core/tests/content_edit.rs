@@ -10,7 +10,7 @@ use cardplan_core::module::{
     TypeConfig, Writer,
 };
 use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
-use cardplan_core::workflow::{RuleDef, Workflow};
+use cardplan_core::workflow::{PlanWorkflows, RuleDef, StateClass, Workflow};
 use serde_json::{Map, Value, json};
 
 fn types() -> TypeConfig {
@@ -64,7 +64,7 @@ fn card() -> Card {
 struct World {
     owner: bool,
     card: Card,
-    workflow: Workflow,
+    workflows: PlanWorkflows,
     types: TypeConfig,
     plan: PlanSettings,
     links: LinkGraph,
@@ -81,7 +81,7 @@ impl World {
         World {
             owner: true,
             card: card(),
-            workflow: Workflow::deferrable(),
+            workflows: Workflow::deferrable().into(),
             types: types(),
             plan: PlanSettings {
                 lanes: vec!["l1".into()],
@@ -151,7 +151,7 @@ impl World {
                 now: "t",
                 write_id: "w1",
             },
-            workflow: &self.workflow,
+            workflows: &self.workflows,
             types: &self.types,
             plan: &self.plan,
             decisions: None,
@@ -595,13 +595,13 @@ fn decision_cards_and_archived_targets_take_no_merge() {
 #[test]
 fn a_card_whose_workflow_records_decisions_takes_no_merge() {
     let mut world = World::new();
-    let mut def = world.workflow.to_def();
+    let mut def = world.workflows.default.to_def();
     let done = def.states.iter_mut().find(|s| s.key == "done").unwrap();
     done.rules.push(RuleDef {
         rule: RECORD_DECISION.into(),
         settings: Default::default(),
     });
-    world.workflow = Workflow::new(def).unwrap();
+    world.workflows = Workflow::new(def).unwrap().into();
     assert_eq!(
         world.refused(merge_to(json!(7)), json!({"lifecycle": 1})),
         (
@@ -769,4 +769,103 @@ fn a_card_in_an_archived_plan_takes_no_merge() {
         world.refused(merge_to(json!(7)), json!({"lifecycle": 1})).0,
         "plan_archived"
     );
+}
+
+/// The deferrable workflow with its states' keys and classes changed by `edit`, no moves.
+fn own(edit: impl FnOnce(&mut cardplan_core::workflow::WorkflowDef)) -> Workflow {
+    let mut def = Workflow::deferrable().to_def();
+    def.name = "own".into();
+    def.transitions.clear();
+    edit(&mut def);
+    Workflow::new(def).unwrap()
+}
+
+fn to_plain() -> Value {
+    json!({"type": {"name": "plain"}, "extra": null})
+}
+
+fn plain_follows(workflow: Workflow) -> World {
+    let mut world = World::new();
+    world.workflows.types = BTreeMap::from([("plain".into(), workflow)]);
+    world
+}
+
+#[test]
+fn a_type_change_keeps_the_state_the_new_workflow_has_in_the_same_class() {
+    let world = plain_follows(own(|_| {}));
+    let d = world
+        .run(None, to_plain(), json!({"type": 1, "extra": 2}))
+        .unwrap();
+    assert_eq!(d.card.fields["workflow"], json!({"_v": 1, "state": "todo"}));
+    assert!(!d.versions.contains_key("workflow"));
+}
+
+#[test]
+fn a_type_change_starts_the_card_again_when_the_new_workflow_lacks_its_state() {
+    let renamed = own(|def| {
+        def.states[0].key = "new".into();
+        def.initial = "new".into();
+    });
+    // The same key in another class is not the same state, a done one included.
+    let reclassed = own(|def| {
+        def.states[0].key = "new".into();
+        def.initial = "new".into();
+        let done = def.states.iter_mut().find(|s| s.key == "done").unwrap();
+        done.key = "todo".into();
+        assert_eq!(done.class, StateClass::Done);
+        done.rules.push(RuleDef {
+            rule: RECORD_DECISION.into(),
+            settings: Default::default(),
+        });
+    });
+    for workflow in [renamed, reclassed] {
+        let world = plain_follows(workflow);
+        let versions = json!({"type": 1, "extra": 2, "workflow": 1});
+        let d = world.run(None, to_plain(), versions).unwrap();
+        assert_eq!(d.card.fields["workflow"]["state"], "new");
+        assert_eq!(d.versions["workflow"], 2);
+        // A workflow version sent with the new type is checked.
+        let stale = json!({"type": 1, "extra": 2, "workflow": 9});
+        let err = world.run(None, to_plain(), stale).unwrap_err();
+        assert_eq!(err.code(), "version_conflict");
+    }
+}
+
+#[test]
+fn the_old_workflow_tells_whether_a_card_may_change_its_type() {
+    // `doing` is active in the card's workflow, whatever the new one makes of it.
+    let mut world = plain_follows(own(|def| {
+        let doing = def.states.iter_mut().find(|s| s.key == "doing").unwrap();
+        doing.class = StateClass::Open;
+    }));
+    world.card.fields["workflow"] = json!({"_v": 1, "state": "doing"});
+    let (code, _) = world.refused(to_plain(), json!({"type": 1, "extra": 2}));
+    assert_eq!(code, "type_locked");
+}
+
+#[test]
+fn a_merged_card_may_leave_a_workflow_that_records_decisions_but_not_enter_one() {
+    let records = || Workflow::deferrable_decide();
+    let mut world = plain_follows(records());
+    world.card.fields["lifecycle"] = json!({"_v": 1, "merged_into": 7});
+    let v = json!({"type": 1, "extra": 2});
+    assert_eq!(world.refused(to_plain(), v.clone()).0, "type_locked");
+    world.workflows = PlanWorkflows {
+        default: Workflow::deferrable(),
+        types: BTreeMap::from([("code".into(), records())]),
+    };
+    world.run(None, to_plain(), v).unwrap();
+}
+
+#[test]
+fn a_finish_target_keeps_the_workflow_that_records_its_decision() {
+    let mut world = World::new();
+    world.workflows.types = BTreeMap::from([("code".into(), Workflow::deferrable_decide())]);
+    world.links.incoming = vec![Edge {
+        from: 9,
+        to: 1,
+        kind: LinkKind::Finish,
+    }];
+    let (code, _) = world.refused(to_plain(), json!({"type": 1, "extra": 2}));
+    assert_eq!(code, "type_locked");
 }

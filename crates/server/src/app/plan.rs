@@ -6,14 +6,15 @@ use super::project::{
     BLANK, ZWJ, ZWNJ, body, bug, ignorable, invalid, plan_json, tag, valid_title,
     variation_selector,
 };
-use super::status::{plan_archived, segment};
+use super::status::{plan_archived, segment, workflow_from, workflow_in};
 use super::token::Caller;
 use super::write::App;
 use crate::store::{
-    Base, CardHead, Change, Decision, EventRow, Outcome, PlanDetail, PlanSettings, ReadPlan,
-    ReadStore, Reject, Rejection, Scope, Section, Snapshot, StoreError, WriteLogic, WriteRequest,
-    WriteStore,
+    Base, CardHead, Change, DEFAULT, Decision, EventRow, Outcome, PlanDetail, PlanSettings,
+    PlanWorkflowRows, ReadPlan, ReadStore, Reject, Rejection, Scope, Section, Snapshot, StoreError,
+    WorkflowNames, WorkflowRows, WriteLogic, WriteRequest, WriteStore,
 };
+use cardplan_core::module::{RECORD_DECISION, valid_name};
 use cardplan_core::workflow::Workflow;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
@@ -141,7 +142,7 @@ const SETTINGS: [&str; 11] = [
     "kicker",
     "lede",
     "revision",
-    "workflow",
+    "workflows",
     "lane_label",
     "preamble",
     "op_preamble",
@@ -450,7 +451,7 @@ pub(super) fn stored_settings(stored: &PlanDetail) -> PlanSettings {
         kicker: stored.kicker.clone(),
         lede: stored.lede.clone(),
         revision: stored.revision.clone(),
-        workflow: stored.row.workflow.clone(),
+        workflows: stored.row.workflows.clone(),
         lane_label: stored.lane_label.clone(),
         preamble: stored.preamble.clone(),
         op_preamble: stored.op_preamble.clone(),
@@ -458,6 +459,88 @@ pub(super) fn stored_settings(stored: &PlanDetail) -> PlanSettings {
         phases: None,
         links: None,
     }
+}
+
+/// The workflows at `path`: `{default: name, <type>: name}`, whole. A name is a built-in
+/// workflow, or the one the type already follows; a type left out follows the default.
+pub(super) fn workflows_setting(
+    value: &Value,
+    path: &str,
+    stored: Option<&WorkflowNames>,
+) -> Result<WorkflowNames, Reject> {
+    let Value::Object(map) = value else {
+        return Err(invalid(path, "expected a workflow name by type"));
+    };
+    if !map.contains_key(DEFAULT) {
+        return Err(invalid(&format!("{path}/{DEFAULT}"), "required"));
+    }
+    if map.len() > MAX_SECTIONS {
+        return Err(invalid(path, "expected at most 200 types"));
+    }
+    let builtins = Workflow::builtins();
+    let known = |ty: &str, name: &str| {
+        let follows = stored.and_then(|s| s.get(ty).or_else(|| s.get(DEFAULT)));
+        builtins.iter().any(|w| w.name() == name) || follows.is_some_and(|w| w == name)
+    };
+    map.iter()
+        .map(|(ty, name)| {
+            let at = format!("{path}/{}", segment(ty));
+            if !valid_name(ty) {
+                return Err(invalid(&at, "expected a type name"));
+            }
+            match name.as_str() {
+                Some(name) if known(ty, name) => Ok((ty.clone(), name.to_owned())),
+                _ => Err(invalid(
+                    &at,
+                    "expected a built-in workflow, or the one the type follows",
+                )),
+            }
+        })
+        .collect()
+}
+
+/// The types whose cards, in `states` by type and state, do not fit the workflow `next`
+/// gives them: it must have each state in the same class, and record decisions as the
+/// stored one does.
+pub(super) fn locked_types(
+    stored: &PlanWorkflowRows,
+    next: &WorkflowNames,
+    states: &[(String, String)],
+) -> Result<BTreeSet<String>, String> {
+    let rows = std::iter::once(&stored.default).chain(stored.types.iter().map(|(_, r)| r));
+    let rows: Vec<&WorkflowRows> = rows.collect();
+    let mut locked = BTreeSet::new();
+    for (ty, state) in states {
+        let old = workflow_in(stored, ty)?;
+        let name = next.get(ty).or_else(|| next.get(DEFAULT));
+        let name = name.ok_or("a plan without a default workflow")?;
+        if name == old.name() {
+            continue;
+        }
+        let new = match rows.iter().find(|r| r.name == *name) {
+            Some(rows) => workflow_from(rows)?,
+            None => (Workflow::builtins().into_iter())
+                .find(|w| w.name() == name)
+                .ok_or_else(|| format!("no workflow {name}"))?,
+        };
+        let records = |w: &Workflow| w.has_state_rule(RECORD_DECISION);
+        let class = new.class_of(state);
+        if class.is_none() || class != old.class_of(state) || records(&old) != records(&new) {
+            locked.insert(ty.clone());
+        }
+    }
+    Ok(locked)
+}
+
+/// Refuses new workflows that cards in the plan do not fit (see [`locked_types`]).
+pub(super) fn check_workflows(snapshot: &Snapshot, next: &WorkflowNames) -> Result<(), Reject> {
+    let stored = snapshot.workflows.as_ref();
+    let stored = stored.ok_or_else(|| bug("a plan edit without its workflows"))?;
+    let locked = locked_types(stored, next, &snapshot.plan_use.states).map_err(|m| bug(&m))?;
+    if locked.is_empty() {
+        return Ok(());
+    }
+    Err(reject(422, "workflow_locked", json!({ "types": locked })))
 }
 
 /// Sets the scalar setting `key` (any but lanes, phases and links) of `next` to `value`,
@@ -492,13 +575,9 @@ pub(super) fn scalar_setting(
         "lede" => next.lede = long_text(value, &path, MAX_LONG_TEXT)?,
         "preamble" => next.preamble = long_text(value, &path, MAX_LONG_TEXT)?,
         "op_preamble" => next.op_preamble = long_text(value, &path, MAX_LONG_TEXT)?,
-        "workflow" => match value.as_str() {
-            // The stored workflow is no change, built in or not.
-            Some(w) if w == stored.row.workflow || Workflow::for_plans().any(|b| b.name() == w) => {
-                next.workflow = w.to_owned();
-            }
-            _ => return Err(invalid(&path, "no such workflow")),
-        },
+        "workflows" => {
+            next.workflows = workflows_setting(value, &path, Some(&stored.row.workflows))?;
+        }
         _ => {}
     }
     Ok(())
@@ -512,7 +591,7 @@ pub(super) fn changed_settings(next: &PlanSettings, stored: &PlanDetail) -> Vec<
         ("kicker", next.kicker != stored.kicker),
         ("lede", next.lede != stored.lede),
         ("revision", next.revision != stored.revision),
-        ("workflow", next.workflow != stored.row.workflow),
+        ("workflows", next.workflows != stored.row.workflows),
         ("lane_label", next.lane_label != stored.lane_label),
         ("preamble", next.preamble != stored.preamble),
         ("op_preamble", next.op_preamble != stored.op_preamble),
@@ -536,6 +615,7 @@ impl WriteLogic for PlanLogic {
         }
         ReadPlan {
             plan_edit: true,
+            workflows: true,
             ..ReadPlan::default()
         }
     }
@@ -579,8 +659,8 @@ impl WriteLogic for PlanLogic {
         }
         let changed = changed_settings(&next, stored);
         let plan_use = &snapshot.plan_use;
-        if changed.contains(&"workflow") && plan_use.has_cards {
-            return Err(reject(422, "workflow_locked", Value::Null));
+        if changed.contains(&"workflows") {
+            check_workflows(snapshot, &next.workflows)?;
         }
         for (path, edited, list, used) in [
             ("/lanes", &next.lanes, &stored.lanes, &plan_use.lanes),

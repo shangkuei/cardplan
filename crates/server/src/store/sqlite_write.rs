@@ -6,15 +6,15 @@ use super::sqlite::{
     reachable, token_rows, write_index,
 };
 use super::{
-    Auth, Base, CardHead, CardRef, Change, Constraint, Decision, Edge, IMPORT_VIA, Identity,
-    InboxItem, NumberItem, Outcome, PlanUse, Receipt, Rejection, Resolved, SchemaRow, Scope,
-    Snapshot, SqliteStore, StateRow, StoreError, TransitionRow, WorkflowRows, WriteLogic,
-    WriteRequest, WriteStore,
+    Auth, Base, CardHead, CardRef, Change, Constraint, DEFAULT, Decision, Edge, IMPORT_VIA,
+    Identity, InboxItem, NumberItem, Outcome, PlanUse, PlanWorkflowRows, Receipt, Rejection,
+    Resolved, SchemaRow, Scope, Snapshot, SqliteStore, StateRow, StoreError, TransitionRow,
+    WorkflowNames, WorkflowRows, WriteLogic, WriteRequest, WriteStore,
 };
 use serde_json::{Map, Value};
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Connection, Row, SqliteConnection};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 /// Cards reindexed per statement: their fields are held in memory together.
 const REINDEX_BATCH: usize = 500;
@@ -341,8 +341,8 @@ async fn decide(
         plans.sort_unstable();
         plans.dedup();
     }
-    let workflow = match (home_plan, plan.workflow) {
-        (Some(id), true) => Some(workflow(tx, id).await?),
+    let workflows = match (home_plan, plan.workflows) {
+        (Some(id), true) => Some(workflows(tx, id).await?),
         _ => None,
     };
     let (mut lanes, mut phases) = (Vec::new(), Vec::new());
@@ -508,7 +508,7 @@ async fn decide(
             let kind: String = row.try_get(0)?;
             let key: Option<String> = row.try_get(1)?;
             match (kind.as_str(), key) {
-                ("card", _) => plan_use.has_cards = true,
+                ("state", Some(ty)) => plan_use.states.push((ty, row.try_get(2)?)),
                 ("lane", Some(key)) => plan_use.lanes.push(key),
                 ("phase", Some(key)) => plan_use.phases.push(key),
                 _ => {}
@@ -585,7 +585,7 @@ async fn decide(
         merge_chain,
         merge_plan_archived,
         incoming,
-        workflow,
+        workflows,
         lanes,
         phases,
         decided,
@@ -841,22 +841,61 @@ fn replay(row: &SqliteRow, request: &WriteRequest) -> Result<Outcome, Failure> {
     }))
 }
 
-/// The workflow of the plan `plan`, for reads.
-pub(super) async fn read_workflow(
+/// The workflows of the plan `plan`, for reads.
+pub(super) async fn read_workflows(
     conn: &mut SqliteConnection,
     plan: i64,
-) -> Result<WorkflowRows, StoreError> {
-    workflow(conn, plan).await.map_err(|f| match f {
+) -> Result<PlanWorkflowRows, StoreError> {
+    workflows(conn, plan).await.map_err(|f| match f {
         Failure::Store(e) => e,
         Failure::Conflict(c) => StoreError::Internal(format!("reading a workflow: {c:?}")),
     })
 }
 
-async fn workflow(tx: &mut SqliteConnection, plan: i64) -> Result<WorkflowRows, Failure> {
-    let states = q!("workflow_states").bind(plan).fetch_all(&mut *tx).await?;
+async fn workflows(tx: &mut SqliteConnection, plan: i64) -> Result<PlanWorkflowRows, Failure> {
+    let (mut default, mut types) = (None, Vec::new());
+    let mut read: BTreeMap<i64, WorkflowRows> = BTreeMap::new();
+    for row in q!("plan_workflows").bind(plan).fetch_all(&mut *tx).await? {
+        let id = row.try_get(1)?;
+        let rows = match read.get(&id) {
+            Some(rows) => rows.clone(),
+            None => workflow(tx, id).await?,
+        };
+        read.entry(id).or_insert_with(|| rows.clone());
+        match row.try_get::<Option<String>, _>(0)? {
+            None => default = Some(rows),
+            Some(ty) => types.push((ty, rows)),
+        }
+    }
+    let default = default.ok_or_else(|| internal(format!("no plan {plan}")))?;
+    Ok(PlanWorkflowRows { default, types })
+}
+
+/// Writes the workflows of the types of plan `id` that name their own.
+async fn put_workflows(
+    tx: &mut SqliteConnection,
+    id: i64,
+    names: &WorkflowNames,
+) -> Result<(), Failure> {
+    for (ty, name) in names.iter().filter(|(ty, _)| *ty != DEFAULT) {
+        let done = q!("put_plan_workflow")
+            .bind(id)
+            .bind(ty)
+            .bind(name)
+            .execute(&mut *tx)
+            .await?;
+        if done.rows_affected() != 1 {
+            return Err(internal(format!("workflow {name} not found")));
+        }
+    }
+    Ok(())
+}
+
+async fn workflow(tx: &mut SqliteConnection, id: i64) -> Result<WorkflowRows, Failure> {
+    let states = q!("workflow_states").bind(id).fetch_all(&mut *tx).await?;
     let name: String = states
         .first()
-        .ok_or_else(|| internal(format!("plan {plan} has no workflow states")))?
+        .ok_or_else(|| internal(format!("workflow {id} has no states")))?
         .try_get(0)?;
     let states = states
         .iter()
@@ -872,7 +911,7 @@ async fn workflow(tx: &mut SqliteConnection, plan: i64) -> Result<WorkflowRows, 
         })
         .collect::<Result<_, sqlx::Error>>()?;
     let transitions = q!("workflow_transitions")
-        .bind(plan)
+        .bind(id)
         .fetch_all(&mut *tx)
         .await?
         .iter()
@@ -1289,7 +1328,7 @@ async fn write(
                 id,
                 slug,
                 title,
-                workflow,
+                workflows,
             } => {
                 admin("add plans")?;
                 let project = auth
@@ -1300,13 +1339,14 @@ async fn write(
                     .bind(project)
                     .bind(slug)
                     .bind(title)
-                    .bind(workflow)
+                    .bind(workflows.get(DEFAULT))
                     .bind(&auth.now)
                     .execute(&mut *tx)
                     .await?;
                 if done.rows_affected() != 1 {
-                    return Err(internal(format!("workflow {workflow} not found")));
+                    return Err(internal(format!("no workflow for plan {slug}")));
                 }
+                put_workflows(tx, *id, workflows).await?;
             }
             Change::EditPlan { id, settings } => {
                 admin("edit plans")?;
@@ -1320,7 +1360,7 @@ async fn write(
                     .bind(&settings.kicker)
                     .bind(&settings.lede)
                     .bind(&settings.revision)
-                    .bind(&settings.workflow)
+                    .bind(settings.workflows.get(DEFAULT))
                     .bind(&settings.lane_label)
                     .bind(&settings.preamble)
                     .bind(&settings.op_preamble)
@@ -1330,6 +1370,8 @@ async fn write(
                 if done.rows_affected() != 1 {
                     return Err(internal(format!("plan {id} not found in the project")));
                 }
+                q!("drop_plan_workflows").bind(id).execute(&mut *tx).await?;
+                put_workflows(tx, *id, &settings.workflows).await?;
                 for (list, lanes) in [(&settings.lanes, true), (&settings.phases, false)] {
                     let Some(list) = list else { continue };
                     let keys: Vec<&str> = list.iter().map(|s| s.key.as_str()).collect();

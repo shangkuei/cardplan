@@ -89,7 +89,7 @@ fn deferrable_workflow_has_its_states_classes_and_labels_in_order() {
 }
 
 #[test]
-fn builtins_without_rules_come_first_and_only_they_serve_a_whole_plan() {
+fn builtins_without_rules_come_first() {
     let names: Vec<String> = Workflow::builtins()
         .iter()
         .map(|w| w.name().to_owned())
@@ -104,8 +104,6 @@ fn builtins_without_rules_come_first_and_only_they_serve_a_whole_plan() {
             "deferrable-decide"
         ]
     );
-    let plans: Vec<Workflow> = Workflow::for_plans().collect();
-    assert_eq!(plans, Workflow::builtins()[..2]);
     let ruled = |w: &Workflow| w.states().iter().any(|s| !s.rules.is_empty());
     assert!(
         Workflow::builtins()

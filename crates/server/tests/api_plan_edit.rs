@@ -7,7 +7,6 @@ use common::{SESSION, Server, server};
 use serde_json::{Value, json};
 
 const P1: &str = "/api/v1/plans/demo/p1";
-const P2: &str = "/api/v1/plans/demo/p2";
 
 async fn patch(s: &Server, uri: &str, key: &str, body: Value) -> (StatusCode, Value) {
     s.send("PATCH", uri, Some(&s.owner), Some(key), Some(body))
@@ -142,7 +141,7 @@ async fn an_edit_that_changes_nothing_keeps_the_version() {
         &s,
         P1,
         "w1",
-        json!({"ifVersion": {"plan": 1}, "title": "P1", "workflow": "merge",
+        json!({"ifVersion": {"plan": 1}, "title": "P1", "workflows": {"default": "merge"},
                "lanes": [{"key": "a", "title": "A", "note": null}], "links": []}),
     )
     .await;
@@ -223,8 +222,18 @@ async fn bad_values_are_refused() {
         (json!({"lane_label": null}), "/lane_label"),
         (json!({"kicker": 3}), "/kicker"),
         (json!({"lede": "x".repeat(100_001)}), "/lede"),
-        (json!({"workflow": "nope"}), "/workflow"),
-        (json!({"workflow": "deferrable-pr"}), "/workflow"),
+        (
+            json!({"workflows": {"default": "nope"}}),
+            "/workflows/default",
+        ),
+        (
+            json!({"workflows": {"code": "merge"}}),
+            "/workflows/default",
+        ),
+        (
+            json!({"workflows": {"default": "merge", "code": "nope"}}),
+            "/workflows/code",
+        ),
         (json!({"lanes": {}}), "/lanes"),
         (
             json!({"lanes": [{"key": "a b", "title": "A"}]}),
@@ -322,7 +331,7 @@ async fn bad_values_are_refused() {
         ),
         (json!({"links": ["https://x.test/"]}), "/links/0"),
         (json!({"lanes": [3]}), "/lanes/0"),
-        (json!({"workflow": 3}), "/workflow"),
+        (json!({"workflows": 3}), "/workflows"),
         (
             json!({"lanes": [{"key": "a", "title": "A", "n~o": 1}]}),
             "/lanes/0/n~0o",
@@ -343,46 +352,58 @@ async fn bad_values_are_refused() {
 }
 
 #[tokio::test]
-async fn the_workflow_is_locked_once_the_plan_has_cards() {
+async fn new_workflows_must_fit_the_plans_cards() {
     let s = server().await;
-    // p1 holds A1.
-    let (status, err) = patch(
-        &s,
-        P1,
-        "w1",
-        json!({"ifVersion": {"plan": 1}, "workflow": "deferrable"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
-    assert_eq!(err["code"], "workflow_locked");
-    // An archived card counts too.
+    let edit = async |key: &str, version: u64, workflows: Value| {
+        let body = json!({"ifVersion": {"plan": version}, "workflows": workflows});
+        patch(&s, P1, key, body).await
+    };
+    let state = async |state: &str| {
+        let sql =
+            format!("UPDATE card SET fields = json_set(fields, '$.workflow.state', '{state}')");
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(s.store.pool())
+            .await
+            .unwrap();
+    };
+    // p1 holds A1, a code card: `merged` is no state of the other workflow. An archived
+    // card counts too.
+    state("merged").await;
     exec(
         &s,
         r#"UPDATE card SET fields = json_set(fields, '$.lifecycle.archived_at',
-             '2026-12-10T09:00:00.000Z') WHERE id = 2"#,
+             '2026-12-10T09:00:00.000Z')"#,
     )
     .await;
-    let (status, err) = patch(
-        &s,
-        P2,
-        "w2",
-        json!({"ifVersion": {"plan": 1}, "workflow": "merge"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    for workflows in [
+        json!({"default": "deferrable"}),
+        json!({"default": "merge", "code": "deferrable"}),
+    ] {
+        let (status, err) = edit("w1", 1, workflows).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+        assert_eq!(err["code"], "workflow_locked");
+        assert_eq!(err["detail"], json!({"types": ["code"]}));
+    }
+    // A state no workflow has fits none.
+    state("gone").await;
+    let (_, err) = edit("w1", 1, json!({"default": "merge-pr"})).await;
     assert_eq!(err["code"], "workflow_locked");
-    // A plan with no cards may change it.
-    exec(&s, "DELETE FROM card_index WHERE card_id = 2").await;
-    exec(&s, "DELETE FROM card WHERE id = 2").await;
-    let (status, answer) = patch(
-        &s,
-        P2,
-        "w3",
-        json!({"ifVersion": {"plan": 1}, "workflow": "merge"}),
-    )
-    .await;
+    state("merged").await;
+    // Types with no cards, and a workflow with the same states, are free to change.
+    let workflows = json!({"default": "deferrable", "code": "merge-pr"});
+    let (status, answer) = edit("w2", 1, workflows.clone()).await;
     assert_eq!((status, answer), (StatusCode::OK, json!({"version": 2})));
-    assert_eq!(read(&s, P2).await["plan"]["workflow"], "merge");
+    assert_eq!(read(&s, P1).await["plan"]["workflows"], workflows);
+    // `todo` is in every workflow, but one that records decisions is another matter.
+    state("todo").await;
+    let decide = json!({"default": "deferrable", "code": "deferrable-decide"});
+    let (_, err) = edit("w3", 2, decide).await;
+    assert_eq!(err["code"], "workflow_locked");
+    // The map is sent whole: a type left out follows the default again.
+    let (status, answer) = edit("w4", 2, json!({"default": "deferrable"})).await;
+    assert_eq!((status, answer), (StatusCode::OK, json!({"version": 3})));
+    let left = json!({"default": "deferrable"});
+    assert_eq!(read(&s, P1).await["plan"]["workflows"], left);
 }
 
 #[tokio::test]
@@ -546,16 +567,34 @@ async fn a_merged_cards_lane_stays_and_a_stored_workflow_is_no_change() {
     let (status, err) = patch(&s, P1, "w1", json!({"ifVersion": {"plan": 1}, "lanes": []})).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
     assert_eq!(err["detail"], json!({"path": "/lanes", "keys": ["a"]}));
-    exec(&s, "INSERT INTO workflow (id, name) VALUES (99, 'custom')").await;
+    for sql in [
+        "INSERT INTO workflow (id, name) VALUES (99, 'custom')",
+        "INSERT INTO workflow_state (workflow_id, key, label, class, ord, is_initial, is_review, rules)
+           SELECT 99, key, label, class, ord, is_initial, is_review, rules
+             FROM workflow_state WHERE workflow_id = 1",
+    ] {
+        exec(&s, sql).await;
+    }
     exec(&s, "UPDATE plan SET workflow_id = 99 WHERE id = 1").await;
     let (status, answer) = patch(
         &s,
         P1,
         "w2",
-        json!({"ifVersion": {"plan": 1}, "workflow": "custom"}),
+        json!({"ifVersion": {"plan": 1}, "workflows": {"default": "custom"}}),
     )
     .await;
     assert_eq!((status, answer), (StatusCode::OK, json!({"version": 1})));
+    // A type may keep it as the default changes, but no type may take it up.
+    let edit = async |key: &str, version: u64, workflows: Value| {
+        let body = json!({"ifVersion": {"plan": version}, "workflows": workflows});
+        patch(&s, P1, key, body).await
+    };
+    let own = json!({"default": "merge", "code": "custom"});
+    assert_eq!(edit("w3", 1, own.clone()).await.0, StatusCode::OK);
+    let mut spread = own;
+    spread["op"] = json!("custom");
+    let (_, err) = edit("w4", 2, spread).await;
+    assert_eq!(err["detail"]["path"], "/workflows/op", "{err}");
 }
 
 #[tokio::test]

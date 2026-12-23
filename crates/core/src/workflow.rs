@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
 use serde_json::{Map, Value};
@@ -395,12 +395,6 @@ impl Workflow {
         ]
     }
 
-    /// The built-in workflows a plan may use for all its cards: the ones without rules,
-    /// since a rule belongs to some types of card only.
-    pub fn for_plans() -> impl Iterator<Item = Self> {
-        [Self::merge(), Self::deferrable()].into_iter()
-    }
-
     /// This workflow named `name`, with `rule` on every state `on` picks.
     fn with_rule(self, name: &str, on: fn(&StateDef) -> bool, rule: &RuleDef) -> Self {
         let mut def = self.def;
@@ -526,6 +520,32 @@ impl Workflow {
                 from: from.to_owned(),
                 to: to.to_owned(),
             })
+        }
+    }
+}
+
+/// The workflows of a plan: the default, and those of the card types that name their own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanWorkflows {
+    pub default: Workflow,
+    pub types: BTreeMap<String, Workflow>,
+}
+
+impl PlanWorkflows {
+    /// The workflow cards of `type_name` follow; the default for no type.
+    pub fn of(&self, type_name: Option<&str>) -> &Workflow {
+        type_name
+            .and_then(|t| self.types.get(t))
+            .unwrap_or(&self.default)
+    }
+}
+
+impl From<Workflow> for PlanWorkflows {
+    /// Every type follows `default`.
+    fn from(default: Workflow) -> Self {
+        Self {
+            default,
+            types: BTreeMap::new(),
         }
     }
 }

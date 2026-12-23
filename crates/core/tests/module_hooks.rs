@@ -94,6 +94,7 @@ impl Case {
                 write_id: "w1",
             },
             workflow: &self.workflow,
+            stored_workflow: &self.workflow,
             types: &self.types,
             data,
             plan: self.plan.as_ref(),
@@ -180,7 +181,7 @@ fn a_pr_is_required_from_the_stage_on_in_every_workflow() {
         )
     };
     let at = |stage: &str| json!({"name": "pr_on_review", "settings": {"stage": stage}});
-    for workflow in Workflow::for_plans() {
+    for workflow in [Workflow::merge(), Workflow::deferrable()] {
         let done = workflow.done_state();
         for on in [json!("pr_on_review"), at("review")] {
             run(&workflow, on.clone(), "todo", "doing").unwrap();

@@ -1,6 +1,7 @@
 //! Store traits and types.
 
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::future::Future;
 
 macro_rules! q {
@@ -48,8 +49,10 @@ pub struct CardHead {
     pub type_name: String,
     /// Derived: workflow state.
     pub state: String,
-    /// Class of the state in the plan's workflow; `None` when the state is not in it.
+    /// Class of the state in the card's workflow; `None` when the state is not in it.
     pub class: Option<String>,
+    /// Whether the card's workflow records a decision when it is done.
+    pub decides: bool,
     /// Derived: archived.
     pub archived: bool,
 }
@@ -80,7 +83,13 @@ pub struct ProjectRow {
     pub created_at: String,
 }
 
-/// A stored plan with the slug of its project and the name of its workflow.
+/// Workflow names by card type; [`DEFAULT`] names the one of every other type.
+pub type WorkflowNames = BTreeMap<String, String>;
+
+/// The key of [`WorkflowNames`] for the types with no key of their own.
+pub const DEFAULT: &str = "default";
+
+/// A stored plan with the slug of its project and the names of its workflows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlanRow {
     /// Plan id.
@@ -91,8 +100,8 @@ pub struct PlanRow {
     pub slug: String,
     /// Title.
     pub title: String,
-    /// Workflow name.
-    pub workflow: String,
+    /// The workflow of each type, [`DEFAULT`] always included.
+    pub workflows: WorkflowNames,
     /// `active` or `archived`.
     pub status: String,
     /// Version of the plan's settings.
@@ -461,8 +470,11 @@ pub trait ReadStore: Send + Sync {
         &self,
         card_id: i64,
     ) -> impl Future<Output = Result<Vec<IndexRow>, StoreError>> + Send;
-    /// The workflow of the plan `plan`.
-    fn workflow(&self, plan: i64) -> impl Future<Output = Result<WorkflowRows, StoreError>> + Send;
+    /// The workflows of the plan `plan`.
+    fn workflows(
+        &self,
+        plan: i64,
+    ) -> impl Future<Output = Result<PlanWorkflowRows, StoreError>> + Send;
     /// The plan's two shared opening texts, `(preamble, op_preamble)`.
     fn preambles(
         &self,

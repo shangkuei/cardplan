@@ -274,7 +274,8 @@ async fn sessions_cannot_add_projects_or_plans() {
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(err["code"], "out_of_scope");
-    let plan = json!({"project": "demo", "slug": "p3", "title": "P3", "workflow": "merge"});
+    let plan =
+        json!({"project": "demo", "slug": "p3", "title": "P3", "workflows": {"default": "merge"}});
     let (status, err) = s.post("/api/v1/plans", SESSION, "w2", plan).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(err["code"], "out_of_scope");
@@ -284,14 +285,13 @@ async fn sessions_cannot_add_projects_or_plans() {
 #[tokio::test]
 async fn an_owner_adds_a_plan_with_a_builtin_workflow() {
     let s = server().await;
-    let body =
-        json!({"project": "demo", "slug": "p3", "title": " Third ", "workflow": "deferrable"});
+    let body = json!({"project": "demo", "slug": "p3", "title": " Third ", "workflows": {"default": "deferrable"}});
     let (status, plan) = s.post("/api/v1/plans", &s.owner, "w1", body.clone()).await;
     assert_eq!(status, StatusCode::CREATED);
     let now = plan["created_at"].clone();
     assert_eq!(
         plan,
-        json!({"project": "demo", "slug": "p3", "title": "Third", "workflow": "deferrable",
+        json!({"project": "demo", "slug": "p3", "title": "Third", "workflows": {"default": "deferrable"},
                "status": "active", "version": 1, "created_at": now, "updated_at": now})
     );
     let (status, again) = s.post("/api/v1/plans", &s.owner, "w1", body).await;
@@ -299,7 +299,9 @@ async fn an_owner_adds_a_plan_with_a_builtin_workflow() {
     assert_eq!(s.events().await, [("plan".into(), Some(1), Some(4))]);
     assert_eq!(
         s.payloads().await,
-        [json!({"op": "add", "slug": "p3", "title": "Third", "workflow": "deferrable"})]
+        [
+            json!({"op": "add", "slug": "p3", "title": "Third", "workflows": {"default": "deferrable"}})
+        ]
     );
     let (_, list) = s.get("/api/v1/plans?project=demo", &s.owner).await;
     assert_eq!(slugs(&list, "plans"), ["demo/p1", "demo/p2", "demo/p3"]);
@@ -309,7 +311,15 @@ async fn an_owner_adds_a_plan_with_a_builtin_workflow() {
                              "later": 0, "closed": 0, "done": 0, "merged": 0, "unknown": 0});
     assert_eq!(list["plans"][2], listed);
 
-    let dup = json!({"project": "demo", "slug": "p3", "title": "T", "workflow": "merge"});
+    // A workflow with rules can be the default too.
+    let ruled = json!({"project": "demo", "slug": "p4", "title": "Fourth",
+                       "workflows": {"default": "merge-pr"}});
+    let (status, plan) = s.post("/api/v1/plans", &s.owner, "w4", ruled).await;
+    assert_eq!(status, StatusCode::CREATED, "{plan}");
+    assert_eq!(plan["workflows"], json!({"default": "merge-pr"}));
+
+    let dup =
+        json!({"project": "demo", "slug": "p3", "title": "T", "workflows": {"default": "merge"}});
     let (status, err) = s.post("/api/v1/plans", &s.owner, "w2", dup).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(err["detail"], json!({"constraint": "plan_slug_taken"}));
@@ -323,35 +333,35 @@ async fn plan_bodies_are_checked() {
             "/api/v1/plans",
             &s.owner,
             "w1",
-            json!({"project": "nope", "slug": "a", "title": "A", "workflow": "merge"}),
+            json!({"project": "nope", "slug": "a", "title": "A", "workflows": {"default": "merge"}}),
         )
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(err["code"], "not_found");
     for (body, path) in [
         (
-            json!({"slug": "a", "title": "A", "workflow": "merge"}),
+            json!({"slug": "a", "title": "A", "workflows": {"default": "merge"}}),
             "/project",
         ),
         (
-            json!({"project": 1, "slug": "a", "title": "A", "workflow": "merge"}),
+            json!({"project": 1, "slug": "a", "title": "A", "workflows": {"default": "merge"}}),
             "/project",
         ),
         (
-            json!({"project": "demo", "slug": "a", "workflow": "merge"}),
+            json!({"project": "demo", "slug": "a", "workflows": {"default": "merge"}}),
             "/title",
         ),
         (
             json!({"project": "demo", "slug": "a", "title": "A"}),
-            "/workflow",
+            "/workflows",
         ),
         (
-            json!({"project": "demo", "slug": "a", "title": "A", "workflow": "custom"}),
-            "/workflow",
+            json!({"project": "demo", "slug": "a", "title": "A", "workflows": {"default": "custom"}}),
+            "/workflows/default",
         ),
         (
-            json!({"project": "demo", "slug": "a", "title": "A", "workflow": "merge-pr"}),
-            "/workflow",
+            json!({"project": "demo", "slug": "a", "title": "A", "workflows": {"default": "merge", "A b": "merge"}}),
+            "/workflows/A b",
         ),
     ] {
         let (status, err) = s.post("/api/v1/plans", &s.owner, "w2", body.clone()).await;
@@ -415,7 +425,7 @@ async fn a_plan_listing_of_an_unreachable_project_is_refused() {
 async fn sessions_cannot_add_plans_outside_or_inside_their_binding() {
     let s = server().await;
     for (i, project) in ["demo", "other", "missing"].iter().enumerate() {
-        let plan = json!({"project": project, "slug": "z", "title": "Z", "workflow": "merge"});
+        let plan = json!({"project": project, "slug": "z", "title": "Z", "workflows": {"default": "merge"}});
         let (status, err) = s
             .post("/api/v1/plans", SESSION, &format!("w{i}"), plan)
             .await;
