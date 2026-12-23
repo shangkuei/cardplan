@@ -32,11 +32,13 @@ pub async fn edit<S: WriteStore>(
 
 /// Order: scope, the workflow (404 `not_found`; a built-in one is 422 `workflow_locked`),
 /// the body's keys, `ifVersion.workflow`, its parts, then the cards that follow it,
-/// archived ones included. New states, transitions, labels and rules hold from now on, and no stored card is checked
-/// against them. The change is refused (422 `workflow_locked`) while a card is in a state
-/// it removes that `state_map` does not send to a state of the same class, while a card is
-/// in a state whose class it changes, and while there is any card and `record_decision` is
-/// added or removed. A move by `state_map` runs no rules and records one event per card.
+/// archived ones included. New states, transitions, labels and rules hold from now on, and
+/// no stored card is checked against them. The change is refused (422 `workflow_locked`)
+/// while a card is in a state it removes that `state_map` does not send to a state of the
+/// same class, while a card is in a state whose class it changes, and while there is any
+/// card and `record_decision` is added or removed. `state_map` may name a removed state no
+/// card is in, since the caller can't know who moves meanwhile. A move by `state_map` runs
+/// no rules and records one event per card.
 struct EditLogic<'a> {
     registry: &'a Registry,
     name: &'a str,

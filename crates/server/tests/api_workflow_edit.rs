@@ -219,6 +219,17 @@ async fn a_removed_state_sends_its_cards_along() {
         events(&s).await,
         moved("workflow", &["A", "B"], "checking", "doing")
     );
+    // A status-only import knows such an event by this payload.
+    let ops: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT payload ->> '$.op' FROM event WHERE kind = 'status' ORDER BY id DESC LIMIT 2",
+    )
+    .fetch_all(s.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        ops,
+        [Some("state_map".to_owned()), Some("state_map".to_owned())]
+    );
     let (status, card) = s.get("/api/v1/cards/demo/B", &s.owner).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(card["versions"]["workflow"], 3, "{card}");
