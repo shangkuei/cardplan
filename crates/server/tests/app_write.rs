@@ -305,6 +305,26 @@ async fn a_new_claim_is_returned_and_replayed_from_the_secret() {
 }
 
 #[tokio::test]
+async fn debug_output_of_an_outcome_never_holds_the_claim() {
+    let (store, _) = seeded().await;
+    let app = App::new(store.clone(), secret("s1"));
+    let logic = Move::new(app.secret());
+    let claim = app.secret().claim_id("w1");
+    let applied = app.write(&write("w1", 1, "doing"), &logic).await.unwrap();
+    let replayed = app.write(&write("w1", 1, "doing"), &logic).await.unwrap();
+    assert!(matches!(applied, Outcome::Applied { .. }));
+    assert!(matches!(replayed, Outcome::Replayed(_)));
+    for out in [applied, replayed] {
+        for shown in [format!("{out:?}"), format!("{out:#?}")] {
+            assert!(!shown.contains(&claim), "{shown}");
+            assert!(shown.contains("<redacted>"), "{shown}");
+            assert!(shown.contains("workflow"), "the rest still shows: {shown}");
+        }
+        assert_eq!(response(out)["claimId"], claim.as_str());
+    }
+}
+
+#[tokio::test]
 async fn a_replay_after_a_restart_returns_the_claim() {
     let (store, path) = seeded().await;
     let app = App::new(store.clone(), secret("s1"));

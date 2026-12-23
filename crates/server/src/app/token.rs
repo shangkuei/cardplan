@@ -3,7 +3,8 @@
 use super::write::App;
 use crate::store::{
     AdminStore, Change, Decision, EventRow, Identity, Outcome, ReadPlan, ReadStore, Reject,
-    Rejection, Scope, Snapshot, StoreError, Target, TokenRow, WriteLogic, WriteRequest, WriteStore,
+    Rejection, Scope, Snapshot, StoreError, TOKEN_KEY, Target, TokenRow, WriteLogic, WriteRequest,
+    WriteStore,
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -200,7 +201,7 @@ pub async fn issue<S: WriteStore>(
             events,
         } => {
             if let Some(obj) = response.as_object_mut() {
-                obj.insert("token".to_owned(), Value::from(secret));
+                obj.insert(TOKEN_KEY.to_owned(), Value::from(secret));
             }
             Outcome::Applied {
                 status,
@@ -436,7 +437,7 @@ impl WriteLogic for TokenLogic {
                 let mut changes = vec![Change::InsertToken {
                     id,
                     actor: b.actor.clone(),
-                    hash: hash.clone(),
+                    hash: hash.clone().into(),
                     scope: b.scope.to_owned(),
                     expires_at: expires_at.clone(),
                 }];
