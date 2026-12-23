@@ -105,7 +105,7 @@ pub trait CardModule: Send + Sync + 'static {
 
     /// Whether `validate` refuses every status write that takes a done card out of the done
     /// class, going by the references `refs` that a status write reads. `prime` leaves such
-    /// moves out of those it offers.
+    /// moves out of those it offers; it reads ancestors only, no referrers.
     fn stays_done(&self, _refs: &RefReads) -> bool {
         false
     }
