@@ -218,10 +218,25 @@ impl CreateLogic<'_> {
         let decided = match content::create(self.registry, &input, &create) {
             Ok(decided) => decided,
             Err(e) => {
-                // Refusals on create name only other cards: the new one has no id yet.
+                // The core knows the new card as 0. A refusal reads its code and plan only.
+                let mut cards = snapshot.cards.clone();
+                cards.push(CardHead {
+                    id: 0,
+                    code: create.code.clone(),
+                    title: create.title.clone(),
+                    title_v: 1,
+                    fields: Value::Null,
+                    project_id,
+                    plan_id,
+                    type_name: String::new(),
+                    state: String::new(),
+                    class: None,
+                    decides: false,
+                    archived: false,
+                });
                 let refs = Refs {
                     project: request.route.project.as_deref().unwrap_or_default(),
-                    cards: &snapshot.cards,
+                    cards: &cards,
                     plans: base.auth.plans.as_deref(),
                 };
                 return Ok(Err(refusal(e, &refs, &BTreeMap::new())?));

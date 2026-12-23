@@ -85,7 +85,11 @@ const APPLY: &str = "/api/v1/plans/demo/p1/apply";
 /// Cards 1 (`A1`, plan `p1`) and 2 (`B1`, plan `p2`), whose type lists the plugin.
 async fn world() -> World {
     let seen = Arc::new(Mutex::new(vec![]));
-    let s = server_with(vec![Box::new(Tree(seen.clone()))]).await;
+    world_of(Box::new(Tree(seen.clone())), seen).await
+}
+
+async fn world_of(plugin: Box<dyn CardModule>, seen: Arc<Mutex<Vec<Seen>>>) -> World {
+    let s = server_with(vec![plugin]).await;
     let types = json!({"types": {
         "code": {"schemas": ["extra"], "modules": ["tree"]}, "op": {"schemas": []}}});
     let body = json!({"definition": types, "ifVersion": 1});
@@ -551,4 +555,41 @@ async fn an_export_with_a_reference_to_no_card_applies_with_no_change() {
     let (status, answer) = w.apply(&file).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["changes"]["cards"]["changed"], json!([]), "{answer}");
+}
+
+/// A plugin that refuses a card two levels down, naming the way up from the card itself.
+struct Flat;
+
+impl CardModule for Flat {
+    fn name(&self) -> &'static str {
+        "tree"
+    }
+    fn schema(&self) -> Option<&ModuleSchema> {
+        Some(&TREE)
+    }
+    fn index_paths(&self) -> &'static [&'static str] {
+        &["tree.up"]
+    }
+    fn reads(&self, _op: Operation) -> Vec<ReadSpec> {
+        vec![ReadSpec::AncestorsByPath { path: "tree.up" }]
+    }
+    fn check(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {
+        let above = &ctx.refs.ancestors("tree.up").unwrap().cards;
+        if above.len() < 2 {
+            return Ok(());
+        }
+        let ids = std::iter::once(ctx.card.id).chain(above.iter().map(|c| c.id));
+        Err(Reject::new("tree", "tree.deep").with_path(ids.collect()))
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_can_name_the_card_being_created() {
+    let w = world_of(Box::new(Flat), Arc::default()).await;
+    let (status, answer) = w.add("N1", json!("A1")).await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    let answer = w.add("N2", json!("N1")).await;
+    refused(&answer, "tree.deep");
+    let path = json!(["demo/N2", "demo/N1", "demo/A1"]);
+    assert_eq!(answer.1["detail"]["path"], path);
 }
