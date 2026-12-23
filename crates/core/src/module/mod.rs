@@ -103,6 +103,13 @@ pub trait CardModule: Send + Sync + 'static {
         Ok(())
     }
 
+    /// Whether `validate` refuses every status write that takes a done card out of the done
+    /// class, going by the references `refs` that a status write reads. `prime` leaves such
+    /// moves out of those it offers; it reads ancestors only, no referrers.
+    fn stays_done(&self, _refs: &RefReads) -> bool {
+        false
+    }
+
     /// The `card_index` rows for this module's value, only called when the
     /// card has a value for the module's schema: one for each value of each field in
     /// `index_paths`. The store reads a plugin's values from those fields itself, so a

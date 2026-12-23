@@ -4,7 +4,7 @@ use super::{
     AdminStore, CardEvent, CardGroup, CardHead, DecisionRow, Edge, InboxRow, IndexRow,
     MilestoneRow, PlanDecision, PlanDetail, PlanFinding, PlanMilestone, PlanRow, PlanWorkflowRows,
     ProjectRow, ProjectSchemas, ReadStore, Reads, RecentEvent, ReservationRow, SchemaRow, Section,
-    StoreError, Target, TokenRow, index_rows,
+    StoreError, Target, TokenRow, WorkflowRows, index_rows,
 };
 use serde_json::Value;
 use sqlx::pool::PoolConnection;
@@ -724,6 +724,10 @@ impl ReadStore for SqliteRead {
 
     async fn workflows(&self, plan: i64) -> Result<PlanWorkflowRows, StoreError> {
         super::sqlite_write::read_workflows(&mut **self.tx.lock().await, plan).await
+    }
+
+    async fn project_workflows(&self, project: i64) -> Result<Vec<WorkflowRows>, StoreError> {
+        super::sqlite_write::read_project_workflows(&mut **self.tx.lock().await, project).await
     }
 
     async fn preambles(&self, plan: i64) -> Result<(Option<String>, Option<String>), StoreError> {

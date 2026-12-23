@@ -56,6 +56,7 @@ pub fn constraint_of(message: &str) -> Option<Constraint> {
         "plan.project_id, plan.slug" => Constraint::PlanSlugTaken,
         "card.project_id, card.code" => Constraint::CardCodeTaken,
         "card_group.dimension, card_group.key" => Constraint::GroupKeyTaken,
+        "workflow.name" => Constraint::WorkflowNameTaken,
         "milestone.plan_id, milestone.code" => Constraint::MilestoneCodeTaken,
         "decision.plan_id, decision.ord" => Constraint::DecisionOrdTaken,
         "finding.plan_id, finding.ord" => Constraint::FindingOrdTaken,
@@ -402,6 +403,10 @@ async fn decide(
         (Some(id), true) => Some(workflows(tx, id).await?),
         _ => None,
     };
+    let project_workflows = match (project, plan.project_workflows) {
+        (Some(id), true) => workflows_of_project(tx, id).await?,
+        _ => Vec::new(),
+    };
     let (mut lanes, mut phases) = (Vec::new(), Vec::new());
     if let (Some(id), true) = (home_plan, plan.plan_settings) {
         for (query, out) in [
@@ -645,6 +650,7 @@ async fn decide(
         referrers,
         incoming,
         workflows,
+        project_workflows,
         lanes,
         phases,
         decided,
@@ -905,10 +911,70 @@ pub(super) async fn read_workflows(
     conn: &mut SqliteConnection,
     plan: i64,
 ) -> Result<PlanWorkflowRows, StoreError> {
-    workflows(conn, plan).await.map_err(|f| match f {
+    workflows(conn, plan).await.map_err(read_failure)
+}
+
+/// The workflows the project `project` defines, for reads.
+pub(super) async fn read_project_workflows(
+    conn: &mut SqliteConnection,
+    project: i64,
+) -> Result<Vec<WorkflowRows>, StoreError> {
+    let read = workflows_of_project(conn, project).await;
+    read.map_err(read_failure)
+}
+
+fn read_failure(failure: Failure) -> StoreError {
+    match failure {
         Failure::Store(e) => e,
         Failure::Conflict(c) => StoreError::Internal(format!("reading a workflow: {c:?}")),
-    })
+    }
+}
+
+async fn workflows_of_project(
+    tx: &mut SqliteConnection,
+    project: i64,
+) -> Result<Vec<WorkflowRows>, Failure> {
+    let mut out = Vec::new();
+    for row in q!("workflows_of_project")
+        .bind(project)
+        .fetch_all(&mut *tx)
+        .await?
+    {
+        out.push(workflow(tx, row.try_get(0)?).await?);
+    }
+    Ok(out)
+}
+
+/// Writes the states and transitions of the new workflow `id`.
+async fn put_workflow_rows(
+    tx: &mut SqliteConnection,
+    id: i64,
+    rows: &WorkflowRows,
+) -> Result<(), Failure> {
+    for (ord, state) in (1_i64..).zip(&rows.states) {
+        q!("insert_workflow_state")
+            .bind(id)
+            .bind(&state.key)
+            .bind(&state.label)
+            .bind(&state.class)
+            .bind(ord)
+            .bind(state.initial)
+            .bind(&state.rules)
+            .execute(&mut *tx)
+            .await?;
+    }
+    for t in &rows.transitions {
+        q!("insert_workflow_transition")
+            .bind(id)
+            .bind(&t.from)
+            .bind(&t.to)
+            .bind(t.session_ok)
+            .bind(t.owner_ok)
+            .bind(&t.rules)
+            .execute(&mut *tx)
+            .await?;
+    }
+    Ok(())
 }
 
 async fn workflows(tx: &mut SqliteConnection, plan: i64) -> Result<PlanWorkflowRows, Failure> {
@@ -952,10 +1018,10 @@ async fn put_workflows(
 
 async fn workflow(tx: &mut SqliteConnection, id: i64) -> Result<WorkflowRows, Failure> {
     let states = q!("workflow_states").bind(id).fetch_all(&mut *tx).await?;
-    let name: String = states
+    let first = states
         .first()
-        .ok_or_else(|| internal(format!("workflow {id} has no states")))?
-        .try_get(0)?;
+        .ok_or_else(|| internal(format!("workflow {id} has no states")))?;
+    let (name, version) = (first.try_get(0)?, first.try_get(6)?);
     let states = states
         .iter()
         .map(|r| {
@@ -985,6 +1051,7 @@ async fn workflow(tx: &mut SqliteConnection, id: i64) -> Result<WorkflowRows, Fa
         .collect::<Result<_, sqlx::Error>>()?;
     Ok(WorkflowRows {
         name,
+        version,
         states,
         transitions,
     })
@@ -1409,6 +1476,20 @@ async fn write(
                     return Err(internal(format!("no workflow for plan {slug}")));
                 }
                 put_workflows(tx, *id, workflows).await?;
+            }
+            Change::InsertWorkflow(rows) => {
+                admin("add workflows")?;
+                let project = auth
+                    .project_id
+                    .ok_or_else(|| internal("a workflow insert without a project route"))?;
+                // No row when a workflow of no project has the name: plans find both by it.
+                let row = q!("insert_workflow")
+                    .bind(project)
+                    .bind(&rows.name)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                let row = row.ok_or(Failure::Conflict(Constraint::WorkflowNameTaken))?;
+                put_workflow_rows(tx, row.try_get(0)?, rows).await?;
             }
             Change::EditPlan { id, settings } => {
                 admin("edit plans")?;
