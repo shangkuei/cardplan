@@ -1394,7 +1394,14 @@ fn a_plugins_fields_are_set_unset_and_edited_one_by_one() {
     static SPRINT: ModuleSchema = ModuleSchema {
         name: "sprint",
         versioned: true,
-        fields: &[field("key", false), field("goal", true)],
+        fields: &[
+            field("key", false),
+            field("goal", true),
+            ModuleField {
+                ty: ModuleType::CardRef,
+                ..field("after", true)
+            },
+        ],
     };
     struct Sprint;
     impl CardModule for Sprint {
@@ -1431,7 +1438,28 @@ fn a_plugins_fields_are_set_unset_and_edited_one_by_one() {
     assert_eq!(sprint(), json!({"key": "s1", "goal": "ship"}));
     s.ok(&["card", "edit", "C1", "--set=sprint.key=s2"]);
     assert_eq!(sprint(), json!({"key": "s2", "goal": "ship"}));
-    s.ok(&["card", "edit", "C1", "--unset=sprint.goal"]);
+    // Another card is given and shown by its code.
+    s.ok(&[
+        "card",
+        "add",
+        "C2",
+        "--plan=r",
+        "--title=Before",
+        "--type=code",
+        "--set=sprint.key=s1",
+    ]);
+    s.ok(&["card", "edit", "C1", "--set=sprint.after=C2"]);
+    assert_eq!(
+        sprint(),
+        json!({"key": "s2", "goal": "ship", "after": "C2"})
+    );
+    s.ok(&[
+        "card",
+        "edit",
+        "C1",
+        "--unset=sprint.goal",
+        "--unset=sprint.after",
+    ]);
     assert_eq!(sprint(), json!({"key": "s2"}));
     // The group deleted in the editor clears the data.
     let script = s.dir.0.join("editor.sh");
@@ -1444,4 +1472,58 @@ fn a_plugins_fields_are_set_unset_and_edited_one_by_one() {
     let out = s.cli_with(&["card", "edit", "C1"], &[("EDITOR", &editor)]);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(sprint(), Value::Null);
+}
+
+#[test]
+fn a_cards_cycle_is_set_cleared_and_set_again() {
+    let s = serve();
+    s.ok(&["project", "add", "demo"]);
+    s.ok(&["plan", "add", "r", "--title=Round", "--workflow=merge"]);
+    let types = json!({"types": {"code": {"modules": ["cycle"]}, "op": {}}});
+    let types = s.file("type.json", &types);
+    s.ok(&["schema", "put", "type", "--file", path(&types)]);
+    for key in ["w51", "w52"] {
+        s.ok(&["group", "add", "cycle", key, "--title=Week"]);
+    }
+    let cycle = || {
+        let shown: Value = serde_json::from_str(&s.ok(&["--json", "card", "show", "C1"])).unwrap();
+        shown["fields"]["cycle"]["key"].clone()
+    };
+    let add = [
+        "card",
+        "add",
+        "C1",
+        "--plan=r",
+        "--title=Planned",
+        "--type=code",
+        "--set=cycle.key=w51",
+    ];
+    s.ok(&add);
+    assert_eq!(cycle(), "w51");
+    s.ok(&["card", "edit", "C1", "--unset=cycle.key"]);
+    assert_eq!(cycle(), Value::Null);
+    s.ok(&["card", "edit", "C1", "--set=cycle.key=w52"]);
+    assert_eq!(cycle(), "w52");
+    let out = s.cli(&["card", "edit", "C1", "--set=cycle.key=w99"]);
+    assert!(!out.status.success());
+    let shown = String::from_utf8(out.stderr).unwrap();
+    assert!(shown.contains("cycle.unknown"), "{shown}");
+    // A type without cycles takes the card once its cycle goes, and back again.
+    let retype = [
+        "card",
+        "edit",
+        "C1",
+        "--set=type.name=op",
+        "--unset=cycle.key",
+    ];
+    s.ok(&retype);
+    assert_eq!(cycle(), Value::Null);
+    s.ok(&[
+        "card",
+        "edit",
+        "C1",
+        "--set=type.name=code",
+        "--set=cycle.key=w51",
+    ]);
+    assert_eq!(cycle(), "w51");
 }
