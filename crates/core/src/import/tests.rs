@@ -73,7 +73,11 @@ fn a_database_snapshot_maps_every_card_with_its_status() {
     let import = ok(&database());
     assert_eq!(import.project, "demo");
     let plan = &import.plans[0];
-    assert_eq!(plan.workflow, "deferrable");
+    let follows = |ty| plan.workflows.of(Some(ty)).name().to_owned();
+    assert_eq!(
+        (follows("code"), follows("op")),
+        ("deferrable-pr".into(), "deferrable".into())
+    );
     assert_eq!(plan.revision.as_deref(), Some("r1"));
     assert_eq!(
         plan.preamble.as_deref(),
@@ -192,6 +196,19 @@ fn lanes_and_decisions_the_export_took_from_the_page_are_kept() {
 }
 
 #[test]
+fn a_plan_without_code_cards_gets_their_workflow_too() {
+    let mut snapshot = database();
+    let mut second = snapshot["plans"][0].clone();
+    second["slug"] = json!("second");
+    second["collections"] = json!({"cards": [], "status": []});
+    snapshot["plans"].as_array_mut().unwrap().push(second);
+    let import = ok(&snapshot);
+    for plan in &import.plans {
+        assert_eq!(plan.workflows.of(Some("code")).name(), "deferrable-pr");
+    }
+}
+
+#[test]
 fn the_database_settings_parse_as_type_settings_and_a_data_schema() {
     let import = ok(&database());
     let types = TypeConfig::parse(&import.types, &[]).expect("type settings");
@@ -199,11 +216,8 @@ fn the_database_settings_parse_as_type_settings_and_a_data_schema() {
         let def = types.get(kind).unwrap_or_else(|| panic!("{kind}"));
         assert_eq!(def.schemas, ["demo"]);
     }
-    assert_eq!(
-        types.get("code").unwrap().behaviour_names(),
-        ["pr_on_review"]
-    );
-    assert!(types.get("op").unwrap().behaviours.is_empty());
+    let handled_by = |kind| types.get(kind).unwrap().handled_by.as_str();
+    assert_eq!((handled_by("code"), handled_by("op")), ("session", "owner"));
     SchemaDef::parse(&import.definition, Layer::Project, &[]).expect("data schema");
 }
 

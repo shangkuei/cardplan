@@ -1,8 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use super::{
-    Behaviour, CardModule, ModuleType, Operation, ReadSpec, RulePlace, SettingsIssue, builtin,
-    valid_name,
+    CardModule, ModuleType, Operation, ReadSpec, RulePlace, SettingsIssue, builtin, valid_name,
 };
 use crate::card::VERSION_KEY;
 use crate::schema::{RESERVED_NAMES, token};
@@ -28,8 +27,6 @@ pub enum RegistryError {
     ReservedName(String),
     /// Two plugins with one name.
     DuplicateName(String),
-    /// Two modules provide one behaviour.
-    DuplicateBehaviour(String),
     /// A plugin's workflow rule not named `<plugin>.<name>`.
     RuleOutsideNamespace { module: String, rule: String },
     /// A plugin named like a stored data schema.
@@ -75,7 +72,6 @@ pub struct StoredSchema<'a> {
 /// by name. Hooks run in this order.
 pub struct Registry {
     modules: Vec<Box<dyn CardModule>>,
-    behaviours: BTreeMap<&'static str, &'static str>,
 }
 
 impl Registry {
@@ -89,12 +85,6 @@ impl Registry {
         plugins.sort_by_key(|p| p.name());
         let mut errors = Vec::new();
         let mut modules = builtin::modules();
-        let mut behaviours = BTreeMap::new();
-        for module in &modules {
-            for b in module.behaviours() {
-                behaviours.insert(*b, module.name());
-            }
-        }
         for plugin in plugins {
             let name = plugin.name();
             if name == VERSION_KEY || !valid_name(name) {
@@ -142,11 +132,6 @@ impl Registry {
                         module: name.into(),
                         field: field.name.into(),
                     });
-                }
-            }
-            for b in plugin.behaviours() {
-                if behaviours.insert(*b, name).is_some() {
-                    errors.push(RegistryError::DuplicateBehaviour((*b).into()));
                 }
             }
             let prefix = format!("{name}.");
@@ -197,10 +182,7 @@ impl Registry {
             modules.push(plugin);
         }
         if errors.is_empty() {
-            Ok(Registry {
-                modules,
-                behaviours,
-            })
+            Ok(Registry { modules })
         } else {
             Err(errors)
         }
@@ -210,10 +192,7 @@ impl Registry {
     /// module in a built-in's place.
     #[cfg(test)]
     pub(super) fn from_modules(modules: Vec<Box<dyn CardModule>>) -> Registry {
-        Registry {
-            modules,
-            behaviours: BTreeMap::new(),
-        }
+        Registry { modules }
     }
 
     /// Every module in hook order.
@@ -235,19 +214,6 @@ impl Registry {
     pub fn plugin(&self, name: &str) -> Option<&dyn CardModule> {
         self.modules()
             .find(|m| m.name() == name && !BUILTIN_ORDER.contains(&name))
-    }
-
-    /// The module that provides `behaviour`.
-    pub fn provider(&self, behaviour: &str) -> Option<&dyn CardModule> {
-        let name = self.behaviours.get(behaviour)?;
-        self.modules().find(|m| m.name() == *name)
-    }
-
-    /// The behaviours in `on` that `module` provides.
-    pub fn active<'a>(&self, module: &dyn CardModule, on: &'a [Behaviour]) -> Vec<&'a Behaviour> {
-        on.iter()
-            .filter(|b| module.behaviours().contains(&b.name.as_str()))
-            .collect()
     }
 
     /// The module that provides the workflow rule `name`.

@@ -21,15 +21,8 @@ pub use registry::{BUILTIN_ORDER, Registry, RegistryError, RuleIssue, StoredSche
 pub use run::{Decided, HookError};
 pub use schema::{ModuleField, ModuleSchema, ModuleType, builtin_schema, write_builtin};
 pub use type_config::{
-    Behaviour, FinishLink, Preamble, SettingsIssue, TypeConfig, TypeDef, TypeUse,
+    FinishLink, HandledBy, Preamble, SettingsIssue, TypeConfig, TypeDef, TypeUse,
 };
-
-/// The behaviour that requires a PR from the stage its `stage` setting names on: the
-/// workflow's review states and the done class (`review`, when it is not set), or the done
-/// class only (`done`).
-pub const PR_ON_REVIEW: &str = "pr_on_review";
-/// The behaviour that turns a finished card's note into a plan decision.
-pub const DECISION_ON_DONE: &str = "decision_on_done";
 
 /// The workflow rule that requires a card field, named by the setting `field`
 /// (`<schema>.<field>`), to have a value; with `this_write`, the write itself must send it.
@@ -45,7 +38,7 @@ pub enum RulePlace<'a> {
     Transition(&'a TransitionDef),
 }
 
-/// A card module: a built-in schema, a behaviour-only module or a plugin.
+/// A card module: a built-in schema, a module with rules only or a plugin.
 /// Modules are pure: no clock, no randomness and no I/O.
 ///
 /// The built-in modules serve every card. A plugin's write hooks run on the cards whose
@@ -54,31 +47,15 @@ pub trait CardModule: Send + Sync + 'static {
     /// The unique name; for a module with a schema, also its key in `fields`.
     fn name(&self) -> &'static str;
 
-    /// The schema this module owns, or `None` for a behaviour-only module.
+    /// The schema this module owns, or `None` for a module with rules only.
     fn schema(&self) -> Option<&ModuleSchema> {
         None
     }
 
     /// Whether a plugin's `check` and `validate` also run on cards of types that do not
-    /// list it, to guard what other cards hold. There it sees no behaviours, and
-    /// `on_change` is not called.
+    /// list it, to guard what other cards hold. `on_change` is not called there.
     fn every_type(&self) -> bool {
         false
-    }
-
-    /// The behaviours this module provides, which type settings can turn on.
-    fn behaviours(&self) -> &'static [&'static str] {
-        &[]
-    }
-
-    /// Checks the settings a type gives one of this module's behaviours. A module that
-    /// takes none leaves this alone.
-    fn check_settings(
-        &self,
-        _behaviour: &str,
-        settings: &Map<String, Value>,
-    ) -> Result<(), SettingsIssue> {
-        known_settings(settings, &[])
     }
 
     /// The workflow rules this module provides; a plugin's are named `<plugin>.<name>`.
@@ -358,8 +335,8 @@ pub struct Write<'a> {
     pub refs: &'a RefReads,
 }
 
-/// A write as a module's hooks see it. Every module gets the same values except
-/// `behaviours` and `rules`, and every hook the same except `card`.
+/// A write as a module's hooks see it. Every module gets the same values except `rules`,
+/// and every hook the same except `card`.
 #[derive(Debug, Clone, Copy)]
 pub struct WriteContext<'a> {
     pub op: Operation,
@@ -377,11 +354,9 @@ pub struct WriteContext<'a> {
     pub old: &'a CardHead,
     /// The head of `card`.
     pub new: &'a CardHead,
-    /// The behaviours of this module the card's type turns on, with their settings.
-    pub behaviours: &'a [&'a Behaviour],
-    /// This module's workflow rules for this write, besides the behaviours. Only a status
-    /// write has any: the rules of the state it leaves the card in, entered or not, then
-    /// those of the transition it takes. An import takes no transition.
+    /// This module's workflow rules for this write. Only a status write has any:
+    /// the rules of the state it leaves the card in, entered or not, then those of the
+    /// transition it takes. An import takes no transition.
     pub rules: &'a [&'a RuleDef],
     pub writer: Writer<'a>,
     /// The workflow of the card's type, as the write leaves it.
@@ -409,11 +384,6 @@ pub struct WriteContext<'a> {
 }
 
 impl<'a> WriteContext<'a> {
-    /// This module's behaviour `name`, when the card's type turns it on.
-    pub fn behaviour(&self, name: &str) -> Option<&'a Behaviour> {
-        self.behaviours.iter().copied().find(|b| b.name == name)
-    }
-
     /// Whether the stored card was in a done state.
     pub fn was_done(&self) -> bool {
         done(self.old, self.stored_workflow)

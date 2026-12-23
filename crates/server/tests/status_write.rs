@@ -50,13 +50,19 @@ async fn seeded() -> (App<SqliteStore>, Registry) {
         .unwrap();
     store.migrate().await.unwrap();
     let types = json!({"types": {
-        "code": {"schemas": [], "behaviours": ["pr_on_review"], "finish_targets": ["decide"]},
-        "decide": {"schemas": [], "behaviours": ["decision_on_done"]}
+        "code": {"schemas": [], "handled_by": "session", "finish_targets": ["decide"]},
+        "decide": {"schemas": []}
     }});
     let mut sql = vec![
         "INSERT INTO project (id, slug, name, created_at) VALUES (1, 'demo', 'Demo', 't')".into(),
         "INSERT INTO plan (id, project_id, slug, title, workflow_id, created_at, updated_at)
            VALUES (1, 1, 'p1', 'P1', 1, 't', 't'), (2, 1, 'p2', 'P2', 2, 't', 't')"
+            .into(),
+        "INSERT INTO plan_workflow (plan_id, type, workflow_id)
+           SELECT p.id, t.column1, w.id FROM plan p, workflow w,
+                  (VALUES ('code', 1, 'merge-pr'), ('code', 2, 'deferrable-pr'),
+                          ('decide', 2, 'deferrable-decide')) t
+            WHERE p.id = t.column2 AND w.name = t.column3"
             .into(),
         "INSERT INTO token (id, actor, hash, scope, created_at) VALUES
            (1, 'owner', x'01', 'owner', 't'), (2, 'sess', x'02', 'session', 't')"
@@ -633,8 +639,8 @@ async fn an_archived_plan_takes_no_status_writes_but_replays_still_answer() {
 async fn a_type_listing_an_undefined_schema_refuses_status_writes() {
     let (app, reg) = seeded().await;
     let types = json!({"types": {
-        "code": {"schemas": ["later"], "behaviours": ["pr_on_review"], "finish_targets": ["decide"]},
-        "decide": {"schemas": [], "behaviours": ["decision_on_done"]}
+        "code": {"schemas": ["later"], "handled_by": "session", "finish_targets": ["decide"]},
+        "decide": {"schemas": []}
     }});
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE schema_def SET body = '{types}' WHERE name = 'type' AND plan_id IS NULL"

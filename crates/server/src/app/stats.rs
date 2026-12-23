@@ -3,11 +3,9 @@
 
 use super::card::{bad_card, card_json, merged, targets};
 use super::project::plan_json;
-use super::status::{decides, types_of};
-use crate::store::{PlanRow, ProjectSchemas, ReadStore, SchemaRow, StoreError};
+use crate::store::{PlanRow, ReadStore, StoreError};
 use cardplan_core::readiness::Readiness;
 use serde_json::{Value, json};
-use std::collections::HashMap;
 
 /// The counts of one plan's cards. Archived cards are not counted.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -59,21 +57,10 @@ impl Stats {
     }
 }
 
-/// The statistics of plan `plan_id`, whose project's schemas are `set`.
-pub async fn stats<S: ReadStore>(
-    store: &S,
-    set: &ProjectSchemas,
-    plan_id: i64,
-) -> Result<Stats, StoreError> {
+/// The statistics of plan `plan_id`.
+pub async fn stats<S: ReadStore>(store: &S, plan_id: i64) -> Result<Stats, StoreError> {
     let heads = store.plan_cards(plan_id, None, None, &[]).await?;
     let others = targets(store, &heads, None).await?;
-    let rows: Vec<&SchemaRow> = set.rows.iter().collect();
-    // Bad type settings leave which cards are decisions unknown; they count as ready.
-    let types = types_of(&rows, Some(plan_id))
-        .inspect_err(|m| {
-            eprintln!("cardplan-server: plan {plan_id} counted without its type settings: {m}");
-        })
-        .ok();
     let mut out = Stats::default();
     for head in heads.iter().filter(|h| !h.archived) {
         // A merged card whose stored data leaves its readiness unknown counts as unknown,
@@ -94,8 +81,7 @@ pub async fn stats<S: ReadStore>(
             Some(Readiness::Later) => out.later += 1,
             Some(Readiness::Wait(_)) => out.wait += 1,
             Some(Readiness::Ready) => {
-                let def = types.as_ref().and_then(|t| t.get(&head.type_name));
-                if decides(head, def) {
+                if head.decides {
                     out.to_decide += 1;
                 } else {
                     out.ready += 1;
@@ -117,34 +103,20 @@ pub async fn with_stats<S: ReadStore>(
         .zip(rows)
         .map(|(stats, row)| {
             let mut plan = plan_json(row);
-            plan["stats"] = stats.as_ref().map_or(Value::Null, Stats::json);
+            plan["stats"] = stats.json();
             plan
         })
         .collect())
 }
 
-/// The statistics of each plan of `rows`, in order: `None` for a plan whose project's
-/// schemas are missing (logged), which is not expected in one read transaction.
+/// The statistics of each plan of `rows`, in order.
 pub async fn plan_stats<S: ReadStore>(
     store: &S,
     rows: &[PlanRow],
-) -> Result<Vec<Option<Stats>>, StoreError> {
-    let mut sets: HashMap<&str, Option<ProjectSchemas>> = HashMap::new();
+) -> Result<Vec<Stats>, StoreError> {
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
-        if !sets.contains_key(row.project.as_str()) {
-            sets.insert(&row.project, store.schemas(&row.project).await?);
-        }
-        out.push(match &sets[row.project.as_str()] {
-            Some(set) => Some(stats(store, set, row.id).await?),
-            None => {
-                eprintln!(
-                    "cardplan-server: plan {} counted without stats: its project has no schemas",
-                    row.id
-                );
-                None
-            }
-        });
+        out.push(stats(store, row.id).await?);
     }
     Ok(out)
 }

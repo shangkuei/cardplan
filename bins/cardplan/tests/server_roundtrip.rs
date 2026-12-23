@@ -440,7 +440,7 @@ fn next_blocked_inbox_and_prompt_read_what_sessions_need() {
     let types = s.file(
         "type.json",
         &json!({"types": {
-            "code": {"behaviours": ["pr_on_review"], "preamble": "preamble"},
+            "code": {"handled_by": "session", "preamble": "preamble"},
             "op": {}
         }}),
     );
@@ -602,7 +602,7 @@ fn prime_keeps_versions_per_token_and_session_and_cache_clear_drops_them() {
     s.ok(&["plan", "add", "r", "--title=Round", "--workflow=merge"]);
     let types = s.file(
         "type.json",
-        &json!({"types": {"code": {"behaviours": ["pr_on_review"]}}}),
+        &json!({"types": {"code": {"handled_by": "session"}}}),
     );
     s.ok(&["schema", "put", "type", "--file", path(&types)]);
     s.ok(&[
@@ -718,7 +718,7 @@ fn a_session_claims_reports_and_resends_a_kept_write_first() {
     s.ok(&["plan", "add", "r", "--title=Round", "--workflow=merge"]);
     let types = s.file(
         "type.json",
-        &json!({"types": {"code": {"behaviours": ["pr_on_review"]}}}),
+        &json!({"types": {"code": {"handled_by": "session"}}}),
     );
     s.ok(&["schema", "put", "type", "--file", path(&types)]);
     for code in ["C1", "C2"] {

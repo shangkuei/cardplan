@@ -340,8 +340,8 @@ pub async fn unmerging_returns_an_active_card_to_the_start<B: Backend>() {
     assert_eq!(w.card("A").await["fields"]["workflow"]["state"], "todo");
 }
 
-/// A card with a PR moving into review with `pr: null` is `pr_required`.
-pub async fn review_with_the_pr_cleared_is_pr_required<B: Backend>() {
+/// A card with a PR moving into review with `pr: null` is `field_required`.
+pub async fn review_with_the_pr_cleared_is_field_required<B: Backend>() {
     let w = World::<B>::demo().await;
     w.add("p1", "A", "code", &[]).await;
     let (_, session) = w.session("s1", &["demo/p1"]).await;
@@ -357,7 +357,7 @@ pub async fn review_with_the_pr_cleared_is_pr_required<B: Backend>() {
     refused(
         &w.status(&session, "A", "c2", body).await,
         UNPROCESSABLE,
-        "pr_required",
+        "field_required",
     );
 }
 

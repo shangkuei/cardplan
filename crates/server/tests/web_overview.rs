@@ -6,8 +6,8 @@ mod common;
 
 use axum::http::StatusCode;
 use cardplan_server::store::AdminStore;
-use common::Server;
 use common::web::{access, owner_get, web_server};
+use common::{Server, follow};
 use serde_json::Value;
 use sqlx::AssertSqlSafe;
 
@@ -59,11 +59,13 @@ async fn setup() -> Server {
         ),
         card(12, "C1", 4, "code", "todo", "{}"),
     ];
+    follow(&s, 1, "code", "deferrable-pr").await;
+    follow(&s, 1, "decide", "deferrable-decide").await;
     let mut sql = vec![
         r#"UPDATE schema_def SET body = '{"types": {
-             "code": {"schemas": ["extra"], "behaviours": ["pr_on_review"]},
+             "code": {"schemas": ["extra"], "handled_by": "session"},
              "op": {"schemas": []},
-             "decide": {"schemas": [], "behaviours": ["decision_on_done"]}}}'
+             "decide": {"schemas": []}}}'
            WHERE name = 'type'"#
             .to_owned(),
         "UPDATE plan SET workflow_id = 2 WHERE id = 1".to_owned(),

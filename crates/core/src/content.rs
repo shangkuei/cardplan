@@ -7,9 +7,9 @@ use serde_json::{Map, Value};
 use crate::card::{Card, VERSION_KEY};
 use crate::error::{Error, FieldError, FieldReason};
 use crate::module::{
-    Caller, CardHead, DECISION_ON_DONE, Group, HookError, IndexRow, LinkGraph, LinkKind, Operation,
-    PlanDecision, PlanSettings, RECORD_DECISION, RefReads, Registry, Reject, Source, TypeConfig,
-    Write, Writer, builtin_schema,
+    Caller, CardHead, Group, HookError, IndexRow, LinkGraph, LinkKind, Operation, PlanDecision,
+    PlanSettings, RECORD_DECISION, RefReads, Registry, Reject, Source, TypeConfig, Write, Writer,
+    builtin_schema,
 };
 use crate::schema::{DataSchema, token};
 use crate::workflow::{PlanWorkflows, StateClass, Workflow};
@@ -324,9 +324,8 @@ fn build(
     };
     let decided = registry.run(&write, draft, || Ok(()))?;
     // No module asks for effects when a card is created. An import gives a card its
-    // source state at once; the server's snapshot mapping writes no type with the
-    // decision-on-done behaviour and no stored workflow has the `record_decision` rule,
-    // so no imported card reaches this either.
+    // source state at once; the server's snapshot mapping gives no type a
+    // workflow with the `record_decision` rule, so no imported card reaches this either.
     if !decided.effects.is_empty() {
         return Err(ContentError::Bug(
             "a module asked for effects on create".into(),
@@ -625,7 +624,7 @@ pub fn edit(
 }
 
 /// A card's type changes only while it is in the open class with no decision history; a
-/// card that records decisions keeps that behaviour while finish links point at it, and a
+/// card that records decisions keeps doing so while finish links point at it, and a
 /// merged card never becomes one.
 fn check_type_change(input: &EditInput<'_>, card: &Card, draft: &Card) -> Result<(), ContentError> {
     let locked = || ContentError::Rejected(Reject::new("type", "type_locked"));
@@ -652,13 +651,9 @@ fn check_type_change(input: &EditInput<'_>, card: &Card, draft: &Card) -> Result
     Ok(())
 }
 
-/// Whether finishing `card` records a decision, by its workflow's rule or its type.
+/// Whether finishing `card` records a decision, by its workflow's rule.
 fn records_decision(input: &EditInput<'_>, card: &Card) -> bool {
     workflow_of(input, card).has_state_rule(RECORD_DECISION)
-        || CardHead::of(card)
-            .type_name
-            .and_then(|t| input.types.get(&t))
-            .is_some_and(|d| d.turns_on(DECISION_ON_DONE))
 }
 
 /// The workflow `card` follows by its type.
