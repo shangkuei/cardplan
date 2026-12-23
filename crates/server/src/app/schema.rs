@@ -16,7 +16,7 @@ use cardplan_core::module::{
 };
 use cardplan_core::schema::{
     DataSchema, FieldType, Layer, SchemaDef, check_initial_extension, check_plan_change,
-    check_project_change, check_schema_name, check_type_roles, merge,
+    check_project_change, check_schema_name, merge,
 };
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -158,7 +158,7 @@ pub fn data_json(schema: &DataSchema) -> Value {
         set("title", f.title.clone().map(Value::from));
         set("description", f.description.clone().map(Value::from));
         set("x-indexed", f.indexed.then_some(Value::Bool(true)));
-        set("x-role", f.role.map(|r| Value::from(r.as_str())));
+        set("x-role", f.role.as_ref().map(|r| Value::from(r.as_str())));
         properties.insert(name.clone(), field);
     }
     let mut out = json!({"type": "object", "properties": properties});
@@ -348,6 +348,7 @@ fn reason_json(reason: &IncompatibleReason) -> Value {
         R::LinksDoNotConform(codes) => ("links_do_not_conform", Some(codes.clone().into())),
         R::UnknownModule(m) => ("unknown_module", Some(m.as_str().into())),
         R::ModuleNotListed(m) => ("module_not_listed", Some(m.as_str().into())),
+        R::RoleNotProvided(role) => ("role_not_provided", Some(role.as_str().into())),
         R::ModuleRemoved(m) => ("module_removed", Some(m.as_str().into())),
     };
     match arg {
@@ -475,7 +476,7 @@ impl PutLogic<'_> {
         // were checked when written, and against the plugins at start.
         let parse_incoming = |v: &Value, layer| SchemaDef::parse(v, layer, &plugins);
         let parse_stored = |v: &Value, layer| SchemaDef::parse(v, layer, &[]);
-        match plan_id {
+        let written = match plan_id {
             None => {
                 let new = match parse_incoming(&body.definition, Layer::Project) {
                     Ok(def) => def,
@@ -498,6 +499,7 @@ impl PutLogic<'_> {
                 if let Err(e) = check_project_change(&self.name, old.as_ref(), &new, &exts) {
                     return refuse(e);
                 }
+                new
             }
             Some(plan) => {
                 let new = match parse_incoming(&body.definition, Layer::Plan) {
@@ -540,8 +542,9 @@ impl PutLogic<'_> {
                 if let Err(e) = checked {
                     return refuse(with_plan(e, Some(plan)));
                 }
+                new
             }
-        }
+        };
 
         // The rows as they will be, for the checks that span types and cards.
         let version = current + 1;
@@ -564,6 +567,10 @@ impl PutLogic<'_> {
                 .chain(plans.iter().map(|(id, _)| Some(*id)))
                 .collect(),
         };
+        let merged = data_schemas(&after, plan_id, std::slice::from_ref(&self.name))?;
+        if let Err(e) = self.registry.check_plugin_roles(&written, &merged[0]) {
+            return Ok(Err(refused(with_plan(e, plan_id), plans)));
+        }
         for scope in &scopes {
             let types = types_of(&after, *scope)?;
             for (_, def) in types.iter() {
@@ -571,8 +578,7 @@ impl PutLogic<'_> {
                     continue;
                 }
                 let merged = data_schemas(&after, *scope, &defined(&after, &def.schemas))?;
-                let refs: Vec<&DataSchema> = merged.iter().collect();
-                if let Err(e) = check_type_roles(&refs) {
+                if let Err(e) = self.registry.check_role_providers(def, &merged) {
                     return Ok(Err(refused(with_plan(e, *scope), plans)));
                 }
             }

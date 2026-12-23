@@ -52,6 +52,20 @@ pub enum RegistryError {
     RequirementMissing { module: String, requires: String },
     /// Plugins that require each other in a circle, by name.
     RequirementCycle(Vec<String>),
+    /// A plugin defines a role not named `<plugin>.<name>`.
+    RoleOutsideNamespace { module: String, role: String },
+    /// A plugin provides or needs a role that is neither built in nor defined by a plugin
+    /// this server has.
+    UnknownRole { module: String, role: String },
+    /// A plugin provides a role with something that is not a field of its schema of the
+    /// role's type.
+    RoleNotAField {
+        module: String,
+        role: String,
+        field: String,
+    },
+    /// A plugin defines or provides a role twice, or gives one field two roles.
+    RoleTwice { module: String, role: String },
     /// A plugin whose schema carries no version: its data could not be edited.
     Unversioned(String),
 }
@@ -188,8 +202,10 @@ impl Registry {
             }
             modules.push(plugin);
         }
+        let registry = Registry { modules };
+        errors.extend(registry.role_errors());
         if errors.is_empty() {
-            Ok(Registry { modules })
+            Ok(registry)
         } else {
             Err(errors)
         }

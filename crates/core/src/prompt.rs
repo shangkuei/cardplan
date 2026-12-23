@@ -64,8 +64,8 @@ pub struct Placeholders<'a> {
 /// `title_en` role, then the `prompt` role's value, joined by blank lines,
 /// with placeholders substituted. Leading blank lines and trailing
 /// whitespace are trimmed from each part, and blank parts are left out.
-/// `schemas` are the data schemas the card's type applies, already checked
-/// with `check_type_roles`.
+/// `schemas` are the data schemas the card's type applies, then the roles its modules
+/// provide ([`crate::module::Registry::role_schemas`]), already checked together.
 ///
 /// The English title falls back to the card title when the `title_en` value
 /// is blank; `{TITLE}` takes the same value. Placeholders are replaced in the

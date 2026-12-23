@@ -91,6 +91,22 @@ impl Stored {
             RegistryError::RequirementCycle(names) => {
                 format!("plugins require each other: {}", names.join(", "))
             }
+            RegistryError::RoleOutsideNamespace { module, role } => {
+                format!("plugin {module} defines the role {role}, not {module}.<name>")
+            }
+            RegistryError::UnknownRole { module, role } => format!(
+                "plugin {module} uses the role {role}, which is not built in and no plugin defines"
+            ),
+            RegistryError::RoleNotAField {
+                module,
+                role,
+                field,
+            } => format!(
+                "plugin {module} provides the role {role} with {field}, which is not a field of its schema of the role's type"
+            ),
+            RegistryError::RoleTwice { module, role } => format!(
+                "plugin {module} defines or provides the role {role} twice, or gives its field two roles"
+            ),
             RegistryError::Unversioned(n) => format!("plugin {n} has a schema with no version"),
         }
     }

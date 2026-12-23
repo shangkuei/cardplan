@@ -209,6 +209,13 @@ fn every_role_parses() {
         assert_eq!(Role::parse(role.as_str()), Some(role));
     }
     assert_eq!(Role::ALL.len(), 10);
+    let of_plugin = Role::Plugin("cap.size".into());
+    assert_eq!(Role::parse("cap.size"), Some(of_plugin));
+    for bad in [
+        "size", "cap.", ".size", "cap.a.b", "Cap.size", "prompt.", "",
+    ] {
+        assert_eq!(Role::parse(bad), None, "{bad}");
+    }
 }
 
 #[test]

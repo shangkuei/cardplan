@@ -161,6 +161,8 @@ pub enum IncompatibleReason {
     UnknownModule(String),
     /// A type lists a plugin that requires this one, without listing it.
     ModuleNotListed(String),
+    /// A type lists a plugin that needs this role, which none of its fields has.
+    RoleNotProvided(String),
     /// A type that has cards no longer lists this plugin.
     ModuleRemoved(String),
 }
