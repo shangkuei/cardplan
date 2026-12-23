@@ -301,12 +301,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "cardplan-plugin-cycle"
+version = "0.1.0"
+dependencies = [
+ "cardplan-core",
+ "serde_json",
+]
+
+[[package]]
 name = "cardplan-server"
 version = "0.1.0"
 dependencies = [
  "askama",
  "axum",
  "cardplan-core",
+ "cardplan-plugin-cycle",
  "getrandom 0.4.4",
  "hmac",
  "http-body-util",

@@ -68,6 +68,7 @@ impl Registry {
             let present = match spec {
                 ReadSpec::PlanSettings => write.plan.is_some(),
                 ReadSpec::PlanDecisions => write.decisions.is_some(),
+                ReadSpec::Groups { .. } => write.groups.is_some(),
                 ReadSpec::LinkTargets | ReadSpec::LinkReachable | ReadSpec::LinkSources => {
                     write.links.is_some()
                 }
@@ -215,6 +216,7 @@ fn context<'a>(
         data: write.data,
         plan: write.plan,
         decisions: write.decisions,
+        groups: write.groups,
         links: write.links,
         refs: write.refs,
     }
@@ -332,6 +334,7 @@ mod tests {
             data: &[],
             plan: None,
             decisions: None,
+            groups: None,
             links: None,
             refs: &NO_REFS,
         }

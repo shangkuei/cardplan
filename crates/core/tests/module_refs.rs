@@ -96,6 +96,7 @@ fn new_card(tree: Value) -> Result<ContentDecision, ContentError> {
         types: &types(),
         plan: &PlanSettings::default(),
         decisions: None,
+        groups: None,
         links: &LinkGraph::default(),
         refs: &RefReads::default(),
         schemas: &[],
@@ -139,6 +140,7 @@ fn run(specs: &[ReadSpec], refs: &RefReads) -> Result<(), HookError> {
         data: &[],
         plan: Some(&PlanSettings::default()),
         decisions: None,
+        groups: None,
         links: Some(&LinkGraph::default()),
         refs,
     };

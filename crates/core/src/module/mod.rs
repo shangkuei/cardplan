@@ -151,6 +151,8 @@ pub enum ReadSpec {
     PlanSettings,
     /// The plan's current decisions.
     PlanDecisions,
+    /// The groups of `dimension` open to the card's project.
+    Groups { dimension: &'static str },
     /// The cards the card links to, before and after the write.
     LinkTargets,
     /// The edges reachable from the targets of the card's links.
@@ -280,6 +282,16 @@ pub struct PlanDecision {
     pub card: Option<i64>,
 }
 
+/// A named group of cards, such as a cycle, that projects share.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    /// What kind of group it is; the core gives it no meaning.
+    pub dimension: String,
+    /// Unique in the dimension.
+    pub key: String,
+    pub closed: bool,
+}
+
 /// The plan's lanes and phases.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlanSettings {
@@ -313,6 +325,9 @@ pub struct Write<'a> {
     /// Present when a module asked for [`ReadSpec::PlanDecisions`]: the decisions stored
     /// before the write, without the ones it records itself.
     pub decisions: Option<&'a [PlanDecision]>,
+    /// Present when a module asked for [`ReadSpec::Groups`]: the groups open to the card's
+    /// project, of the dimensions asked for and maybe others.
+    pub groups: Option<&'a [Group]>,
     /// The links around the card, for the links module only: it holds what that module's
     /// rules need for this write, so it may be empty or partial.
     pub links: Option<&'a LinkGraph>,
@@ -358,6 +373,9 @@ pub struct WriteContext<'a> {
     /// Present when a module asked for [`ReadSpec::PlanDecisions`]: the decisions stored
     /// before the write, without the ones it records itself.
     pub decisions: Option<&'a [PlanDecision]>,
+    /// Present when a module asked for [`ReadSpec::Groups`]: the groups open to the card's
+    /// project, of the dimensions asked for and maybe others.
+    pub groups: Option<&'a [Group]>,
     /// The links around the card, for the links module only: it holds what that module's
     /// rules need for this write, so it may be empty or partial.
     pub links: Option<&'a LinkGraph>,

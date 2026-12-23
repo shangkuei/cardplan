@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 use crate::card::{Card, VERSION_KEY};
 use crate::error::{Error, FieldError, FieldReason};
 use crate::module::{
-    Caller, CardHead, HookError, IndexRow, LinkGraph, LinkKind, Operation, PlanDecision,
+    Caller, CardHead, Group, HookError, IndexRow, LinkGraph, LinkKind, Operation, PlanDecision,
     PlanSettings, RECORD_DECISION, RefReads, Registry, Reject, Source, TypeConfig, Write, Writer,
     builtin_schema,
 };
@@ -44,6 +44,8 @@ pub struct CreateInput<'a> {
     pub plan: &'a PlanSettings,
     /// The plan's current decisions, when a module asked for them.
     pub decisions: Option<&'a [PlanDecision]>,
+    /// The groups open to the card's project, when a module asked for them.
+    pub groups: Option<&'a [Group]>,
     /// The cards the request links to, as [`LinkGraph::ends`] (cards of other projects
     /// left out), and the edges reachable from them.
     pub links: &'a LinkGraph,
@@ -316,6 +318,7 @@ fn build(
         data: &data,
         plan: Some(input.plan),
         decisions: input.decisions,
+        groups: input.groups,
         links: Some(input.links),
         refs: input.refs,
     };
@@ -363,6 +366,8 @@ pub struct EditInput<'a> {
     pub plan: &'a PlanSettings,
     /// The plan's current decisions, when a module asked for them.
     pub decisions: Option<&'a [PlanDecision]>,
+    /// The groups open to the card's project, when a module asked for them.
+    pub groups: Option<&'a [Group]>,
     /// The cards the card links to before and after the write and the sources of its
     /// incoming links, the edges reachable from the new targets, and the incoming edges.
     pub links: &'a LinkGraph,
@@ -593,6 +598,7 @@ pub fn edit(
         data: &data,
         plan: Some(input.plan),
         decisions: input.decisions,
+        groups: input.groups,
         links: Some(input.links),
         refs: input.refs,
     };
@@ -785,6 +791,8 @@ pub struct ArchiveInput<'a> {
     pub plan: &'a PlanSettings,
     /// The plan's current decisions, when a module asked for them.
     pub decisions: Option<&'a [PlanDecision]>,
+    /// The groups open to the card's project, when a module asked for them.
+    pub groups: Option<&'a [Group]>,
     /// The side the links module reads: the sources of incoming links with the incoming
     /// edges when archiving, the card's link targets when unarchiving. Empty for a card
     /// that is done or merged, since it stays closed and no link rule applies.
@@ -897,6 +905,7 @@ pub fn archive(
         data: &data,
         plan: Some(input.plan),
         decisions: input.decisions,
+        groups: input.groups,
         links: Some(input.links),
         refs: input.refs,
     };

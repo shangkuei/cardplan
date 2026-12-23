@@ -1,6 +1,6 @@
 //! Status and note writes: the core decision run inside the store's transaction.
 
-use super::hooks::{decisions_of, writer_of};
+use super::hooks::{decisions_of, groups_of, writer_of};
 use super::refs;
 use super::schema::undefined_refusal;
 use super::secret::{claim_hash, hex};
@@ -615,6 +615,7 @@ impl StatusLogic<'_> {
             phases: snapshot.phases.clone(),
         };
         let decisions = decisions_of(snapshot);
+        let groups = groups_of(snapshot);
         let input = StatusInput {
             auth: &auth,
             writer: writer_of(snapshot, request),
@@ -628,6 +629,7 @@ impl StatusLogic<'_> {
                 .contains(&ReadSpec::PlanSettings)
                 .then_some(&plan),
             decisions: decisions.as_deref(),
+            groups: groups.as_deref(),
             data: &data,
             claims: &claims,
         };
@@ -803,6 +805,7 @@ impl WriteLogic for StatusLogic<'_> {
             incoming: if sources { vec![head.id] } else { vec![] },
             plan_settings: reads.specs.contains(&ReadSpec::PlanSettings),
             plan_decisions: reads.specs.contains(&ReadSpec::PlanDecisions),
+            groups: (reads.specs.iter()).any(|s| matches!(s, ReadSpec::Groups { .. })),
             card_plans: true,
             workflows: true,
             decisions: true,

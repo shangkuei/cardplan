@@ -113,10 +113,12 @@ impl fmt::Display for PluginError {
 
 impl std::error::Error for PluginError {}
 
-/// The plugins compiled into this server. None exist yet; each will come from a cargo
-/// feature.
+/// The plugins compiled into this server, each by its own cargo feature.
 pub fn enabled() -> Vec<Box<dyn CardModule>> {
-    vec![]
+    vec![
+        #[cfg(feature = "plugin-cycle")]
+        Box::new(cardplan_plugin_cycle::Cycle),
+    ]
 }
 
 /// Builds the registry of `plugins`, refusing a plugin named like any data schema stored
