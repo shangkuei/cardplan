@@ -208,6 +208,15 @@ async fn a_card_with_open_children_is_neither_archived_nor_merged() {
     let detail = refused(w.apply(merge).await, "hierarchy.children_open");
     assert_eq!(detail["cards"], open);
 
+    // The owner's force, which takes an active card into another, does not skip it.
+    ok(w.add("N5", None).await);
+    ok(w.add("N6", Some("N5")).await);
+    ok(w.status("N5", "doing", false).await);
+    let version = w.version("N5", "lifecycle").await;
+    let forced = json!({"fields": {"lifecycle": {"merged_into": "A1"}},
+        "ifVersion": {"lifecycle": version}, "force": true});
+    let answer = w.send("PATCH", "/api/v1/cards/demo/N5", forced).await;
+    refused(answer, "hierarchy.children_open");
     // A write that changes the type as well as merging is no way round.
     let both = json!({"type": {"name": "code"}, "lifecycle": {"merged_into": "A1"}});
     ok(w.add_as("O2", "op", None).await);
@@ -308,19 +317,20 @@ async fn a_project_that_does_not_use_the_plugin_is_as_without_it() {
             w.file("N1", "unarchive").await,
             w.status("A1", "doing", false).await,
         ];
-        out.push((StatusCode::OK, w.card("N1").await["fields"].clone()));
-        out.into_iter()
-            .map(|(status, mut answer)| {
-                if let Some(lifecycle) = answer.pointer_mut("/lifecycle") {
-                    *lifecycle = Value::Null;
-                }
-                (
-                    status,
-                    answer.get("code").cloned(),
-                    answer.get("versions").cloned(),
-                )
-            })
-            .collect::<Vec<_>>()
+        for code in ["A1", "N1"] {
+            out.push((StatusCode::OK, w.card(code).await));
+        }
+        // What differs from run to run: the times and the claim id.
+        for (_, answer) in &mut out {
+            answer.as_object_mut().unwrap().remove("claimId");
+            for at in ["/fields/audit", "/fields/workflow/claimed_at"] {
+                answer.pointer_mut(at).map(Value::take);
+            }
+            for event in answer["events"].as_array_mut().into_iter().flatten() {
+                event["created_at"] = Value::Null;
+            }
+        }
+        out
     };
     let with = writes(server_with(plugins::enabled()).await).await;
     assert_eq!(with, writes(server().await).await);
