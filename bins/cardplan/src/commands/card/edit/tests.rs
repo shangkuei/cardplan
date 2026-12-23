@@ -477,7 +477,7 @@ fn the_editor_takes_no_versions_and_no_hidden_links() {
 
     let mut hidden = primed();
     hidden["card"]["fields"]["links"]["items"] = json!([{"hidden": true, "kind": "start"}]);
-    let server = Server::new(vec![(PRIME, hidden)]);
+    let server = Server::new(vec![(PRIME, hidden), (SCHEMAS, merged())]);
     let run = edit_with(&server, &["card", "edit", "C4"], Some(projected()));
     let Err(Failure::Local(m)) = run.result else {
         panic!("a hidden link is refused")
@@ -491,7 +491,7 @@ fn a_link_to_no_card_shows_and_can_be_deleted() {
     let mut dangling = primed();
     dangling["card"]["fields"]["links"]["items"] =
         json!([{"to": null, "kind": "start"}, {"to": "C3", "kind": "finish"}]);
-    let server = || Server::new(vec![(PRIME, dangling.clone())]);
+    let server = || Server::new(vec![(PRIME, dangling.clone()), (SCHEMAS, merged())]);
     let mut original = projected();
     original["fields"]["links"]["items"] =
         json!([{"to": null, "kind": "start"}, {"to": "C3", "kind": "finish"}]);
@@ -585,7 +585,7 @@ fn a_card_without_links_shows_an_empty_list() {
         .as_object_mut()
         .unwrap()
         .remove("links");
-    let server = Server::new(vec![(PRIME, bare)]);
+    let server = Server::new(vec![(PRIME, bare), (SCHEMAS, merged())]);
     let mut expected = projected();
     expected["fields"]["links"] = json!({"items": []});
     let run = edit_with(&server, &["card", "edit", "C4"], Some(expected.clone()));
@@ -657,7 +657,7 @@ fn no_editor_is_refused_before_any_read() {
 fn a_data_schema_shown_as_null_is_left_out() {
     let mut odd = primed();
     odd["card"]["fields"]["demo"] = Value::Null;
-    let server = Server::new(vec![(PRIME, odd)]);
+    let server = Server::new(vec![(PRIME, odd), (SCHEMAS, merged())]);
     let mut expected = projected();
     expected["fields"].as_object_mut().unwrap().remove("demo");
     let run = edit_with(&server, &["card", "edit", "C4"], Some(expected.clone()));
@@ -712,4 +712,174 @@ fn a_given_version_stands_in_for_one_that_cannot_be_read() {
     assert!(m.contains("pass --if-version plan=V"), "{m}");
     let p = flags(&server, &["--set=plan.order=4", "--if-version=plan=2"]).unwrap();
     assert_eq!(body_of(&p)["ifVersion"], json!({"plan": 2}));
+}
+
+/// [`Server::card`], for a card that holds data of the plugin `sprint`.
+fn planned() -> Server {
+    let mut answer = primed();
+    answer["card"]["fields"]["sprint"] =
+        json!({"_v": 2, "key": "s1", "goal": "ship", "moved": "doing"});
+    answer["versions"]["sprint"] = json!(2);
+    let mut schemas = merged();
+    let sprint = json!({"name": "sprint", "kind": "plugin", "definition": {
+    "type": "object", "properties": {
+        "key": {"type": "string"},
+        "goal": {"type": "string", "nullable": true},
+        "size": {"type": "integer", "nullable": true},
+        "moved": {"type": "string", "nullable": true, "x-server-managed": true}
+    }}});
+    schemas["schemas"].as_array_mut().unwrap().push(sprint);
+    Server::new(vec![(PRIME, answer), (SCHEMAS, schemas)])
+}
+
+#[test]
+fn flags_send_only_the_named_fields_of_a_plugin() {
+    let p = flags(
+        &planned(),
+        &["--set", "sprint.size=3", "--unset", "sprint.goal"],
+    );
+    assert_eq!(
+        body_of(&p.unwrap()),
+        json!({"fields": {"sprint": {"size": 3, "goal": null}}, "ifVersion": {"sprint": 2}})
+    );
+    // They merge, so another version may be given, as for a built-in.
+    let p = flags(
+        &planned(),
+        &["--unset", "sprint.goal", "--if-version", "sprint=1"],
+    );
+    assert_eq!(body_of(&p.unwrap())["ifVersion"], json!({"sprint": 1}));
+    for (args, why) in [
+        (
+            ["--unset", "sprint.key"],
+            "sprint.key is required; unset every value the card holds of sprint to clear it",
+        ),
+        (
+            ["--unset", "sprint.moved"],
+            "sprint.moved is set by the server",
+        ),
+        (
+            ["--set", "sprint.moved=x"],
+            "sprint.moved is set by the server",
+        ),
+        (["--unset", "sprint.nope"], "sprint has no field nope"),
+    ] {
+        assert_eq!(local_error(flags(&planned(), &args)), why);
+    }
+}
+
+#[test]
+fn the_editor_shows_a_plugins_writable_fields_and_sends_the_changes() {
+    let shown = edit_with(&planned(), &["card", "edit", "C4"], Some(json!({}))).shown;
+    let shown = shown.unwrap();
+    assert_eq!(
+        shown["fields"]["sprint"],
+        json!({"key": "s1", "goal": "ship", "size": null})
+    );
+    let edited = |change: &dyn Fn(&mut Map<String, Value>)| {
+        let mut card = shown.clone();
+        change(card["fields"].as_object_mut().unwrap());
+        sent(edit_with(&planned(), &["card", "edit", "C4"], Some(card)))
+    };
+    let body = |sprint: Value| json!({"fields": {"sprint": sprint}, "ifVersion": {"sprint": 2}});
+    // A changed field, one left out, and the whole group left out.
+    let changed = edited(&|f| f["sprint"] = json!({"key": "s2", "size": null}));
+    assert_eq!(changed, body(json!({"key": "s2", "goal": null})));
+    let gone = edited(&|f| {
+        f.remove("sprint");
+    });
+    assert_eq!(gone, body(Value::Null));
+}
+
+#[test]
+fn a_plugin_the_card_holds_nothing_of_starts_at_version_zero() {
+    let schemas = planned().answers.remove(1);
+    let server = || Server::new(vec![(PRIME, primed()), schemas.clone()]);
+    let expected = json!({"fields": {"sprint": {"key": "s1"}}, "ifVersion": {"sprint": 0}});
+    let p = flags(&server(), &["--set", "sprint.key=s1"]);
+    assert_eq!(body_of(&p.unwrap()), expected);
+    let mut card = projected();
+    card["fields"]["sprint"] = json!({"key": "s1"});
+    let run = edit_with(&server(), &["card", "edit", "C4"], Some(card));
+    assert_eq!(sent(run), expected);
+}
+
+#[test]
+fn unsetting_all_a_plugin_holds_clears_it_whole() {
+    let all = ["--unset", "sprint.key", "--unset", "sprint.goal"];
+    let cleared = |args: &[&str]| body_of(&flags(&planned(), args).unwrap());
+    let expected = json!({"fields": {"sprint": null}, "ifVersion": {"sprint": 2}});
+    assert_eq!(cleared(&all), expected);
+    // A field the card holds no value of may be named too.
+    assert_eq!(
+        cleared(&[&all[..], &["--unset", "sprint.size"]].concat()),
+        expected
+    );
+    let moved = cleared(&[&all[..], &["--set", "type.name=op"]].concat());
+    assert_eq!(moved["fields"]["sprint"], Value::Null);
+    // Not while a value is set, nor with a field the server sets.
+    let refused = |more: &[&str]| local_error(flags(&planned(), &[&all[..], more].concat()));
+    assert_eq!(
+        refused(&["--set", "sprint.size=3"]),
+        "sprint.key is required; unset every value the card holds of sprint to clear it"
+    );
+    assert_eq!(
+        refused(&["--unset", "sprint.moved"]),
+        "sprint.moved is set by the server"
+    );
+}
+
+#[test]
+fn a_plugins_server_set_values_go_only_with_the_whole_group() {
+    let holding = |sprint: Value| {
+        let mut server = planned();
+        server.answers[0].1["card"]["fields"]["sprint"] = sprint;
+        server
+    };
+    let stamped = holding(json!({"_v": 2, "goal": "ship", "moved": "doing"}));
+    let sprint = |server: &Server, args: &[&str]| {
+        body_of(&flags(server, args).unwrap())["fields"]["sprint"].clone()
+    };
+    let unset = ["--unset", "sprint.goal"];
+    let retype = ["--unset", "sprint.goal", "--set", "type.name=op"];
+    assert_eq!(sprint(&stamped, &unset), json!({"goal": null}));
+    assert_eq!(sprint(&stamped, &retype), Value::Null);
+    // Naming the type the card has changes nothing.
+    let same = ["--unset", "sprint.goal", "--set", "type.name=code"];
+    assert_eq!(sprint(&stamped, &same), json!({"goal": null}));
+    let only_stamps = holding(json!({"_v": 2, "moved": "doing"}));
+    assert_eq!(sprint(&only_stamps, &retype), Value::Null);
+    let refused = local_error(flags(&only_stamps, &["--unset", "sprint.key"]));
+    assert!(refused.ends_with("holds no sprint.key"), "{refused}");
+}
+
+#[test]
+fn a_plugin_cleared_whole_takes_only_the_version_read() {
+    let all = ["--unset", "sprint.key", "--unset", "sprint.goal"];
+    let given = |v: &str| flags(&planned(), &[&all[..], &["--if-version", v]].concat());
+    assert_eq!(
+        body_of(&given("sprint=2").unwrap())["ifVersion"],
+        json!({"sprint": 2})
+    );
+    let refused = local_error(given("sprint=3"));
+    assert!(refused.contains("sprint is at version 2"), "{refused}");
+}
+
+#[test]
+fn a_card_read_without_a_type_can_be_given_one() {
+    let mut server = planned();
+    let fields = server.answers[0].1["card"]["fields"].as_object_mut();
+    fields.unwrap().remove("type");
+    let args = [
+        "--unset",
+        "sprint.key",
+        "--unset",
+        "sprint.goal",
+        "--set",
+        "type.name=op",
+    ];
+    let sent = body_of(&flags(&server, &args).unwrap());
+    assert_eq!(
+        sent["fields"],
+        json!({"type": {"name": "op"}, "sprint": null})
+    );
 }
