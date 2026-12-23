@@ -139,6 +139,7 @@ mod tests {
                 write_id: "w1",
             },
             workflow: &Workflow::deferrable(),
+            stored_workflow: &Workflow::deferrable(),
             types: &types,
             data: &[],
             plan: Some(&PlanSettings::default()),
