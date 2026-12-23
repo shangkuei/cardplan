@@ -1,4 +1,4 @@
-//! `/api/v1/workflows/{project}`.
+//! `/api/v1/workflows/{project}` and the workflows under it.
 
 use super::{
     ApiError, Shared, Store, body, json_response, query, reader, write_request, writer, written,
@@ -52,6 +52,33 @@ pub async fn add<S: Store>(
         let request = write_request(&caller, route, &method, &uri, &headers, &raw)?;
         let registry = app.registry();
         Ok::<_, ApiError>(written(workflow::add(&app, registry, &request).await))
+    };
+    run.await.unwrap_or_else(IntoResponse::into_response)
+}
+
+/// `PATCH /api/v1/workflows/{project}/{name}`: changes a workflow of the project (owner).
+pub async fn edit<S: Store>(
+    State(app): State<Shared<S>>,
+    Path((project, name)): Path<(String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    params: Params,
+    raw: Result<Bytes, BytesRejection>,
+) -> Response {
+    let run = async {
+        let caller = writer(&app, &headers).await?;
+        query(params, &[])?;
+        let raw = body(raw)?;
+        let route = Route {
+            project: Some(project),
+            ..Route::default()
+        };
+        let request = write_request(&caller, route, &method, &uri, &headers, &raw)?;
+        let registry = app.registry();
+        Ok::<_, ApiError>(written(
+            workflow::edit(&app, registry, &request, &name).await,
+        ))
     };
     run.await.unwrap_or_else(IntoResponse::into_response)
 }

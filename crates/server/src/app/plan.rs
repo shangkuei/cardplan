@@ -8,16 +8,18 @@ use super::project::{
 };
 use super::status::{plan_archived, segment, workflow_from, workflow_in};
 use super::token::Caller;
+use super::workflow::{moves, same_class, state_map};
 use super::write::App;
 use crate::store::{
-    Base, CardHead, Change, DEFAULT, Decision, EventRow, Outcome, PlanDetail, PlanSettings,
-    PlanWorkflowRows, ReadPlan, ReadStore, Reject, Rejection, Scope, Section, Snapshot, StoreError,
-    WorkflowNames, WorkflowRows, WriteLogic, WriteRequest, WriteStore,
+    Base, CardHead, Change, DEFAULT, Decision, EventRow, Outcome, PlacedCard, PlacedCards,
+    PlanDetail, PlanSettings, PlanWorkflowRows, ReadPlan, ReadStore, Reject, Rejection, Scope,
+    Section, Snapshot, StoreError, WorkflowNames, WorkflowRows, WriteLogic, WriteRequest,
+    WriteStore,
 };
 use cardplan_core::module::{RECORD_DECISION, Registry, valid_name};
 use cardplan_core::workflow::Workflow;
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::Ipv6Addr;
 
 /// The plan `plan` of `project` as clients see it, when `caller` may read it. Scope and
@@ -164,7 +166,7 @@ const SETTINGS: [&str; 11] = [
 /// The keys a plan edit takes.
 fn body_keys() -> Vec<&'static str> {
     let mut keys = SETTINGS.to_vec();
-    keys.push("ifVersion");
+    keys.extend(["state_map", "ifVersion"]);
     keys
 }
 
@@ -520,48 +522,78 @@ pub(super) fn workflows_setting(
         .collect()
 }
 
-/// The types whose cards, in `states` by type and state, do not fit the workflow `next`
-/// gives them: it must have each state in the same class, and record decisions as the
-/// stored one does. `own` holds the project's workflows.
-pub(super) fn locked_types(
+/// The states cards move to as a plan's workflows change, by type and old state.
+type Moves = BTreeMap<(String, String), String>;
+
+/// Fits the cards, in `states` by type and state, into the workflows `next` gives their
+/// types. A state stays when the new workflow has it in the same class; otherwise `map`
+/// sends it to another one of that class. Returns those moves, and the types that do not
+/// fit: `map` leaves out a state they need, or only one of the workflows records
+/// decisions. `own` holds the project's workflows.
+fn fitted(
     stored: &PlanWorkflowRows,
     own: &[WorkflowRows],
     next: &WorkflowNames,
     states: &[(String, String)],
-) -> Result<BTreeSet<String>, String> {
+    map: &BTreeMap<String, String>,
+) -> Result<(Moves, BTreeSet<String>), Reject> {
+    let bug = |m: String| bug(&m);
     let rows = std::iter::once(&stored.default).chain(stored.types.iter().map(|(_, r)| r));
     let rows: Vec<&WorkflowRows> = rows.chain(own).collect();
-    let mut locked = BTreeSet::new();
+    let (mut moves, mut locked) = (Moves::new(), BTreeSet::new());
     for (ty, state) in states {
-        let old = workflow_in(stored, ty)?;
+        let old = workflow_in(stored, ty).map_err(bug)?;
         let name = next.get(ty).or_else(|| next.get(DEFAULT));
-        let name = name.ok_or("a plan without a default workflow")?;
+        let name = name.ok_or_else(|| bug("a plan without a default workflow".into()))?;
         if name == old.name() {
             continue;
         }
         let new = match rows.iter().find(|r| r.name == *name) {
-            Some(rows) => workflow_from(rows)?,
+            Some(rows) => workflow_from(rows).map_err(bug)?,
             None => (Workflow::builtins().into_iter())
                 .find(|w| w.name() == name)
-                .ok_or_else(|| format!("no workflow {name}"))?,
+                .ok_or_else(|| bug(format!("no workflow {name}")))?,
         };
         let records = |w: &Workflow| w.has_state_rule(RECORD_DECISION);
-        let class = new.class_of(state);
-        if class.is_none() || class != old.class_of(state) || records(&old) != records(&new) {
+        if records(&old) != records(&new) {
             locked.insert(ty.clone());
+        } else if !same_class(&old, state, &new, state) {
+            let Some(to) = map.get(state).filter(|_| old.class_of(state).is_some()) else {
+                locked.insert(ty.clone());
+                continue;
+            };
+            if !same_class(&old, state, &new, to) {
+                let path = format!("/state_map/{}", segment(state));
+                let reason = format!("expected a state of {name} in the same class");
+                return Err(invalid(&path, &reason));
+            }
+            moves.insert((ty.clone(), state.clone()), to.clone());
         }
     }
-    Ok(locked)
+    Ok((moves, locked))
 }
 
-/// Refuses new workflows that cards in the plan do not fit (see [`locked_types`]).
-pub(super) fn check_workflows(snapshot: &Snapshot, next: &WorkflowNames) -> Result<(), Reject> {
+/// Refuses new workflows that cards in the plan do not fit, with the moves of `map` (see
+/// [`fitted`]), which it returns.
+pub(super) fn check_workflows(
+    snapshot: &Snapshot,
+    next: &WorkflowNames,
+    map: &BTreeMap<String, String>,
+) -> Result<Moves, Reject> {
     let stored = snapshot.workflows.as_ref();
     let stored = stored.ok_or_else(|| bug("a plan edit without its workflows"))?;
+    let rows = std::iter::once(&stored.default).chain(stored.types.iter().map(|(_, r)| r));
+    let known: BTreeSet<&str> = (rows.flat_map(|r| &r.states))
+        .map(|s| s.key.as_str())
+        .collect();
+    if let Some(state) = map.keys().find(|s| !known.contains(s.as_str())) {
+        let path = format!("/state_map/{}", segment(state));
+        return Err(invalid(&path, "no workflow of the plan has this state"));
+    }
     let own = &snapshot.project_workflows;
-    let locked = locked_types(stored, own, next, &snapshot.plan_use.states).map_err(|m| bug(&m))?;
+    let (moves, locked) = fitted(stored, own, next, &snapshot.plan_use.states, map)?;
     if locked.is_empty() {
-        return Ok(());
+        return Ok(moves);
     }
     Err(reject(422, "workflow_locked", json!({ "types": locked })))
 }
@@ -637,11 +669,13 @@ impl WriteLogic for PlanLogic {
         if base.auth.scope == Scope::Session || base.plan_archived {
             return ReadPlan::default();
         }
+        let sent = body(request, &body_keys()).unwrap_or_default();
+        let moves = sent.contains_key("state_map");
         ReadPlan {
             plan_edit: true,
             workflows: true,
-            project_workflows: body(request, &body_keys())
-                .is_ok_and(|b| b.contains_key("workflows")),
+            project_workflows: sent.contains_key("workflows"),
+            placed_cards: moves.then_some(PlacedCards::Plan),
             ..ReadPlan::default()
         }
     }
@@ -661,6 +695,10 @@ impl WriteLogic for PlanLogic {
             .ok_or_else(|| bug("a plan edit without its plan"))?;
         let own = &snapshot.project_workflows;
         let mut next = stored_settings(stored);
+        let map = state_map(b.get("state_map"))?;
+        if b.contains_key("state_map") && !b.contains_key("workflows") {
+            return Err(invalid("/state_map", "expected only with workflows"));
+        }
         for (key, value) in &b {
             let path = format!("/{key}");
             match key.as_str() {
@@ -684,9 +722,10 @@ impl WriteLogic for PlanLogic {
         }
         let changed = changed_settings(&next, stored);
         let plan_use = &snapshot.plan_use;
-        if changed.contains(&"workflows") {
-            check_workflows(snapshot, &next.workflows)?;
-        }
+        let to = match changed.contains(&"workflows") {
+            true => check_workflows(snapshot, &next.workflows, &map)?,
+            false => Moves::new(),
+        };
         for (path, edited, list, used) in [
             ("/lanes", &next.lanes, &stored.lanes, &plan_use.lanes),
             ("/phases", &next.phases, &stored.phases, &plan_use.phases),
@@ -711,17 +750,26 @@ impl WriteLogic for PlanLogic {
             });
         }
         let id = stored.row.id;
+        let project_id = base.auth.project_id;
+        let mut payload = json!({ "op": "edit", "changed": changed });
+        if !to.is_empty() {
+            payload["state_map"] = json!(map);
+        }
+        let mut changes = vec![
+            Change::EditPlan { id, settings: next },
+            Change::Event(EventRow {
+                kind: "plan".into(),
+                project_id,
+                plan_id: Some(id),
+                payload: Some(payload),
+                ..EventRow::default()
+            }),
+        ];
+        let state = |c: &PlacedCard| to.get(&(c.type_name.clone(), c.state.clone())).cloned();
+        let why = json!({"op": "state_map"});
+        changes.extend(moves(&snapshot.placed_cards, state, project_id, &why));
         Ok(Decision {
-            changes: vec![
-                Change::EditPlan { id, settings: next },
-                Change::Event(EventRow {
-                    kind: "plan".into(),
-                    project_id: base.auth.project_id,
-                    plan_id: Some(id),
-                    payload: Some(json!({ "op": "edit", "changed": changed })),
-                    ..EventRow::default()
-                }),
-            ],
+            changes,
             status: 200,
             response: json!({ "version": current + 1 }),
             claim_hash: None,

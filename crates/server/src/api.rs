@@ -95,6 +95,10 @@ pub fn routes<S: Store>(app: Shared<S>) -> Router {
             "/api/v1/workflows/{project}",
             get(workflows::list::<S>).post(workflows::add::<S>),
         )
+        .route(
+            "/api/v1/workflows/{project}/{name}",
+            patch(workflows::edit::<S>),
+        )
         .route("/api/v1/schemas/{project}", get(schemas::of_project::<S>))
         // The static `plans` segment wins over `{name}` only when more segments follow,
         // so a project schema may still be named `plans`; a `/{project}/plans` route of
