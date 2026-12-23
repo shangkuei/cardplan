@@ -20,8 +20,8 @@ async fn detailed() -> common::Server {
         "INSERT INTO plan_link (plan_id, ord, label, url) VALUES (1, 1, 'One', 'https://example.com/1')",
         r#"INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at) VALUES
              (1, 1, 'extra', '{"properties": {"model": {"type": "string", "x-indexed": true}}}', 2, 't')"#,
-        r#"INSERT INTO card (id, code, title, fields) VALUES
-             (3, 'A2', 'Second "card"', '{"plan": {"_v": 2, "project_id": 1, "plan_id": 1, "lane": "a", "phase": null},
+        r#"INSERT INTO card (id, title, fields) VALUES
+             (3, 'Second "card"', '{"code": {"_v": 1, "value": "A2"}, "plan": {"_v": 2, "project_id": 1, "plan_id": 1, "lane": "a", "phase": null},
                "type": {"_v": 1, "name": "code"},
                "workflow": {"_v": 3, "state": "todo", "claim_hash": null},
                "lifecycle": {"_v": 2, "merged_into": 1, "archived_at": "2026-12-12T00:00:00.000Z"},
@@ -271,6 +271,7 @@ async fn exported_texts_and_values_read_back_as_stored() {
         .unwrap();
     for (i, text) in texts.iter().enumerate() {
         let fields = json!({
+            "code": {"_v": 1, "value": format!("V{i}")},
             "plan": {"_v": 1, "project_id": 2, "plan_id": 3, "order": 1.5},
             "type": {"_v": 1, "name": "code"}, "workflow": {"_v": 1, "state": "todo"},
             "lifecycle": {"_v": 1}, "links": {"_v": 1, "items": []},
@@ -278,9 +279,8 @@ async fn exported_texts_and_values_read_back_as_stored() {
                       "list": ["2", 2, null], "big": u64::MAX},
             "audit": {"updated_at": "2026-12-10T08:00:00.000Z"},
         });
-        sqlx::query("INSERT INTO card (id, code, title, fields) VALUES (?, ?, ?, ?)")
+        sqlx::query("INSERT INTO card (id, title, fields) VALUES (?, ?, ?)")
             .bind(200 + i as i64)
-            .bind(format!("V{i}"))
             .bind(*text)
             .bind(fields.to_string())
             .execute(s.store.pool())
@@ -338,11 +338,14 @@ async fn bad_stored_cards_export_as_card_reads_show_them() {
             card(r#"{"_v": 1, "items": []}"#, "{}").replace(r#", "lifecycle": {}"#, ""),
         ),
     ] {
-        sqlx::query("INSERT INTO card (id, code, title, fields) VALUES (?, ?, ?, ?)")
+        sqlx::query("INSERT INTO card (id, title, fields) VALUES (?, ?, ?)")
             .bind(id)
             .bind(code)
-            .bind(code)
-            .bind(fields)
+            .bind(fields.replacen(
+                '{',
+                &format!(r#"{{"code": {{"_v": 1, "value": "{code}"}}, "#),
+                1,
+            ))
             .execute(s.store.pool())
             .await
             .unwrap();

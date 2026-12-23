@@ -13,8 +13,8 @@ use sqlx::Row;
 async fn setup() -> Server {
     let s = server().await;
     sqlx::query(
-        r#"INSERT INTO card (id, code, title, fields) VALUES
-             (3, 'X1', 'X1', '{"plan": {"_v": 1, "project_id": 2, "plan_id": 3},
+        r#"INSERT INTO card (id, title, fields) VALUES
+             (3, 'X1', '{"code": {"_v": 1, "value": "X1"}, "plan": {"_v": 1, "project_id": 2, "plan_id": 3},
                "type": {"_v": 1, "name": "code"}, "workflow": {"_v": 1, "state": "todo"},
                "lifecycle": {"_v": 1}, "links": {"_v": 1, "items": []},
                "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}')"#,

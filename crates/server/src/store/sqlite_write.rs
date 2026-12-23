@@ -1253,7 +1253,6 @@ async fn write(
         match change {
             Change::InsertCard {
                 id,
-                code,
                 title,
                 fields,
                 indexed,
@@ -1261,10 +1260,15 @@ async fn write(
                 admin("add cards")?;
                 let fields = &stamp(fields, None, auth, identity)?;
                 // Checked before the insert too, so another project's keys are never hit.
-                in_project(new_project(fields), &format!("new card {code}"))?;
+                in_project(
+                    new_project(fields),
+                    &format!(
+                        "new card {}",
+                        fields["code"]["value"].as_str().unwrap_or_default()
+                    ),
+                )?;
                 let row = q!("insert_card")
                     .bind(id)
-                    .bind(code)
                     .bind(title)
                     .bind(fields.to_string())
                     .fetch_one(&mut *tx)

@@ -512,13 +512,11 @@ pub enum CardRef {
 pub enum Change {
     /// Insert a card. `indexed` lists the indexed data and plugin field paths of its type. The
     /// store fills `audit` (imports keep the times and authors they carry). The card must
-    /// belong to the route's project.
+    /// belong to the route's project, and `fields` hold its code.
     InsertCard {
         /// Id, from [`Snapshot::next_card_id`], for an import that links its new cards
         /// to each other; `None` lets the store pick one.
         id: Option<i64>,
-        /// Code.
-        code: String,
         /// Title.
         title: String,
         /// All fields.

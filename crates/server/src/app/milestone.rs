@@ -2,7 +2,6 @@
 //! optional description and lane, and the cards it waits on. The listing, adding one and
 //! editing one; milestones are never deleted.
 
-use super::create::valid_code;
 use super::plan::{MAX_NOTE, check_version, long_text, short_text};
 use super::plan_rows::{
     self, card_of, codes_in, edited, not_found, plan_of, reached, same_as, unchanged, written,
@@ -14,6 +13,7 @@ use crate::store::{
     Base, Change, Decision, Outcome, PlanMilestone, ReadPlan, ReadStore, Reject, Rejection,
     Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
 };
+use cardplan_core::card::valid_code;
 use serde_json::{Map, Value, json};
 
 /// The most cards a milestone may wait on.

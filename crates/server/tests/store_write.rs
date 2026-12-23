@@ -62,6 +62,7 @@ async fn seeded() -> SqliteStore {
 
 fn fields(plan: i64, state: &str, links: Value) -> Value {
     json!({
+        "code": {"_v": 1, "value": "A1"},
         "plan": {"_v": 1, "project_id": 1, "plan_id": plan, "lane": "1", "phase": null},
         "type": {"_v": 1, "name": "code"},
         "workflow": {"_v": 1, "state": state},
@@ -143,10 +144,10 @@ fn ok(mut changes: Vec<Change>) -> Result<Decision, Reject> {
     })
 }
 
-fn insert(code: &str, fields: Value) -> Change {
+fn insert(code: &str, mut fields: Value) -> Change {
+    fields["code"] = json!({"_v": 1, "value": code});
     Change::InsertCard {
         id: None,
-        code: code.into(),
         title: format!("Card {code}"),
         fields,
         indexed: vec!["demo.effort".into(), "demo.tags".into()],
@@ -650,8 +651,8 @@ async fn unique_keys_map_to_named_constraints() {
             Constraint::GroupKeyTaken,
         ),
         (
-            "INSERT INTO card (id, code, title, fields) VALUES (50, 'Q', 'Q',
-               '{\"plan\":{\"project_id\":1,\"plan_id\":1},\"type\":{\"name\":\"c\"},\"workflow\":{\"state\":\"todo\"},\"lifecycle\":{},\"audit\":{\"updated_at\":\"t\"}}');
+            "INSERT INTO card (id, title, fields) VALUES (50, 'Q',
+               '{\"code\":{\"value\":\"Q\"},\"plan\":{\"project_id\":1,\"plan_id\":1},\"type\":{\"name\":\"c\"},\"workflow\":{\"state\":\"todo\"},\"lifecycle\":{},\"audit\":{\"updated_at\":\"t\"}}');
              INSERT INTO reservation VALUES ('n', 'a', 'A', 50, 't', NULL), ('n', 'a', 'A', 50, 't', NULL)",
             Constraint::ReservationTaken,
         ),
@@ -967,7 +968,8 @@ async fn planned_reads_leave_out_missing_and_foreign_cards() {
     .unwrap();
     let mut foreign = fields(9, "todo", json!([]));
     foreign["plan"]["project_id"] = json!(2);
-    sqlx::query("INSERT INTO card (id, code, title, fields) VALUES (7, 'F', 'F', ?1)")
+    foreign["code"]["value"] = json!("F");
+    sqlx::query("INSERT INTO card (id, title, fields) VALUES (7, 'F', ?1)")
         .bind(foreign.to_string())
         .execute(store.pool())
         .await
@@ -1010,7 +1012,8 @@ async fn writes_outside_the_route_project_are_internal_errors() {
     .unwrap();
     let mut foreign = fields(9, "todo", json!([]));
     foreign["plan"]["project_id"] = json!(2);
-    sqlx::query("INSERT INTO card (id, code, title, fields) VALUES (7, 'F', 'F', ?1)")
+    foreign["code"]["value"] = json!("F");
+    sqlx::query("INSERT INTO card (id, title, fields) VALUES (7, 'F', ?1)")
         .bind(foreign.to_string())
         .execute(store.pool())
         .await
@@ -1215,7 +1218,7 @@ async fn a_rejection_without_an_error_status_is_internal() {
 #[tokio::test]
 async fn an_update_without_a_stored_creation_pair_keeps_the_last_update_as_creation() {
     let store = seeded().await;
-    sqlx::query("INSERT INTO card (id, code, title, fields) VALUES (5, 'A1', 'A1', ?1)")
+    sqlx::query("INSERT INTO card (id, title, fields) VALUES (5, 'A1', ?1)")
         .bind(fields(1, "todo", json!([])).to_string())
         .execute(store.pool())
         .await

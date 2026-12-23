@@ -13,7 +13,7 @@ use sqlx::AssertSqlSafe;
 
 fn card(id: i64, code: &str, plan: i64, kind: &str, state: &str, extra: &str) -> String {
     format!(
-        r#"({id}, '{code}', 'Title {code}', json_patch('{{"plan": {{"_v": 1, "project_id": 1, "plan_id": {plan}}},
+        r#"({id}, 'Title {code}', json_patch('{{"code": {{"_v": 1, "value": "{code}"}}, "plan": {{"_v": 1, "project_id": 1, "plan_id": {plan}}},
              "type": {{"_v": 1, "name": "{kind}"}}, "workflow": {{"_v": 1, "state": "{state}"}},
              "lifecycle": {{"_v": 1}}, "links": {{"_v": 1, "items": []}},
              "audit": {{"updated_at": "2026-12-10T08:00:00.000Z"}}}}', '{extra}'))"#
@@ -73,7 +73,7 @@ async fn setup() -> Server {
            VALUES (4, 1, 'p3', 'P3 <archived>', 1, 'archived', 't', 't')"
             .to_owned(),
         format!(
-            "INSERT INTO card (id, code, title, fields) VALUES {}",
+            "INSERT INTO card (id, title, fields) VALUES {}",
             rows.join(", ")
         ),
     ];
@@ -288,7 +288,7 @@ async fn cards_of_unknown_readiness_are_shown_and_counted_in_the_bar() {
     let s = setup().await;
     let row = card(13, "B9", 2, "code", "bogus", "{}");
     sqlx::query(AssertSqlSafe(format!(
-        "INSERT INTO card (id, code, title, fields) VALUES {row}"
+        "INSERT INTO card (id, title, fields) VALUES {row}"
     )))
     .execute(s.store.pool())
     .await

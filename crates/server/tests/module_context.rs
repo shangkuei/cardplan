@@ -33,7 +33,7 @@ impl CardModule for Watcher {
         let groups = ctx.groups.expect("the groups it asked for");
         self.0.lock().unwrap().push(json!({
             "op": format!("{:?}", ctx.op),
-            "code": ctx.card.code,
+            "code": ctx.card.code(),
             "actor": ctx.writer.actor,
             "session": ctx.writer.caller == Caller::Session,
             "write": ctx.writer.write_id,

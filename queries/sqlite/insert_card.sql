@@ -1,1 +1,1 @@
-INSERT INTO card (id, code, title, fields) VALUES (?1, ?2, ?3, ?4) RETURNING id, project_id
+INSERT INTO card (id, title, fields) VALUES (?1, ?2, ?3) RETURNING id, project_id

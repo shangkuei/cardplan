@@ -13,14 +13,12 @@ use crate::store::{
     Base, CardHead, CardRef, Change, Decision, EventRow, Outcome, ReadPlan, Reject, SchemaRow,
     Scope, Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
 };
+use cardplan_core::card::valid_code;
 use cardplan_core::content::{self, ContentError, CreateInput, CreateRequest};
 use cardplan_core::error::FieldReason;
 use cardplan_core::module::{LinkGraph, Operation, PlanSettings, Registry};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
-
-/// The longest card code.
-const MAX_CODE_CHARS: usize = 16;
 
 /// Adds a card to the route's plan: body `{code, title, fields?}`, where `fields` holds
 /// `plan`, `type`, `links` (targets as codes of the project) and the data schemas the
@@ -38,15 +36,6 @@ struct Body {
     code: String,
     title: String,
     fields: Map<String, Value>,
-}
-
-/// An uppercase letter, then up to 15 uppercase letters or digits.
-pub(super) fn valid_code(code: &str) -> bool {
-    let mut chars = code.chars();
-    // Bytes count as characters: every accepted character is ASCII.
-    chars.next().is_some_and(|c| c.is_ascii_uppercase())
-        && code.len() <= MAX_CODE_CHARS
-        && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
 }
 
 /// Parses the body. Unknown keys and wrong types are `field_invalid` at their path.
@@ -266,7 +255,6 @@ impl CreateLogic<'_> {
         let mut changes = vec![
             Change::InsertCard {
                 id: None,
-                code: body.code.clone(),
                 title: body.title,
                 fields: Value::Object(decided.card.fields),
                 indexed,
@@ -358,20 +346,5 @@ impl WriteLogic for CreateLogic<'_> {
     fn decide(&self, snapshot: &Snapshot, request: &WriteRequest) -> Result<Decision, Reject> {
         self.decide_inner(snapshot, request)
             .unwrap_or_else(|m| Err(bug(m)))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::valid_code;
-
-    #[test]
-    fn codes_start_with_a_letter_and_use_uppercase_and_digits() {
-        for ok in ["A", "A1", "DEMO", "Z123456789ABCDEF"] {
-            assert!(valid_code(ok), "{ok}");
-        }
-        for bad in ["", "1A", "a1", "A-1", "A 1", "AÉ", "Z123456789ABCDEFG"] {
-            assert!(!valid_code(bad), "{bad}");
-        }
     }
 }

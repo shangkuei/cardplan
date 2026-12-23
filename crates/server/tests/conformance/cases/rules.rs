@@ -194,9 +194,12 @@ impl WriteLogic for Import {
             changes: vec![
                 Change::InsertCard {
                     id: None,
-                    code: self.code.clone(),
                     title: self.code.clone(),
-                    fields: self.fields.clone(),
+                    fields: {
+                        let mut fields = self.fields.clone();
+                        fields["code"] = json!({"_v": 1, "value": self.code});
+                        fields
+                    },
                     indexed: vec![],
                 },
                 Change::Event(EventRow {

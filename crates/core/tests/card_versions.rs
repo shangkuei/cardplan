@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use cardplan_core::card::Card;
+use cardplan_core::card::{Card, valid_code};
 use cardplan_core::error::{Error, VersionMismatch};
 use serde_json::{Value, json};
 
@@ -10,7 +10,6 @@ fn card_with(fields: Value) -> Card {
     };
     Card {
         id: 7,
-        code: "K1".into(),
         title: "標題".into(),
         title_v: 2,
         fields,
@@ -26,10 +25,14 @@ fn versions(list: &[(&str, u64)]) -> BTreeMap<String, u64> {
 }
 
 #[test]
-fn a_new_card_has_only_its_title_version() {
+fn a_new_card_lists_only_its_title_version() {
     let card = Card::new(1, "K1", "Title");
     assert_eq!(card.title_v, 1);
-    assert!(card.fields.is_empty());
+    assert_eq!(card.code(), "K1");
+    assert_eq!(
+        Value::from(card.fields.clone()),
+        json!({"code": {"_v": 1, "value": "K1"}})
+    );
     assert_eq!(card.versions(), versions(&[("title", 1)]));
 }
 
@@ -44,6 +47,36 @@ fn versions_list_title_and_every_schema_including_tombstones() {
         card.versions(),
         versions(&[("title", 2), ("workflow", 3), ("extra", 4)])
     );
+}
+
+#[test]
+fn a_card_without_a_readable_code_has_an_empty_one() {
+    for fields in [json!({}), json!({"code": {"_v": 1}}), json!({"code": "K1"})] {
+        assert_eq!(card_with(fields).code(), "");
+    }
+}
+
+#[test]
+fn a_write_cannot_name_the_version_of_the_code() {
+    let card = Card::new(1, "K1", "Title");
+    let err = card
+        .check_if_version(
+            &[],
+            &keys(&["title"]),
+            &versions(&[("title", 1), ("code", 1)]),
+        )
+        .unwrap_err();
+    assert_eq!(err, Error::IfVersionUnknown(vec!["code".into()]));
+}
+
+#[test]
+fn a_code_is_an_uppercase_letter_then_uppercase_letters_and_digits() {
+    for ok in ["A", "A1", "DEMO", "Z123456789ABCDEF"] {
+        assert!(valid_code(ok), "{ok}");
+    }
+    for bad in ["", "1A", "a1", "A-1", "A 1", "AÉ", "Z123456789ABCDEFG"] {
+        assert!(!valid_code(bad), "{bad}");
+    }
 }
 
 #[test]

@@ -120,6 +120,11 @@ async fn a_batch_is_refused_whole() {
             "/cards/0/fields/workflow",
         ),
         (
+            "cards: [{code: A1, fields: {code: {value: A9}}}]",
+            422,
+            "/cards/0/fields/code",
+        ),
+        (
             "cards: [{code: A1, fields: {audit: {updated_at: t}}}]",
             422,
             "/cards/0/fields/audit",
@@ -182,8 +187,8 @@ async fn sql(s: &common::Server, sql: &str) {
 /// A stored card of plan `plan` with `extra` fields, written as raw SQL.
 fn stored(id: i64, code: &str, plan: i64, extra: &str) -> String {
     format!(
-        r#"INSERT INTO card (id, code, title, fields) VALUES ({id}, '{code}', '{code}',
-             '{{"plan": {{"_v": 1, "project_id": 1, "plan_id": {plan}}},
+        r#"INSERT INTO card (id, title, fields) VALUES ({id}, '{code}',
+             '{{"code": {{"_v": 1, "value": "{code}"}}, "plan": {{"_v": 1, "project_id": 1, "plan_id": {plan}}},
                "type": {{"_v": 1, "name": "code"}}, "workflow": {{"_v": 1, "state": "todo"}},
                "audit": {{"updated_at": "2026-12-10T08:00:00.000Z"}}{extra}}}')"#
     )

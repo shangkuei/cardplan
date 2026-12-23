@@ -17,7 +17,7 @@ use crate::workflow::{PlanWorkflows, StateClass, Workflow};
 const WORKFLOW_KEY: &str = "workflow";
 
 /// Built-in schemas a new card's request may not carry: the server writes them.
-const SERVER_WRITTEN: [&str; 3] = ["workflow", "lifecycle", "audit"];
+const SERVER_WRITTEN: [&str; 4] = ["code", "workflow", "lifecycle", "audit"];
 
 /// A new card as the client sent it, card references already turned into ids.
 #[derive(Debug, Clone, PartialEq)]
@@ -392,7 +392,7 @@ pub struct MergeTarget {
 }
 
 /// Refused keys of an edit: the server writes these.
-const NOT_EDITABLE: [&str; 2] = ["workflow", "audit"];
+const NOT_EDITABLE: [&str; 3] = ["code", "workflow", "audit"];
 
 /// Decides a content edit of `card`: the owner only; the keys the request names must be
 /// in `ifVersion` and match, then the title, built-in, plugin and data values are written, a

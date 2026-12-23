@@ -35,6 +35,7 @@ fn builtins_come_first_in_fixed_order_then_plugins_by_name() {
     assert_eq!(
         BUILTIN_ORDER,
         [
+            "code",
             "plan",
             "type",
             "workflow",

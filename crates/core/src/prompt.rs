@@ -88,8 +88,8 @@ pub fn compose(
         .filter(|t| !t.is_empty())
         .unwrap_or(&card.title);
 
-    let fill = |text: &str| substitute(text, &card.code, title, places);
-    let item = has_title_en.then(|| format!("Item {}: {}", card.code, title));
+    let fill = |text: &str| substitute(text, card.code(), title, places);
+    let item = has_title_en.then(|| format!("Item {}: {}", card.code(), title));
     let parts = [preamble.map(fill), item, role_text(Role::Prompt).map(fill)];
     let parts: Vec<&str> = parts
         .iter()

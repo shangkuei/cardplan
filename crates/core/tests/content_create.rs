@@ -78,11 +78,19 @@ impl World {
     }
 
     fn run(&self, fields: Value) -> Result<cardplan_core::content::ContentDecision, ContentError> {
+        self.run_as("N1", fields)
+    }
+
+    fn run_as(
+        &self,
+        code: &str,
+        fields: Value,
+    ) -> Result<cardplan_core::content::ContentDecision, ContentError> {
         let Value::Object(fields) = fields else {
             panic!("fields must be an object")
         };
         let request = CreateRequest {
-            code: "N1".into(),
+            code: code.into(),
             title: "New card".into(),
             fields,
         };
@@ -131,6 +139,28 @@ fn reason(result: Result<cardplan_core::content::ContentDecision, ContentError>)
 }
 
 #[test]
+fn the_code_module_refuses_a_bad_code() {
+    for bad in ["", "n1", "1N", "N-1"] {
+        match World::new().run_as(bad, json!({"type": {"name": "plain"}})) {
+            Err(ContentError::Rejected(r)) => assert_eq!(
+                (r.module, r.code, r.detail.as_deref()),
+                ("code", "field_invalid", Some("/code")),
+                "{bad:?}"
+            ),
+            other => panic!("{bad:?}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_new_card_names_its_code_only_at_the_top_level() {
+    let result = World::new().run(json!({
+        "type": {"name": "plain"}, "code": {"value": "N2"}
+    }));
+    assert_eq!(reason(result), FieldReason::ServerManaged);
+}
+
+#[test]
 fn only_the_owner_creates_cards() {
     let mut world = World::new();
     world.owner = false;
@@ -150,6 +180,7 @@ fn a_new_card_starts_in_the_initial_state_with_every_built_in_at_version_one() {
         }))
         .unwrap();
     let f = &d.card.fields;
+    assert_eq!(f["code"], json!({"_v": 1, "value": "N1"}));
     assert_eq!(
         f["plan"],
         json!({"_v": 1, "project_id": 1, "plan_id": 10, "lane": "l1"})
@@ -163,10 +194,7 @@ fn a_new_card_starts_in_the_initial_state_with_every_built_in_at_version_one() {
     );
     assert_eq!(f["extra"], json!({"_v": 1, "model": "m1", "n": 2}));
     assert!(f.get("audit").is_none());
-    assert_eq!(
-        (d.card.code.as_str(), d.card.title.as_str()),
-        ("N1", "New card")
-    );
+    assert_eq!((d.card.code(), d.card.title.as_str()), ("N1", "New card"));
     assert!(d.card.versions().values().all(|v| *v == 1));
     for row in [
         ("plan.lane", json!("l1")),

@@ -22,7 +22,15 @@ fn field_errors(err: Error) -> Vec<(String, FieldReason)> {
 
 #[test]
 fn every_builtin_schema_is_defined() {
-    for name in ["plan", "type", "workflow", "lifecycle", "links", "audit"] {
+    for name in [
+        "code",
+        "plan",
+        "type",
+        "workflow",
+        "lifecycle",
+        "links",
+        "audit",
+    ] {
         assert_eq!(builtin_schema(name).unwrap().name, name);
     }
     assert!(

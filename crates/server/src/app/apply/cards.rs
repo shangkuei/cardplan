@@ -5,7 +5,7 @@
 //! reservation rules, and the ones a file leaves out are kept.
 
 use super::super::changes;
-use super::super::create::{refusal, valid_code};
+use super::super::create::refusal;
 use super::super::edit::EDITS;
 use super::super::hooks::{add_inbox, decisions_of, groups_of, writer_of};
 use super::super::plan::reject;
@@ -22,7 +22,7 @@ use crate::store::index::card_ref;
 use crate::store::{
     CardHead, CardRef, Change, EventRow, PlanDetail, Reject, SchemaRow, Snapshot, WriteRequest,
 };
-use cardplan_core::card::{Card, TITLE_KEY};
+use cardplan_core::card::{Card, TITLE_KEY, valid_code};
 use cardplan_core::content::{
     self, ContentError, CreateInput, CreateRequest, EditInput, EditRequest, MergeTarget,
 };
@@ -38,7 +38,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const CARD_KEYS: [&str; 5] = ["code", "title", "versions", "fields", "reserved"];
 
 /// Built-in schemas only the server writes: a file may not hold them.
-const READ_ONLY: [&str; 2] = ["workflow", "audit"];
+const READ_ONLY: [&str; 3] = ["code", "workflow", "audit"];
 
 /// A card of the file, its fields ready for the core (link targets as ids).
 struct Sent {
@@ -285,6 +285,7 @@ pub(super) fn cards(
                         title: card.title.clone().unwrap_or_default(),
                         title_v: 1,
                         fields: json!({
+                            "code": {"value": card.code},
                             "links": {"items": items.unwrap_or(Value::Array(vec![]))},
                             "workflow": {"state": follows.initial()},
                             "lifecycle": {"merged_into": card.merge.clone().unwrap_or(Value::Null)},
@@ -631,7 +632,6 @@ pub(super) fn cards(
                 }
                 out.changes.push(Change::InsertCard {
                     id: Some(id),
-                    code: card.code.clone(),
                     title: decided.card.title.clone(),
                     fields: Value::Object(decided.card.fields),
                     indexed,
