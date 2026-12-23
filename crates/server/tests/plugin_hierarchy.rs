@@ -250,6 +250,25 @@ async fn a_file_may_merge_a_parent_with_its_children() {
 }
 
 #[tokio::test]
+async fn a_file_does_not_create_a_merged_card_with_a_child() {
+    let w = world().await;
+    // The cards are checked in the order of their codes.
+    for (parent, child, code, named) in [
+        ("N1", "N2", "hierarchy.children_open", "demo/N2"),
+        ("N4", "N3", "hierarchy.parent_closed", "demo/N4"),
+    ] {
+        let file = format!(
+            "cards:
+  - {{code: {parent}, title: P, fields: {{type: {{name: code}}, lifecycle: {{merged_into: A1}}}}}}
+  - {{code: {child}, title: C, fields: {{type: {{name: code}}, hierarchy: {{parent: {parent}}}}}}}
+"
+        );
+        let detail = refused(w.apply(&file).await, code);
+        assert_eq!(detail["cards"][0]["ref"], named, "{detail}");
+    }
+}
+
+#[tokio::test]
 async fn an_archived_or_merged_card_takes_no_child() {
     let w = world().await;
     ok(w.add("N1", None).await);
