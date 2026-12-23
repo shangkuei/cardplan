@@ -87,7 +87,7 @@ pub async fn export<S: ReadStore>(
         ("project", val(row.project.clone())),
         ("slug", val(row.slug.clone())),
         ("title", val(row.title.clone())),
-        ("workflow", val(row.workflow.clone())),
+        ("workflows", val(json!(row.workflows))),
         ("kicker", val(detail.kicker.clone())),
         ("lede", val(detail.lede.clone())),
         ("revision", val(detail.revision.clone())),

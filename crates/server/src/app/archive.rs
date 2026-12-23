@@ -114,7 +114,7 @@ impl ArchiveLogic<'_> {
         };
         let card = card_of(head)?;
         let rows: Vec<&SchemaRow> = base.schemas.iter().chain(&snapshot.schemas).collect();
-        let workflow = workflow_of(snapshot)?;
+        let workflow = workflow_of(snapshot, &head.type_name)?;
         let types = types_of(&rows, Some(head.plan_id))?;
         // The card's indexed data paths, so the index keeps them.
         let applied = types
@@ -285,7 +285,7 @@ impl WriteLogic for ArchiveLogic<'_> {
             cards,
             incoming,
             card_plans: true,
-            workflow: true,
+            workflows: true,
             plan_settings: true,
             decisions: true,
             ..ReadPlan::default()

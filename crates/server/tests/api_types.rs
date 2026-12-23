@@ -20,10 +20,6 @@ impl Server {
         )
         .await
     }
-
-    async fn sql(&self, sql: &'static str) {
-        sqlx::query(sql).execute(self.store.pool()).await.unwrap();
-    }
 }
 
 fn first_issue(err: &Value) -> (&str, &str, &Value) {

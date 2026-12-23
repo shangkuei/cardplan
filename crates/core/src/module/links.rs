@@ -309,7 +309,7 @@ fn check(ctx: &WriteContext<'_>, graph: &LinkGraph) -> Result<(), Reject> {
     // A card that becomes visible and unfinished cannot wait on an archived
     // card that is not closed.
     let (before, after) = (
-        Status::of(ctx.workflow, ctx.stored),
+        Status::of(ctx.stored_workflow, ctx.stored),
         Status::of(ctx.workflow, card),
     );
     if after.visible_unfinished() && !before.visible_unfinished() {

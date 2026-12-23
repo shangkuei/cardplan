@@ -38,7 +38,7 @@ fn run(fields: Value, imported: &Imported) -> Result<Value, ContentError> {
         },
         project_id: 1,
         plan_id: 10,
-        workflow: &workflow,
+        workflows: &workflow.clone().into(),
         types: &types,
         plan: &plan,
         decisions: None,

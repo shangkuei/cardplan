@@ -112,6 +112,11 @@ pub async fn seeded() -> (SqliteStore, String) {
 }
 
 impl Server {
+    /// Changes stored rows behind the API's back.
+    pub async fn sql(&self, sql: &'static str) {
+        sqlx::query(sql).execute(self.store.pool()).await.unwrap();
+    }
+
     pub async fn send(
         &self,
         method: &str,
