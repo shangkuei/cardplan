@@ -208,6 +208,13 @@ async fn a_card_with_open_children_is_neither_archived_nor_merged() {
     let detail = refused(w.apply(merge).await, "hierarchy.children_open");
     assert_eq!(detail["cards"], open);
 
+    // A write that changes the type as well as merging is no way round.
+    let both = json!({"type": {"name": "code"}, "lifecycle": {"merged_into": "A1"}});
+    ok(w.add_as("O2", "op", None).await);
+    ok(w.add("N4", Some("O2")).await);
+    let detail = refused(w.edit("O2", both).await, "hierarchy.children_open");
+    assert_eq!(detail["cards"][0]["ref"], "demo/N4");
+
     w.finish("B1").await;
     w.finish("N3").await;
     ok(w.file("O1", "archive").await);

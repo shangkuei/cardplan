@@ -60,12 +60,12 @@ impl CardModule for Hierarchy {
             Operation::Create
             | Operation::Status
             | Operation::Content
-            | Operation::ChangeType
             | Operation::Unarchive
             | Operation::Unmerge => vec![up],
             Operation::Archive => vec![down],
-            // A merge can set another parent in the same write.
-            Operation::Merge => vec![up, down],
+            // A merge can set another parent in the same write, and change the type, which
+            // names the operation then.
+            Operation::Merge | Operation::ChangeType => vec![up, down],
             // Neither the parent nor what shows of the card changes.
             Operation::Links => vec![],
         }
@@ -124,4 +124,28 @@ fn in_sight(card: &Card) -> bool {
 /// Not done. A state its workflow does not have counts as not done.
 fn unfinished(card: &RefCard) -> bool {
     card.class != Some(StateClass::Done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_write_reads_what_its_rules_look_at() {
+        let up = ReadSpec::AncestorsByPath { path: PATH };
+        let down = ReadSpec::ReferrersByPath { path: PATH };
+        for (op, reads) in [
+            (Operation::Create, vec![up]),
+            (Operation::Status, vec![up]),
+            (Operation::Content, vec![up]),
+            (Operation::ChangeType, vec![up, down]),
+            (Operation::Merge, vec![up, down]),
+            (Operation::Unmerge, vec![up]),
+            (Operation::Archive, vec![down]),
+            (Operation::Unarchive, vec![up]),
+            (Operation::Links, vec![]),
+        ] {
+            assert_eq!(Hierarchy.reads(op), reads, "{op:?}");
+        }
+    }
 }

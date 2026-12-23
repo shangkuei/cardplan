@@ -90,7 +90,7 @@ Behaviour the owner has settled, written as how the code behaves. How reviews an
 ## Parent cards
 
 - A card with children in sight (neither archived nor merged) that are not done can be neither archived nor merged: 422 `hierarchy.children_open`, with those children in `detail.cards`. The rule holds for a parent of any type and in any state, its own done state included, and `--force` does not skip it.
-- To keep that true from the other side, a write that sets a parent refuses one that is archived or merged, and a write that brings a child back into sight or out of a done state refuses while its parent is archived or merged: 422 `hierarchy.parent_closed`. Every other write of such a child goes through.
+- To keep that true from the other side, a write that sets a parent refuses one that is archived or merged, and a write that brings a child back into sight or out of a done state refuses while its parent is archived or merged: 422 `hierarchy.parent_closed`. Every other write of such a child goes through. A plan file that creates a card already merged and a child of it is refused the same way: leave that child's parent out of the file.
 - A parent is no dependency: readiness, gates, `next` and the counts do not look at it.
 
 ## Plan files
