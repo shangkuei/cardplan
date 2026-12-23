@@ -236,6 +236,22 @@ async fn a_removed_state_sends_its_cards_along() {
 }
 
 #[tokio::test]
+async fn a_map_may_name_a_removed_state_no_card_is_in() {
+    let s = with_cards().await;
+    let before = placed(&s).await;
+    let body = json!({
+        "ifVersion": {"workflow": 1},
+        "states": [state("todo", "open"), state("checking", "active"), state("done", "done")],
+        "transitions": between(&["todo", "checking", "done"]),
+        "state_map": {"doing": "checking"},
+    });
+    let (status, answer) = send(&s, "PATCH", FLOW, "e1", body).await;
+    assert_eq!((status, &answer["version"]), (200, &json!(2)), "{answer}");
+    assert_eq!(placed(&s).await, before);
+    assert_eq!(events(&s).await, moved("workflow", &[], "", ""));
+}
+
+#[tokio::test]
 async fn a_state_with_cards_keeps_its_class_and_its_decisions() {
     let s = with_cards().await;
     let edit = |list: Value| json!({"ifVersion": {"workflow": 1}, "states": list});
