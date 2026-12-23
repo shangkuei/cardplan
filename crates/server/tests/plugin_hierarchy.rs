@@ -316,6 +316,40 @@ async fn a_child_does_not_open_again_under_a_closed_parent() {
 }
 
 #[tokio::test]
+async fn prime_offers_no_way_back_from_done_under_a_closed_parent() {
+    let w = world().await;
+    let state = |key: &str, class: &str| json!({"key": key, "label": key, "class": class});
+    let flow = json!({
+        "name": "again", "initial": "todo",
+        "states": [state("todo", "open"), state("done", "done"), state("shipped", "done")],
+        "transitions": [{"from": "todo", "to": "done"}, {"from": "done", "to": "todo"},
+                        {"from": "done", "to": "shipped"}],
+    });
+    ok(w.send("POST", "/api/v1/workflows/demo", flow).await);
+    let plan =
+        json!({"project": "demo", "slug": "r", "title": "R", "workflows": {"default": "again"}});
+    ok(w.send("POST", "/api/v1/plans", plan).await);
+    ok(w.add("P1", None).await);
+    let fields = json!({"type": {"name": "code"}, "hierarchy": {"parent": "P1"}});
+    let card = json!({"code": "R1", "title": "R1", "fields": fields});
+    ok(w.send("POST", "/api/v1/plans/demo/r/cards", card).await);
+    ok(w.status("R1", "done", true).await);
+
+    let next = async || {
+        let uri = "/api/v1/cards/demo/R1/prime";
+        w.0.get(uri, &w.0.owner).await.1["allowed_next"].clone()
+    };
+    assert_eq!(next().await, json!(["todo", "shipped"]));
+    ok(w.file("P1", "archive").await);
+    assert_eq!(next().await, json!(["shipped"]));
+    refused(
+        w.status("R1", "todo", false).await,
+        "hierarchy.parent_closed",
+    );
+    ok(w.status("R1", "shipped", false).await);
+}
+
+#[tokio::test]
 async fn a_parent_is_no_dependency() {
     let w = world().await;
     ok(w.add("N1", Some("A1")).await);
