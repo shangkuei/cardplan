@@ -774,8 +774,7 @@ impl WriteLogic for PlanLogic {
             }),
         ];
         let state = |c: &PlacedCard| to.get(&(c.type_name.clone(), c.state.clone())).cloned();
-        let why = json!({"op": "state_map"});
-        changes.extend(moves(&snapshot.placed_cards, state, project_id, &why));
+        changes.extend(moves(&snapshot.placed_cards, state, project_id, None));
         Ok(Decision {
             changes,
             status: 200,

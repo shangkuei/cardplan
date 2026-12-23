@@ -118,8 +118,8 @@ impl WriteLogic for EditLogic<'_> {
             }),
         ];
         let to = |card: &PlacedCard| map.get(&card.state).cloned();
-        let why = json!({"op": "state_map", "workflow": self.name});
-        changes.extend(moves(cards, to, base.auth.project_id, &why));
+        let (project, name) = (base.auth.project_id, Some(self.name));
+        changes.extend(moves(cards, to, project, name));
         Ok(answer(changes, shown(&next, false, version)))
     }
 }
@@ -206,13 +206,18 @@ fn check_cards(
 }
 
 /// Moves each card of `cards` that `to` gives a state there, without running any rule: the
-/// change of the cards, then one event for each, after the write's first event.
+/// change of the cards, then one event for each, after the write's first event. `edited`
+/// is the workflow whose edit moves them. A status-only import knows these events by `op`.
 pub(in crate::app) fn moves(
     cards: &[PlacedCard],
     to: impl Fn(&PlacedCard) -> Option<String>,
     project_id: Option<i64>,
-    why: &Value,
+    edited: Option<&str>,
 ) -> Vec<Change> {
+    let mut why = json!({"op": "state_map"});
+    if let Some(name) = edited {
+        why["workflow"] = json!(name);
+    }
     let mut by_state: BTreeMap<String, Vec<i64>> = BTreeMap::new();
     let mut events = Vec::new();
     for card in cards {
