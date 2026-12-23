@@ -650,6 +650,6 @@ fn linked(end: &LinkEnd, kind: LinkKind) -> LinkedCard {
     LinkedCard {
         card: end.id,
         state: end.state.clone(),
-        kind,
+        kind: Some(kind),
     }
 }

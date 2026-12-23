@@ -413,17 +413,17 @@ impl Refs<'_> {
                     self.cards.iter().find(|h| h.id == c.card).ok_or_else(|| {
                         format!("refusal names card {} that is not loaded", c.card)
                     })?;
-                let kind = c.kind.as_str();
-                Ok(match self.plans {
-                    Some(plans) if !plans.contains(&head.plan_id) => {
-                        json!({"hidden": true, "kind": kind})
-                    }
+                let mut shown = match self.plans {
+                    Some(plans) if !plans.contains(&head.plan_id) => json!({"hidden": true}),
                     _ => json!({
                         "ref": format!("{}/{}", self.project, head.code),
                         "state": c.state,
-                        "kind": kind,
                     }),
-                })
+                };
+                if let Some(kind) = c.kind {
+                    shown["kind"] = Value::from(kind.as_str());
+                }
+                Ok(shown)
             })
             .collect()
     }
@@ -707,7 +707,7 @@ impl StatusLogic<'_> {
                 event
                     .skipped_gates
                     .iter()
-                    .map(|c| json!({"card": c.card, "state": c.state, "kind": c.kind.as_str()}))
+                    .map(|c| json!({"card": c.card, "state": c.state, "kind": c.kind.map(LinkKind::as_str)}))
                     .collect(),
             );
         }

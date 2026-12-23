@@ -662,7 +662,7 @@ fn claiming_a_card_that_is_not_ready_is_refused() {
                 vec![LinkedCard {
                     card: 3,
                     state: "doing".into(),
-                    kind: Start
+                    kind: Some(Start)
                 }]
             );
         }
@@ -729,7 +729,7 @@ fn an_open_gate_refuses_the_done_state() {
                 vec![LinkedCard {
                     card: 3,
                     state: "review".into(),
-                    kind: Finish
+                    kind: Some(Finish)
                 }]
             );
         }

@@ -369,7 +369,7 @@ fn a_new_link_to_an_archived_card_is_refused_but_removing_one_is_not() {
         [LinkedCard {
             card: 2,
             state: "done".into(),
-            kind: Start
+            kind: Some(Start)
         }]
     );
 
@@ -425,7 +425,7 @@ fn finish_links_must_point_at_the_types_finish_targets() {
         [LinkedCard {
             card: 2,
             state: "todo".into(),
-            kind: Finish
+            kind: Some(Finish)
         }]
     );
     // Allowed targets, start links and types without finish_targets pass.
@@ -485,7 +485,7 @@ fn changing_type_rechecks_finish_links_both_ways() {
         [LinkedCard {
             card: 9,
             state: "doing".into(),
-            kind: Finish
+            kind: Some(Finish)
         }]
     );
     // Keeping a type that fits passes; start links in are not checked.
@@ -537,7 +537,7 @@ fn reopening_a_card_checks_its_links_to_archived_cards() {
         [LinkedCard {
             card: 2,
             state: "todo".into(),
-            kind: Start
+            kind: Some(Start)
         }],
         "an archived card that is done does not count"
     );
@@ -599,7 +599,7 @@ fn archiving_an_unfinished_card_that_others_wait_on_is_refused() {
         [LinkedCard {
             card: 7,
             state: "todo".into(),
-            kind: Finish
+            kind: Some(Finish)
         }],
         "archived and finished sources do not count"
     );
@@ -710,12 +710,12 @@ fn gates_open_lists_unsatisfied_finish_links_in_link_order() {
             LinkedCard {
                 card: 2,
                 state: "review".into(),
-                kind: Finish
+                kind: Some(Finish)
             },
             LinkedCard {
                 card: 5,
                 state: "done".into(),
-                kind: Finish
+                kind: Some(Finish)
             },
         ]
     );

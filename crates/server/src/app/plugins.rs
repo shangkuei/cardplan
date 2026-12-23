@@ -121,6 +121,8 @@ pub fn enabled() -> Vec<Box<dyn CardModule>> {
     vec![
         #[cfg(feature = "plugin-cycle")]
         Box::new(cardplan_plugin_cycle::Cycle),
+        #[cfg(feature = "plugin-hierarchy")]
+        Box::new(cardplan_plugin_hierarchy::Hierarchy),
     ]
 }
 

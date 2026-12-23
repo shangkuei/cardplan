@@ -419,7 +419,7 @@ fn detail(error: &StatusError, snapshot: &Snapshot) -> Value {
             let cards: Vec<Value> = r
                 .cards
                 .iter()
-                .map(|c| json!({"ref": code(c.card), "state": c.state, "kind": c.kind.as_str()}))
+                .map(|c| json!({"ref": code(c.card), "state": c.state, "kind": c.kind.map(LinkKind::as_str)}))
                 .collect();
             let mut out = json!({"code": r.code, "message": r.detail, "cards": cards});
             if !r.path.is_empty() {

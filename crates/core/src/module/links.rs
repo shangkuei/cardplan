@@ -92,7 +92,7 @@ impl LinkEnd {
         LinkedCard {
             card: self.id,
             state: self.state.clone(),
-            kind,
+            kind: Some(kind),
         }
     }
 }
@@ -119,12 +119,12 @@ impl LinkGraph {
 
 /// A card named in a refusal or a read view, with its state and the kind of
 /// the link that ties it in. The API shows it as `{ref, state, kind}`, with
-/// the card's code as `ref`.
+/// the card's code as `ref`, and leaves out a `kind` of `None`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkedCard {
     pub card: i64,
     pub state: String,
-    pub kind: LinkKind,
+    pub kind: Option<LinkKind>,
 }
 
 /// A card that waits on another one, and how.
