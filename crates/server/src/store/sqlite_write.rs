@@ -1561,7 +1561,7 @@ async fn write(
                 q!("issue_token")
                     .bind(id)
                     .bind(actor)
-                    .bind(hash)
+                    .bind(&hash.0)
                     .bind(scope)
                     .bind(expires_at)
                     .bind(&auth.now)

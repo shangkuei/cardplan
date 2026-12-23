@@ -1,6 +1,6 @@
 //! Status and note writes: the core decision run inside the store's transaction.
 
-use super::hooks::{decisions_of, groups_of, writer_of};
+use super::hooks::{add_inbox, decisions_of, groups_of, writer_of};
 use super::refs;
 use super::schema::undefined_refusal;
 use super::secret::{claim_hash, hex};
@@ -12,7 +12,7 @@ use crate::store::{
 use cardplan_core::card::Card;
 use cardplan_core::error::{Error, FieldReason};
 use cardplan_core::module::{
-    self, Effect, InboxKind, LinkEnd, LinkGraph, LinkKind, LinkedCard, NOTE_MAX_LENGTH, Operation,
+    self, Effect, LinkEnd, LinkGraph, LinkKind, LinkedCard, NOTE_MAX_LENGTH, Operation,
     PlanSettings, ReadSpec, Registry, TypeConfig,
 };
 use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
@@ -725,7 +725,7 @@ impl StatusLogic<'_> {
             payload: None,
             at: None,
         }));
-        let mut seq = 0;
+        let mut inbox = Vec::new();
         for effect in decided.effects {
             match effect {
                 Effect::RecordDecision { title, body } => changes.push(Change::RecordDecision {
@@ -735,23 +735,11 @@ impl StatusLogic<'_> {
                     at: None,
                 }),
                 Effect::ReopenDecisions => changes.push(Change::ReopenDecisions { card: head.id }),
-                Effect::AddInbox { kind, text } => {
-                    changes.push(Change::Inbox {
-                        event: 0,
-                        card: crate::store::CardRef::Id(head.id),
-                        seq,
-                        kind: match kind {
-                            InboxKind::Todo => "todo",
-                            InboxKind::Ask => "ask",
-                        }
-                        .into(),
-                        text,
-                    });
-                    seq += 1;
-                }
+                Effect::AddInbox { kind, text } => inbox.push((kind, text)),
                 Effect::SetOwnFields(_) => return Err("an unapplied field effect".into()),
             }
         }
+        add_inbox(&mut changes, crate::store::CardRef::Id(head.id), inbox);
         let claim_hash = match decided.claim_hash {
             None => None,
             Some(issued) if issued == self.issue_hash => Some(claim_hash(&self.issue_id)),

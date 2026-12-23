@@ -2,8 +2,8 @@ use serde_json::Value;
 
 use super::schema::same_fields;
 use super::{
-    CardHead, CardModule, Effect, IndexRow, Operation, RECORD_DECISION, ReadSpec, Registry, Reject,
-    Source, Write, WriteContext, value_rows,
+    CardHead, CardModule, Effect, IndexRow, NOTE_MAX_LENGTH, Operation, RECORD_DECISION, ReadSpec,
+    Registry, Reject, Source, Write, WriteContext, valid_name, value_rows,
 };
 use crate::card::Card;
 use crate::error::Error;
@@ -110,7 +110,8 @@ impl Registry {
         let before = draft.clone();
         let candidate = context(write, &before, &old, &new);
         for (module, rules) in &checking {
-            module.check(&WriteContext { rules, ..candidate })?;
+            let ctx = WriteContext { rules, ..candidate };
+            module.check(&ctx).map_err(|r| self.refused(*module, r))?;
         }
         gates()?;
 
@@ -118,7 +119,10 @@ impl Registry {
         let mut asked = Vec::new();
         for (module, rules) in checking.iter().filter(|(m, _)| used(*m)) {
             let ctx = WriteContext { rules, ..candidate };
-            for effect in module.on_change(&ctx)? {
+            let effects = module
+                .on_change(&ctx)
+                .map_err(|r| self.refused(*module, r))?;
+            for effect in effects {
                 let decides = records && module.rules().contains(&RECORD_DECISION);
                 asked.push((*module, decides, effect));
             }
@@ -139,7 +143,10 @@ impl Registry {
         // The head holds only the title and checked fields, so `new` still fits the draft.
         let last = context(write, &draft, &old, &new);
         for (module, rules) in &checking {
-            module.validate(&WriteContext { rules, ..last })?;
+            let ctx = WriteContext { rules, ..last };
+            module
+                .validate(&ctx)
+                .map_err(|r| self.refused(*module, r))?;
         }
         // Archiving leaves the data alone: a value an old schema let in does not stop it.
         let keeps_data = matches!(write.op, Operation::Archive | Operation::Unarchive);
@@ -174,6 +181,21 @@ impl Registry {
             effects,
             index_rows,
         })
+    }
+
+    /// A module's refusal of the write. A plugin's code is `<plugin>.<name>`, so that no
+    /// one takes it for the core's or another plugin's.
+    fn refused(&self, module: &dyn CardModule, reject: Reject) -> HookError {
+        let name = module.name();
+        let own = |code: &str| {
+            let code = code.strip_prefix(name).and_then(|c| c.strip_prefix('.'));
+            code.is_some_and(valid_name)
+        };
+        if self.plugin(name).is_some() && !own(reject.code) {
+            let code = reject.code;
+            return HookError::Bug(format!("{name} refused with the code {code}, not {name}.*"));
+        }
+        HookError::Reject(reject)
     }
 }
 
@@ -257,10 +279,11 @@ fn apply(
                 }
                 decided = true;
             }
-            Effect::AddInbox { .. } => {
-                if ctx.op != Operation::Status {
+            Effect::AddInbox { text, .. } => {
+                let long = text.chars().count() as u64 > NOTE_MAX_LENGTH;
+                if long || text.trim().is_empty() {
                     return Err(HookError::Bug(format!(
-                        "{name} added an inbox item outside a status write"
+                        "{name} added an inbox item that is empty or longer than {NOTE_MAX_LENGTH} characters"
                     )));
                 }
             }

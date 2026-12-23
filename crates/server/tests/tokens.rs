@@ -868,3 +868,36 @@ async fn web_writes_manage_tokens_and_dead_owner_tokens_cannot() {
         .unwrap();
     assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
 }
+
+#[tokio::test]
+async fn debug_output_of_an_issue_never_holds_the_secret() {
+    let (store, owner, _) = seeded().await;
+    let request = req(&owner, "w1", session_body(&["demo/p1"]));
+    let out = token::issue(&app(&store), &request).await.unwrap();
+    let (compact, pretty) = (format!("{out:?}"), format!("{out:#?}"));
+    let Outcome::Applied { response, .. } = out else {
+        panic!("{compact}");
+    };
+    let secret = response["token"].as_str().unwrap();
+    for shown in [compact, pretty] {
+        assert!(!shown.contains(secret), "{shown}");
+        assert!(shown.contains("<redacted>"), "{shown}");
+        assert!(shown.contains("env-demo"), "the rest still shows: {shown}");
+    }
+}
+
+#[test]
+fn debug_output_of_a_token_insert_never_holds_the_hash() {
+    let hash = token::hash("cpt_demo");
+    let change = Change::InsertToken {
+        id: 7,
+        actor: "env-demo".into(),
+        hash: hash.clone().into(),
+        scope: "session".into(),
+        expires_at: None,
+    };
+    let shown = format!("{change:?}");
+    assert!(!shown.contains(&format!("{hash:?}")), "{shown}");
+    assert!(shown.contains("<redacted>"), "{shown}");
+    assert!(shown.contains("env-demo"), "{shown}");
+}

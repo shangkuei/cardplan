@@ -1,7 +1,9 @@
 //! `POST /api/v1/import/artifact/{project}?statusOnly=1&plan=PLAN`: the states and notes
 //! of a plan's cards from an artifact snapshot, written into cards that are untouched.
 
-use super::super::hooks::{decisions_of, groups_of, reads_decisions, reads_groups, writer_of};
+use super::super::hooks::{
+    add_inbox, decisions_of, groups_of, reads_decisions, reads_groups, writer_of,
+};
 use super::super::refs;
 use super::super::schema::undefined_refusal;
 use super::super::status::{
@@ -15,9 +17,7 @@ use crate::store::{
     Scope, Snapshot, StoreError, WriteLogic, WriteRequest, WriteStore,
 };
 use cardplan_core::import::{self, Import, PlanImport};
-use cardplan_core::module::{
-    Edge, Effect, InboxKind, LinkGraph, LinkKind, Operation, PlanSettings, Registry,
-};
+use cardplan_core::module::{Edge, Effect, LinkGraph, LinkKind, Operation, PlanSettings, Registry};
 use cardplan_core::schema::DataSchema;
 use cardplan_core::status::{self, Auth, ClaimKeys, ImportedStatus, StatusError, StatusInput};
 use serde_json::{Map, Value, json};
@@ -336,7 +336,7 @@ impl StatusOnly<'_> {
                 at: card.at.clone(),
                 ..EventRow::default()
             }));
-            let mut inbox_seq = 0;
+            let mut inbox = Vec::new();
             for effect in decided.effects {
                 match effect {
                     Effect::RecordDecision { title, body } => {
@@ -348,20 +348,7 @@ impl StatusOnly<'_> {
                         });
                     }
                     // A module's inbox items, as on a status write.
-                    Effect::AddInbox { kind, text } => {
-                        changes.push(Change::Inbox {
-                            event: event_index,
-                            card: CardRef::Id(head.id),
-                            seq: inbox_seq,
-                            kind: match kind {
-                                InboxKind::Todo => "todo",
-                                InboxKind::Ask => "ask",
-                            }
-                            .into(),
-                            text,
-                        });
-                        inbox_seq += 1;
-                    }
+                    Effect::AddInbox { kind, text } => inbox.push((kind, text)),
                     // A clean card has recorded no decision to reopen.
                     Effect::ReopenDecisions => {}
                     Effect::SetOwnFields(_) => {
@@ -369,6 +356,7 @@ impl StatusOnly<'_> {
                     }
                 }
             }
+            add_inbox(&mut changes, CardRef::Id(head.id), inbox);
             written += 1;
         }
         if !refusals.is_empty() {
