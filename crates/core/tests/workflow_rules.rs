@@ -490,7 +490,7 @@ impl CardModule for Guard {
     fn check(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {
         match ctx.rules.first() {
             None => Ok(()),
-            Some(r) => Err(Reject::new("guard", "guarded").with_detail(r.rule.as_str())),
+            Some(r) => Err(Reject::new("guard", "guard.guarded").with_detail(r.rule.as_str())),
         }
     }
 }
@@ -524,7 +524,7 @@ fn a_plugin_sees_only_its_own_rules_for_the_write() {
         result.map(|_| ()).map_err(|e| e.code())
     };
     assert_eq!(code("todo", "doing"), Ok(()));
-    assert_eq!(code("doing", "review"), Err("guarded"));
+    assert_eq!(code("doing", "review"), Err("guard.guarded"));
 }
 
 #[test]

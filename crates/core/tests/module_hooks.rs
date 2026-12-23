@@ -3,9 +3,9 @@ use std::sync::{Arc, Mutex};
 use cardplan_core::card::Card;
 use cardplan_core::error::Error;
 use cardplan_core::module::{
-    Caller, CardModule, Decided, Effect, Group, HookError, IndexRow, LinkGraph, ModuleField,
-    ModuleSchema, ModuleType, Operation, PlanDecision, PlanSettings, ReadSpec, RefReads, Registry,
-    Reject, Source, TypeConfig, Write, WriteContext, Writer,
+    Caller, CardModule, Decided, Effect, Group, HookError, InboxKind, IndexRow, LinkGraph,
+    ModuleField, ModuleSchema, ModuleType, Operation, PlanDecision, PlanSettings, ReadSpec,
+    RefReads, Registry, Reject, Source, TypeConfig, Write, WriteContext, Writer,
 };
 use cardplan_core::schema::{FieldType, Layer, ScalarType, SchemaDef, merge};
 use cardplan_core::workflow::Workflow;
@@ -479,7 +479,9 @@ type Log = Arc<Mutex<Vec<String>>>;
 struct Probe {
     name: &'static str,
     log: Log,
-    reject_check: bool,
+    /// The hook that refuses the write, if any.
+    rejects: &'static str,
+    code: &'static str,
     effects: Vec<Effect>,
     index: Vec<IndexRow>,
     every_type: bool,
@@ -491,6 +493,13 @@ impl Probe {
             .lock()
             .unwrap()
             .push(format!("{hook}:{}", self.name));
+    }
+    fn answer(&self, hook: &str) -> Result<(), Reject> {
+        if self.rejects == hook {
+            Err(Reject::new(self.name, self.code))
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -513,14 +522,11 @@ impl CardModule for Probe {
     }
     fn check(&self, _: &WriteContext<'_>) -> Result<(), Reject> {
         self.note("check");
-        if self.reject_check {
-            Err(Reject::new(self.name, "probe"))
-        } else {
-            Ok(())
-        }
+        self.answer("check")
     }
     fn on_change(&self, _: &WriteContext<'_>) -> Result<Vec<Effect>, Reject> {
         self.note("on_change");
+        self.answer("on_change")?;
         Ok(self.effects.clone())
     }
     fn validate(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {
@@ -535,7 +541,7 @@ impl CardModule for Probe {
             .lock()
             .unwrap()
             .push(format!("saw:{}", seen.unwrap_or(Value::Null)));
-        Ok(())
+        self.answer("validate")
     }
     fn index_rows(&self, _: &Value) -> Vec<IndexRow> {
         self.note("index_rows");
@@ -628,15 +634,20 @@ fn checks_reject_before_gates_and_gates_before_on_change() {
 #[test]
 fn the_first_module_in_order_that_rejects_wins() {
     let log: Log = Arc::default();
-    let probe = |name| -> Box<dyn CardModule> {
+    let probe = |name, code| -> Box<dyn CardModule> {
         Box::new(Probe {
             name,
+            code,
             log: log.clone(),
-            reject_check: true,
+            rejects: "check",
             ..Probe::default()
         })
     };
-    let registry = Registry::new(vec![probe("beta"), probe("alpha")], &[]).unwrap();
+    let registry = Registry::new(
+        vec![probe("beta", "beta.no"), probe("alpha", "alpha.no")],
+        &[],
+    )
+    .unwrap();
     let old = card("plain", "todo", None, None);
     let result = Case::status().run_with(
         &registry,
@@ -646,8 +657,48 @@ fn the_first_module_in_order_that_rejects_wins() {
         || Ok(()),
     );
     match result {
-        Err(HookError::Reject(r)) => assert_eq!(r.module, "alpha"),
+        Err(HookError::Reject(r)) => assert_eq!((r.module, r.code), ("alpha", "alpha.no")),
         other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_plugin_refuses_only_with_codes_of_its_own() {
+    let refuse = |rejects, code| {
+        let probe = Probe {
+            name: "alpha",
+            code,
+            rejects,
+            ..Probe::default()
+        };
+        let registry = Registry::new(vec![Box::new(probe)], &[]).unwrap();
+        let old = card("plain", "todo", None, None);
+        let new = old.clone();
+        Case::status().run_with(&registry, &old, new, &[], || Ok(()))
+    };
+    for code in [
+        "no",
+        "gate_open",
+        "beta.no",
+        "alpha.",
+        "alpha.No",
+        "alpha.no.way",
+        "alphano",
+    ] {
+        for hook in ["check", "on_change", "validate"] {
+            let result = refuse(hook, code);
+            assert!(
+                matches!(&result, Err(HookError::Bug(m)) if m.contains(code)),
+                "{hook} {code}: {result:?}"
+            );
+        }
+    }
+    for hook in ["check", "on_change", "validate"] {
+        let result = refuse(hook, "alpha.no");
+        assert!(
+            matches!(&result, Err(HookError::Reject(r)) if r.code == "alpha.no"),
+            "{hook}: {result:?}"
+        );
     }
 }
 
@@ -703,15 +754,15 @@ fn modules_cannot_step_outside_their_rights() {
         Operation::Status,
     );
     bug(vec![Effect::ReopenDecisions], "extra", Operation::Status);
-    // Inbox items only go with status writes.
-    bug(
-        vec![Effect::AddInbox {
-            kind: cardplan_core::module::InboxKind::Ask,
-            text: "?".into(),
-        }],
-        "extra",
-        Operation::Content,
-    );
+    // An inbox item holds what a request's may.
+    for text in ["".to_owned(), " ".to_owned(), "x".repeat(201)] {
+        let kind = InboxKind::Ask;
+        bug(
+            vec![Effect::AddInbox { kind, text }],
+            "extra",
+            Operation::Content,
+        );
+    }
 }
 
 #[test]
@@ -741,31 +792,43 @@ fn index_rows_must_use_declared_paths() {
 }
 
 #[test]
-fn inbox_items_pass_through_on_status_writes() {
-    let effect = Effect::AddInbox {
-        kind: cardplan_core::module::InboxKind::Todo,
-        text: "deploy".into(),
-    };
+fn inbox_items_pass_through_on_every_write() {
+    // The limit counts characters, not bytes.
+    let effects = ["deploy".to_owned(), "字".repeat(200)].map(|text| Effect::AddInbox {
+        kind: InboxKind::Todo,
+        text,
+    });
     let registry = Registry::new(
         vec![Box::new(Probe {
             name: "extra",
-            effects: vec![effect.clone()],
+            effects: effects.to_vec(),
             ..Probe::default()
         })],
         &[],
     )
     .unwrap();
     let old = card("plain", "todo", None, None);
-    let decided = Case::status()
-        .run_with(
-            &registry,
-            &old,
-            card("plain", "todo", None, None),
-            &[],
-            || Ok(()),
-        )
-        .unwrap();
-    assert_eq!(decided.effects, [effect]);
+    for op in [
+        Operation::Create,
+        Operation::Status,
+        Operation::Content,
+        Operation::Links,
+        Operation::Archive,
+        Operation::Unarchive,
+        Operation::Merge,
+        Operation::Unmerge,
+        Operation::ChangeType,
+    ] {
+        let case = Case {
+            op,
+            plan: Some(PlanSettings::default()),
+            ..Case::status()
+        };
+        let decided = case
+            .run_with(&registry, &old, old.clone(), &[], || Ok(()))
+            .unwrap();
+        assert_eq!(decided.effects, effects, "{op:?}");
+    }
 }
 
 /// Keeps what `hook` saw of each hook's context.

@@ -12,7 +12,7 @@ pub struct IndexRow {
 }
 
 /// Computes a card's index rows: lane, phase, link targets, merge target and the given
-/// x-indexed data field paths (`schema.field`). Arrays give one row per distinct element;
+/// indexed data and plugin field paths (`schema.field`). Arrays give one row per distinct element;
 /// null and missing values give none. Sorted.
 pub fn index_rows(fields: &Value, indexed: &[String]) -> Vec<IndexRow> {
     let mut rows = Vec::new();

@@ -2,7 +2,7 @@
 
 use super::changes;
 use super::create::{refusal, target_codes};
-use super::hooks::{decisions_of, groups_of, reads_decisions, reads_groups, writer_of};
+use super::hooks::{add_inbox, decisions_of, groups_of, reads_decisions, reads_groups, writer_of};
 use super::project::valid_title;
 use super::refs;
 use super::schema::undefined_refusal_of;
@@ -393,7 +393,7 @@ impl EditLogic<'_> {
             .map(|(k, v)| (k.clone(), Value::from(*v)))
             .collect();
         let response = json!({ "versions": all });
-        if decided.versions.is_empty() {
+        if decided.versions.is_empty() && decided.inbox.is_empty() {
             // Nothing changes: no event, only the receipt.
             return Ok(Ok(Decision {
                 changes: vec![],
@@ -439,31 +439,35 @@ impl EditLogic<'_> {
             .iter()
             .map(|(k, v)| (k.clone(), Value::from(*v)))
             .collect();
+        let mut changes = Vec::new();
+        // An inbox item alone leaves the card and its audit as they are.
+        if !decided.versions.is_empty() {
+            changes.push(Change::UpdateCard {
+                id: head.id,
+                title,
+                fields: Value::Object(decided.card.fields),
+                indexed,
+            });
+        }
+        changes.push(Change::Event(EventRow {
+            kind: match self.mode {
+                Mode::Edit => "content",
+                Mode::Link { .. } => "link",
+            }
+            .into(),
+            project_id: Some(head.project_id),
+            plan_id: Some(head.plan_id),
+            card: Some(CardRef::Id(head.id)),
+            versions: Some(Value::Object(versions)),
+            payload: Some(payload),
+            flags: decided.forced.then(|| json!({ "force": true })),
+            from_state: moved.then_some(from_state).flatten(),
+            to_state: moved.then_some(to_state).flatten(),
+            ..EventRow::default()
+        }));
+        add_inbox(&mut changes, CardRef::Id(head.id), decided.inbox);
         Ok(Ok(Decision {
-            changes: vec![
-                Change::UpdateCard {
-                    id: head.id,
-                    title,
-                    fields: Value::Object(decided.card.fields),
-                    indexed,
-                },
-                Change::Event(EventRow {
-                    kind: match self.mode {
-                        Mode::Edit => "content",
-                        Mode::Link { .. } => "link",
-                    }
-                    .into(),
-                    project_id: Some(head.project_id),
-                    plan_id: Some(head.plan_id),
-                    card: Some(CardRef::Id(head.id)),
-                    versions: Some(Value::Object(versions)),
-                    payload: Some(payload),
-                    flags: decided.forced.then(|| json!({ "force": true })),
-                    from_state: moved.then_some(from_state).flatten(),
-                    to_state: moved.then_some(to_state).flatten(),
-                    ..EventRow::default()
-                }),
-            ],
+            changes,
             status: 200,
             response,
             claim_hash: None,

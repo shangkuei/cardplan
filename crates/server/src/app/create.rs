@@ -1,6 +1,6 @@
 //! Adding a card to a plan: the core decision run inside the store's transaction.
 
-use super::hooks::{decisions_of, groups_of, reads_decisions, reads_groups, writer_of};
+use super::hooks::{add_inbox, decisions_of, groups_of, reads_decisions, reads_groups, writer_of};
 use super::project::valid_title;
 use super::refs;
 use super::schema::undefined_refusal;
@@ -262,26 +262,29 @@ impl CreateLogic<'_> {
             .and_then(|w| w.get("state"))
             .and_then(Value::as_str)
             .map(str::to_owned);
+        let card = CardRef::New(0);
+        let mut changes = vec![
+            Change::InsertCard {
+                id: None,
+                code: body.code.clone(),
+                title: body.title,
+                fields: Value::Object(decided.card.fields),
+                indexed,
+            },
+            Change::Event(EventRow {
+                kind: "content".into(),
+                project_id: Some(project_id),
+                plan_id: Some(plan_id),
+                card: Some(card),
+                versions: Some(Value::Object(versions.clone())),
+                to_state: state,
+                payload: Some(json!({ "op": "create" })),
+                ..EventRow::default()
+            }),
+        ];
+        add_inbox(&mut changes, card, decided.inbox);
         Ok(Ok(Decision {
-            changes: vec![
-                Change::InsertCard {
-                    id: None,
-                    code: body.code.clone(),
-                    title: body.title,
-                    fields: Value::Object(decided.card.fields),
-                    indexed,
-                },
-                Change::Event(EventRow {
-                    kind: "content".into(),
-                    project_id: Some(project_id),
-                    plan_id: Some(plan_id),
-                    card: Some(CardRef::New(0)),
-                    versions: Some(Value::Object(versions.clone())),
-                    to_state: state,
-                    payload: Some(json!({ "op": "create" })),
-                    ..EventRow::default()
-                }),
-            ],
+            changes,
             status: 201,
             response: json!({ "code": body.code, "versions": versions }),
             claim_hash: None,

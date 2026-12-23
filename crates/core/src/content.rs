@@ -7,9 +7,9 @@ use serde_json::{Map, Value};
 use crate::card::{Card, VERSION_KEY};
 use crate::error::{Error, FieldError, FieldReason};
 use crate::module::{
-    Caller, CardHead, Group, HookError, IndexRow, LinkGraph, LinkKind, Operation, PlanDecision,
-    PlanSettings, RECORD_DECISION, RefReads, Registry, Reject, Source, TypeConfig, Write, Writer,
-    builtin_schema,
+    Caller, CardHead, Effect, Group, HookError, InboxItem, IndexRow, LinkGraph, LinkKind,
+    Operation, PlanDecision, PlanSettings, RECORD_DECISION, RefReads, Registry, Reject, Source,
+    TypeConfig, Write, Writer, builtin_schema,
 };
 use crate::schema::{DataSchema, token};
 use crate::workflow::{PlanWorkflows, StateClass, Workflow};
@@ -61,6 +61,9 @@ pub struct ContentDecision {
     /// The card to commit.
     pub card: Card,
     pub index_rows: Vec<IndexRow>,
+    /// The items the modules add to the inbox. They go with the write's event, and make
+    /// one of a write that changes nothing else.
+    pub inbox: Vec<InboxItem>,
     /// The version keys this write set or bumped, with their new versions.
     pub versions: BTreeMap<String, u64>,
     /// Whether the owner's force let an active card merge.
@@ -323,19 +326,15 @@ fn build(
         refs: input.refs,
     };
     let decided = registry.run(&write, draft, || Ok(()))?;
-    // No module asks for effects when a card is created. An import gives a card its
-    // source state at once; the server's snapshot mapping gives no type a
-    // workflow with the `record_decision` rule, so no imported card reaches this either.
-    if !decided.effects.is_empty() {
-        return Err(ContentError::Bug(
-            "a module asked for effects on create".into(),
-        ));
-    }
+    // An import gives a card its source state at once; the server's snapshot mapping
+    // gives no type a workflow with the `record_decision` rule, so none records a
+    // decision here.
     Ok(ContentDecision {
         forced: false,
         versions: decided.card.versions(),
         card: decided.card,
         index_rows: decided.index_rows,
+        inbox: inbox_of(decided.effects)?,
     })
 }
 
@@ -603,11 +602,6 @@ pub fn edit(
         refs: input.refs,
     };
     let decided = registry.run(&write, draft, || Ok(()))?;
-    if !decided.effects.is_empty() {
-        return Err(ContentError::Bug(
-            "a module asked for effects on a content edit".into(),
-        ));
-    }
     let before = card.versions();
     let versions = decided
         .card
@@ -620,7 +614,19 @@ pub fn edit(
         versions,
         card: decided.card,
         index_rows: decided.index_rows,
+        inbox: inbox_of(decided.effects)?,
     })
+}
+
+/// The inbox items among the effects of a content write, which has no others.
+fn inbox_of(effects: Vec<Effect>) -> Result<Vec<InboxItem>, ContentError> {
+    let item = |effect| match effect {
+        Effect::AddInbox { kind, text } => Ok((kind, text)),
+        other => Err(ContentError::Bug(format!(
+            "a module asked for {other:?} outside a status write"
+        ))),
+    };
+    effects.into_iter().map(item).collect()
 }
 
 /// A card's type changes only while it is in the open class with no decision history; a
@@ -853,6 +859,7 @@ pub fn archive(
             versions: BTreeMap::new(),
             card: draft,
             index_rows: vec![],
+            inbox: vec![],
         });
     }
     let active = CardHead::of(card)
@@ -910,11 +917,6 @@ pub fn archive(
         refs: input.refs,
     };
     let decided = registry.run(&write, draft, || Ok(()))?;
-    if !decided.effects.is_empty() {
-        return Err(ContentError::Bug(
-            "a module asked for effects on an archive".into(),
-        ));
-    }
     let before = card.versions();
     let versions = decided
         .card
@@ -927,6 +929,7 @@ pub fn archive(
         versions,
         card: decided.card,
         index_rows: decided.index_rows,
+        inbox: inbox_of(decided.effects)?,
     })
 }
 

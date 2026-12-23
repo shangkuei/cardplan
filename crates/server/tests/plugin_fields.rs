@@ -508,3 +508,43 @@ async fn prime_shows_only_what_the_types_plugins_compute() {
     let (_, other) = s.get("/api/v1/cards/demo/O1/prime", &s.owner).await;
     assert_eq!(other["modules"], json!({"shows": "all"}), "{other}");
 }
+
+#[tokio::test]
+async fn a_create_an_archive_and_an_apply_write_the_plugins_rows() {
+    let s = planned().await;
+    let row = |key: &str| vec![("sprint.key".to_owned(), key.to_owned())];
+    let id = async |code: &str| -> i64 {
+        sqlx::query_scalar("SELECT id FROM card WHERE code = ?1")
+            .bind(code)
+            .fetch_one(s.store.pool())
+            .await
+            .unwrap()
+    };
+    let new = json!({"code": "N1", "title": "New",
+                     "fields": {"type": {"name": "code"}, "sprint": {"key": "s1"}}});
+    let uri = "/api/v1/plans/demo/p1/cards";
+    let (status, answer) = s
+        .send("POST", uri, Some(&s.owner), Some("w1"), Some(new))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    let n1 = id("N1").await;
+    assert_eq!(s.index(n1).await, row("s1"));
+
+    let body = json!({"ifVersion": {"lifecycle": 1}});
+    let uri = "/api/v1/cards/demo/N1/archive";
+    let (status, answer) = s
+        .send("POST", uri, Some(&s.owner), Some("w2"), Some(body))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(s.index(n1).await, row("s1"));
+
+    let file = "cards:
+  - {code: N2, title: Two, fields: {type: {name: code}, sprint: {key: s2}}}
+  - {code: A1, fields: {sprint: {key: s3}}}
+";
+    let uri = "/api/v1/plans/demo/p1/apply";
+    let (status, answer) = s.post_text(uri, &s.owner, Some("w3"), file).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(s.index(id("N2").await).await, row("s2"));
+    assert_eq!(found(&s, "f.sprint.key=s3").await, json!(["A1"]));
+}

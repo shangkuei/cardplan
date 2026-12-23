@@ -430,7 +430,7 @@ fn a_session_may_not_finish_an_unclaimed_card_even_when_the_table_allows_it() {
     owner.run(&to("done")).unwrap();
 }
 
-/// A plugin that refuses with codes the core also uses.
+/// A plugin that refuses with codes that end like the core's own.
 struct Refuser(&'static str);
 
 impl CardModule for Refuser {
@@ -449,12 +449,12 @@ impl CardModule for Refuser {
 }
 
 #[test]
-fn a_module_refusal_keeps_its_module_even_with_a_core_code() {
+fn a_plugins_refusal_is_not_taken_for_the_cores() {
     let world = World::new(claimed("plain", "doing"));
-    for code in ["not_ready", "gate_open"] {
+    for code in ["refuser.not_ready", "refuser.gate_open", "refuser.conflict"] {
         let registry = Registry::new(vec![Box::new(Refuser(code))], &[]).unwrap();
         match world.run_in(&registry, None, &to("review")) {
-            Err(StatusError::Rejected(r)) => assert_eq!(r.module, "refuser"),
+            Err(e @ StatusError::Rejected(_)) => assert_eq!((e.code(), e.status()), (code, 422)),
             other => panic!("expected the plugin's refusal, got {other:?}"),
         }
     }
