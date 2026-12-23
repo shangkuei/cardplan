@@ -608,7 +608,7 @@ pub enum Change {
     /// whose stored version is one less (owner only).
     EditWorkflow(WorkflowRows),
     /// Puts cards of the route's project in a state and raises their `workflow` version by
-    /// one, leaving their other fields as they are (owner only).
+    /// one (owner only). Of their other fields only `audit` changes, as for any write.
     MoveCards {
         /// Card ids, each once.
         ids: Vec<i64>,

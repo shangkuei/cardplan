@@ -198,7 +198,11 @@ async fn a_removed_state_sends_its_cards_along() {
         }
     }
     assert_eq!(placed(&s).await, before);
-    // The move runs no rule, and takes the archived card along.
+    // The move runs no rule, and takes archived cards along, those of an archived plan too.
+    sqlx::query("UPDATE plan SET status = 'archived' WHERE slug = 'p'")
+        .execute(s.store.pool())
+        .await
+        .unwrap();
     let mut body = edit(Some(json!({"checking": "doing"})));
     body["states"][1]["rules"] = json!([{"rule": "require_field", "field": "extra.model"}]);
     let (status, answer) = send(&s, "PATCH", FLOW, "ok", body).await;
@@ -247,8 +251,20 @@ async fn a_state_with_cards_keeps_its_class_and_its_decisions() {
     assert_eq!(made.0, 201);
     parked[3] = recording[3].clone();
     let free = "/api/v1/workflows/demo/free";
-    let (status, answer) = send(&s, "PATCH", free, "c3", edit(parked)).await;
+    let (status, answer) = send(&s, "PATCH", free, "c3", edit(parked.clone())).await;
     assert_eq!(status, 200, "{answer}");
+    // Once a card follows it, the decisions stay too.
+    let plan = json!({"project": "demo", "slug": "d", "title": "D",
+                      "workflows": {"default": "free"}});
+    assert_eq!(send(&s, "POST", "/api/v1/plans", "d", plan).await.0, 201);
+    let card = json!({"code": "D1", "title": "D1", "fields": {"type": {"name": "op"}}});
+    let made = send(&s, "POST", "/api/v1/plans/demo/d/cards", "d1", card).await;
+    assert_eq!(made.0, 201, "{}", made.1);
+    parked[3]["rules"] = json!([]);
+    let body = json!({"ifVersion": {"workflow": 2}, "states": parked});
+    let (status, err) = send(&s, "PATCH", free, "c4", body).await;
+    assert_eq!((status, &err["code"]), (422, &json!("workflow_locked")));
+    assert_eq!(err["detail"]["record_decision"], true);
 }
 
 #[tokio::test]
@@ -298,7 +314,16 @@ async fn a_plan_takes_its_cards_to_other_workflows() {
             merge(json!({"checking": "todo"})),
             "/state_map/checking",
         ),
-        ("p2", merge(json!({"nope": "todo"})), "/state_map/nope"),
+        (
+            "p2",
+            merge(json!({"checking": "doing", "nope": "todo"})),
+            "/state_map/nope",
+        ),
+        (
+            "p6",
+            merge(json!({"checking": "doing", "todo": "todo"})),
+            "/state_map/todo",
+        ),
         (
             "p3",
             json!({"state_map": {"checking": "doing"}}),
@@ -332,4 +357,79 @@ async fn a_plan_takes_its_cards_to_other_workflows() {
     );
     let (_, plan) = s.get("/api/v1/plans/demo/p", &s.owner).await;
     assert_eq!(plan["plan"]["workflows"], json!({"default": "merge"}));
+}
+
+#[tokio::test]
+async fn only_cards_that_follow_the_workflow_move_and_keep_their_claim() {
+    let s = with_cards().await;
+    // Of plan `p`, `op` keeps following `flow` by its own entry and `code` by the default;
+    // plan `q` follows it by default, but not for `op`.
+    let copy = json!({"name": "same", "copy_of": "flow"});
+    let made = send(&s, "POST", "/api/v1/workflows/demo", "w2", copy).await;
+    assert_eq!(made.0, 201);
+    let to = json!({"ifVersion": {"plan": 1}, "workflows": {"default": "same", "op": "flow"}});
+    let (status, answer) = send(&s, "PATCH", "/api/v1/plans/demo/p", "p1", to).await;
+    assert_eq!(status, 200, "{answer}");
+    let plan = json!({"project": "demo", "slug": "q", "title": "Q",
+                      "workflows": {"default": "flow", "op": "same"}});
+    assert_eq!(send(&s, "POST", "/api/v1/plans", "q", plan).await.0, 201);
+    let card = json!({"code": "Q1", "title": "Q1", "fields": {"type": {"name": "op"}}});
+    let made = send(&s, "POST", "/api/v1/plans/demo/q/cards", "q1", card).await;
+    assert_eq!(made.0, 201);
+    for code in ["Q1", "C"] {
+        let path = format!("/api/v1/cards/demo/{code}/status");
+        let body = json!({"to": "checking", "force": true, "ifVersion": {"workflow": 1}});
+        let (status, answer) = send(&s, "POST", &path, &format!("m{code}"), body).await;
+        assert_eq!(status, 200, "{answer}");
+    }
+    sqlx::query(
+        "UPDATE card SET fields = json_set(fields, '$.workflow.claim_hash', 'h',
+             '$.workflow.claimed_at', 't', '$.workflow.note', 'n', '$.workflow.pr', 7,
+             '$.audit', json('{\"updated_at\": \"2026-01-01T00:00:00.000Z\", \"updated_by\": \"x\"}'))
+          WHERE code = 'B' AND project_id = 1",
+    )
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let body = json!({
+        "ifVersion": {"workflow": 1}, "state_map": {"checking": "doing"},
+        "states": [state("todo", "open"), state("doing", "active"), state("done", "done")],
+        "transitions": between(&["todo", "doing", "done"]),
+    });
+    let first = send(&s, "PATCH", FLOW, "e", body.clone()).await;
+    assert_eq!(first.0, 200, "{}", first.1);
+    // The same write again answers from its receipt and moves nothing twice.
+    assert_eq!(send(&s, "PATCH", FLOW, "e", body).await, first);
+    let states: Vec<(String, String)> = sqlx::query_as(
+        "SELECT code, state FROM card WHERE code IN ('A', 'B', 'C', 'Q1') AND project_id = 1
+          ORDER BY code",
+    )
+    .fetch_all(s.store.pool())
+    .await
+    .unwrap();
+    let states: Vec<(&str, &str)> = states.iter().map(|(c, s)| (&c[..], &s[..])).collect();
+    assert_eq!(
+        states,
+        [
+            ("A", "doing"),
+            ("B", "doing"),
+            ("C", "checking"),
+            ("Q1", "checking")
+        ]
+    );
+    let fields: String =
+        sqlx::query_scalar("SELECT fields FROM card WHERE code = 'B' AND project_id = 1")
+            .fetch_one(s.store.pool())
+            .await
+            .unwrap();
+    let fields: Value = serde_json::from_str(&fields).unwrap();
+    assert_eq!(
+        fields["workflow"],
+        json!({"_v": 3, "state": "doing", "claim_hash": "h", "claimed_at": "t",
+               "note": "n", "pr": 7})
+    );
+    let audit = &fields["audit"];
+    assert_eq!(audit["created_at"], "2026-01-01T00:00:00.000Z");
+    assert_eq!(audit["created_by"], "x");
+    assert_ne!(audit["updated_at"], audit["created_at"]);
 }

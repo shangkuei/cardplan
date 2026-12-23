@@ -573,6 +573,18 @@ fn fitted(
     Ok((moves, locked))
 }
 
+/// Refuses an entry of `map` that moves no card.
+fn unused(moves: &Moves, map: &BTreeMap<String, String>) -> Result<(), Reject> {
+    let used = |state: &String| moves.keys().any(|(_, from)| from == state);
+    match map.keys().find(|s| !used(s)) {
+        Some(state) => {
+            let path = format!("/state_map/{}", segment(state));
+            Err(invalid(&path, "no card needs to leave this state"))
+        }
+        None => Ok(()),
+    }
+}
+
 /// Refuses new workflows that cards in the plan do not fit, with the moves of `map` (see
 /// [`fitted`]), which it returns.
 pub(super) fn check_workflows(
@@ -582,20 +594,13 @@ pub(super) fn check_workflows(
 ) -> Result<Moves, Reject> {
     let stored = snapshot.workflows.as_ref();
     let stored = stored.ok_or_else(|| bug("a plan edit without its workflows"))?;
-    let rows = std::iter::once(&stored.default).chain(stored.types.iter().map(|(_, r)| r));
-    let known: BTreeSet<&str> = (rows.flat_map(|r| &r.states))
-        .map(|s| s.key.as_str())
-        .collect();
-    if let Some(state) = map.keys().find(|s| !known.contains(s.as_str())) {
-        let path = format!("/state_map/{}", segment(state));
-        return Err(invalid(&path, "no workflow of the plan has this state"));
-    }
     let own = &snapshot.project_workflows;
     let (moves, locked) = fitted(stored, own, next, &snapshot.plan_use.states, map)?;
-    if locked.is_empty() {
-        return Ok(moves);
+    if !locked.is_empty() {
+        return Err(reject(422, "workflow_locked", json!({ "types": locked })));
     }
-    Err(reject(422, "workflow_locked", json!({ "types": locked })))
+    unused(&moves, map)?;
+    Ok(moves)
 }
 
 /// Sets the scalar setting `key` (any but lanes, phases and links) of `next` to `value`,
@@ -724,7 +729,10 @@ impl WriteLogic for PlanLogic {
         let plan_use = &snapshot.plan_use;
         let to = match changed.contains(&"workflows") {
             true => check_workflows(snapshot, &next.workflows, &map)?,
-            false => Moves::new(),
+            false => {
+                unused(&Moves::new(), &map)?;
+                Moves::new()
+            }
         };
         for (path, edited, list, used) in [
             ("/lanes", &next.lanes, &stored.lanes, &plan_use.lanes),
