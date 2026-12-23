@@ -55,8 +55,8 @@ impl Registry {
     /// module's `on_change`, then their own-field changes on `draft`, then
     /// `validate` by every module and data schema on the final draft, then
     /// the index rows. The first refusal in that order wins. A plugin takes part when
-    /// the card's type lists it; one that guards every type, or whose workflow rule
-    /// applies to the write, also checks and validates the other cards.
+    /// the card's type lists it, or where its workflow rule applies to the write; one
+    /// that guards every type also checks and validates the other cards.
     pub fn run(
         &self,
         write: &Write<'_>,
@@ -81,10 +81,6 @@ impl Registry {
                 )));
             }
         }
-        let def = new.type_name.as_deref().and_then(|t| write.types.get(t));
-        let used = |m: &dyn CardModule| {
-            self.plugin(m.name()).is_none() || def.is_some_and(|d| d.uses(m.name()))
-        };
         // A stored rule that is misplaced, malformed or of a plugin that is gone must not
         // be skipped in silence, so a workflow that has one takes no status write.
         if write.op == Operation::Status
@@ -95,6 +91,13 @@ impl Registry {
                 write.workflow.name()
             )));
         }
+        let def = new.type_name.as_deref().and_then(|t| write.types.get(t));
+        let provided = def.map(|d| self.role_schemas(d)).unwrap_or_default();
+        let roles: Vec<&DataSchema> = write.data.iter().copied().chain(&provided).collect();
+        let before = draft.clone();
+        let candidate = context(write, &before, &old, &new, &roles);
+        let used =
+            |m: &dyn CardModule| self.plugin(m.name()).is_none() || candidate.lists(m.name());
         let rules = rules_for(write, &old, &new);
         let checking: Vec<(&dyn CardModule, Vec<&RuleDef>)> = self
             .modules()
@@ -107,10 +110,6 @@ impl Registry {
             .filter(|(m, rules)| used(*m) || m.every_type() || !rules.is_empty())
             .collect();
 
-        let provided = def.map(|d| self.role_schemas(d)).unwrap_or_default();
-        let roles: Vec<&DataSchema> = write.data.iter().copied().chain(&provided).collect();
-        let before = draft.clone();
-        let candidate = context(write, &before, &old, &new, &roles);
         for (module, rules) in &checking {
             let ctx = WriteContext { rules, ..candidate };
             module.check(&ctx).map_err(|r| self.refused(*module, r))?;
@@ -119,12 +118,22 @@ impl Registry {
 
         let records = write.workflow.has_state_rule(RECORD_DECISION);
         let mut asked = Vec::new();
-        for (module, rules) in checking.iter().filter(|(m, _)| used(*m)) {
+        for (module, rules) in &checking {
+            let used = used(*module);
+            if !used && rules.is_empty() {
+                continue;
+            }
             let ctx = WriteContext { rules, ..candidate };
             let effects = module
                 .on_change(&ctx)
                 .map_err(|r| self.refused(*module, r))?;
             for effect in effects {
+                if !used && matches!(effect, Effect::SetOwnFields(_)) {
+                    return Err(HookError::Bug(format!(
+                        "{} set its fields on a card whose type does not list it",
+                        module.name()
+                    )));
+                }
                 let decides = records && module.rules().contains(&RECORD_DECISION);
                 asked.push((*module, decides, effect));
             }

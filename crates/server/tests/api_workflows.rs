@@ -3,7 +3,9 @@
 mod common;
 
 use axum::http::StatusCode;
-use common::{SESSION, Server, moves, server};
+use cardplan_core::module::{CardModule, Effect, InboxKind, Reject, WriteContext};
+use cardplan_core::workflow::RuleDef;
+use common::{SESSION, Server, moves, server, server_with};
 use serde_json::{Value, json};
 
 const DEMO: &str = "/api/v1/workflows/demo";
@@ -388,4 +390,62 @@ async fn a_field_only_a_plan_adds_cannot_be_required() {
         (422, &json!("/transitions/1/rules/0/field")),
         "{err}"
     );
+}
+
+/// A plugin with a rule that asks the owner, whatever the card's type lists.
+struct Nudge;
+
+impl CardModule for Nudge {
+    fn name(&self) -> &'static str {
+        "nudge"
+    }
+    fn rules(&self) -> &'static [&'static str] {
+        &["nudge.owner"]
+    }
+    fn on_change(&self, ctx: &WriteContext<'_>) -> Result<Vec<Effect>, Reject> {
+        let ask = |_: &&RuleDef| Effect::AddInbox {
+            kind: InboxKind::Ask,
+            text: "From the plugin".into(),
+        };
+        Ok(ctx.rules.iter().map(ask).collect())
+    }
+}
+
+#[tokio::test]
+async fn a_move_adds_the_inbox_items_of_its_rules_and_of_a_plugins() {
+    let s = server_with(vec![Box::new(Nudge)]).await;
+    let mut flow = own("small");
+    flow["transitions"][1]["rules"] = json!([
+        {"rule": "add_inbox", "kind": "todo", "text": "Announce it"},
+        {"rule": "nudge.owner"},
+    ]);
+    let mut bad = flow.clone();
+    bad["transitions"][1]["rules"][0]["kind"] = json!("mail");
+    let (status, err) = post(&s, DEMO, "w0", bad).await;
+    let at = json!("/transitions/1/rules/0/kind");
+    assert_eq!((status, &err["detail"]["path"]), (422, &at), "{err}");
+    let (status, added) = post(&s, DEMO, "w1", flow).await;
+    assert_eq!(status, 201, "{added}");
+
+    let plan =
+        json!({"project": "demo", "slug": "p", "title": "P", "workflows": {"default": "small"}});
+    assert_eq!(post(&s, "/api/v1/plans", "w2", plan).await.0, 201);
+    let card = json!({"code": "S1", "title": "S", "fields": {"type": {"name": "code"}}});
+    let (status, answer) = post(&s, "/api/v1/plans/demo/p/cards", "c1", card).await;
+    assert_eq!(status, 201, "{answer}");
+    let done = json!({"to": "done", "ifVersion": {"workflow": 1}});
+    // Sent again, the write answers from its receipt and adds nothing.
+    for _ in 0..2 {
+        let (status, answer) = post(&s, "/api/v1/cards/demo/S1/status", "c2", done.clone()).await;
+        assert_eq!(status, 200, "{answer}");
+    }
+    let (_, inbox) = s.get("/api/v1/inbox", &s.owner).await;
+    let items: Vec<(&Value, &Value)> = (inbox["items"].as_array().unwrap().iter())
+        .filter(|i| i["card"]["ref"] == "demo/S1")
+        .map(|i| (&i["kind"], &i["text"]))
+        .collect();
+    assert_eq!(items.len(), 2, "{inbox}");
+    for item in [("todo", "Announce it"), ("ask", "From the plugin")] {
+        assert!(items.contains(&(&json!(item.0), &json!(item.1))), "{inbox}");
+    }
 }

@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 
 use cardplan_core::card::Card;
 use cardplan_core::module::{
-    Caller, CardModule, Effect, LinkGraph, RECORD_DECISION, REQUIRE_FIELD, RefReads, Registry,
-    RegistryError, Reject, RuleIssue, TypeConfig, WriteContext, Writer, missing_fields,
+    ADD_INBOX, Caller, CardModule, Effect, InboxKind, LinkGraph, RECORD_DECISION, REQUIRE_FIELD,
+    RefReads, Registry, RegistryError, Reject, RuleIssue, TypeConfig, WriteContext, Writer,
+    missing_fields,
 };
 use cardplan_core::status::{
     Auth, ClaimKeys, ImportedStatus, StatusDecision, StatusError, StatusInput, StatusRequest,
@@ -475,6 +476,85 @@ fn the_pr_workflows_need_a_pr_from_review_on_and_the_decide_one_a_note() {
     assert_eq!(result.unwrap_err().code(), "decision_empty");
 }
 
+// --- add_inbox ---
+
+fn inbox(kind: &str, text: &str) -> RuleDef {
+    rule(ADD_INBOX, json!({"kind": kind, "text": text}))
+}
+
+#[test]
+fn moving_there_adds_the_inbox_items_even_with_force_but_not_by_import() {
+    let mut both = on_state("review", inbox("ask", "Look at it")).to_def();
+    let mut all = both.transitions.iter_mut();
+    let step = all.find(|t| t.from == "doing" && t.to == "review").unwrap();
+    step.rules.push(inbox("todo", "Tell the team"));
+    let workflow = Workflow::new(both).unwrap();
+    let item = |kind, text: &str| Effect::AddInbox {
+        kind,
+        text: text.into(),
+    };
+    let ask = item(InboxKind::Ask, "Look at it");
+    let doing = card("doing", json!({}));
+
+    let request = StatusRequest {
+        todo: vec!["mine".into()],
+        ..to("review")
+    };
+    // The rules' items come before the write's own.
+    let decided = write(&workflow, &doing, &request).unwrap();
+    let told = item(InboxKind::Todo, "Tell the team");
+    let mine = item(InboxKind::Todo, "mine");
+    assert_eq!(decided.effects, [ask.clone(), told.clone(), mine]);
+
+    let decided = write(&workflow, &doing, &forced(to("review"))).unwrap();
+    assert_eq!(decided.effects, [ask.clone(), told]);
+    // Force comes by no transition of the workflow here, so only the state's rule holds.
+    let decided = write(&workflow, &card("todo", json!({})), &forced(to("review"))).unwrap();
+    assert_eq!(decided.effects, [ask]);
+
+    let note = StatusRequest {
+        note: Some("waiting".into()),
+        ..stay()
+    };
+    let stays = write(&workflow, &card("review", json!({})), &note).unwrap();
+    assert!(stays.effects.is_empty());
+    let imported = import_as(&workflow, &doing, "review", "").unwrap();
+    assert!(imported.effects.is_empty());
+}
+
+#[test]
+fn add_inbox_takes_a_kind_and_a_text_of_a_notes_length() {
+    let ok = on_state("review", inbox("todo", &"字".repeat(200)));
+    registry().check_rules(&ok).unwrap();
+    let text = "expected text of 1 to 200 characters";
+    for (settings, key, detail) in [
+        (json!({"text": "x"}), "kind", "expected todo or ask"),
+        (
+            json!({"kind": "note", "text": "x"}),
+            "kind",
+            "expected todo or ask",
+        ),
+        (json!({"kind": "ask"}), "text", text),
+        (json!({"kind": "ask", "text": "  "}), "text", text),
+        (
+            json!({"kind": "ask", "text": "x".repeat(201)}),
+            "text",
+            text,
+        ),
+        (
+            json!({"kind": "ask", "text": "x", "to": "owner"}),
+            "to",
+            "not a known setting",
+        ),
+    ] {
+        let workflow = on_state("review", rule(ADD_INBOX, settings));
+        assert_eq!(
+            issues(&registry(), &workflow),
+            [(format!("/states/2/rules/0/{key}"), detail.to_owned())]
+        );
+    }
+}
+
 // --- rules of plugins ---
 
 /// A plugin that provides `rules` and refuses every write one of them applies to.
@@ -525,6 +605,44 @@ fn a_plugin_sees_only_its_own_rules_for_the_write() {
     };
     assert_eq!(code("todo", "doing"), Ok(()));
     assert_eq!(code("doing", "review"), Err("guard.guarded"));
+}
+
+/// A plugin whose rule asks for `0`.
+struct Asks(Effect);
+
+impl CardModule for Asks {
+    fn name(&self) -> &'static str {
+        "asks"
+    }
+    fn rules(&self) -> &'static [&'static str] {
+        &["asks.tell"]
+    }
+    fn on_change(&self, _: &WriteContext<'_>) -> Result<Vec<Effect>, Reject> {
+        Ok(vec![self.0.clone()])
+    }
+}
+
+#[test]
+fn a_plugins_rule_takes_effect_on_a_card_whose_type_does_not_list_it() {
+    let workflow = on_state("review", rule("asks.tell", json!({})));
+    let run = |effect: &Effect, target: &str| {
+        let plugin = Box::new(Asks(effect.clone()));
+        let registry = Registry::new(vec![plugin], &[]).unwrap();
+        let card = card("doing", json!({}));
+        let forced = forced(to(target));
+        with_input(&workflow, &card, |i| decide(&registry, i, &forced)).map(|d| d.effects)
+    };
+    let tell = Effect::AddInbox {
+        kind: InboxKind::Ask,
+        text: "Look".into(),
+    };
+    assert_eq!(run(&tell, "review").unwrap(), std::slice::from_ref(&tell));
+    // No rule applies there, and the type does not list the plugin.
+    assert!(run(&tell, "todo").unwrap().is_empty());
+    // The card holds none of the plugin's fields.
+    let own = Effect::SetOwnFields(json!({"told": true}));
+    let refused = run(&own, "review");
+    assert!(matches!(refused, Err(StatusError::Bug(ref m)) if m.contains("does not list it")));
 }
 
 #[test]
