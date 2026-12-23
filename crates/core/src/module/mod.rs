@@ -33,6 +33,9 @@ pub const REQUIRE_FIELD: &str = "require_field";
 /// The workflow rule, on done states only, that turns a finished card's note into a plan
 /// decision and reopens it when the card leaves the done class.
 pub const RECORD_DECISION: &str = "record_decision";
+/// The workflow rule that adds an inbox item, of the setting `kind` (`todo` or `ask`) and
+/// with the setting `text`, when a card moves there. An import adds none.
+pub const ADD_INBOX: &str = "add_inbox";
 
 /// Where a workflow rule is written.
 #[derive(Debug, Clone, Copy)]
@@ -45,7 +48,8 @@ pub enum RulePlace<'a> {
 /// Modules are pure: no clock, no randomness and no I/O.
 ///
 /// The built-in modules serve every card. A plugin's write hooks run on the cards whose
-/// type lists it in `modules` (the type the write leaves the card with).
+/// type lists it in `modules` (the type the write leaves the card with), and where one
+/// of its workflow rules applies.
 pub trait CardModule: Send + Sync + 'static {
     /// The unique name; for a module with a schema, also its key in `fields`.
     fn name(&self) -> &'static str;
@@ -58,7 +62,7 @@ pub trait CardModule: Send + Sync + 'static {
     /// The modules whose fields or work this one builds on. A plugin's hooks run after those
     /// of the plugins it requires, and type settings that list it must list them too when they
     /// are written. Settings stored before the plugin came to require another are not
-    /// checked again, so its hooks may then run without the other's. So may the checks that
+    /// checked again, so its hooks may then run without the other's. So may the hooks that
     /// `every_type` or a workflow rule runs on a card whose type does not list it. Built-in
     /// modules are always there; a plugin may name them for the record.
     fn requires(&self) -> &'static [&'static str] {
@@ -82,21 +86,24 @@ pub trait CardModule: Send + Sync + 'static {
     /// settings that list it are refused when nothing in the type does. A data schema may
     /// still give a role up later, and settings stored before the plugin came to need a role
     /// are not checked again, so the role can be without a value then, as it can where
-    /// `every_type` or a workflow rule runs the checks on a card whose type does not list
+    /// `every_type` or a workflow rule runs its hooks on a card whose type does not list
     /// the plugin.
     fn needs(&self) -> &'static [&'static str] {
         &[]
     }
 
     /// Whether a plugin's `check` and `validate` also run on cards of types that do not
-    /// list it, to guard what other cards hold. `on_change` is not called there.
+    /// list it, to guard what other cards hold. `on_change` is not called there, unless
+    /// one of the module's rules applies.
     fn every_type(&self) -> bool {
         false
     }
 
     /// The workflow rules this module provides; a plugin's are named `<plugin>.<name>`.
-    /// `check` and `validate` run where one applies, though the card's type may not list
-    /// the plugin.
+    /// `check`, `on_change` and `validate` run where one applies, though the card's type
+    /// may not list the plugin. That type gives the card none of the plugin's fields: any
+    /// it holds were left behind and don't count, and setting them there is an error of the
+    /// plugin. See [`WriteContext::lists`].
     fn rules(&self) -> &'static [&'static str] {
         &[]
     }
@@ -468,6 +475,16 @@ impl<'a> WriteContext<'a> {
         card.roles(self.roles)
             .remove(&Role::parse(role)?)
             .map(whole)
+    }
+
+    /// Whether the card's type, as the write leaves it, lists the plugin `name`.
+    pub fn lists(&self, name: &str) -> bool {
+        let def = self
+            .new
+            .type_name
+            .as_deref()
+            .and_then(|t| self.types.get(t));
+        def.is_some_and(|d| d.uses(name))
     }
 
     /// Whether the write moves the card to another state.

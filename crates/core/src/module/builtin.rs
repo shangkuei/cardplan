@@ -3,8 +3,9 @@ use serde_json::Value;
 use super::links::Links;
 use super::schema::{AUDIT, CODE, LIFECYCLE, PLAN, TYPE, WORKFLOW};
 use super::{
-    CardModule, Effect, ModuleSchema, Operation, RECORD_DECISION, REQUIRE_FIELD, ReadSpec, Reject,
-    RulePlace, SettingsIssue, Source, WriteContext, builtin_schema, known_settings, valid_name,
+    ADD_INBOX, CardModule, Effect, InboxKind, ModuleSchema, NOTE_MAX_LENGTH, Operation,
+    RECORD_DECISION, REQUIRE_FIELD, ReadSpec, Reject, RulePlace, SettingsIssue, Source,
+    WriteContext, builtin_schema, known_settings, valid_name,
 };
 use crate::card::{Card, valid_code};
 use crate::schema::{CODE_KEY, RESERVED_NAMES};
@@ -27,6 +28,9 @@ pub(super) fn modules() -> Vec<Box<dyn CardModule>> {
 /// The settings of `require_field`.
 const FIELD: &str = "field";
 const THIS_WRITE: &str = "this_write";
+/// The settings of `add_inbox`.
+const KIND: &str = "kind";
+const TEXT: &str = "text";
 /// The card fields a status write can send, as `<schema>.<field>`.
 pub(crate) const PR_FIELD: &str = "workflow.pr";
 pub(crate) const NOTE_FIELD: &str = "workflow.note";
@@ -160,7 +164,7 @@ impl CardModule for WorkflowModule {
         Some(&WORKFLOW)
     }
     fn rules(&self) -> &'static [&'static str] {
-        &[REQUIRE_FIELD]
+        &[REQUIRE_FIELD, ADD_INBOX]
     }
     fn check_rule(
         &self,
@@ -168,6 +172,9 @@ impl CardModule for WorkflowModule {
         _: RulePlace<'_>,
         _: &Workflow,
     ) -> Result<(), SettingsIssue> {
+        if rule.rule == ADD_INBOX {
+            return inbox_item(rule).map(|_| ());
+        }
         known_settings(&rule.settings, &[FIELD, THIS_WRITE])?;
         let field = match rule.settings.get(FIELD).and_then(Value::as_str) {
             Some(field) if can_require(field) => field,
@@ -182,6 +189,42 @@ impl CardModule for WorkflowModule {
     }
     fn check(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {
         require_fields(ctx)
+    }
+    fn on_change(&self, ctx: &WriteContext<'_>) -> Result<Vec<Effect>, Reject> {
+        if !ctx.moves() || ctx.source == Source::Import {
+            return Ok(vec![]);
+        }
+        let rules = ctx.rules.iter().filter(|r| r.rule == ADD_INBOX);
+        // The settings were checked before any hook ran.
+        Ok(rules.filter_map(|r| inbox_item(r).ok()).collect())
+    }
+}
+
+/// The inbox item an `add_inbox` rule asks for: as a status write's own, its text is not
+/// blank and no longer than a note.
+fn inbox_item(rule: &RuleDef) -> Result<Effect, SettingsIssue> {
+    known_settings(&rule.settings, &[KIND, TEXT])?;
+    let setting = |key| rule.settings.get(key).and_then(Value::as_str);
+    let kind = match setting(KIND) {
+        Some("todo") => InboxKind::Todo,
+        Some("ask") => InboxKind::Ask,
+        _ => {
+            return Err(SettingsIssue {
+                key: KIND.into(),
+                detail: "expected todo or ask".into(),
+            });
+        }
+    };
+    let fits = |t: &&str| !t.trim().is_empty() && t.chars().count() as u64 <= NOTE_MAX_LENGTH;
+    match setting(TEXT).filter(fits) {
+        Some(text) => Ok(Effect::AddInbox {
+            kind,
+            text: text.into(),
+        }),
+        None => Err(SettingsIssue {
+            key: TEXT.into(),
+            detail: format!("expected text of 1 to {NOTE_MAX_LENGTH} characters"),
+        }),
     }
 }
 
