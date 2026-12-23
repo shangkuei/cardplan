@@ -5,6 +5,7 @@ use super::{
     StoreError, WorkflowNames,
 };
 use serde_json::Value;
+use std::fmt;
 use std::future::Future;
 
 /// Who sends a write.
@@ -593,7 +594,7 @@ pub enum Change {
         /// Display name.
         actor: String,
         /// SHA-256 of the secret.
-        hash: Vec<u8>,
+        hash: TokenHash,
         /// `owner` or `session`.
         scope: String,
         /// Expiry, UTC with milliseconds.
@@ -825,8 +826,45 @@ pub trait WriteLogic: Send + Sync {
     fn decide(&self, snapshot: &Snapshot, request: &WriteRequest) -> Result<Decision, Reject>;
 }
 
-/// A stored receipt, returned on replay.
-#[derive(Clone, Debug, PartialEq)]
+/// The response key that carries a new token's secret. Receipts never store it.
+pub const TOKEN_KEY: &str = "token";
+
+/// The response key that carries a claim id. Receipts never store it.
+pub const CLAIM_KEY: &str = "claimId";
+
+/// What `Debug` shows in place of a secret.
+const REDACTED: &str = "<redacted>";
+
+/// SHA-256 of a token's secret. `Debug` leaves it out.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TokenHash(pub Vec<u8>);
+
+impl From<Vec<u8>> for TokenHash {
+    fn from(hash: Vec<u8>) -> Self {
+        Self(hash)
+    }
+}
+
+impl fmt::Debug for TokenHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "TokenHash({REDACTED})")
+    }
+}
+
+/// `response` as `Debug` may show it: without the secrets the app layer adds at the top
+/// level under [`TOKEN_KEY`] and [`CLAIM_KEY`].
+fn redacted(response: &Value) -> Value {
+    let mut shown = response.clone();
+    for key in [TOKEN_KEY, CLAIM_KEY] {
+        if let Some(secret) = shown.get_mut(key) {
+            *secret = Value::from(REDACTED);
+        }
+    }
+    shown
+}
+
+/// A stored receipt, returned on replay. `Debug` leaves out a claim id in the response.
+#[derive(Clone, PartialEq)]
 pub struct Receipt {
     /// Original status.
     pub status: u16,
@@ -834,6 +872,21 @@ pub struct Receipt {
     pub response: Value,
     /// Hash of the claim issued by the original write.
     pub claim_hash: Option<Vec<u8>>,
+}
+
+impl fmt::Debug for Receipt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            status,
+            response,
+            claim_hash,
+        } = self;
+        f.debug_struct("Receipt")
+            .field("status", status)
+            .field("response", &redacted(response))
+            .field("claim_hash", claim_hash)
+            .finish()
+    }
 }
 
 /// A unique key a write ran into.
@@ -940,8 +993,8 @@ impl Rejection {
     }
 }
 
-/// The result of one write attempt.
-#[derive(Clone, Debug, PartialEq)]
+/// The result of one write attempt. `Debug` leaves out the secrets in a response.
+#[derive(Clone, PartialEq)]
 pub enum Outcome {
     /// Committed.
     Applied {
@@ -960,6 +1013,28 @@ pub enum Outcome {
     Rejected(Rejection),
     /// The store could not apply the write safely; call again. SQLite never returns it.
     Retry,
+}
+
+impl fmt::Debug for Outcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Applied {
+                status,
+                response,
+                claim_hash,
+                events,
+            } => f
+                .debug_struct("Applied")
+                .field("status", status)
+                .field("response", &redacted(response))
+                .field("claim_hash", claim_hash)
+                .field("events", events)
+                .finish(),
+            Self::Replayed(receipt) => f.debug_tuple("Replayed").field(receipt).finish(),
+            Self::Rejected(rejection) => f.debug_tuple("Rejected").field(rejection).finish(),
+            Self::Retry => f.write_str("Retry"),
+        }
+    }
 }
 
 /// The store side of business writes. Callers go through the app's write path, which
