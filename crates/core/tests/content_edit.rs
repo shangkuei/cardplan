@@ -6,7 +6,7 @@ use cardplan_core::content::{
 };
 use cardplan_core::error::Error;
 use cardplan_core::module::{
-    Caller, Edge, LinkEnd, LinkGraph, LinkKind, PlanSettings, RECORD_DECISION, Registry,
+    Caller, Edge, LinkEnd, LinkGraph, LinkKind, PlanSettings, RECORD_DECISION, RefReads, Registry,
     TypeConfig, Writer,
 };
 use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
@@ -157,6 +157,7 @@ impl World {
             decisions: None,
             groups: None,
             links: &self.links,
+            refs: &RefReads::default(),
             schemas: &self.schemas,
             decision_history: self.history,
             merge_target,

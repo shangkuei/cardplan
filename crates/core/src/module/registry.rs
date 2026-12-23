@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     Behaviour, CardModule, ModuleType, Operation, ReadSpec, RulePlace, SettingsIssue, builtin,
@@ -47,6 +47,9 @@ pub enum RegistryError {
     BadField { module: String, field: String },
     /// A plugin that asks for a read of the link graph.
     LinkRead(String),
+    /// A plugin that asks to follow card references at a path that is not a card reference
+    /// field of its own, listed in its index paths.
+    RefRead { module: String, path: String },
     /// A plugin whose schema carries no version: its data could not be edited.
     Unversioned(String),
 }
@@ -172,8 +175,24 @@ impl Registry {
                 }
             }
             let asked = Operation::ALL.iter().flat_map(|op| plugin.reads(*op));
-            if asked.into_iter().any(ReadSpec::is_link_graph) {
+            let asked: Vec<ReadSpec> = asked.collect();
+            if asked.iter().any(|spec| spec.is_link_graph()) {
                 errors.push(RegistryError::LinkRead(name.into()));
+            }
+            let is_ref = |path: &str| {
+                let field = path.strip_prefix(&prefix);
+                let fields = plugin.schema().map(|s| s.fields).unwrap_or_default();
+                plugin.index_paths().contains(&path)
+                    && fields
+                        .iter()
+                        .any(|f| Some(f.name) == field && f.ty == ModuleType::CardRef)
+            };
+            let paths: BTreeSet<&str> = asked.iter().filter_map(|s| s.ref_path()).collect();
+            for path in paths.into_iter().filter(|p| !is_ref(p)) {
+                errors.push(RegistryError::RefRead {
+                    module: name.into(),
+                    path: path.into(),
+                });
             }
             modules.push(plugin);
         }

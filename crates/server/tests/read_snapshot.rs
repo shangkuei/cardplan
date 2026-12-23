@@ -158,7 +158,8 @@ async fn a_single_card_read_is_one_state_when_a_write_lands_between_its_queries(
     let s = server().await;
     let read = Interleaving::new(&s.store, "card", RETITLE_AND_LINK).await;
     let owner = token::authenticate(&read, &s.owner).await.unwrap().unwrap();
-    let got = card::card(&read, &owner, "demo", "A1")
+    let registry = Registry::new(vec![], &[]).unwrap();
+    let got = card::card(&read, &registry, &owner, "demo", "A1")
         .await
         .unwrap()
         .unwrap();

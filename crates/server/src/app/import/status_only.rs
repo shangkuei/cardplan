@@ -2,6 +2,7 @@
 //! of a plan's cards from an artifact snapshot, written into cards that are untouched.
 
 use super::super::hooks::{decisions_of, groups_of, reads_decisions, reads_groups, writer_of};
+use super::super::refs;
 use super::super::schema::undefined_refusal;
 use super::super::status::{
     bug, card_of, data_schemas, end_of, error_detail, field_invalid, indexed_paths, types_of,
@@ -206,6 +207,22 @@ impl StatusOnly<'_> {
         };
         let decisions = decisions_of(snapshot);
         let groups = groups_of(snapshot);
+        let mut references = refs::Graph::new(
+            self.registry,
+            &[Operation::Status],
+            &rows,
+            &snapshot.cards.iter().collect::<Vec<_>>(),
+            &BTreeMap::new(),
+        );
+        // Each card is checked with the others in their source states. One the workflow
+        // lacks refuses its own card below.
+        for card in &plan.cards {
+            if let Some(to) = card.state.as_deref() {
+                let head = &heads[card.code.as_str()];
+                let workflow = workflows.of(Some(&head.type_name));
+                references.moves(head.id, to, workflow.class_of(to));
+            }
+        }
         let mut changes = Vec::new();
         let mut refusals = Vec::new();
         let (mut written, mut events) = (0, 0_usize);
@@ -250,6 +267,7 @@ impl StatusOnly<'_> {
                 workflow: workflows.of(Some(&head.type_name)),
                 types: &types,
                 links: &links,
+                refs: &references.answers(head.id),
                 plan: Some(&settings),
                 decisions: decisions.as_deref(),
                 groups: groups.as_deref(),
@@ -403,7 +421,11 @@ fn detail(error: &StatusError, snapshot: &Snapshot) -> Value {
                 .iter()
                 .map(|c| json!({"ref": code(c.card), "state": c.state, "kind": c.kind.as_str()}))
                 .collect();
-            json!({"code": r.code, "message": r.detail, "cards": cards})
+            let mut out = json!({"code": r.code, "message": r.detail, "cards": cards});
+            if !r.path.is_empty() {
+                out["path"] = r.path.iter().map(|id| code(*id)).collect();
+            }
+            out
         }
         _ => Value::Null,
     }

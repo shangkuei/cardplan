@@ -41,7 +41,7 @@ pub async fn prime<S: ReadStore>(
         mut others,
         blocked,
         bad_source,
-    } = around(store, &head, &rows).await?;
+    } = around(store, registry, &head, &rows).await?;
     // The start targets of the cards this one blocks, to tell which it unlocks.
     let sources: Vec<CardHead> = blocked
         .iter()
@@ -56,7 +56,8 @@ pub async fn prime<S: ReadStore>(
     for other in store.cards_by_ids(head.project_id, &wanted).await? {
         others.insert(other.id, other);
     }
-    let (ready, out) = card_json(&head, &others, readable, true).map_err(internal)?;
+    let (ready, out) =
+        card_json(&head, &others, readable, true, Some(registry)).map_err(internal)?;
     let types = types_of(&rows, Some(head.plan_id));
     let def = types
         .as_ref()

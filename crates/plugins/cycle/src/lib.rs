@@ -85,8 +85,8 @@ fn key_of(card: &Card) -> Option<&str> {
 mod tests {
     use super::*;
     use cardplan_core::module::{
-        Caller, Group, HookError, LinkGraph, PlanSettings, Registry, Source, TypeConfig, Write,
-        Writer,
+        Caller, Group, HookError, LinkGraph, PlanSettings, RefReads, Registry, Source, TypeConfig,
+        Write, Writer,
     };
     use cardplan_core::workflow::Workflow;
     use serde_json::json;
@@ -146,6 +146,7 @@ mod tests {
             decisions: None,
             groups: Some(&groups),
             links: Some(&LinkGraph::default()),
+            refs: &RefReads::default(),
         };
         let registry = Registry::new(vec![Box::new(Cycle)], &[]).unwrap();
         match registry.run(&write, card(new), || Ok(())) {

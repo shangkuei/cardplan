@@ -18,6 +18,7 @@ mod plan_rows;
 pub mod plugins;
 pub mod prime;
 pub mod project;
+mod refs;
 pub mod reservation;
 pub mod schema;
 pub mod secret;
