@@ -18,6 +18,76 @@ impl CardModule for Plugin {
     }
 }
 
+/// A plugin that requires others.
+struct Needs(&'static str, &'static [&'static str]);
+
+impl CardModule for Needs {
+    fn name(&self) -> &'static str {
+        self.0
+    }
+    fn requires(&self) -> &'static [&'static str] {
+        self.1
+    }
+}
+
+fn needing(plugins: &[(&'static str, &'static [&'static str])]) -> Vec<Box<dyn CardModule>> {
+    let boxed = |p: &(&'static str, _)| -> Box<dyn CardModule> { Box::new(Needs(p.0, p.1)) };
+    plugins.iter().map(boxed).collect()
+}
+
+#[test]
+fn a_required_plugin_comes_before_the_ones_that_require_it() {
+    let plugins = needing(&[
+        ("alpha", &["zeta", "links"]),
+        ("beta", &[]),
+        ("gamma", &["alpha"]),
+        ("zeta", &["code"]),
+    ]);
+    let registry = Registry::new(plugins, &[]).unwrap();
+    assert_eq!(registry.plugin_names(), ["beta", "zeta", "alpha", "gamma"]);
+}
+
+#[test]
+fn refuses_a_required_module_that_is_missing() {
+    let missing = |module: &str, requires: &str| RegistryError::RequirementMissing {
+        module: module.into(),
+        requires: requires.into(),
+    };
+    let plugins = needing(&[("alpha", &["beta", "nope"]), ("beta", &["none"])]);
+    let err = Registry::new(plugins, &[]).err().unwrap();
+    assert_eq!(err, [missing("alpha", "nope"), missing("beta", "none")]);
+}
+
+#[test]
+fn refuses_requirements_that_form_a_cycle() {
+    // `delta` and `echo` only touch the cycle.
+    let plugins = needing(&[
+        ("alpha", &["beta"]),
+        ("beta", &["charlie", "echo"]),
+        ("charlie", &["alpha"]),
+        ("delta", &["alpha"]),
+        ("echo", &[]),
+    ]);
+    let err = Registry::new(plugins, &[]).err().unwrap();
+    let cycle = ["alpha", "beta", "charlie"].map(str::to_owned).to_vec();
+    assert_eq!(err, [RegistryError::RequirementCycle(cycle)]);
+    // Two circles, and `middle`, which only leads from one to the other.
+    let plugins = needing(&[
+        ("a", &["b"]),
+        ("b", &["a"]),
+        ("middle", &["a"]),
+        ("x", &["middle", "y"]),
+        ("y", &["x"]),
+    ]);
+    let err = Registry::new(plugins, &[]).err().unwrap();
+    let circle = |a: &str, b: &str| RegistryError::RequirementCycle(vec![a.into(), b.into()]);
+    assert_eq!(err, [circle("a", "b"), circle("x", "y")]);
+    let err = Registry::new(needing(&[("alpha", &["alpha"])]), &[])
+        .err()
+        .unwrap();
+    assert_eq!(err, [RegistryError::RequirementCycle(vec!["alpha".into()])]);
+}
+
 fn plugin(name: &'static str) -> Box<dyn CardModule> {
     Box::new(Plugin {
         name,

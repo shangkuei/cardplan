@@ -52,6 +52,16 @@ pub trait CardModule: Send + Sync + 'static {
         None
     }
 
+    /// The modules whose fields or work this one builds on. A plugin's hooks run after those
+    /// of the plugins it requires, and type settings that list it must list them too when they
+    /// are written. Settings stored before the plugin came to require another are not
+    /// checked again, so its hooks may then run without the other's. So may the checks that
+    /// `every_type` or a workflow rule runs on a card whose type does not list it. Built-in
+    /// modules are always there; a plugin may name them for the record.
+    fn requires(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// Whether a plugin's `check` and `validate` also run on cards of types that do not
     /// list it, to guard what other cards hold. `on_change` is not called there.
     fn every_type(&self) -> bool {
