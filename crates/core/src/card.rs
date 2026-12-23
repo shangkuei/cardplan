@@ -196,7 +196,8 @@ impl Card {
 
 impl Card {
     /// The values of the role-tagged fields in `schemas`: the schemas the
-    /// card's type applies, already checked with `check_type_roles`. A role
+    /// card's type applies, then those of its modules, already
+    /// checked with [`crate::module::Registry::check_role_providers`]. A role
     /// belongs to the first schema that declares it, even when the card has
     /// no value there. Empty strings, empty arrays and `null` count as no
     /// value, and tombstones count as absent.

@@ -80,7 +80,9 @@ pub trait CardModule: Send + Sync + 'static {
     /// The roles a plugin reads with [`WriteContext::role`], whoever provides them. Type
     /// settings that list it are refused when nothing in the type does. A data schema may
     /// still give a role up later, and settings stored before the plugin came to need a role
-    /// are not checked again, so the role can be without a value then.
+    /// are not checked again, so the role can be without a value then, as it can where
+    /// `every_type` or a workflow rule runs the checks on a card whose type does not list
+    /// the plugin.
     fn needs(&self) -> &'static [&'static str] {
         &[]
     }
@@ -431,6 +433,20 @@ pub struct WriteContext<'a> {
     pub refs: &'a RefReads,
 }
 
+/// `value` with its whole floats as integers, where they fit.
+fn whole(value: Value) -> Value {
+    match value {
+        Value::Array(items) => items.into_iter().map(whole).collect(),
+        Value::Number(ref n) if n.is_f64() => match n.as_f64() {
+            Some(f) if f.fract() == 0.0 && f >= -(2f64.powi(63)) && f < 2f64.powi(63) => {
+                Value::from(f as i64)
+            }
+            _ => value,
+        },
+        _ => value,
+    }
+}
+
 impl<'a> WriteContext<'a> {
     /// Whether the stored card was in a done state.
     pub fn was_done(&self) -> bool {
@@ -445,9 +461,12 @@ impl<'a> WriteContext<'a> {
     /// The value `card` (this write's `stored` or `card`) has for `role`, whichever field
     /// of its new type provides it, so `stored` may show no value when the write changes
     /// the type. `None` when that is empty, when nothing provides the role, and for a name
-    /// that is no role.
+    /// that is no role. Whole numbers come as integers, however they are stored (`9.0` as
+    /// `9`), so `as_i64` reads any that fits.
     pub fn role(&self, card: &Card, role: &str) -> Option<Value> {
-        card.roles(self.roles).remove(&Role::parse(role)?)
+        card.roles(self.roles)
+            .remove(&Role::parse(role)?)
+            .map(whole)
     }
 
     /// Whether the write moves the card to another state.

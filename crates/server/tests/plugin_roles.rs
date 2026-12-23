@@ -186,11 +186,15 @@ async fn a_data_schema_field_provides_a_plugins_role() {
     });
     let both = put(&s, TYPES, "t2", types(json!(["cap", "points"])), 2).await;
     assert_eq!(both, refused(twice));
-    let edit = json!({"fields": {"extra": {"model": "m1", "days": 9}}, "ifVersion": {"extra": 1}});
-    let (_, answer) = s
-        .send("PATCH", CARD, Some(&s.owner), Some("e1"), Some(edit))
-        .await;
-    assert_eq!(answer["code"], "cap.too_big", "{answer}");
+    // A data schema also takes a whole number written as `9.0`.
+    for (key, days) in [("e1", json!(9)), ("e2", json!(9.0))] {
+        let edit =
+            json!({"fields": {"extra": {"model": "m1", "days": days}}, "ifVersion": {"extra": 1}});
+        let (_, answer) = s
+            .send("PATCH", CARD, Some(&s.owner), Some(key), Some(edit))
+            .await;
+        assert_eq!(answer["code"], "cap.too_big", "{answer}");
+    }
 
     assert_eq!(put_days(EXTRA, "d4", "integer", None, 2).await, OK);
     // Until then no write of the type settings passes, even one that changes neither list.
@@ -205,6 +209,25 @@ async fn a_data_schema_field_provides_a_plugins_role() {
     // Nor may the schema take the role back while the module has it.
     let (status, issues) = put_days(EXTRA, "d5", "integer", Some("cap.size"), 3).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(issues[0]["reason"], "duplicate_role", "{issues}");
+}
+
+#[tokio::test]
+async fn unchanged_lists_keep_a_role_that_a_schema_and_a_module_provide() {
+    let s = sized().await;
+    for sql in [
+        r#"UPDATE schema_def SET body = '{"properties": {"model": {"type": "string"},
+             "days": {"type": "integer", "x-role": "cap.size"}}}' WHERE name = 'extra'"#,
+        r#"UPDATE schema_def SET body = '{"types": {"code": {"schemas": ["extra"],
+             "modules": ["cap", "points"]}, "op": {}}}' WHERE name = 'type'"#,
+    ] {
+        s.sql(sql).await;
+    }
+    let mut same = types(json!(["cap", "points"]));
+    same["types"]["code"]["preamble"] = json!("preamble");
+    assert_eq!(put(&s, TYPES, "t1", same, 1).await, OK);
+    // Another list is checked again.
+    let (_, issues) = put(&s, TYPES, "t2", types(json!(["points", "cap"])), 2).await;
     assert_eq!(issues[0]["reason"], "duplicate_role", "{issues}");
 }
 

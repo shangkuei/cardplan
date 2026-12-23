@@ -174,7 +174,7 @@ impl DataSchema {
 /// Checks a project layer change against its old version (`None` for a new
 /// schema) and against every plan's extension of it. Whether each role is
 /// still used once per type is the caller's check, with
-/// [`check_type_roles`](super::check_type_roles).
+/// [`Registry::check_role_providers`](crate::module::Registry::check_role_providers).
 pub fn check_project_change(
     name: &str,
     old: Option<&SchemaDef>,

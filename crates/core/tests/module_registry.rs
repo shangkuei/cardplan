@@ -430,6 +430,13 @@ static SIZES: ModuleSchema = ModuleSchema {
             server_managed: false,
             max_length: None,
         },
+        ModuleField {
+            name: "card",
+            ty: ModuleType::CardRef,
+            nullable: true,
+            server_managed: false,
+            max_length: None,
+        },
     ],
 };
 
@@ -510,6 +517,7 @@ fn checks_the_roles_a_plugin_defines_provides_and_needs() {
         &[
             ("sizes.size", "text"),
             ("sizes.size", "gone"),
+            ("sizes.size", "card"),
             ("summary", "days"),
         ],
         &[],
@@ -519,6 +527,7 @@ fn checks_the_roles_a_plugin_defines_provides_and_needs() {
         [
             not_a_field("sizes.size", "text"),
             not_a_field("sizes.size", "gone"),
+            not_a_field("sizes.size", "card"),
             not_a_field("summary", "days")
         ]
     );
