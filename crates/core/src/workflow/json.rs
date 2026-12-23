@@ -74,6 +74,18 @@ fn rule(value: &Value, path: &str) -> Result<RuleDef, WorkflowIssue> {
     }
 }
 
+/// The rules at `path`, none of them twice.
+fn rule_list(map: &Object, path: &str) -> Result<Vec<RuleDef>, WorkflowIssue> {
+    let rules = list(map, path, "rules", false, rule)?;
+    match (1..rules.len()).find(|i| rules[..*i].contains(&rules[*i])) {
+        Some(i) => issue(
+            &format!("{path}/rules/{i}"),
+            WorkflowError::DuplicateRule(rules[i].rule.clone()).to_string(),
+        ),
+        None => Ok(rules),
+    }
+}
+
 fn state(value: &Value, path: &str) -> Result<StateDef, WorkflowIssue> {
     let map = object(value, path, &["key", "label", "class", "rules"])?;
     let key = text(map, path, "key")?;
@@ -92,7 +104,7 @@ fn state(value: &Value, path: &str) -> Result<StateDef, WorkflowIssue> {
         key,
         label: text(map, path, "label")?,
         class,
-        rules: list(map, path, "rules", false, rule)?,
+        rules: rule_list(map, path)?,
     })
 }
 
@@ -116,7 +128,7 @@ fn transition(value: &Value, path: &str) -> Result<TransitionDef, WorkflowIssue>
         from: text(map, path, "from")?,
         to: text(map, path, "to")?,
         by,
-        rules: list(map, path, "rules", false, rule)?,
+        rules: rule_list(map, path)?,
     })
 }
 

@@ -346,6 +346,10 @@ async fn prime_offers_no_way_back_from_done_under_a_closed_parent() {
         w.status("R1", "todo", false).await,
         "hierarchy.parent_closed",
     );
+    ok(w.file("P1", "unarchive").await);
+    assert_eq!(next().await, json!(["todo", "shipped"]));
+    ok(w.merge("P1", json!("A1")).await);
+    assert_eq!(next().await, json!(["shipped"]));
     ok(w.status("R1", "shipped", false).await);
 }
 

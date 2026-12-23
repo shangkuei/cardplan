@@ -155,6 +155,15 @@ async fn a_bad_workflow_is_refused_where_it_is_wrong() {
             with(field, json!("nope.model")),
             "/transitions/1/rules/0/field",
         ),
+        (
+            with(
+                "/transitions/1/rules",
+                json!([{"rule": "require_field", "field": "workflow.pr"},
+                       {"rule": "require_field", "field": "extra.model"},
+                       {"rule": "require_field", "field": "workflow.pr"}]),
+            ),
+            "/transitions/1/rules/2",
+        ),
         (with("/states", json!(vec![json!({}); 51])), "/states"),
         (
             with("/transitions", json!(vec![json!({}); 201])),
