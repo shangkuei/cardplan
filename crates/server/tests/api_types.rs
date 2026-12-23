@@ -418,8 +418,8 @@ async fn plan_types_with_cards_keep_their_rules() {
     assert_eq!(status, StatusCode::CREATED);
     // An archived card of the plan type, linked to a `code` card.
     s.sql(
-        r#"INSERT INTO card (id, code, title, fields) VALUES
-             (3, 'P1', 'P1', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1},
+        r#"INSERT INTO card (id, title, fields) VALUES
+             (3, 'P1', '{"code": {"_v": 1, "value": "P1"}, "plan": {"_v": 1, "project_id": 1, "plan_id": 1},
                "type": {"_v": 1, "name": "pt"}, "workflow": {"_v": 1, "state": "todo"},
                "lifecycle": {"_v": 1, "archived_at": "2026-12-10T08:00:00.000Z"},
                "links": {"_v": 1, "items": [{"kind": "finish", "to": 1}]},
@@ -502,8 +502,8 @@ async fn schemas_are_judged_where_the_cards_are() {
     )
     .await;
     s.sql(
-        r#"INSERT INTO card (id, code, title, fields) VALUES
-             (3, 'O1', 'O1', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1},
+        r#"INSERT INTO card (id, title, fields) VALUES
+             (3, 'O1', '{"code": {"_v": 1, "value": "O1"}, "plan": {"_v": 1, "project_id": 1, "plan_id": 1},
                "type": {"_v": 1, "name": "op"}, "workflow": {"_v": 1, "state": "todo"},
                "lifecycle": {"_v": 1}, "links": {"_v": 1, "items": []},
                "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}')"#,
@@ -573,8 +573,8 @@ async fn more_refusals_name_their_scope() {
 
     // Plan-layer refusals name the plan.
     s.sql(
-        r#"INSERT INTO card (id, code, title, fields) VALUES
-             (3, 'X1', 'X1', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1},
+        r#"INSERT INTO card (id, title, fields) VALUES
+             (3, 'X1', '{"code": {"_v": 1, "value": "X1"}, "plan": {"_v": 1, "project_id": 1, "plan_id": 1},
                "type": {"_v": 1, "name": "x"}, "workflow": {"_v": 1, "state": "todo"},
                "lifecycle": {"_v": 1}, "links": {"_v": 1, "items": []},
                "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}')"#,

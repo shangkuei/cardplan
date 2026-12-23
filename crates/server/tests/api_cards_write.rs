@@ -16,8 +16,8 @@ async fn setup() -> Server {
         "INSERT INTO phase (plan_id, key, title, ord) VALUES (1, 'f1', 'F1', 1)",
         r#"UPDATE schema_def SET body = '{"properties": {"model": {"type": "string", "x-indexed": true}}}'
            WHERE name = 'extra'"#,
-        r#"INSERT INTO card (id, code, title, fields) VALUES
-             (7, 'Z1', 'Z1', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1},
+        r#"INSERT INTO card (id, title, fields) VALUES
+             (7, 'Z1', '{"code": {"_v": 1, "value": "Z1"}, "plan": {"_v": 1, "project_id": 1, "plan_id": 1},
                "type": {"_v": 1, "name": "op"}, "workflow": {"_v": 1, "state": "todo"},
                "lifecycle": {"_v": 2, "archived_at": "2026-12-10T09:00:00.000Z"},
                "links": {"_v": 1, "items": []},
@@ -248,6 +248,11 @@ async fn bad_bodies_are_refused_at_their_path() {
             "/fields/lifecycle",
         ),
         (field("audit", json!({})), "field_invalid", "/fields/audit"),
+        (
+            field("code", json!({"value": "N9"})),
+            "field_invalid",
+            "/fields/code",
+        ),
         (
             field("plan", json!({"plan_id": 2})),
             "field_invalid",

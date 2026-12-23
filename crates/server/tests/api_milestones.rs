@@ -177,8 +177,8 @@ async fn bad_bodies_are_refused() {
     // A card of another project is no card of this one.
     exec(
         &s,
-        r#"INSERT INTO card (id, code, title, fields) VALUES (3, 'X1', 'X1',
-             '{"plan": {"_v": 1, "project_id": 2, "plan_id": 3}, "type": {"_v": 1, "name": "code"},
+        r#"INSERT INTO card (id, title, fields) VALUES (3, 'X1',
+             '{"code": {"_v": 1, "value": "X1"}, "plan": {"_v": 1, "project_id": 2, "plan_id": 3}, "type": {"_v": 1, "name": "code"},
                "workflow": {"_v": 1, "state": "todo"}, "lifecycle": {"_v": 1},
                "links": {"_v": 1, "items": []},
                "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}')"#,
@@ -419,8 +419,8 @@ async fn an_edit_without_cards_leaves_the_stored_cards_alone() {
     // A stored card row the write path would refuse to insert today.
     exec(
         &s,
-        r#"INSERT INTO card (id, code, title, fields) VALUES (3, 'X1', 'X1',
-             '{"plan": {"_v": 1, "project_id": 2, "plan_id": 3}, "type": {"_v": 1, "name": "code"},
+        r#"INSERT INTO card (id, title, fields) VALUES (3, 'X1',
+             '{"code": {"_v": 1, "value": "X1"}, "plan": {"_v": 1, "project_id": 2, "plan_id": 3}, "type": {"_v": 1, "name": "code"},
                "workflow": {"_v": 1, "state": "todo"}, "lifecycle": {"_v": 1},
                "links": {"_v": 1, "items": []},
                "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}')"#,

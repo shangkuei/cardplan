@@ -1039,3 +1039,21 @@ fn a_plugin_runs_only_on_cards_whose_type_lists_it() {
     let held = Some(json!({"_v": 1, "count": 1}));
     assert_eq!(run("bare", true, held), (guard("saw:1"), Some(json!(1)), 0));
 }
+
+#[test]
+fn a_write_of_a_stored_card_cannot_change_its_code() {
+    let old = card("op", "todo", None, None);
+    for op in [Operation::Status, Operation::Content, Operation::Links] {
+        let mut new = old.clone();
+        new.fields["code"]["value"] = json!("C8");
+        let case = Case {
+            op,
+            plan: Some(PlanSettings::default()),
+            ..Case::status()
+        };
+        match case.run(&old, new) {
+            Err(HookError::Reject(r)) => assert_eq!(r.module, "code", "{op:?}"),
+            other => panic!("{op:?}: {other:?}"),
+        }
+    }
+}

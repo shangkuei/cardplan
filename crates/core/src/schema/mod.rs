@@ -20,9 +20,14 @@ pub const TITLE_KEY: &str = "title";
 /// The built-in schema the store fills on each write; it has no version.
 pub const AUDIT_KEY: &str = "audit";
 
+/// The built-in schema that holds the card's code. It is written once, when the card is
+/// made, so writes never name its version.
+pub const CODE_KEY: &str = "code";
+
 /// Schema names the engine owns: built-in modules and the card title key.
 pub const RESERVED_NAMES: &[&str] = &[
     TITLE_KEY,
+    CODE_KEY,
     "plan",
     "type",
     "workflow",

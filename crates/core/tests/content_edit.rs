@@ -284,6 +284,7 @@ fn server_written_and_unknown_keys_are_refused() {
             "/fields/lifecycle/archived_at",
         ),
         (json!({"audit": {}}), "/fields/audit"),
+        (json!({"code": {"value": "A2"}}), "/fields/code"),
         (json!({"plan": {"plan_id": 2}}), "/fields/plan/plan_id"),
         (json!({"plan": null}), "/fields/plan"),
         (json!({"links": {"items": null}}), "/fields/links/items"),

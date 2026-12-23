@@ -176,13 +176,16 @@ pub(super) fn card_of(head: &CardHead) -> Result<Card, String> {
         .as_object()
         .ok_or_else(|| format!("card {} fields are not an object", head.id))?;
     let title_v = u64::try_from(head.title_v).map_err(|e| e.to_string())?;
-    Ok(Card {
+    let card = Card {
         id: head.id,
-        code: head.code.clone(),
         title: head.title.clone(),
         title_v,
         fields: fields.clone(),
-    })
+    };
+    if card.code() != head.code {
+        return Err(format!("card {} fields do not hold its code", head.id));
+    }
+    Ok(card)
 }
 
 pub(super) fn bug(message: impl Into<String>) -> Reject {
@@ -900,5 +903,26 @@ mod tests {
             rows.states[0].rules = bad.into();
             assert!(workflow_from(&rows).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_card_whose_fields_do_not_hold_its_code_is_not_read() {
+        let mut head = CardHead {
+            id: 1,
+            code: "A1".into(),
+            title: "First".into(),
+            title_v: 1,
+            fields: json!({"code": {"_v": 1, "value": "A1"}}),
+            project_id: 1,
+            plan_id: 1,
+            type_name: "code".into(),
+            state: "todo".into(),
+            class: Some("open".into()),
+            archived: false,
+            decides: false,
+        };
+        assert_eq!(card_of(&head).unwrap().code(), "A1");
+        head.fields = json!({});
+        assert!(card_of(&head).is_err());
     }
 }

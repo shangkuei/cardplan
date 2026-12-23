@@ -1,17 +1,19 @@
 use serde_json::Value;
 
 use super::links::Links;
-use super::schema::{AUDIT, LIFECYCLE, PLAN, TYPE, WORKFLOW};
+use super::schema::{AUDIT, CODE, LIFECYCLE, PLAN, TYPE, WORKFLOW};
 use super::{
     CardModule, Effect, ModuleSchema, Operation, RECORD_DECISION, REQUIRE_FIELD, ReadSpec, Reject,
     RulePlace, SettingsIssue, Source, WriteContext, builtin_schema, known_settings, valid_name,
 };
-use crate::schema::RESERVED_NAMES;
+use crate::card::valid_code;
+use crate::schema::{CODE_KEY, RESERVED_NAMES};
 use crate::workflow::{RuleDef, StateClass, Workflow};
 
 /// The built-in modules in hook order.
 pub(super) fn modules() -> Vec<Box<dyn CardModule>> {
     vec![
+        Box::new(Code),
         Box::new(Plan),
         Box::new(Type),
         Box::new(WorkflowModule),
@@ -65,6 +67,31 @@ fn filled(value: Option<&Value>) -> bool {
 
 fn invalid(module: &'static str, path: String) -> Reject {
     Reject::new(module, "field_invalid").with_detail(path)
+}
+
+struct Code;
+
+impl CardModule for Code {
+    fn name(&self) -> &'static str {
+        CODE_KEY
+    }
+    fn schema(&self) -> Option<&ModuleSchema> {
+        Some(&CODE)
+    }
+    fn validate(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {
+        let code = ctx.card.code();
+        // Only a new card gets a code. Its request names it at the top level, so that is
+        // where a bad one is.
+        let fits = match ctx.op {
+            Operation::Create => valid_code(code),
+            _ => code == ctx.stored.code(),
+        };
+        if fits {
+            Ok(())
+        } else {
+            Err(invalid(CODE_KEY, "/code".into()))
+        }
+    }
 }
 
 struct Plan;

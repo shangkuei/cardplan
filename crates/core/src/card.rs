@@ -3,41 +3,59 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value};
 
 use crate::error::{Error, FieldError, FieldReason, VersionMismatch};
-pub use crate::schema::{AUDIT_KEY, TITLE_KEY};
+pub use crate::schema::{AUDIT_KEY, CODE_KEY, TITLE_KEY};
 use crate::schema::{DataSchema, RESERVED_NAMES, Role};
 
 /// The key under which each schema value stores its version.
 pub const VERSION_KEY: &str = "_v";
 
-/// A card: an id, a project-unique code, a title and fields grouped by schema.
-/// Each schema value in `fields` carries its own `_v`; the title has `title_v`.
+/// A card's code: an uppercase ASCII letter, then up to 15 uppercase ASCII letters or digits.
+pub fn valid_code(code: &str) -> bool {
+    let mut chars = code.chars();
+    chars.next().is_some_and(|c| c.is_ascii_uppercase())
+        && code.len() <= 16
+        && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+}
+
+/// A card: an id, a title and fields grouped by schema, the project-unique code among
+/// them. Each schema value in `fields` carries its own `_v`; the title has `title_v`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Card {
     pub id: i64,
-    pub code: String,
     pub title: String,
     pub title_v: u64,
     pub fields: Map<String, Value>,
 }
 
 impl Card {
-    /// A card with only its title, at title version 1.
+    /// A card with only its code and title, each at version 1.
     pub fn new(id: i64, code: &str, title: &str) -> Card {
         Card {
             id,
-            code: code.to_owned(),
             title: title.to_owned(),
             title_v: 1,
-            fields: Map::new(),
+            fields: Map::from_iter([(
+                CODE_KEY.to_owned(),
+                serde_json::json!({ VERSION_KEY: 1, "value": code }),
+            )]),
         }
     }
 
+    /// The card's code, empty when the card holds none.
+    pub fn code(&self) -> &str {
+        self.fields
+            .get(CODE_KEY)
+            .and_then(|c| c.get("value"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    }
+
     /// Every version key with its current version: the title and each schema
-    /// that has a `_v`, tombstones included.
+    /// that has a `_v`, tombstones included. Not the code, which no write changes.
     pub fn versions(&self) -> BTreeMap<String, u64> {
         let mut out = BTreeMap::from([(TITLE_KEY.to_owned(), self.title_v)]);
         for (name, value) in &self.fields {
-            if name == TITLE_KEY || name == AUDIT_KEY {
+            if [TITLE_KEY, AUDIT_KEY, CODE_KEY].contains(&name.as_str()) {
                 continue;
             }
             if let Ok(Some(v)) = stored_version(value) {
@@ -131,7 +149,7 @@ impl Card {
             .cloned()
             .collect();
         let known = |k: &String| {
-            k != AUDIT_KEY
+            ![AUDIT_KEY, CODE_KEY].contains(&k.as_str())
                 && (current.contains_key(k)
                     || self.fields.contains_key(k)
                     || applied.contains(&k.as_str())

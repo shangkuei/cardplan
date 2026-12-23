@@ -24,7 +24,7 @@ impl CardModule for Pager {
         let items = [(InboxKind::Todo, "look"), (InboxKind::Ask, "why")];
         let item = |(kind, word)| Effect::AddInbox {
             kind,
-            text: format!("{word} {:?} {}", ctx.op, ctx.card.code),
+            text: format!("{word} {:?} {}", ctx.op, ctx.card.code()),
         };
         Ok(items.map(item).to_vec())
     }

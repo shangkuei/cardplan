@@ -8,7 +8,8 @@ use crate::schema::{RESERVED_NAMES, token};
 use crate::workflow::Workflow;
 
 /// The built-in modules in hook order.
-pub const BUILTIN_ORDER: [&str; 7] = [
+pub const BUILTIN_ORDER: [&str; 8] = [
+    "code",
     "plan",
     "type",
     "workflow",

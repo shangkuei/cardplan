@@ -545,7 +545,6 @@ impl ImportLogic<'_> {
                 .unwrap_or_else(|| workflow.initial().to_owned());
             changes.push(Change::InsertCard {
                 id: Some(id),
-                code: card.code.clone(),
                 title: request.title,
                 fields: Value::Object(fields),
                 indexed,

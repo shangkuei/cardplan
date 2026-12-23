@@ -29,6 +29,7 @@ pub mod time;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::card::valid_code;
 use crate::module::NOTE_MAX_LENGTH;
 use crate::schema::{Layer, SchemaDef, check_schema_name, token};
 use crate::workflow::{PlanWorkflows, Workflow};
@@ -314,14 +315,6 @@ fn definition(fields: &[DataField]) -> Value {
         "additionalProperties": false,
         "properties": properties,
     })
-}
-
-/// An uppercase ASCII letter, then up to 15 uppercase ASCII letters or digits.
-pub fn valid_code(code: &str) -> bool {
-    let mut chars = code.chars();
-    chars.next().is_some_and(|c| c.is_ascii_uppercase())
-        && code.len() <= 16
-        && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
 }
 
 /// A database document as the artifact database lists it.

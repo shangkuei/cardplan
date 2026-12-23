@@ -20,12 +20,12 @@ async fn setup() -> Server {
              "noted": {"schemas": ["note"]}}}' WHERE name = 'type'"#,
         r#"INSERT INTO schema_def (project_id, plan_id, name, body, version, updated_at) VALUES
              (1, NULL, 'note', '{"properties": {"text": {"type": "string"}}, "required": ["text"]}', 1, 't')"#,
-        r#"INSERT INTO card (id, code, title, fields) VALUES
-             (6, 'A2', 'A2', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1},
+        r#"INSERT INTO card (id, title, fields) VALUES
+             (6, 'A2', '{"code": {"_v": 1, "value": "A2"}, "plan": {"_v": 1, "project_id": 1, "plan_id": 1},
                "type": {"_v": 1, "name": "op"}, "workflow": {"_v": 1, "state": "todo"},
                "lifecycle": {"_v": 1}, "links": {"_v": 1, "items": []},
                "audit": {"updated_at": "2026-12-10T08:00:00.000Z"}}'),
-             (7, 'Z1', 'Z1', '{"plan": {"_v": 1, "project_id": 1, "plan_id": 1},
+             (7, 'Z1', '{"code": {"_v": 1, "value": "Z1"}, "plan": {"_v": 1, "project_id": 1, "plan_id": 1},
                "type": {"_v": 1, "name": "op"}, "workflow": {"_v": 1, "state": "todo"},
                "lifecycle": {"_v": 2, "archived_at": "2026-12-10T09:00:00.000Z"},
                "links": {"_v": 1, "items": []},
@@ -68,6 +68,9 @@ async fn the_owner_edits_title_data_plan_and_links() {
     );
     let (_, card) = s.get(A1, &s.owner).await;
     assert_eq!(card["title"], "Renamed");
+    assert_eq!(card["code"], "A1");
+    assert!(card["fields"].get("code").is_none(), "{card}");
+    assert!(card["versions"].get("code").is_none(), "{card}");
     assert_eq!(card["fields"]["extra"], json!({"model": "m2"}));
     assert_eq!(card["fields"]["plan"]["lane"], "l1");
     assert_eq!(
@@ -151,6 +154,12 @@ async fn bad_edits_are_refused_at_their_path() {
     let s = setup().await;
     let v = |key: &str| json!({ key: 1 });
     for (fields, if_version, code, path) in [
+        (
+            json!({"code": {"value": "A9"}}),
+            json!({}),
+            "field_invalid",
+            "/fields/code",
+        ),
         (
             json!({"workflow": {"state": "doing"}}),
             v("workflow"),
