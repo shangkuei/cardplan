@@ -549,7 +549,7 @@ impl ApplyLogic<'_> {
                 let message = "a file with cards does not change the plan's workflows; change them first, without cards";
                 return Err(reject(422, "workflow_locked", json!({"message": message})));
             }
-            check_workflows(work, &next.workflows)?;
+            check_workflows(work, &next.workflows, &BTreeMap::new())?;
         }
         if let Some(lanes) = &next.lanes {
             work.lanes = lanes.iter().map(|s| s.key.clone()).collect();

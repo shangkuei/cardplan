@@ -260,6 +260,8 @@ pub struct ReadPlan {
     pub workflows: bool,
     /// Whether to load the workflows the route's project defines.
     pub project_workflows: bool,
+    /// Cards of the route's project to place in [`Snapshot::placed_cards`].
+    pub placed_cards: Option<PlacedCards>,
     /// Whether to load the lanes and phases of the route card's plan (or the route's plan).
     pub plan_settings: bool,
     /// Whether to check which loaded cards hold a valid decision.
@@ -299,6 +301,30 @@ pub struct ReadPlan {
     /// Whether to read the id the next inserted decision gets, without the route plan's
     /// decisions (as [`ReadPlan::plan_decisions`] reads them).
     pub next_decision_id: bool,
+}
+
+/// Which cards to place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlacedCards {
+    /// Those of the route's plan.
+    Plan,
+    /// Those that follow the project's workflow of this name.
+    Workflow(String),
+}
+
+/// Where a card stands in its workflow.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlacedCard {
+    /// Card id.
+    pub id: i64,
+    /// Its plan.
+    pub plan_id: i64,
+    /// Its type.
+    pub type_name: String,
+    /// Its state.
+    pub state: String,
+    /// The version of its `workflow` fields.
+    pub version: i64,
 }
 
 /// The first card of a followed reference.
@@ -384,7 +410,8 @@ pub struct Snapshot {
     /// When asked for, whether the route card ever recorded a decision.
     pub decision_history: bool,
     /// When asked for, the route plan's cards that have a status event or recorded a
-    /// decision, by id.
+    /// decision, by id. A change of workflow that moved a card (`state_map`) is no such
+    /// event.
     pub plan_history: Vec<i64>,
     /// When asked for, the live reserved numbers `(card, namespace, value, key)` of the
     /// route plan's cards, in the order an export lists them.
@@ -414,6 +441,9 @@ pub struct Snapshot {
     pub workflows: Option<PlanWorkflowRows>,
     /// The workflows the route's project defines, by name, when asked for.
     pub project_workflows: Vec<WorkflowRows>,
+    /// The cards of [`ReadPlan::placed_cards`] by id, archived ones and those of archived
+    /// plans included.
+    pub placed_cards: Vec<PlacedCard>,
     /// The lane keys of the route card's plan (or the route's plan) in display order,
     /// when asked for.
     pub lanes: Vec<String>,
@@ -573,6 +603,17 @@ pub enum Change {
     },
     /// Adds a workflow to the route's project (owner only).
     InsertWorkflow(WorkflowRows),
+    /// Replaces the states and transitions of the route project's workflow of this name,
+    /// whose stored version is one less (owner only).
+    EditWorkflow(WorkflowRows),
+    /// Puts cards of the route's project in a state and raises their `workflow` version by
+    /// one (owner only). Of their other fields only `audit` changes, as for any write.
+    MoveCards {
+        /// Card ids, each once.
+        ids: Vec<i64>,
+        /// The state.
+        state: String,
+    },
     /// Insert a plan into the route's project. Only owners and web writes may add plans.
     InsertPlan {
         /// Id, from [`Snapshot::next_plan_id`].

@@ -7,9 +7,9 @@ use super::sqlite::{
 };
 use super::{
     Auth, Base, CardHead, CardRef, Change, Constraint, DEFAULT, Decision, Edge, IMPORT_VIA,
-    Identity, InboxItem, NumberItem, Outcome, PlanUse, PlanWorkflowRows, Receipt, RefStart,
-    Rejection, Resolved, SchemaRow, Scope, Snapshot, SqliteStore, StateRow, StoreError,
-    TransitionRow, WorkflowNames, WorkflowRows, WriteLogic, WriteRequest, WriteStore,
+    Identity, InboxItem, NumberItem, Outcome, PlacedCard, PlacedCards, PlanUse, PlanWorkflowRows,
+    Receipt, RefStart, Rejection, Resolved, SchemaRow, Scope, Snapshot, SqliteStore, StateRow,
+    StoreError, TransitionRow, WorkflowNames, WorkflowRows, WriteLogic, WriteRequest, WriteStore,
 };
 use serde_json::{Map, Value};
 use sqlx::sqlite::SqliteRow;
@@ -407,6 +407,13 @@ async fn decide(
         (Some(id), true) => workflows_of_project(tx, id).await?,
         _ => Vec::new(),
     };
+    let placed_cards = match (project, &plan.placed_cards, home_plan) {
+        (Some(id), Some(PlacedCards::Workflow(name)), _) => {
+            placed(tx, id, None, Some(name)).await?
+        }
+        (Some(id), Some(PlacedCards::Plan), Some(plan)) => placed(tx, id, Some(plan), None).await?,
+        _ => Vec::new(),
+    };
     let (mut lanes, mut phases) = (Vec::new(), Vec::new());
     if let (Some(id), true) = (home_plan, plan.plan_settings) {
         for (query, out) in [
@@ -651,6 +658,7 @@ async fn decide(
         incoming,
         workflows,
         project_workflows,
+        placed_cards,
         lanes,
         phases,
         decided,
@@ -945,7 +953,28 @@ async fn workflows_of_project(
     Ok(out)
 }
 
-/// Writes the states and transitions of the new workflow `id`.
+/// The cards of a project, of one plan or following one of its workflows, by id.
+async fn placed(
+    tx: &mut SqliteConnection,
+    project: i64,
+    plan: Option<i64>,
+    workflow: Option<&str>,
+) -> Result<Vec<PlacedCard>, Failure> {
+    let query = q!("placed_cards").bind(project).bind(plan).bind(workflow);
+    let mut out = Vec::new();
+    for row in query.fetch_all(&mut *tx).await? {
+        out.push(PlacedCard {
+            id: row.try_get(0)?,
+            plan_id: row.try_get(1)?,
+            type_name: row.try_get(2)?,
+            state: row.try_get(3)?,
+            version: row.try_get(4)?,
+        });
+    }
+    Ok(out)
+}
+
+/// Writes the states and transitions of the workflow `id`, which has none.
 async fn put_workflow_rows(
     tx: &mut SqliteConnection,
     id: i64,
@@ -1490,6 +1519,37 @@ async fn write(
                     .await?;
                 let row = row.ok_or(Failure::Conflict(Constraint::WorkflowNameTaken))?;
                 put_workflow_rows(tx, row.try_get(0)?, rows).await?;
+            }
+            Change::EditWorkflow(rows) => {
+                admin("change workflows")?;
+                let row = q!("edit_workflow")
+                    .bind(auth.project_id)
+                    .bind(&rows.name)
+                    .bind(rows.version)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                let name = &rows.name;
+                let row = row.ok_or_else(|| internal(format!("workflow {name} not updated")))?;
+                let id: i64 = row.try_get(0)?;
+                for drop in [q!("drop_workflow_transitions"), q!("drop_workflow_states")] {
+                    drop.bind(id).execute(&mut *tx).await?;
+                }
+                put_workflow_rows(tx, id, rows).await?;
+            }
+            Change::MoveCards { ids, state } => {
+                admin("move cards to a new state")?;
+                let list = serde_json::to_string(ids).map_err(|e| internal(e.to_string()))?;
+                let done = q!("move_cards")
+                    .bind(list)
+                    .bind(auth.project_id)
+                    .bind(state)
+                    .bind(&auth.now)
+                    .bind(&identity.actor)
+                    .execute(&mut *tx)
+                    .await?;
+                if usize::try_from(done.rows_affected()) != Ok(ids.len()) {
+                    return Err(internal("cards to move not found in the project"));
+                }
             }
             Change::EditPlan { id, settings } => {
                 admin("edit plans")?;

@@ -1,6 +1,11 @@
 //! Workflows: listing the built-in ones and a project's own, and adding one, written out
 //! or copied. Built-in workflows never change; a project copies one to adjust it.
 
+mod edit;
+
+pub use edit::edit;
+pub(super) use edit::{moves, same_class, state_map};
+
 use super::plan::{reject, short_text};
 use super::project::{body, bug, invalid, required, valid_slug};
 use super::status::{data_schemas, workflow_from};
@@ -125,7 +130,7 @@ impl WriteLogic for AddLogic<'_> {
             }
         };
         self.check_rules(&workflow, &base.schemas)?;
-        let workflow = in_stored_order(&workflow)?;
+        let workflow = stored_order(&workflow)?;
         let mut payload = json!({"op": "add", "name": name});
         if let Some(source) = copied {
             payload["copy_of"] = source;
@@ -206,6 +211,11 @@ impl AddLogic<'_> {
     }
 }
 
+/// The built-in workflow `name`.
+fn builtin(name: &str) -> Option<Workflow> {
+    Workflow::builtins().into_iter().find(|w| w.name() == name)
+}
+
 /// The workflow `name` as the body writes it.
 fn written(name: &str, b: Map<String, Value>) -> Result<Workflow, Reject> {
     // Counted before the workflow is read, which compares the rules of one place.
@@ -254,7 +264,7 @@ fn copy(
 
 /// `workflow` with its transitions in the order the store reads them, so the answer to a
 /// write matches a later read.
-fn in_stored_order(workflow: &Workflow) -> Result<Workflow, Reject> {
+fn stored_order(workflow: &Workflow) -> Result<Workflow, Reject> {
     let mut def = workflow.to_def();
     def.transitions
         .sort_by(|a, b| (&a.from, &a.to).cmp(&(&b.from, &b.to)));
