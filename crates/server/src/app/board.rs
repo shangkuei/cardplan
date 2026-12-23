@@ -143,7 +143,7 @@ async fn sweep<S: ReadStore>(store: &S, caller: &Caller) -> Result<Sweep, StoreE
         // `targets` looks up missing cards in the project of its first card.
         let own = &heads[first..];
         if let Some(head) = own.first() {
-            others.insert(head.project_id, targets(store, own).await?);
+            others.insert(head.project_id, targets(store, own, None).await?);
         }
         first = heads.len();
     }
@@ -175,7 +175,7 @@ impl Sweep {
                 continue;
             };
             let readable = self.readable.get(&plan.project).and_then(Option::as_deref);
-            let ready = match card_json(head, self.others_of(head), readable, false) {
+            let ready = match card_json(head, self.others_of(head), readable, false, None) {
                 // `card_json` logs a readiness it cannot tell.
                 Ok((ready, _)) => ready,
                 Err(e) => {

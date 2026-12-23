@@ -1,4 +1,8 @@
-use super::{CardModule, Operation, ReadSpec, RulePlace, SettingsIssue, builtin, valid_name};
+use std::collections::BTreeSet;
+
+use super::{
+    CardModule, ModuleType, Operation, ReadSpec, RulePlace, SettingsIssue, builtin, valid_name,
+};
 use crate::card::VERSION_KEY;
 use crate::schema::{RESERVED_NAMES, token};
 use crate::workflow::Workflow;
@@ -33,8 +37,16 @@ pub enum RegistryError {
     SchemaNotOwn(String),
     /// An index path not under the module's own `<name>.` namespace.
     IndexPathOutsideNamespace { module: String, path: String },
+    /// A plugin's index path that names no field of its schema.
+    IndexPathNotAField { module: String, path: String },
+    /// A plugin's field whose name is outside `[a-z][a-z0-9_]*`, which an index path
+    /// could not hold, or whose type is the link list only the links module writes.
+    BadField { module: String, field: String },
     /// A plugin that asks for a read of the link graph.
     LinkRead(String),
+    /// A plugin that asks to follow card references at a path that is not a card reference
+    /// field of its own, listed in its index paths.
+    RefRead { module: String, path: String },
     /// A plugin whose schema carries no version: its data could not be edited.
     Unversioned(String),
 }
@@ -114,6 +126,14 @@ impl Registry {
             {
                 errors.push(RegistryError::Unversioned(name.into()));
             }
+            for field in plugin.schema().map(|s| s.fields).unwrap_or_default() {
+                if !valid_name(field.name) || field.ty == ModuleType::LinkItems {
+                    errors.push(RegistryError::BadField {
+                        module: name.into(),
+                        field: field.name.into(),
+                    });
+                }
+            }
             let prefix = format!("{name}.");
             for rule in plugin.rules() {
                 if !rule.strip_prefix(&prefix).is_some_and(valid_name) {
@@ -129,11 +149,35 @@ impl Registry {
                         module: name.into(),
                         path: (*path).into(),
                     });
+                } else if !plugin
+                    .schema()
+                    .is_some_and(|s| s.fields.iter().any(|f| f.name == &path[prefix.len()..]))
+                {
+                    errors.push(RegistryError::IndexPathNotAField {
+                        module: name.into(),
+                        path: (*path).into(),
+                    });
                 }
             }
             let asked = Operation::ALL.iter().flat_map(|op| plugin.reads(*op));
-            if asked.into_iter().any(ReadSpec::is_link_graph) {
+            let asked: Vec<ReadSpec> = asked.collect();
+            if asked.iter().any(|spec| spec.is_link_graph()) {
                 errors.push(RegistryError::LinkRead(name.into()));
+            }
+            let is_ref = |path: &str| {
+                let field = path.strip_prefix(&prefix);
+                let fields = plugin.schema().map(|s| s.fields).unwrap_or_default();
+                plugin.index_paths().contains(&path)
+                    && fields
+                        .iter()
+                        .any(|f| Some(f.name) == field && f.ty == ModuleType::CardRef)
+            };
+            let paths: BTreeSet<&str> = asked.iter().filter_map(|s| s.ref_path()).collect();
+            for path in paths.into_iter().filter(|p| !is_ref(p)) {
+                errors.push(RegistryError::RefRead {
+                    module: name.into(),
+                    path: path.into(),
+                });
             }
             modules.push(plugin);
         }

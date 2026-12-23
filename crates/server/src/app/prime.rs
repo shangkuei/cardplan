@@ -7,7 +7,7 @@ use super::token::Caller;
 use crate::store::index::card_ref;
 use crate::store::{CardHead, PlanRow, ReadStore, Rejection, SchemaRow, Scope, StoreError};
 use cardplan_core::module::{
-    self, Link, LinkKind, Preamble, ReadView, Registry, RuleIssue, TypeDef, gates_open,
+    self, CardModule, Link, LinkKind, Preamble, ReadView, Registry, RuleIssue, TypeDef, gates_open,
 };
 use cardplan_core::prompt::{Placeholders, PreambleKind, Preambles, compose};
 use cardplan_core::readiness::{CardStatus, LinkTarget, Readiness, readiness};
@@ -41,7 +41,7 @@ pub async fn prime<S: ReadStore>(
         mut others,
         blocked,
         bad_source,
-    } = around(store, &head, &rows).await?;
+    } = around(store, registry, &head, &rows).await?;
     // The start targets of the cards this one blocks, to tell which it unlocks.
     let sources: Vec<CardHead> = blocked
         .iter()
@@ -56,7 +56,8 @@ pub async fn prime<S: ReadStore>(
     for other in store.cards_by_ids(head.project_id, &wanted).await? {
         others.insert(other.id, other);
     }
-    let (ready, out) = card_json(&head, &others, readable, true).map_err(internal)?;
+    let (ready, out) =
+        card_json(&head, &others, readable, true, Some(registry)).map_err(internal)?;
     let types = types_of(&rows, Some(head.plan_id));
     let def = types
         .as_ref()
@@ -182,8 +183,14 @@ pub async fn prime<S: ReadStore>(
         "decisions": decisions,
         "allowed_next": allowed_next,
     });
+    let shown = |m: &&dyn CardModule| {
+        registry.plugin(m.name()).is_none()
+            || m.every_type()
+            || def.as_ref().is_some_and(|d| d.uses(m.name()))
+    };
     let modules: Map<String, Value> = registry
         .modules()
+        .filter(shown)
         .filter_map(|m| Some((m.name().to_owned(), m.decorate(&ReadView { card: &card })?)))
         .collect();
     if !modules.is_empty() {

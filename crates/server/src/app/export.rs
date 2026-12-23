@@ -2,9 +2,10 @@
 //! decisions, findings and cards, for a backup or a batch edit applied back later.
 
 use super::card::{card_json, reach, readable, targets};
+use super::plugins;
 use super::token::Caller;
 use crate::store::{CardHead, CardRow, PlanDecision, ReadStore, Rejection, Section, StoreError};
-use cardplan_core::module::builtin_schema;
+use cardplan_core::module::{Registry, builtin_schema};
 use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -56,6 +57,7 @@ fn val(value: impl Into<Value>) -> Node {
 /// `{hidden: true}`, as in card reads.
 pub async fn export<S: ReadStore>(
     store: &S,
+    registry: &Registry,
     caller: &Caller,
     project: &str,
     plan: &str,
@@ -184,7 +186,7 @@ pub async fn export<S: ReadStore>(
         .collect();
 
     let heads = store.plan_cards(plan_id, None, None, &[]).await?;
-    let others = targets(store, &heads).await?;
+    let others = targets(store, &heads, Some(registry)).await?;
     // Live numbers only: a released one stays in the store and is never handed out again.
     let mut reserved: HashMap<&str, Vec<Node>> = HashMap::new();
     let numbers = store.reservations(None, None).await?;
@@ -204,7 +206,7 @@ pub async fn export<S: ReadStore>(
     for head in &heads {
         // As in card reads, one card's bad stored data leaves that card out, logged,
         // and a link or merge to no card of the project shows as null.
-        let (fields, versions) = match content_of(head, &others, readable.as_deref()) {
+        let (fields, versions) = match content_of(registry, head, &others, readable.as_deref()) {
             Ok(content) => content,
             Err(m) => {
                 eprintln!(
@@ -261,11 +263,12 @@ fn sections(list: &[Section]) -> Node {
 /// A card's content fields as clients see them, without the workflow and audit, and its
 /// versions.
 fn content_of(
+    registry: &Registry,
     head: &CardHead,
     others: &HashMap<i64, CardHead>,
     readable: Option<&[i64]>,
 ) -> Result<(Value, Value), String> {
-    let (_, card) = card_json(head, others, readable, false)?;
+    let (_, card) = card_json(head, others, readable, false, Some(registry))?;
     let versions = card.get("versions").cloned().unwrap_or(Value::Null);
     let mut fields = card
         .get("fields")
@@ -281,7 +284,11 @@ fn content_of(
             m.entry(name).or_insert_with(|| Value::Object(Map::new()));
         }
         for (name, value) in m.iter_mut() {
-            let (Some(schema), Value::Object(fields)) = (builtin_schema(name), value) else {
+            let Value::Object(fields) = value else {
+                continue;
+            };
+            plugins::to_file(registry, name, fields);
+            let Some(schema) = builtin_schema(name) else {
                 continue;
             };
             for field in schema.fields.iter().filter(|f| f.nullable) {

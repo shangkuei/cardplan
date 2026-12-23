@@ -8,7 +8,7 @@ use crate::card::{Card, VERSION_KEY};
 use crate::error::{Error, FieldError, FieldReason};
 use crate::module::{
     Caller, CardHead, HookError, IndexRow, LinkGraph, LinkKind, Operation, PlanDecision,
-    PlanSettings, RECORD_DECISION, Registry, Reject, Source, TypeConfig, Write, Writer,
+    PlanSettings, RECORD_DECISION, RefReads, Registry, Reject, Source, TypeConfig, Write, Writer,
     builtin_schema,
 };
 use crate::schema::{DataSchema, token};
@@ -47,6 +47,8 @@ pub struct CreateInput<'a> {
     /// The cards the request links to, as [`LinkGraph::ends`] (cards of other projects
     /// left out), and the edges reachable from them.
     pub links: &'a LinkGraph,
+    /// The card reference reads the modules asked for.
+    pub refs: &'a RefReads,
     /// The plan's merged data schemas; the type picks the ones it applies.
     pub schemas: &'a [DataSchema],
 }
@@ -315,6 +317,7 @@ fn build(
         plan: Some(input.plan),
         decisions: input.decisions,
         links: Some(input.links),
+        refs: input.refs,
     };
     let decided = registry.run(&write, draft, || Ok(()))?;
     // No module asks for effects when a card is created. An import gives a card its
@@ -363,6 +366,8 @@ pub struct EditInput<'a> {
     /// The cards the card links to before and after the write and the sources of its
     /// incoming links, the edges reachable from the new targets, and the incoming edges.
     pub links: &'a LinkGraph,
+    /// The card reference reads the modules asked for.
+    pub refs: &'a RefReads,
     /// The plan's merged data schemas, at least those the old and the new type apply.
     pub schemas: &'a [DataSchema],
     /// Whether the card ever recorded a decision.
@@ -589,6 +594,7 @@ pub fn edit(
         plan: Some(input.plan),
         decisions: input.decisions,
         links: Some(input.links),
+        refs: input.refs,
     };
     let decided = registry.run(&write, draft, || Ok(()))?;
     if !decided.effects.is_empty() {
@@ -783,6 +789,8 @@ pub struct ArchiveInput<'a> {
     /// edges when archiving, the card's link targets when unarchiving. Empty for a card
     /// that is done or merged, since it stays closed and no link rule applies.
     pub links: &'a LinkGraph,
+    /// The card reference reads the modules asked for.
+    pub refs: &'a RefReads,
     /// The plan's merged data schemas, at least those the card's type applies.
     pub schemas: &'a [DataSchema],
 }
@@ -890,6 +898,7 @@ pub fn archive(
         plan: Some(input.plan),
         decisions: input.decisions,
         links: Some(input.links),
+        refs: input.refs,
     };
     let decided = registry.run(&write, draft, || Ok(()))?;
     if !decided.effects.is_empty() {

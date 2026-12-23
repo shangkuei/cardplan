@@ -1,5 +1,6 @@
 mod builtin;
 mod links;
+mod refs;
 mod registry;
 mod run;
 mod schema;
@@ -15,6 +16,7 @@ pub(crate) use builtin::{NOTE_FIELD, PR_FIELD};
 pub use links::{
     Blocked, Edge, Link, LinkEnd, LinkGraph, LinkKind, LinkedCard, blocks, gates_open, links_of,
 };
+pub use refs::{Ancestors, RefCard, RefReads, Referrers};
 pub use registry::{BUILTIN_ORDER, Registry, RegistryError, RuleIssue, StoredSchema};
 pub use run::{Decided, HookError};
 pub use schema::{ModuleField, ModuleSchema, ModuleType, builtin_schema, write_builtin};
@@ -74,7 +76,8 @@ pub trait CardModule: Send + Sync + 'static {
         known_settings(&rule.settings, &[])
     }
 
-    /// The `card_index` paths this module writes, each under `<name>.`.
+    /// The `card_index` paths this module writes, each under `<name>.`. A plugin's are
+    /// `<name>.<field>`, for a field of its schema.
     fn index_paths(&self) -> &'static [&'static str] {
         &[]
     }
@@ -101,12 +104,19 @@ pub trait CardModule: Send + Sync + 'static {
     }
 
     /// The `card_index` rows for this module's value, only called when the
-    /// card has a value for the module's schema.
-    fn index_rows(&self, _value: &Value) -> Vec<IndexRow> {
-        vec![]
+    /// card has a value for the module's schema: one for each value of each field in
+    /// `index_paths`. The store reads a plugin's values from those fields itself, so a
+    /// plugin does not override this.
+    fn index_rows(&self, value: &Value) -> Vec<IndexRow> {
+        let fields = self.index_paths().iter().filter_map(|path| {
+            let field = path.strip_prefix(self.name())?.strip_prefix('.')?;
+            Some((*path, value.get(field)?))
+        });
+        fields.flat_map(|(path, v)| value_rows(path, v)).collect()
     }
 
-    /// A computed display value for read views; it cannot refuse a write.
+    /// A computed display value for read views; it cannot refuse a write. A plugin's is
+    /// asked for on cards of the types `check` runs on.
     fn decorate(&self, _view: &ReadView<'_>) -> Option<Value> {
         None
     }
@@ -147,6 +157,13 @@ pub enum ReadSpec {
     LinkReachable,
     /// The edges that point at the card, with their source cards.
     LinkSources,
+    /// The cards reached by following the module's own card reference field `path`
+    /// (`<name>.<field>`, one of its index paths) from the written card's value after the
+    /// write, within the project.
+    AncestorsByPath { path: &'static str },
+    /// The other cards of the project, not archived and not merged, whose value at the module's
+    /// own card reference field `path` is the written card.
+    ReferrersByPath { path: &'static str },
 }
 
 impl ReadSpec {
@@ -157,6 +174,14 @@ impl ReadSpec {
             self,
             ReadSpec::LinkTargets | ReadSpec::LinkReachable | ReadSpec::LinkSources
         )
+    }
+
+    /// The card reference field the read follows.
+    pub(crate) fn ref_path(self) -> Option<&'static str> {
+        match self {
+            ReadSpec::AncestorsByPath { path } | ReadSpec::ReferrersByPath { path } => Some(path),
+            _ => None,
+        }
     }
 }
 
@@ -291,6 +316,8 @@ pub struct Write<'a> {
     /// The links around the card, for the links module only: it holds what that module's
     /// rules need for this write, so it may be empty or partial.
     pub links: Option<&'a LinkGraph>,
+    /// The card reference reads the modules asked for.
+    pub refs: &'a RefReads,
 }
 
 /// A write as a module's hooks see it. Every module gets the same values except `rules`,
@@ -334,6 +361,8 @@ pub struct WriteContext<'a> {
     /// The links around the card, for the links module only: it holds what that module's
     /// rules need for this write, so it may be empty or partial.
     pub links: Option<&'a LinkGraph>,
+    /// The card reference reads the modules asked for.
+    pub refs: &'a RefReads,
 }
 
 impl<'a> WriteContext<'a> {
@@ -415,6 +444,26 @@ impl Reject {
 pub struct IndexRow {
     pub path: String,
     pub value: Value,
+}
+
+/// The rows of a field's value at `path`: one per distinct value of a list, none for
+/// `null`.
+fn value_rows(path: &str, value: &Value) -> Vec<IndexRow> {
+    let values = match value {
+        Value::Array(items) => items.as_slice(),
+        Value::Null => &[],
+        v => std::slice::from_ref(v),
+    };
+    let mut out: Vec<IndexRow> = Vec::new();
+    for value in values {
+        if !out.iter().any(|r| r.value == *value) {
+            out.push(IndexRow {
+                path: path.to_owned(),
+                value: value.clone(),
+            });
+        }
+    }
+    out
 }
 
 /// A card as read views show it.

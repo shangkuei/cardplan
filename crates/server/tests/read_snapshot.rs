@@ -158,7 +158,8 @@ async fn a_single_card_read_is_one_state_when_a_write_lands_between_its_queries(
     let s = server().await;
     let read = Interleaving::new(&s.store, "card", RETITLE_AND_LINK).await;
     let owner = token::authenticate(&read, &s.owner).await.unwrap().unwrap();
-    let got = card::card(&read, &owner, "demo", "A1")
+    let registry = Registry::new(vec![], &[]).unwrap();
+    let got = card::card(&read, &registry, &owner, "demo", "A1")
         .await
         .unwrap()
         .unwrap();
@@ -218,10 +219,18 @@ async fn a_listing_is_one_state_when_a_write_lands_between_its_queries() {
     )
     .await;
     let owner = token::authenticate(&read, &s.owner).await.unwrap().unwrap();
-    let got = card::plan_cards(&read, &owner, "demo", "p1", &card::Filters::default())
-        .await
-        .unwrap()
-        .unwrap();
+    let registry = Registry::new(vec![], &[]).unwrap();
+    let got = card::plan_cards(
+        &read,
+        &registry,
+        &owner,
+        "demo",
+        "p1",
+        &card::Filters::default(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert!(read.done.load(Ordering::SeqCst), "the write ran");
     assert_eq!(got, before);
     let (_, after) = s.get("/api/v1/plans/demo/p1/cards", &s.owner).await;

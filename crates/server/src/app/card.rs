@@ -1,5 +1,7 @@
 //! Card reads: a plan's cards with filters, and one card.
 
+use super::plugins;
+use super::refs;
 use super::schema::TYPE;
 use super::status::{card_of, data_schemas, edge_of, end_of, types_of};
 use super::token::{Caller, ReadScope};
@@ -7,9 +9,11 @@ use crate::store::index::{card_ref, normalize};
 use crate::store::{
     CardHead, ProjectSchemas, ReadStore, Reject, Rejection, SchemaRow, Scope, StoreError,
 };
-use cardplan_core::module::{BUILTIN_ORDER, Blocked, LinkEnd, blocks};
+use cardplan_core::module::{
+    BUILTIN_ORDER, Blocked, LinkEnd, ModuleType, Registry, TypeConfig, blocks,
+};
 use cardplan_core::readiness::{CardStatus, LinkTarget, Readiness, readiness};
-use cardplan_core::schema::{FieldType, ScalarType};
+use cardplan_core::schema::{FieldType, Format, ScalarType};
 use cardplan_core::workflow::StateClass;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -117,6 +121,7 @@ pub(super) fn readable(caller: &Caller, project: &str, set: &ProjectSchemas) -> 
 /// The cards of `project`'s plan `plan` that pass `filters`, by id, as clients see them.
 pub async fn plan_cards<S: ReadStore>(
     store: &S,
+    registry: &Registry,
     caller: &Caller,
     project: &str,
     plan: &str,
@@ -127,12 +132,14 @@ pub async fn plan_cards<S: ReadStore>(
         Err(r) => return Ok(Err(r)),
     };
     let plan_id = plan_id.ok_or_else(|| StoreError::Internal("a plan without an id".into()))?;
-    listing(store, caller, project, &set, plan_id, filters).await
+    listing(store, registry, caller, project, &set, plan_id, filters).await
 }
 
 /// [`plan_cards`] for a plan already reached: `set` is its project's schemas.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn listing<S: ReadStore>(
     store: &S,
+    registry: &Registry,
     caller: &Caller,
     project: &str,
     set: &ProjectSchemas,
@@ -154,6 +161,7 @@ pub(super) async fn listing<S: ReadStore>(
     for (path, raw) in &filters.index {
         let found = index_value(
             store,
+            registry,
             &rows,
             plan_id,
             project,
@@ -179,17 +187,18 @@ pub(super) async fn listing<S: ReadStore>(
             &index,
         )
         .await?;
-    let others = targets(store, &heads).await?;
+    let others = targets(store, &heads, Some(registry)).await?;
     let mut cards = Vec::new();
     for head in &heads {
         // One card with bad stored data does not take the listing down with it.
-        let (ready, card) = match card_json(head, &others, readable.as_deref(), false) {
-            Ok(found) => found,
-            Err(e) => {
-                bad_card(head, &e);
-                continue;
-            }
-        };
+        let (ready, card) =
+            match card_json(head, &others, readable.as_deref(), false, Some(registry)) {
+                Ok(found) => found,
+                Err(e) => {
+                    bad_card(head, &e);
+                    continue;
+                }
+            };
         let wanted = filters.readiness.as_deref();
         if wanted.is_none_or(|r| ready.as_ref().is_some_and(|ready| r == ready.as_str())) {
             cards.push(card);
@@ -232,6 +241,7 @@ pub(super) async fn load<S: ReadStore>(
 /// handles its type.
 pub async fn card<S: ReadStore>(
     store: &S,
+    registry: &Registry,
     caller: &Caller,
     project: &str,
     code: &str,
@@ -241,9 +251,15 @@ pub async fn card<S: ReadStore>(
         Err(r) => return Ok(Err(r)),
     };
     let rows: Vec<&SchemaRow> = set.rows.iter().collect();
-    let around = around(store, &head, &rows).await?;
-    let (_, mut out) = card_json(&head, &around.others, readable.as_deref(), false)
-        .map_err(StoreError::Internal)?;
+    let around = around(store, registry, &head, &rows).await?;
+    let (_, mut out) = card_json(
+        &head,
+        &around.others,
+        readable.as_deref(),
+        false,
+        Some(registry),
+    )
+    .map_err(StoreError::Internal)?;
     let blocks = around.blocked.as_ref().map(|blocked| {
         blocked
             .iter()
@@ -317,10 +333,11 @@ pub(super) struct Around {
 /// Loads [`Around`] for `head`; `rows` are its project's schema definitions.
 pub(super) async fn around<S: ReadStore>(
     store: &S,
+    registry: &Registry,
     head: &CardHead,
     rows: &[&SchemaRow],
 ) -> Result<Around, StoreError> {
-    let mut others = targets(store, std::slice::from_ref(head)).await?;
+    let mut others = targets(store, std::slice::from_ref(head), Some(registry)).await?;
     let edges = store.incoming(head.id).await?;
     let missing: Vec<i64> = edges
         .iter()
@@ -385,8 +402,10 @@ pub(super) fn link_json(
 /// The index value a filter on `path` looks up, from the client's `raw` text: a card
 /// code becomes its id (`None` when no card in a plan of `readable` has it), a data field's value is read by the
 /// field's merged type. A path outside the plan's indexed paths is `field_not_indexed`.
+#[allow(clippy::too_many_arguments)]
 async fn index_value<S: ReadStore>(
     store: &S,
+    registry: &Registry,
     rows: &[&SchemaRow],
     plan: i64,
     project: &str,
@@ -394,12 +413,15 @@ async fn index_value<S: ReadStore>(
     path: &str,
     raw: &str,
 ) -> Result<Result<Option<String>, Rejection>, StoreError> {
-    if CARD_PATHS.contains(&path) {
-        return Ok(Ok(store
+    let by_code = async || -> Result<_, StoreError> {
+        Ok(Ok(store
             .card(project, raw)
             .await?
             .filter(|h| readable.is_none_or(|p| p.contains(&h.plan_id)))
-            .map(|h| h.id.to_string())));
+            .map(|h| h.id.to_string())))
+    };
+    if CARD_PATHS.contains(&path) {
+        return by_code().await;
     }
     if BUILTIN_PATHS.contains(&path) {
         return Ok(Ok(Some(raw.to_owned())));
@@ -414,6 +436,18 @@ async fn index_value<S: ReadStore>(
     let Some((schema, field)) = path.split_once('.') else {
         return not_indexed();
     };
+    if registry.plugin(schema).is_some() {
+        // Type settings that do not parse leave the plan without the plugin, logged.
+        let types = types_of(rows, Some(plan)).unwrap_or_else(|m| {
+            eprintln!("cardplan-server: type settings of plan {plan} do not parse: {m}");
+            TypeConfig::default()
+        });
+        return match plugins::indexed_type(registry, &types, path) {
+            Some(ModuleType::Plain(ty)) => Ok(filter_value(path, raw, ty, None)),
+            Some(ModuleType::CardRef) => by_code().await,
+            Some(ModuleType::LinkItems) | None => not_indexed(),
+        };
+    }
     let listed = rows
         .iter()
         .any(|r| r.plan_id.is_none() && r.name == schema && r.name != TYPE);
@@ -434,10 +468,22 @@ async fn index_value<S: ReadStore>(
     else {
         return not_indexed();
     };
-    let (scalar, format) = match def.ty {
-        FieldType::Scalar(t) => (t, def.format),
-        FieldType::Array(t) => (t, def.items.format),
+    let format = match def.ty {
+        FieldType::Scalar(_) => def.format,
+        FieldType::Array(_) => def.items.format,
     };
+    Ok(filter_value(path, raw, def.ty, format))
+}
+
+/// The index value of the filter `raw` on a field of type `ty`: a list is filtered by one
+/// of its values.
+fn filter_value(
+    path: &str,
+    raw: &str,
+    ty: FieldType,
+    format: Option<Format>,
+) -> Result<Option<String>, Rejection> {
+    let (FieldType::Scalar(scalar) | FieldType::Array(scalar)) = ty;
     let at = format!("?f.{path}");
     let value = match scalar {
         // A time in another offset finds the moment it names.
@@ -457,23 +503,24 @@ async fn index_value<S: ReadStore>(
                 .and_then(|n| normalize(&n))
         }
     };
-    Ok(match value {
+    match value {
         Some(v) => Ok(Some(v)),
         None => Err(invalid(
             &at,
             &match format {
                 Some(f) => format!("expected a value of format {}", f.as_str()),
-                None => format!("expected a value of type {}", def.ty),
+                None => format!("expected a value of type {ty}"),
             },
         )),
-    })
+    }
 }
 
 /// The cards of the project of `heads` (all in one project) that `heads` reference
-/// through links or merges, with `heads` themselves, by id.
+/// through links, merges or the plugins of `registry`, with `heads` themselves, by id.
 pub(super) async fn targets<S: ReadStore>(
     store: &S,
     heads: &[CardHead],
+    registry: Option<&Registry>,
 ) -> Result<HashMap<i64, CardHead>, StoreError> {
     let mut known: HashMap<i64, CardHead> = heads.iter().map(|h| (h.id, h.clone())).collect();
     let mut wanted = BTreeSet::new();
@@ -493,6 +540,9 @@ pub(super) async fn targets<S: ReadStore>(
             .and_then(card_ref)
         {
             wanted.insert(id);
+        }
+        if let Some(registry) = registry {
+            wanted.extend(refs::ids(registry, head));
         }
     }
     let missing: Vec<i64> = wanted
@@ -530,14 +580,16 @@ pub(super) fn class(head: &CardHead) -> Result<StateClass, String> {
 }
 
 /// A card as clients see it, with its readiness: card references as codes (a card in a
-/// plan outside `readable` as `{"hidden": true}`, a missing one as null), no claim hash but whether it is
-/// claimed, no `_v` keys unless `keep_versions` and no tombstones (their versions stay in
-/// `versions`).
+/// plan outside `readable` as `{"hidden": true}`, a missing one as null), no claim hash
+/// but whether it is claimed, no `_v` keys unless `keep_versions` and no tombstones (their
+/// versions stay in `versions`). `registry` shows the card references of its plugins; a
+/// caller that only wants the readiness leaves it out.
 pub(super) fn card_json(
     head: &CardHead,
     others: &HashMap<i64, CardHead>,
     readable: Option<&[i64]>,
     keep_versions: bool,
+    registry: Option<&Registry>,
 ) -> Result<(Option<Readiness>, Value), String> {
     let target = |v: &Value| card_ref(v).and_then(|id| others.get(&id));
     let hidden = |t: &CardHead| readable.is_some_and(|p| !p.contains(&t.plan_id));
@@ -588,7 +640,11 @@ pub(super) fn card_json(
                         value["merged_into"] = code(to);
                     }
                 }
-                _ => {}
+                _ => {
+                    if let Some(registry) = registry {
+                        refs::to_codes(registry, name, &mut value, code);
+                    }
+                }
             }
             fields.insert(name.clone(), value);
         }

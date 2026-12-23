@@ -4,7 +4,8 @@ mod common;
 
 use axum::http::StatusCode;
 use cardplan_core::module::{
-    CardModule, Effect, ModuleField, ModuleSchema, ModuleType, Reject, WriteContext,
+    CardModule, Effect, ModuleField, ModuleSchema, ModuleType, Operation, ReadView, Reject,
+    WriteContext,
 };
 use cardplan_core::schema::{FieldType, ScalarType};
 use common::{Server, server_with};
@@ -23,7 +24,22 @@ const fn field(name: &'static str, nullable: bool) -> ModuleField {
 static SPRINT: ModuleSchema = ModuleSchema {
     name: "sprint",
     versioned: true,
-    fields: &[field("key", false), field("goal", true)],
+    fields: &[
+        field("key", false),
+        field("goal", true),
+        ModuleField {
+            ty: ModuleType::Plain(FieldType::Scalar(ScalarType::Integer)),
+            ..field("size", true)
+        },
+        ModuleField {
+            ty: ModuleType::Plain(FieldType::Array(ScalarType::String)),
+            ..field("tags", true)
+        },
+        ModuleField {
+            server_managed: true,
+            ..field("moved", true)
+        },
+    ],
 };
 
 struct Sprint;
@@ -34,6 +50,33 @@ impl CardModule for Sprint {
     }
     fn schema(&self) -> Option<&ModuleSchema> {
         Some(&SPRINT)
+    }
+    fn index_paths(&self) -> &'static [&'static str] {
+        &["sprint.key", "sprint.size", "sprint.tags"]
+    }
+    fn decorate(&self, view: &ReadView<'_>) -> Option<Value> {
+        Some(json!(view.card.live("sprint").is_some()))
+    }
+    /// A status write stamps a card that has a sprint.
+    fn on_change(&self, ctx: &WriteContext<'_>) -> Result<Vec<Effect>, Reject> {
+        let stamps = ctx.op == Operation::Status && ctx.card.live("sprint").is_some();
+        let stamp = Effect::SetOwnFields(json!({"moved": ctx.new.state}));
+        Ok(if stamps { vec![stamp] } else { vec![] })
+    }
+}
+
+/// A plugin that shows something on every card.
+struct Shows;
+
+impl CardModule for Shows {
+    fn name(&self) -> &'static str {
+        "shows"
+    }
+    fn every_type(&self) -> bool {
+        true
+    }
+    fn decorate(&self, _view: &ReadView<'_>) -> Option<Value> {
+        Some(json!("all"))
     }
 }
 
@@ -74,7 +117,12 @@ fn types(code: Value) -> Value {
 
 /// The server with the plugin, and `code` listing it.
 async fn planned() -> Server {
-    let s = server_with(vec![Box::new(Sprint)]).await;
+    with_plugins(vec![Box::new(Sprint)]).await
+}
+
+/// The server with `plugins`, and `code` listing `sprint`.
+async fn with_plugins(plugins: Vec<Box<dyn CardModule>>) -> Server {
+    let s = server_with(plugins).await;
     let listed = types(json!({"schemas": ["extra"], "modules": ["sprint"]}));
     let body = json!({"definition": listed, "ifVersion": 1});
     let (status, answer) = s.put(TYPES, &s.owner, "t0", body).await;
@@ -292,4 +340,171 @@ async fn project_types_in_a_plan_file_compare_their_plugins() {
             assert_eq!(answer["code"], "schema_mismatch", "{answer}");
         }
     }
+}
+
+/// The codes of plan `p1`'s cards that pass `filter`, or the refusal.
+async fn found(s: &Server, filter: &str) -> Value {
+    let uri = format!("/api/v1/plans/demo/p1/cards?{filter}");
+    let (status, answer) = s.get(&uri, &s.owner).await;
+    if status != StatusCode::OK {
+        return json!([status.as_u16(), answer["code"]]);
+    }
+    let cards = answer["cards"].as_array().unwrap();
+    cards.iter().map(|c| c["code"].clone()).collect()
+}
+
+#[tokio::test]
+async fn declared_index_paths_filter_the_listing() {
+    let s = planned().await;
+    let sprint = json!({"key": "s1", "size": 3, "tags": ["b", "a", "b"]});
+    let set = json!({"fields": {"sprint": sprint}, "ifVersion": {"sprint": 0}});
+    assert_eq!(patch(&s, "w1", set).await.0, StatusCode::OK);
+    let rows = |size: &str| {
+        [("key", "s1"), ("size", size), ("tags", "a"), ("tags", "b")]
+            .map(|(f, v)| (format!("sprint.{f}"), v.to_owned()))
+    };
+    assert_eq!(s.index(1).await, rows("3"));
+    for (filter, expected) in [
+        ("f.sprint.key=s1", json!(["A1"])),
+        ("f.sprint.key=s2", json!([])),
+        ("f.sprint.size=3.0", json!(["A1"])),
+        ("f.sprint.tags=a", json!(["A1"])),
+        ("f.sprint.size=big", json!([422, "field_invalid"])),
+        // A field the plugin does not index, and no field of it.
+        ("f.sprint.goal=x", json!([400, "field_not_indexed"])),
+        ("f.sprint.nope=x", json!([400, "field_not_indexed"])),
+    ] {
+        assert_eq!(found(&s, filter).await, expected, "{filter}");
+    }
+
+    // Indexing a data field of the same type keeps the plugin's rows.
+    let body = json!({"definition": {"properties": {
+        "model": {"type": "string", "x-indexed": true}}}, "ifVersion": 1});
+    let uri = "/api/v1/schemas/demo/extra";
+    let (status, answer) = s.put(uri, &s.owner, "w2", body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let mut expected = vec![("extra.model".to_owned(), "m1".to_owned())];
+    expected.extend(rows("3"));
+    assert_eq!(s.index(1).await, expected);
+
+    // So do a type settings write that brings another indexed field, and a status write.
+    let more = json!({"definition": {"properties": {
+        "area": {"type": "string", "x-indexed": true}}}, "ifVersion": 0});
+    let (status, answer) = s
+        .put("/api/v1/schemas/demo/more", &s.owner, "w4", more)
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    let code = json!({"schemas": ["extra", "more"], "modules": ["sprint"]});
+    let body = json!({"definition": types(code), "ifVersion": 2});
+    let (status, answer) = s.put(TYPES, &s.owner, "w5", body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(s.index(1).await, expected);
+    let note = json!({"note": "On hold", "ifVersion": {"workflow": 1}});
+    let uri = format!("{CARD}/status");
+    let (status, answer) = s
+        .send("POST", &uri, Some(&s.owner), Some("w6"), Some(note))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(s.index(1).await, expected);
+
+    let clear = json!({"fields": {"sprint": null}, "ifVersion": {"sprint": 2}});
+    assert_eq!(patch(&s, "w3", clear).await.0, StatusCode::OK);
+    assert_eq!(found(&s, "f.sprint.key=s1").await, json!([]));
+}
+
+#[tokio::test]
+async fn a_project_that_uses_no_plugin_does_not_see_it() {
+    let s = server_with(vec![Box::new(Sprint)]).await;
+    let refused = json!([400, "field_not_indexed"]);
+    assert_eq!(found(&s, "f.sprint.key=s1").await, refused);
+    let (_, list) = s.get("/api/v1/schemas/demo", &s.owner).await;
+    let mut kinds = common::names(&list).into_iter().map(|(_, kind)| kind);
+    assert!(kinds.all(|k| k != "plugin"), "{list}");
+}
+
+#[tokio::test]
+async fn the_schema_listing_shows_the_plugins_a_type_lists() {
+    let s = planned().await;
+    let (_, list) = s.get("/api/v1/schemas/demo/plans/p1", &s.owner).await;
+    let shown = list["schemas"].as_array().unwrap().iter();
+    let plugins: Vec<&Value> = shown.filter(|x| x["kind"] == "plugin").collect();
+    let text = |more: Value| {
+        let mut field = json!({"type": "string"});
+        let more = more.as_object().unwrap().clone();
+        field.as_object_mut().unwrap().extend(more);
+        field
+    };
+    assert_eq!(
+        json!(plugins),
+        json!([{"name": "sprint", "kind": "plugin", "definition": {
+            "type": "object",
+            "properties": {
+                "key": text(json!({"x-indexed": true})),
+                "goal": text(json!({"nullable": true})),
+                "size": {"type": "integer", "nullable": true, "x-indexed": true},
+                "tags": {"type": "array", "items": {"type": "string"},
+                         "nullable": true, "x-indexed": true},
+                "moved": text(json!({"nullable": true, "x-server-managed": true})),
+            }
+        }}])
+    );
+}
+
+#[tokio::test]
+async fn an_export_applies_again_and_puts_the_plugins_fields_back() {
+    let s = planned().await;
+    let set = json!({"fields": {"sprint": {"key": "s1"}}, "ifVersion": {"sprint": 0}});
+    assert_eq!(patch(&s, "w1", set).await.0, StatusCode::OK);
+    // The server's field shows on the card, and not in the file.
+    let doing = json!({"to": "doing", "ifVersion": {"workflow": 1}});
+    let uri = format!("{CARD}/status");
+    let (status, answer) = s
+        .send("POST", &uri, Some(common::SESSION), Some("w2"), Some(doing))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let stamped = json!([{"key": "s1", "moved": "doing"}, 2]);
+    assert_eq!(sprint_of(&s, "A1").await, stamped);
+    let export = || async {
+        let uri = "/api/v1/plans/demo/p1/export";
+        let (_, _, bytes) = s.get_raw(uri, &s.owner).await;
+        String::from_utf8(bytes).unwrap()
+    };
+    let file = export().await;
+    assert!(!file.contains("moved"), "{file}");
+    let apply = "/api/v1/plans/demo/p1/apply";
+    let (status, answer) = s.post_text(apply, &s.owner, Some("w3"), &file).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(sprint_of(&s, "A1").await, stamped);
+
+    // A goal set since the export: the file has none, so it is stale.
+    let goal = json!({"fields": {"sprint": {"goal": "ship"}}, "ifVersion": {"sprint": 2}});
+    assert_eq!(patch(&s, "w4", goal).await.0, StatusCode::OK);
+    let (_, err) = s.post_text(apply, &s.owner, Some("w5"), &file).await;
+    assert_eq!(err["code"], "version_conflict", "{err}");
+    let current = file.replace("sprint: 2", "sprint: 3");
+    let (status, answer) = s.post_text(apply, &s.owner, Some("w6"), &current).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        sprint_of(&s, "A1").await,
+        json!([{"key": "s1", "moved": "doing"}, 4])
+    );
+}
+
+#[tokio::test]
+async fn prime_shows_only_what_the_types_plugins_compute() {
+    let s = with_plugins(vec![Box::new(Sprint), Box::new(Shows)]).await;
+    let body = json!({"code": "O1", "title": "Op", "fields": {"type": {"name": "op"}}});
+    let cards = "/api/v1/plans/demo/p1/cards";
+    let (status, answer) = s
+        .send("POST", cards, Some(&s.owner), Some("w1"), Some(body))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    let (_, listed) = s.get(&format!("{CARD}/prime"), &s.owner).await;
+    assert_eq!(
+        listed["modules"],
+        json!({"shows": "all", "sprint": false}),
+        "{listed}"
+    );
+    let (_, other) = s.get("/api/v1/cards/demo/O1/prime", &s.owner).await;
+    assert_eq!(other["modules"], json!({"shows": "all"}), "{other}");
 }

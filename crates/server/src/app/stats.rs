@@ -60,12 +60,12 @@ impl Stats {
 /// The statistics of plan `plan_id`.
 pub async fn stats<S: ReadStore>(store: &S, plan_id: i64) -> Result<Stats, StoreError> {
     let heads = store.plan_cards(plan_id, None, None, &[]).await?;
-    let others = targets(store, &heads).await?;
+    let others = targets(store, &heads, None).await?;
     let mut out = Stats::default();
     for head in heads.iter().filter(|h| !h.archived) {
         // A merged card whose stored data leaves its readiness unknown counts as unknown,
         // as the listing shows it.
-        let ready = match card_json(head, &others, None, false) {
+        let ready = match card_json(head, &others, None, false, None) {
             // `card_json` logs a readiness it cannot tell.
             Ok((ready, _)) => ready,
             Err(e) => {

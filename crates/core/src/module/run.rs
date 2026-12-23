@@ -3,7 +3,7 @@ use serde_json::Value;
 use super::schema::same_fields;
 use super::{
     CardHead, CardModule, Effect, IndexRow, Operation, RECORD_DECISION, ReadSpec, Registry, Reject,
-    Source, Write, WriteContext,
+    Source, Write, WriteContext, value_rows,
 };
 use crate::card::Card;
 use crate::error::Error;
@@ -71,6 +71,8 @@ impl Registry {
                 ReadSpec::LinkTargets | ReadSpec::LinkReachable | ReadSpec::LinkSources => {
                     write.links.is_some()
                 }
+                ReadSpec::AncestorsByPath { path } => write.refs.ancestors(path).is_some(),
+                ReadSpec::ReferrersByPath { path } => write.refs.referrers(path).is_some(),
             };
             if !present {
                 return Err(HookError::Bug(format!(
@@ -214,6 +216,7 @@ fn context<'a>(
         plan: write.plan,
         decisions: write.decisions,
         links: write.links,
+        refs: write.refs,
     }
 }
 
@@ -267,26 +270,13 @@ fn apply(
 
 /// Rows for the fields a data schema marks `x-indexed`: one per value.
 fn data_rows(schema: &DataSchema, value: Option<&Value>) -> Vec<IndexRow> {
-    let Some(value) = value else { return vec![] };
-    let mut out = Vec::new();
-    for (name, _) in schema.fields.iter().filter(|(_, f)| f.indexed) {
-        let path = format!("{}.{name}", schema.name);
-        let values = match value.get(name) {
-            Some(Value::Array(items)) => items.clone(),
-            Some(Value::Null) | None => vec![],
-            Some(v) => vec![v.clone()],
-        };
-        for value in values {
-            let row = IndexRow {
-                path: path.clone(),
-                value,
-            };
-            if !out.contains(&row) {
-                out.push(row);
-            }
-        }
-    }
-    out
+    schema
+        .fields
+        .iter()
+        .filter(|(_, f)| f.indexed)
+        .filter_map(|(name, _)| Some((name, value?.get(name)?)))
+        .flat_map(|(name, v)| value_rows(&format!("{}.{name}", schema.name), v))
+        .collect()
 }
 
 #[cfg(test)]
@@ -295,7 +285,7 @@ mod tests {
 
     use super::*;
     use crate::module::schema::{LIFECYCLE, PLAN, TYPE, WORKFLOW};
-    use crate::module::{Caller, ModuleSchema, TypeConfig, Writer};
+    use crate::module::{Caller, ModuleSchema, RefReads, TypeConfig, Writer};
     use crate::workflow::Workflow;
 
     /// A module in a built-in's place that sets fields in `on_change`.
@@ -312,6 +302,11 @@ mod tests {
             Ok(vec![Effect::SetOwnFields(self.2.clone())])
         }
     }
+
+    static NO_REFS: RefReads = RefReads {
+        ancestors: vec![],
+        referrers: vec![],
+    };
 
     fn write<'a>(
         op: Operation,
@@ -338,6 +333,7 @@ mod tests {
             plan: None,
             decisions: None,
             links: None,
+            refs: &NO_REFS,
         }
     }
 

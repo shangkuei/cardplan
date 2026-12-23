@@ -4,7 +4,7 @@ use cardplan_core::card::Card;
 use cardplan_core::error::{Error, FieldReason};
 use cardplan_core::module::{
     Caller, CardModule, Effect, InboxKind, IndexRow, LinkEnd, LinkGraph, LinkKind, LinkedCard,
-    Operation, PlanSettings, ReadSpec, Registry, TypeConfig, Writer,
+    Operation, PlanSettings, ReadSpec, RefReads, Registry, TypeConfig, Writer,
 };
 use cardplan_core::schema::{DataSchema, Layer, SchemaDef, merge};
 use cardplan_core::status::{
@@ -146,6 +146,7 @@ impl World {
             workflow: &self.workflow,
             types: &self.types,
             links: &self.links,
+            refs: &RefReads::default(),
             plan,
             decisions: None,
             data: &data,

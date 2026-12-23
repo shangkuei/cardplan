@@ -4,7 +4,10 @@
 mod common;
 
 use axum::http::StatusCode;
-use cardplan_core::module::{CardModule, Operation, ReadSpec, Reject, Source, WriteContext};
+use cardplan_core::module::{
+    CardModule, ModuleField, ModuleSchema, ModuleType, Operation, ReadSpec, RefCard, Reject,
+    Source, WriteContext,
+};
 use common::{server, server_with};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -469,21 +472,58 @@ async fn links_from_other_plans_are_read_and_bad_link_items_are_left_out() {
     assert_eq!(x1["fields"]["workflow"]["state"], "todo", "{x1}");
 }
 
-/// Asks for both plan reads on every write, and keeps what `validate` saw.
-struct Watcher(Arc<Mutex<Vec<Value>>>);
+static WATCHER: ModuleSchema = ModuleSchema {
+    name: "watcher",
+    versioned: true,
+    fields: &[ModuleField {
+        name: "up",
+        ty: ModuleType::CardRef,
+        nullable: true,
+        server_managed: false,
+        max_length: None,
+    }],
+};
+
+/// Asks for the plan and reference reads on every write, and keeps what `validate` saw.
+struct Watcher(Arc<Mutex<Vec<Value>>>, Arc<Mutex<Vec<References>>>);
+
+/// A card, the cards its references lead to, and the cards that name it.
+type References = (i64, Vec<(i64, String)>, Vec<(i64, String)>);
 
 impl CardModule for Watcher {
     fn name(&self) -> &'static str {
         "watcher"
     }
+    fn schema(&self) -> Option<&ModuleSchema> {
+        Some(&WATCHER)
+    }
+    fn index_paths(&self) -> &'static [&'static str] {
+        &["watcher.up"]
+    }
     fn every_type(&self) -> bool {
         true
     }
     fn reads(&self, _: Operation) -> Vec<ReadSpec> {
-        vec![ReadSpec::PlanSettings, ReadSpec::PlanDecisions]
+        vec![
+            ReadSpec::PlanSettings,
+            ReadSpec::PlanDecisions,
+            ReadSpec::AncestorsByPath { path: "watcher.up" },
+            ReadSpec::ReferrersByPath { path: "watcher.up" },
+        ]
     }
     fn validate(&self, ctx: &WriteContext<'_>) -> Result<(), Reject> {
         assert_eq!(ctx.source, Source::Import);
+        let ids = |cards: &[RefCard]| {
+            cards
+                .iter()
+                .map(|c| (c.id, c.state.clone()))
+                .collect::<Vec<_>>()
+        };
+        let above = ids(&ctx.refs.ancestors("watcher.up").unwrap().cards);
+        let below = ids(&ctx.refs.referrers("watcher.up").unwrap().cards);
+        if !above.is_empty() || !below.is_empty() {
+            self.1.lock().unwrap().push((ctx.card.id, above, below));
+        }
         self.0.lock().unwrap().push(json!({
             "op": format!("{:?}", ctx.op),
             "write": ctx.writer.write_id,
@@ -498,7 +538,9 @@ impl CardModule for Watcher {
 #[tokio::test]
 async fn module_hooks_see_the_import_and_the_plans_rows() {
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let s = untouched_plan_on(server_with(vec![Box::new(Watcher(seen.clone()))]).await).await;
+    let refs = Arc::new(Mutex::new(Vec::new()));
+    let watcher = Watcher(seen.clone(), refs.clone());
+    let s = untouched_plan_on(server_with(vec![Box::new(watcher)]).await).await;
     let created = std::mem::take(&mut *seen.lock().unwrap());
     assert!(!created.is_empty());
     let lanes = created[0]["lanes"].clone();
@@ -508,8 +550,49 @@ async fn module_hooks_see_the_import_and_the_plans_rows() {
         json!({"op": "Create", "write": "c1", "actor": "artifact", "lanes": lanes, "decisions": 0});
     assert!(created.iter().all(|c| *c == import), "{created:?}");
 
+    // `S1` names `S2`, and every type lists the plugin.
+    let id = async |code: &str| -> i64 {
+        sqlx::query_scalar("SELECT id FROM card WHERE project_id = 3 AND code = ?")
+            .bind(code)
+            .fetch_one(s.store.pool())
+            .await
+            .unwrap()
+    };
+    let (from, to) = (id("S1").await, id("S2").await);
+    sqlx::query("UPDATE card SET fields = json_set(fields, '$.watcher', json(?)) WHERE id = ?")
+        .bind(json!({"_v": 1, "up": to}).to_string())
+        .bind(from)
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+    let (_, listed) = s.get("/api/v1/schemas/seed", &s.owner).await;
+    let shown = listed["schemas"].as_array().unwrap().iter();
+    let mut types = shown.clone().find(|x| x["kind"] == "config").unwrap()["definition"].clone();
+    for def in types["types"].as_object_mut().unwrap().values_mut() {
+        def["modules"] = json!(["watcher"]);
+    }
+    sqlx::query("UPDATE schema_def SET body = ? WHERE project_id = 3 AND name = 'type'")
+        .bind(types.to_string())
+        .execute(s.store.pool())
+        .await
+        .unwrap();
+
     let (status, answer) = status_only(&s, "s1", snapshot()).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
+    let mut found = refs.lock().unwrap().clone();
+    found.sort();
+    // Each sees the other in the state the import leaves it in.
+    let state = async |id: i64| -> (i64, String) {
+        let state = sqlx::query_scalar("SELECT state FROM card WHERE id = ?")
+            .bind(id)
+            .fetch_one(s.store.pool())
+            .await
+            .unwrap();
+        (id, state)
+    };
+    let (one, two) = (state(from).await, state(to).await);
+    assert!(one.1 != "todo" && two.1 != "todo", "{one:?} {two:?}");
+    assert_eq!(found, [(from, vec![two], vec![]), (to, vec![], vec![one])]);
     let written = seen.lock().unwrap().clone();
     let import =
         json!({"op": "Status", "write": "s1", "actor": "artifact", "lanes": lanes, "decisions": 1});
