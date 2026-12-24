@@ -5,6 +5,7 @@
 pub mod access;
 mod board;
 mod card;
+mod inbox;
 mod overview;
 
 pub use access::{Access, Refusal};
@@ -51,12 +52,12 @@ pub fn router<S: Store>(app: Shared<S>, access: Option<Arc<Access>>) -> Router {
         .route("/", get(overview_page::<S>))
         .route("/plans/{project}/{plan}", get(board_page::<S>))
         .route("/cards/{project}/{code}", get(card_page::<S>))
+        .route("/inbox", get(inbox_page::<S>))
         .route("/static/app.css", get(stylesheet))
         .route("/static/board.js", get(board_script))
         .route("/static/card.js", get(card_script))
         // Pages the overview links to that later work adds; until then they say so.
         .route("/plans/{project}/{plan}/flow", get(not_yet))
-        .route("/inbox", get(not_yet))
         .route("/events", get(not_yet))
         .method_not_allowed_fallback(|| async { Refused::Method.into_response() })
         .layer(middleware::from_fn_with_state(access, guard))
@@ -268,6 +269,14 @@ async fn card_page<S: Store>(
     match card::card(&state.app, &project, &code).await {
         Ok(Some(view)) => page(StatusCode::OK, &view),
         Ok(None) => Refused::NotFound.into_response(),
+        Err(e) => Refused::from(e).into_response(),
+    }
+}
+
+/// `GET /inbox`: what waits on the owner.
+async fn inbox_page<S: Store>(State(state): State<WebState<S>>) -> Response {
+    match inbox::inbox(&state.app).await {
+        Ok(view) => page(StatusCode::OK, &view),
         Err(e) => Refused::from(e).into_response(),
     }
 }

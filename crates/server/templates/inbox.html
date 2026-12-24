@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}你要做{% endblock %}
+{% block body %}
+<header class="masthead">
+<nav class="nav" aria-label="網站">
+<a href="/">總覽</a>
+<a href="/events">活動</a>
+</nav>
+<h1>你要做</h1>
+<p class="lede">所有計畫裡 session 留給你、還沒處理的事，新的在前。</p>
+{% if !items.is_empty() %}<div class="tally">
+<span class="decide" data-stat="ask"><b>{{ asks }}</b> 要你回答</span>
+<span data-stat="todo"><b>{{ todos }}</b> 要你動手</span>
+</div>{% endif %}
+</header>
+{% if items.is_empty() %}<p class="empty">沒有等你處理的事。</p>{% else %}
+<ol class="inbox">
+{% for i in items %}{% let r = i.row %}
+<li class="box" data-item="{{ r.id }}">
+<p class="badges"><span class="badge{% if !i.ask %} plain{% endif %}">{% if i.ask %}要你回答{% else %}要你動手{% endif %}</span>
+<time class="muted small" datetime="{{ r.created_at }}">{{ i.when }}</time></p>
+<p class="ask long">{{ r.text }}</p>
+<p class="from"><a href="/cards/{{ r.project }}/{{ r.code }}">{{ r.code }} {{ r.title }}</a>
+<a href="/plans/{{ r.project }}/{{ r.plan }}">{{ i.plan_title }}</a>
+{% if let Some(pr) = r.pr %}{% if let Some(url) = i.pr_url %}<a href="{{ url }}">PR #{{ pr }}</a>{% else %}<span>PR #{{ pr }}</span>{% endif %}{% endif %}</p>
+{% if let Some(note) = r.note %}{% if !note.is_empty() %}<p class="muted small long">當時的備註：{{ note }}</p>{% endif %}{% endif %}
+<p class="small"><span class="muted">處理完：</span><code>cardplan inbox done {{ r.id }}</code></p>
+</li>
+{% endfor %}
+</ol>
+{% endif %}
+{% endblock %}
