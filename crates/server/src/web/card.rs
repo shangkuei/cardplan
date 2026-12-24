@@ -1,5 +1,6 @@
 //! The card page `/cards/{project}/{code}`: what the card says, where it stands in its
-//! workflow and what its next move needs, the cards around it and its events.
+//! workflow and what its next move needs, the cards around it, its events and its opening
+//! prompt.
 
 use super::board::{kind, mark, standing, waited};
 use super::overview::shown_time;
@@ -12,7 +13,7 @@ use crate::app::write::App;
 use crate::store::{CardEvent, StoreError};
 use askama::Template;
 use cardplan_core::import::time::unix_seconds;
-use cardplan_core::module::LinkKind;
+use cardplan_core::module::{Caller as By, LinkKind};
 use cardplan_core::readiness::Readiness;
 use cardplan_core::workflow::StateClass;
 use serde_json::Value;
@@ -34,6 +35,10 @@ pub struct CardView {
     archived: bool,
     steps: Vec<Step>,
     next: String,
+    /// The opening prompt; `None` for a card that is not started again.
+    prompt: Option<String>,
+    /// Why a new session cannot take the card now; `None` when it can.
+    untaken: Option<&'static str>,
     kind: &'static str,
     condition: String,
     facts: Vec<Fact>,
@@ -103,7 +108,8 @@ pub async fn card<S: Store>(
 ) -> Result<Option<CardView>, StoreError> {
     let read = app.store().read().await?;
     let owner = Caller::web_owner();
-    let Some(card) = card_page(&read, app.registry(), &owner, project, code).await? else {
+    let url = app.public_url();
+    let Some(card) = card_page(&read, app.registry(), &owner, project, code, url).await? else {
         return Ok(None);
     };
     let inbox = inbox::list(&read, &owner).await?["items"]
@@ -115,6 +121,10 @@ pub async fn card<S: Store>(
 fn view(project: &str, card: CardPage, inbox: usize) -> CardView {
     let role = |name: &str| texts(&card.prime["roles"][name]);
     let one = |name: &str| (!role(name).is_empty()).then(|| role(name).join("、"));
+    let open = fixed(&card).is_none()
+        && card.sound
+        && card.this.class != Some(StateClass::Done)
+        && !card.prompt.trim().is_empty();
     let list = |name: &'static str, heading| (name, heading, lines(role(name)));
     let field = |at: &str| card.head.fields.pointer(at).and_then(Value::as_str);
     let lane = field("/plan/lane").map(|key| {
@@ -134,6 +144,8 @@ fn view(project: &str, card: CardPage, inbox: usize) -> CardView {
         archived: card.head.archived,
         steps: steps(&card),
         next: next(&card),
+        prompt: open.then(|| card.prompt.clone()),
+        untaken: untaken(&card),
         kind: match fixed(&card) {
             Some(_) => "closed",
             None => kind(startable(&card), card.this.decides),
@@ -341,6 +353,30 @@ fn field_name(card: &CardPage, path: &str) -> String {
 fn startable(card: &CardPage) -> Option<&Readiness> {
     let ready = card.this.ready.as_ref();
     ready.filter(|r| card.sound || **r != Readiness::Ready)
+}
+
+/// Why a new session cannot take the card now, as the write path would answer it.
+fn untaken(card: &CardPage) -> Option<&'static str> {
+    match &card.this.ready {
+        Some(Readiness::Ready) => {}
+        Some(Readiness::Doing) if card.claimed => {
+            return Some("已有 session 認領，新的 session 不能接手。");
+        }
+        Some(Readiness::Doing) => return Some("已經開始但沒有人認領，session 不能接手。"),
+        _ => return Some("現在還不能開工。"),
+    }
+    let states = card.workflow.states().iter();
+    let mut starts = states
+        .filter(|s| s.class == StateClass::Active)
+        .filter(|s| (card.workflow).allows(&card.head.state, &s.key, By::Session))
+        .peekable();
+    if starts.peek().is_none() {
+        return Some("照流程，session 不能開始這張卡。");
+    }
+    // Of the fields a move needs, a status write sends only these itself.
+    let sent = |field: &String| field == "workflow.pr" || field == "workflow.note";
+    let mut ready = starts.map(|s| card.missing.get(&s.key).into_iter().flatten().all(sent));
+    (!ready.any(|ready| ready)).then_some("要先補上「下一步」列出的欄位，session 才能開始。")
 }
 
 /// Whether the card can start, in words.

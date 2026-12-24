@@ -1,9 +1,9 @@
-//! One card as its page shows it: the card with the plan and workflow it goes by,
+//! One card as its page shows it: the card with the plan, workflow and prompt it goes by,
 //! and the cards around it with where each stands.
 
 use super::{around, bad_card, card_json, class, load, merged, targets};
 use crate::app::board::{CYCLE, Labels, PARENT, labels};
-use crate::app::prime::{allowed_next, applied_schemas, checked_prime, link_targets};
+use crate::app::prime::{allowed_next, applied_schemas, checked_prime, link_targets, prompt};
 use crate::app::status::{card_of, end_of, types_of, workflow_in};
 use crate::app::token::Caller;
 use crate::store::index::card_ref;
@@ -40,10 +40,14 @@ pub struct CardPage {
     pub session_next: Vec<String>,
     /// The moves the workflow lets someone make once no other card holds them back.
     pub ahead: Vec<String>,
+    /// The opening prompt.
+    pub prompt: String,
     /// The data schemas of the card's type.
     pub schemas: Vec<DataSchema>,
     /// Its latest events, newest first.
     pub events: Vec<CardEvent>,
+    /// Whether a session holds it.
+    pub claimed: bool,
     /// Who made its claim; `None` when it has none or no event tells.
     pub claimed_by: Option<String>,
     /// The card itself, as the cards around it are shown.
@@ -88,12 +92,16 @@ pub async fn card_page<S: ReadStore>(
     caller: &Caller,
     project: &str,
     code: &str,
+    public_url: Option<&str>,
 ) -> Result<Option<CardPage>, StoreError> {
     let Ok((set, _, head)) = load(store, caller, project, code).await? else {
         return Ok(None);
     };
     let Ok((prime, sound)) = checked_prime(store, registry, caller, project, code, None).await?
     else {
+        return Ok(None);
+    };
+    let Ok(prompt) = prompt(store, registry, caller, project, code, public_url).await? else {
         return Ok(None);
     };
     let rows: Vec<&SchemaRow> = set.rows.iter().collect();
@@ -176,7 +184,8 @@ pub async fn card_page<S: ReadStore>(
         allowed_next(&workflow, &head.state, ready, gated, session)
     };
     // A session writes to an active card only with its claim.
-    let unclaimed = this.class == Some(StateClass::Active) && claimed_at.is_none();
+    let claimed = !head.fields["workflow"]["claim_hash"].is_null();
+    let unclaimed = this.class == Some(StateClass::Active) && !claimed;
     let mut session_next = match &this.ready {
         Some(ready) if !unclaimed => next(ready, gated, true),
         _ => vec![],
@@ -193,6 +202,7 @@ pub async fn card_page<S: ReadStore>(
             .and_then(|p| p.repo),
         schemas: applied_schemas(&rows, &head, def).unwrap_or_default(),
         events,
+        claimed,
         claimed_by,
         sound: sound && this.ready.is_some(),
         missing,
@@ -225,6 +235,7 @@ pub async fn card_page<S: ReadStore>(
         plan,
         workflow,
         prime,
+        prompt,
     }))
 }
 
