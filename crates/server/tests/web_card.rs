@@ -339,6 +339,18 @@ async fn a_decision_card_needs_its_note_to_be_done() {
         next(&page(&s, "B1").await),
         "下一步：可以移到「進行中」或「完成」（要附備註）。"
     );
+    // Also while a gate holds the move back.
+    s.sql(
+        r#"UPDATE card SET fields = json_set(fields, '$.links',
+             json('{"_v": 1, "items": [{"to": 13, "kind": "finish"}]}')) WHERE id = 3"#,
+    )
+    .await;
+    s.sql("UPDATE card SET fields = json_set(fields, '$.workflow.state', 'todo') WHERE id = 13")
+        .await;
+    assert_eq!(
+        next(&page(&s, "B1").await),
+        "下一步：可以移到「進行中」。移到「完成」（要附備註）還差 F1 完成。"
+    );
 }
 
 #[tokio::test]
@@ -368,6 +380,14 @@ async fn the_cards_around_it_say_where_they_stand() {
     // A card of another plan too.
     assert_eq!(near("blocks"), ["A4", "X1"]);
     assert!(section(&html, "blocks").contains("等這張完成才能開"));
+    // One that started all the same shows where it stands.
+    s.sql("UPDATE card SET fields = json_set(fields, '$.workflow.state', 'doing') WHERE id = 11")
+        .await;
+    let started = page(&s, "A2").await;
+    let started = section(&started, "blocks")
+        .split(r#"data-near="X1""#)
+        .nth(1);
+    assert!(started.unwrap().contains("進行中"));
     assert_eq!(near("parent"), ["A4"]);
     assert!(section(&html, "parent").contains("等 A2 完成"));
     // An archived child is left out, as on the board.
@@ -456,6 +476,20 @@ async fn a_claim_older_than_the_events_shown_keeps_its_holder() {
     let events = section(&html, "events");
     assert_eq!(events.matches("加上備註").count(), 20);
     assert!(!events.contains("→") && events.contains("step &#60;i&#62;25"));
+    // The note and PR the card keeps are not told again.
+    s.sql(
+        "INSERT INTO event (write_id, project_id, plan_id, card_id, kind, actor, token_id, via, from_state, to_state, note, pr_number, created_at) VALUES
+           ('m', 1, 1, 2, 'status', 'other', 9, 'cli', 'review', 'review', 'step <i>25', 32, '2026-12-21T01:00:00.000Z')",
+    )
+    .await;
+    let html = page(&s, "A2").await;
+    let events = section(&html, "events");
+    let latest = events.split("</li>").next().unwrap();
+    assert!(
+        latest.contains("更新狀態資料") && latest.contains("PR #32"),
+        "{latest}"
+    );
+    assert!(!latest.contains("step"), "{latest}");
     s.sql("DELETE FROM event WHERE card_id = 2").await;
     assert!(section(&page(&s, "A2").await, "now").contains("找不到是誰認領"));
 }

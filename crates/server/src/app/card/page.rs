@@ -4,13 +4,13 @@
 use super::{around, bad_card, card_json, class, load, merged, targets};
 use crate::app::board::{CYCLE, Labels, PARENT, labels};
 use crate::app::prime::{applied_schemas, checked_prime, link_targets, prompt};
-use crate::app::status::{end_of, types_of, workflow_in};
+use crate::app::status::{card_of, end_of, types_of, workflow_in};
 use crate::app::token::Caller;
 use crate::store::index::card_ref;
 use crate::store::{
     CardEvent, CardGroup, CardHead, PlanDecision, PlanDetail, ReadStore, SchemaRow, StoreError,
 };
-use cardplan_core::module::{LinkKind, Registry};
+use cardplan_core::module::{LinkKind, Registry, missing_fields};
 use cardplan_core::readiness::Readiness;
 use cardplan_core::schema::DataSchema;
 use cardplan_core::workflow::{StateClass, Workflow};
@@ -30,6 +30,8 @@ pub struct CardPage {
     pub prime: Value,
     /// Whether the stored data the card's moves depend on is sound.
     pub sound: bool,
+    /// The fields a move to each state still needs.
+    pub missing: HashMap<String, Vec<String>>,
     /// The opening prompt.
     pub prompt: String,
     /// The data schemas of the card's type.
@@ -97,6 +99,14 @@ pub async fn card_page<S: ReadStore>(
     let plan = plan.ok_or_else(|| StoreError::Internal(format!("no plan {}", head.plan_id)))?;
     let workflows = store.workflows(head.plan_id).await?;
     let workflow = workflow_in(&workflows, &head.type_name).map_err(StoreError::Internal)?;
+    let module_card = card_of(&head).map_err(StoreError::Internal)?;
+    let states = workflow.states().iter();
+    let missing = states
+        .map(|s| {
+            let lacks = missing_fields(&workflow, &module_card, &s.key);
+            (s.key.clone(), lacks)
+        })
+        .collect();
     let projects = store.projects().await?;
     // Type settings that do not parse (`prime` logs them) leave the card without plugins.
     let types = types_of(&rows, Some(head.plan_id)).unwrap_or_default();
@@ -165,6 +175,7 @@ pub async fn card_page<S: ReadStore>(
         events,
         claimed_by,
         sound,
+        missing,
         this,
         merged_into: head
             .fields

@@ -166,7 +166,9 @@ fn view(project: &str, card: CardPage, inbox: usize) -> CardView {
         .collect(),
         other: other(&card),
         around: around(&card),
-        events: card.events.iter().map(|e| event(&card, e)).collect(),
+        events: (card.events.iter().enumerate())
+            .map(|(i, e)| event(&card, e, &card.events[i + 1..]))
+            .collect(),
         project: project.to_owned(),
     }
 }
@@ -252,9 +254,16 @@ fn next(card: &CardPage) -> String {
     let (Some(ready), true) = (&card.this.ready, card.sound) else {
         return "無法判斷，因為這張卡、它連到的卡或計畫的設定有資料出錯。".to_owned();
     };
+    // A state and what a move to it still needs filled in.
     let label = |key: &str| {
         let state = card.workflow.state(key);
-        format!("「{}」", state.map_or(key, |s| &s.label))
+        let label = format!("「{}」", state.map_or(key, |s| &s.label));
+        let missing = card.missing.get(key).into_iter().flatten();
+        let missing: Vec<String> = missing.map(|p| field_name(card, p)).collect();
+        match missing.is_empty() {
+            true => label,
+            false => format!("{label}（要附{}）", spaced(&missing.join("、"))),
+        }
     };
     let mut out = String::new();
     if *ready == Readiness::Closed {
@@ -262,15 +271,7 @@ fn next(card: &CardPage) -> String {
     }
     let moves = card.prime["allowed_next"].as_array().into_iter().flatten();
     let moves: Vec<String> = moves
-        .map(|m| {
-            let to = label(m["to"].as_str().unwrap_or_default());
-            let missing: Vec<String> = texts(&m["missing"]);
-            let missing: Vec<String> = missing.iter().map(|p| field_name(card, p)).collect();
-            match missing.is_empty() {
-                true => to,
-                false => format!("{to}（要附{}）", spaced(&missing.join("、"))),
-            }
-        })
+        .map(|m| label(m["to"].as_str().unwrap_or_default()))
         .collect();
     if !moves.is_empty() {
         out += &format!("可以移到{}。", either(&moves));
@@ -361,6 +362,7 @@ fn facts(card: &CardPage) -> Vec<Fact> {
     let who = match card.prime["handled_by"].as_str() {
         Some("owner") => "你",
         Some(who) => who,
+        None if !card.sound => "無法判斷，資料出錯",
         None => "這種卡沒有設定，算你的",
     };
     add("誰做", Some(who.to_owned()), None);
@@ -474,6 +476,8 @@ fn around(card: &CardPage) -> Vec<(&'static str, String, Vec<Around>)> {
     });
     let blocks = card.blocks.iter().map(|(n, by)| {
         let words = match by {
+            // It started all the same.
+            LinkKind::Start if n.class == Some(StateClass::Active) => return line(n, stands(n)),
             LinkKind::Start => "等這張完成才能開",
             LinkKind::Finish if card.this.decides => "等這張決定才能完成",
             LinkKind::Finish => "等這張完成才能完成",
@@ -497,14 +501,22 @@ fn around(card: &CardPage) -> Vec<(&'static str, String, Vec<Around>)> {
     .collect()
 }
 
-fn event(card: &CardPage, e: &CardEvent) -> EventLine {
+/// `older` are the events before it, newest first. A status event carries the note and PR
+/// the card has after it, so one that an older event already shows is left out.
+fn event(card: &CardPage, e: &CardEvent, older: &[CardEvent]) -> EventLine {
+    let before = older.iter().find(|o| o.to_state.is_some());
+    let new_to = |same: bool| e.to_state.is_none() || !same;
+    let note = e.note.clone();
+    let note = note.filter(|_| new_to(before.is_some_and(|o| o.note == e.note)));
+    let pr =
+        e.pr.filter(|_| new_to(before.is_some_and(|o| o.pr == e.pr)));
     let label = |key: &String| {
         let state = card.workflow.state(key);
         state.map_or(key, |s| &s.label).clone()
     };
     let what = match (&e.from_state, &e.to_state, e.kind.as_str()) {
         // A write that stays in the state.
-        (Some(from), Some(to), _) if from == to && e.note.is_some() => "加上備註".to_owned(),
+        (Some(from), Some(to), _) if from == to && note.is_some() => "加上備註".to_owned(),
         (Some(from), Some(to), _) if from == to => "更新狀態資料".to_owned(),
         (Some(from), Some(to), _) => format!("{} → {}", label(from), label(to)),
         (None, Some(_), _) => "建立卡片".to_owned(),
@@ -515,8 +527,8 @@ fn event(card: &CardPage, e: &CardEvent) -> EventLine {
     };
     EventLine {
         what,
-        note: e.note.clone(),
-        pr: e.pr,
+        note,
+        pr,
         at: e.created_at.clone(),
         when: shown_time(&e.created_at),
         actor: e.actor.clone(),
