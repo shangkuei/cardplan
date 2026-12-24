@@ -12,7 +12,7 @@ use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
 /// How often an idle stream sends a `beat`, so that no proxy takes it for dead and a page
-/// can tell that its connection is.
+/// can tell that its connection is; the page fetches itself again on it too.
 const HEARTBEAT: Duration = Duration::from_secs(30);
 
 /// The longest a stream stays open; the page then opens another.

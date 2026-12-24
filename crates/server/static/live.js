@@ -35,8 +35,8 @@ const say = (text, on) => {
 };
 
 // What tells an element from the ones beside it. An item of a list goes by the first thing
-// in it when it has none of its own, and a label by its field.
-const KEYS = ["id", "aria-labelledby"].concat(
+// in it when it has none of its own, a label by its field, and a fact by its name.
+const KEYS = ["id", "aria-labelledby", "role"].concat(
   ["box", "plan", "lane", "column", "milestone", "card", "chip", "below", "closed"]
     .concat(["decision", "finding", "event", "item", "near"])
     .map((name) => `data-${name}`),
@@ -46,6 +46,8 @@ const own = (node) =>
 const key = (node) => {
   let keys = own(node);
   if (node.nodeName === "OPTION") keys = [node.value];
+  if (node.nodeName === "DT") keys = [node.textContent];
+  if (node.nodeName === "DD") keys = [node.previousElementSibling?.textContent];
   if (node.nodeName === "LABEL") keys = [node.querySelector("[name]")?.name];
   if (!keys.length && node.nodeName === "LI") keys = own(node.firstElementChild);
   return [node.nodeName, ...keys].join(" ");
@@ -88,7 +90,11 @@ const sync = (old, fresh) => {
   for (const { name, value } of fresh.attributes) {
     if (!kept(name) && old.getAttribute(name) !== value) old.setAttribute(name, value);
   }
-  const olds = Map.groupBy(old.children, key);
+  const olds = new Map();
+  for (const child of old.children) {
+    const name = key(child);
+    olds.set(name, [...(olds.get(name) ?? []), child]);
+  }
   const pairs = new Map([...fresh.children].map((c) => [c, olds.get(key(c))?.shift()]));
   const staying = inOrder([...pairs.values()].filter(Boolean));
   for (const child of [...old.children]) if (!staying.has(child)) child.remove();
@@ -167,11 +173,13 @@ const listen = () => {
     heard();
     refresh();
   };
-  events.onmessage = () => {
+  const news = () => {
     heard();
     refresh();
   };
-  events.addEventListener("beat", heard);
+  events.onmessage = news;
+  // Should a write ever go untold, the next beat shows it.
+  events.addEventListener("beat", news);
   events.onerror = () => {
     // The browser tries again by itself, unless the server refused, as it does once the
     // login has expired.
