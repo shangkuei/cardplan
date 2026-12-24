@@ -29,6 +29,20 @@ pub async fn prime<S: ReadStore>(
     code: &str,
     claim_id: Option<&str>,
 ) -> Result<Result<Value, Rejection>, StoreError> {
+    let read = checked_prime(store, registry, caller, project, code, claim_id).await?;
+    Ok(read.map(|(prime, _)| prime))
+}
+
+/// [`prime`], with whether the stored data the card's moves depend on is sound; no move is
+/// offered when it is not.
+pub(super) async fn checked_prime<S: ReadStore>(
+    store: &S,
+    registry: &Registry,
+    caller: &Caller,
+    project: &str,
+    code: &str,
+    claim_id: Option<&str>,
+) -> Result<Result<(Value, bool), Rejection>, StoreError> {
     let (set, readable, head) = match load(store, caller, project, code).await? {
         Ok(found) => found,
         Err(r) => return Ok(Err(r)),
@@ -219,7 +233,7 @@ pub async fn prime<S: ReadStore>(
     if !modules.is_empty() {
         prime["modules"] = Value::Object(modules);
     }
-    Ok(Ok(prime))
+    Ok(Ok((prime, sound)))
 }
 
 /// The opening prompt of the card `code` of `project`: the shared text its type selects,

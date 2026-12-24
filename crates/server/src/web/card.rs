@@ -118,7 +118,9 @@ pub async fn card<S: Store>(
 fn view(project: &str, card: CardPage, inbox: usize) -> CardView {
     let role = |name: &str| texts(&card.prime["roles"][name]);
     let one = |name: &str| (!role(name).is_empty()).then(|| role(name).join("、"));
-    let settled = |n: &Near| n.merged || n.ready == Some(Readiness::Closed);
+    let open = fixed(&card).is_none()
+        && card.this.ready != Some(Readiness::Closed)
+        && !card.prompt.trim().is_empty();
     let list = |name: &'static str, heading| (name, heading, lines(role(name)));
     let field = |at: &str| card.head.fields.pointer(at).and_then(Value::as_str);
     let lane = field("/plan/lane").map(|key| {
@@ -138,8 +140,11 @@ fn view(project: &str, card: CardPage, inbox: usize) -> CardView {
         archived: card.head.archived,
         steps: steps(&card),
         next: next(&card),
-        prompt: (!settled(&card.this) && !card.head.archived).then(|| card.prompt.clone()),
-        kind: kind(card.this.ready.as_ref(), card.this.decides),
+        prompt: open.then(|| card.prompt.clone()),
+        kind: match fixed(&card) {
+            Some(_) => "closed",
+            None => kind(card.this.ready.as_ref(), card.this.decides),
+        },
         condition: condition(&card),
         facts: facts(&card),
         decision: card.decision.as_ref().map(|d| Decided {
@@ -228,19 +233,24 @@ fn merged_into(card: &CardPage) -> String {
     format!("已併入 {into}")
 }
 
-/// What the card's next move is, and what it still needs.
-fn next(card: &CardPage) -> String {
+/// Why the card no longer changes; `None` when it can.
+fn fixed(card: &CardPage) -> Option<String> {
     if card.this.merged {
-        return format!("{}，不再更動。", merged_into(card));
+        return Some(merged_into(card));
     }
     if card.head.archived {
-        return "已封存，不再更動。".to_owned();
+        return Some("已封存".to_owned());
     }
-    if card.plan.row.status != "active" {
-        return "計畫已封存，不再更動。".to_owned();
+    (card.plan.row.status == "archived").then(|| "計畫已封存".to_owned())
+}
+
+/// What the card's next move is, and what it still needs.
+fn next(card: &CardPage) -> String {
+    if let Some(why) = fixed(card) {
+        return format!("{why}，不再更動。");
     }
-    let Some(ready) = &card.this.ready else {
-        return "無法判斷，因為這張卡或它等的卡資料有問題。".to_owned();
+    let (Some(ready), true) = (&card.this.ready, card.sound) else {
+        return "無法判斷，因為這張卡、它連到的卡或計畫的設定有資料出錯。".to_owned();
     };
     let label = |key: &str| {
         let state = card.workflow.state(key);
@@ -280,7 +290,7 @@ fn next(card: &CardPage) -> String {
     {
         out += &format!("等 {} 完成，才能移到{}。", waited(codes), either(&starts));
     }
-    let gates = card.finishes.iter().filter(|(_, met)| !met);
+    let gates = card.finishes.iter().filter(|(_, met)| *met == Some(false));
     let gates: Vec<String> = gates
         .map(|(n, _)| match n.decides {
             true => format!("{} 的決定", n.code),
@@ -325,8 +335,10 @@ fn field_name(card: &CardPage, path: &str) -> String {
 
 /// Whether the card can start, in words.
 fn condition(card: &CardPage) -> String {
+    if let Some(why) = fixed(card) {
+        return why;
+    }
     match &card.this.ready {
-        _ if card.this.merged => "已關".to_owned(),
         Some(Readiness::Closed) => "已關".to_owned(),
         Some(Readiness::Doing) => "已經開始".to_owned(),
         Some(Readiness::Later) => "延後中".to_owned(),
@@ -391,15 +403,15 @@ fn facts(card: &CardPage) -> Vec<Fact> {
     out
 }
 
-/// Who claimed the card at `at`, when its latest events say, and how long ago.
+/// Who claimed the card at `at` and how long ago.
 fn claim(card: &CardPage, at: &str) -> String {
-    let taken = card.events.iter().find(|e| e.created_at == at);
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let now = now.ok().and_then(|d| i64::try_from(d.as_secs()).ok());
     let ago = now
         .zip(unix_seconds(at))
         .map(|(now, at)| ago(now.saturating_sub(at)));
-    let parts = [taken.map(|e| e.actor.clone()), ago, Some(shown_time(at))];
+    let by = card.claimed_by.as_deref().unwrap_or("找不到是誰認領");
+    let parts = [Some(by.to_owned()), ago, Some(shown_time(at))];
     parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
@@ -452,10 +464,11 @@ fn around(card: &CardPage) -> Vec<(&'static str, String, Vec<Around>)> {
     let children = &card.children;
     let finishes = card.finishes.iter().map(|(n, met)| {
         let words = match (n.decides, met) {
-            (true, true) => ("closed", "已有決定".to_owned()),
-            (true, false) => ("wait", "還沒決定".to_owned()),
-            (false, true) => stands(n),
-            (false, false) => ("wait", stands(n).1),
+            (_, None) => ("unknown", "無法判斷，資料出錯".to_owned()),
+            (true, Some(true)) => ("closed", "已有決定".to_owned()),
+            (true, Some(false)) => ("wait", "還沒決定".to_owned()),
+            (false, Some(true)) => stands(n),
+            (false, Some(false)) => ("wait", stands(n).1),
         };
         line(n, words)
     });
@@ -490,6 +503,9 @@ fn event(card: &CardPage, e: &CardEvent) -> EventLine {
         state.map_or(key, |s| &s.label).clone()
     };
     let what = match (&e.from_state, &e.to_state, e.kind.as_str()) {
+        // A write that stays in the state.
+        (Some(from), Some(to), _) if from == to && e.note.is_some() => "加上備註".to_owned(),
+        (Some(from), Some(to), _) if from == to => "更新狀態資料".to_owned(),
         (Some(from), Some(to), _) => format!("{} → {}", label(from), label(to)),
         (None, Some(_), _) => "建立卡片".to_owned(),
         (_, _, "content") => "更新內容".to_owned(),

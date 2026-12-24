@@ -63,7 +63,7 @@ async fn setup() -> Server {
                 "hierarchy": under(4),
                 "cycle": {"_v": 1, "key": "w52"},
                 "extra": {"_v": 1, "title_en": "Card payment", "summary": "Pay & go", "source": "meeting",
-                    "refs": ["https://example.com/a", "page 4"], "done_when": "No double charge",
+                    "refs": ["https://example.com/a", "page 4", "javascript:alert(1)"], "done_when": "No double charge",
                     "settled": ["keep no card number"], "asks": ["which mailbox?"],
                     "model": "m1", "size": "two days", "prompt": "Start with the form.",
                     "risk": "high", "services": ["api", "web"], "hidden": null},
@@ -221,6 +221,7 @@ async fn the_page_shows_what_the_card_says_by_role() {
     assert!(section(&html, "settled").contains("keep no card number"));
     let refs = section(&html, "refs");
     assert!(refs.contains(r#"<a href="https://example.com/a">"#) && refs.contains("page 4"));
+    assert_eq!(refs.matches("<a ").count(), 1, "{refs}");
     // Fields with no role show by title, or name; one without a value does not show.
     let other = section(&html, "other");
     assert!(other.contains("Risk") && other.contains("high"), "{other}");
@@ -437,4 +438,68 @@ async fn an_unknown_card_is_not_found() {
         assert_eq!(page.status, StatusCode::NOT_FOUND, "{uri}");
         assert!(page.body.contains("找不到這一頁"));
     }
+}
+
+#[tokio::test]
+async fn a_claim_older_than_the_events_shown_keeps_its_holder() {
+    let s = setup().await;
+    s.sql(
+        "INSERT INTO event (write_id, project_id, plan_id, card_id, kind, actor, token_id, via, from_state, to_state, note, created_at)
+           WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 25)
+           SELECT 'n' || i, 1, 1, 2, 'status', 'other', 9, 'cli', 'review', 'review',
+                  CASE WHEN i > 1 THEN 'step <i>' || i END, '2026-12-21T00:00:00.000Z' FROM n",
+    )
+    .await;
+    let html = page(&s, "A2").await;
+    assert!(section(&html, "now").contains("session-pay"));
+    // A write that stays in the state is no move.
+    let events = section(&html, "events");
+    assert_eq!(events.matches("加上備註").count(), 20);
+    assert!(!events.contains("→") && events.contains("step &#60;i&#62;25"));
+    s.sql("DELETE FROM event WHERE card_id = 2").await;
+    assert!(section(&page(&s, "A2").await, "now").contains("找不到是誰認領"));
+}
+
+#[tokio::test]
+async fn a_gate_with_bad_data_is_not_shown_as_met() {
+    let s = setup().await;
+    s.sql("UPDATE card SET fields = json_set(fields, '$.workflow.state', 'bogus') WHERE id = 3")
+        .await;
+    let html = page(&s, "A2").await;
+    let finishes = section(&html, "finishes");
+    let gate = finishes.split(r#"data-near="B3""#).next().unwrap();
+    assert!(
+        gate.contains("無法判斷") && !gate.contains("已有決定"),
+        "{gate}"
+    );
+    assert!(next(&html).contains("無法判斷"), "{}", next(&html));
+}
+
+#[tokio::test]
+async fn a_card_that_no_longer_changes_is_not_offered_to_start() {
+    let s = setup().await;
+    assert!(section(&page(&s, "Z1").await, "now").contains("已封存"));
+    s.sql("UPDATE plan SET status = 'archived' WHERE id = 1")
+        .await;
+    let html = page(&s, "A2").await;
+    assert_eq!(next(&html), "下一步：計畫已封存，不再更動。");
+    assert!(section(&html, "now").contains("計畫已封存"));
+    assert!(!html.contains("<pre"));
+}
+
+#[tokio::test]
+async fn an_empty_prompt_is_not_offered() {
+    let s = setup().await;
+    let (_, _, prompt) = s.get_raw("/api/v1/cards/demo/C1/prompt", &s.owner).await;
+    assert!(prompt.trim_ascii().is_empty());
+    assert!(!page(&s, "C1").await.contains("data-prompt"));
+}
+
+#[tokio::test]
+async fn a_decision_reopened_says_so() {
+    let s = setup().await;
+    s.sql("UPDATE decision SET reopened_at = '2026-12-17T09:00:00.000Z' WHERE id = 2")
+        .await;
+    let html = page(&s, "B3").await;
+    assert!(section(&html, "decision").contains("重新討論中"));
 }

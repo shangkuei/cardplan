@@ -3,8 +3,8 @@
 
 use super::{around, bad_card, card_json, class, load, merged, targets};
 use crate::app::board::{CYCLE, Labels, PARENT, labels};
-use crate::app::prime::{applied_schemas, link_targets, prime, prompt};
-use crate::app::status::{types_of, workflow_in};
+use crate::app::prime::{applied_schemas, checked_prime, link_targets, prompt};
+use crate::app::status::{end_of, types_of, workflow_in};
 use crate::app::token::Caller;
 use crate::store::index::card_ref;
 use crate::store::{
@@ -28,19 +28,24 @@ pub struct CardPage {
     /// What `prime` answers the owner: roles, the moves the card may make and what each
     /// lacks, reserved numbers and who handles its type.
     pub prime: Value,
+    /// Whether the stored data the card's moves depend on is sound.
+    pub sound: bool,
     /// The opening prompt.
     pub prompt: String,
     /// The data schemas of the card's type.
     pub schemas: Vec<DataSchema>,
     /// Its latest events, newest first.
     pub events: Vec<CardEvent>,
+    /// Who made its claim; `None` when it has none or no event tells.
+    pub claimed_by: Option<String>,
     /// The card itself, as the cards around it are shown.
     pub this: Near,
     pub merged_into: Option<String>,
     /// The cards its start links name.
     pub starts: Vec<Near>,
-    /// The cards its finish links name, and whether each lets the card be done.
-    pub finishes: Vec<(Near, bool)>,
+    /// The cards its finish links name, and whether each lets the card be done;
+    /// `None` when bad stored data leaves that unknown.
+    pub finishes: Vec<(Near, Option<bool>)>,
     /// The cards that wait on this one, to start or to be done.
     pub blocks: Vec<(Near, LinkKind)>,
     pub parent: Option<Near>,
@@ -80,7 +85,8 @@ pub async fn card_page<S: ReadStore>(
     let Ok((set, _, head)) = load(store, caller, project, code).await? else {
         return Ok(None);
     };
-    let Ok(prime) = prime(store, registry, caller, project, code, None).await? else {
+    let Ok((prime, sound)) = checked_prime(store, registry, caller, project, code, None).await?
+    else {
         return Ok(None);
     };
     let Ok(prompt) = prompt(store, registry, caller, project, code, public_url).await? else {
@@ -126,12 +132,27 @@ pub async fn card_page<S: ReadStore>(
             }
         }
     }
+    // The finish targets whose data does not tell whether they are met.
+    let unread: Vec<i64> = link_targets(&head, LinkKind::Finish)
+        .filter(|id| (heads.get(id)).is_some_and(|t| end_of(t, &rows, &[]).is_err()))
+        .collect();
     let near = nears(store, &head, heads).await?;
     let to = |id: i64| near.get(&id).cloned();
     let open = |n: &Near| {
         let gates = prime["gates_open"].as_array().into_iter().flatten();
         let mut refs = gates.filter_map(|g| g["ref"].as_str());
         refs.any(|r| r == format!("{project}/{}", n.code))
+    };
+    let events = store.card_events(head.id, super::RECENT_EVENTS).await?;
+    let claimed_at = head.fields["workflow"]["claimed_at"].as_str();
+    let by = |events: &[CardEvent]| {
+        let taken = events.iter().find(|e| Some(&*e.created_at) == claimed_at);
+        taken.map(|e| e.actor.clone())
+    };
+    let claimed_by = match by(&events) {
+        // The claim is older than the events shown.
+        None if claimed_at.is_some() => by(&store.card_events(head.id, i64::MAX).await?),
+        found => found,
     };
     let decisions = store.plan_decisions(head.plan_id).await?;
     let this = to(head.id).ok_or_else(|| StoreError::Internal(format!("no card {}", head.id)))?;
@@ -141,7 +162,9 @@ pub async fn card_page<S: ReadStore>(
             .find(|p| p.slug == project)
             .and_then(|p| p.repo),
         schemas: applied_schemas(&rows, &head, def).unwrap_or_default(),
-        events: store.card_events(head.id, super::RECENT_EVENTS).await?,
+        events,
+        claimed_by,
+        sound,
         this,
         merged_into: head
             .fields
@@ -153,8 +176,11 @@ pub async fn card_page<S: ReadStore>(
             .filter_map(to)
             .collect(),
         finishes: link_targets(&head, LinkKind::Finish)
-            .filter_map(to)
-            .map(|n| (n.clone(), !open(&n)))
+            .filter_map(|id| {
+                let near = to(id)?;
+                let met = !open(&near);
+                Some((near, (!met || !unread.contains(&id)).then_some(met)))
+            })
             .collect(),
         blocks: around
             .blocked
