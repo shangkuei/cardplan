@@ -68,8 +68,8 @@ impl Access {
 
     /// Whether the request's tokens let the owner in: the Access header's, then each
     /// Access cookie's (a browser may send another app's cookie of the same name); one
-    /// that verifies is enough, and its expiry is answered, in seconds from 1970. Two Access headers, or an empty one, count as a token that
-    /// does not verify.
+    /// that verifies is enough, and its expiry is answered, in seconds from 1970.
+    /// Two Access headers, or an empty one, count as a token that does not verify.
     pub fn check(&self, headers: &HeaderMap) -> Result<u64, Refusal> {
         let header = assertion(headers).into_iter();
         let mut refusal = Refusal::Unauthenticated;

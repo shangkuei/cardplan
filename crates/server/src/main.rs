@@ -274,9 +274,10 @@ async fn serve(settings: Settings) -> Result<(), Box<dyn std::error::Error>> {
     }
     // The web pages need Cloudflare Access settings, which the server does not take yet:
     // until it does, every web route answers 403.
-    let serve = axum::serve(listener, cardplan_server::router(app, None))
+    let serve = axum::serve(listener, cardplan_server::router(app.clone(), None))
         .with_graceful_shutdown(async move {
             let _ = stopping_tx.send(stop.await);
+            app.close();
         })
         .into_future();
     tokio::pin!(serve);

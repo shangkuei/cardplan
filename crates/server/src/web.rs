@@ -299,7 +299,8 @@ async fn inbox_page<S: Store>(State(state): State<WebState<S>>) -> Response {
     }
 }
 
-/// `GET /web/events`: a message for each write, until the caller's token is refused.
+/// `GET /web/events`: a message for each write, until the caller's token would be
+/// refused.
 async fn live_events<S: Store>(
     State(state): State<WebState<S>>,
     Extension(Expiry(expiry)): Extension<Expiry>,
@@ -307,7 +308,11 @@ async fn live_events<S: Store>(
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let now = now.unwrap_or_default();
     let refused = Duration::from_secs(expiry.saturating_add(access::LEEWAY_SECONDS));
-    let mut response = live::stream(state.app.subscribe(), refused.saturating_sub(now));
+    let mut response = live::stream(
+        state.app.subscribe(),
+        state.app.closing(),
+        refused.saturating_sub(now),
+    );
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response

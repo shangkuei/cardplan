@@ -101,7 +101,7 @@
 <h2 id="events-h">事件</h2>
 {% if events.is_empty() %}<p class="empty">還沒有事件。</p>{% else %}
 <ol class="list">
-{% for e in events %}<li class="event">
+{% for e in events %}<li class="event" data-event="{{ e.id }}">
 <span>{{ e.what }}{% if let Some(pr) = e.pr %} · PR #{{ pr }}{% endif %}</span>
 {% if let Some(note) = e.note %}<span class="note">{{ note }}</span>{% endif %}
 <span class="meta"><time datetime="{{ e.at }}">{{ e.when }}</time> · {{ e.actor }} · {{ e.via }}</span>
