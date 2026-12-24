@@ -3,10 +3,29 @@
 const FIRST_RETRY = 5000;
 const LAST_RETRY = 60000;
 const PATIENCE = 10000;
-let retry = FIRST_RETRY;
+// The server is heard from every 30 seconds; after this long, the connection is dead.
+const SILENCE = 75000;
 let running = false;
 let again = false;
 let events;
+let silence;
+
+// Runs `then` after a while, and after a longer one each time until `done`.
+const backoff = (then) => {
+  let wait = FIRST_RETRY;
+  let timer;
+  return {
+    later() {
+      clearTimeout(timer);
+      timer = setTimeout(then, wait);
+      wait = Math.min(wait * 2, LAST_RETRY);
+    },
+    done() {
+      clearTimeout(timer);
+      wait = FIRST_RETRY;
+    },
+  };
+};
 
 const say = (text, on) => {
   const live = document.querySelector("[data-live]");
@@ -15,30 +34,53 @@ const say = (text, on) => {
   if (live.textContent !== text) live.textContent = text;
 };
 
-// What tells an element from the ones beside it; an item of a list goes by the first thing
-// in it when it has none of its own.
+// What tells an element from the ones beside it. An item of a list goes by the first thing
+// in it when it has none of its own, and a label by its field.
 const KEYS = ["id", "aria-labelledby"].concat(
-  ["live", "box", "plan", "lane", "column", "card", "chip", "closed", "decision", "finding"]
-    .concat(["event", "item", "near"])
+  ["box", "plan", "lane", "column", "milestone", "card", "chip", "below", "closed"]
+    .concat(["decision", "finding", "event", "item", "near"])
     .map((name) => `data-${name}`),
 );
 const own = (node) =>
-  KEYS.filter((k) => node?.hasAttribute?.(k)).map((k) => `${k}=${node.getAttribute(k)}`);
+  KEYS.filter((k) => node?.hasAttribute(k)).map((k) => `${k}=${node.getAttribute(k)}`);
 const key = (node) => {
   let keys = own(node);
+  if (node.nodeName === "OPTION") keys = [node.value];
+  if (node.nodeName === "LABEL") keys = [node.querySelector("[name]")?.name];
   if (!keys.length && node.nodeName === "LI") keys = own(node.firstElementChild);
   return [node.nodeName, ...keys].join(" ");
 };
 
-// Makes `old` like `fresh`, keeping the elements both have. What scripts or the reader
-// changed stays: whether a button shows, whether details are open, and the line on live
-// updates.
+// The most of `nodes` that already stand in this order among their siblings.
+const inOrder = (nodes) => {
+  const place = new Map([...(nodes[0]?.parentNode.children ?? [])].map((n, i) => [n, i]));
+  const runs = [];
+  let longest;
+  for (const node of nodes) {
+    const run = { node, at: place.get(node), size: 1 };
+    for (const r of runs) {
+      if (r.at < run.at && r.size >= run.size) {
+        run.size = r.size + 1;
+        run.before = r;
+      }
+    }
+    runs.push(run);
+    if (run.size > (longest?.size ?? 0)) longest = run;
+  }
+  const kept = new Set();
+  for (let r = longest; r; r = r.before) kept.add(r.node);
+  return kept;
+};
+
+// Makes `old` like `fresh`, keeping the elements both have, and in their place where that
+// can be, since one that moves loses focus. What scripts or the reader changed stays:
+// whether a button shows, whether details are open, and what scripts tell the reader.
 const sync = (old, fresh) => {
   if (old.nodeType !== Node.ELEMENT_NODE) {
     if (old.data !== fresh.data) old.data = fresh.data;
     return;
   }
-  if (old.matches("[data-live]")) return;
+  if (old.matches("[role=status]")) return;
   const kept = (name) => name === "hidden" || name === "open";
   for (const { name } of [...old.attributes]) {
     if (!kept(name) && !fresh.hasAttribute(name)) old.removeAttribute(name);
@@ -46,33 +88,33 @@ const sync = (old, fresh) => {
   for (const { name, value } of fresh.attributes) {
     if (!kept(name) && old.getAttribute(name) !== value) old.setAttribute(name, value);
   }
+  const olds = Map.groupBy(old.children, key);
+  const pairs = new Map([...fresh.children].map((c) => [c, olds.get(key(c))?.shift()]));
+  const staying = inOrder([...pairs.values()].filter(Boolean));
+  for (const child of [...old.children]) if (!staying.has(child)) child.remove();
   let next = old.firstChild;
-  for (const child of [...fresh.childNodes]) {
-    const wanted = key(child);
-    let same = next;
-    // Text only matches text in its own place, or it would skip the elements before it.
-    if (child.nodeType === Node.ELEMENT_NODE) {
-      while (same && key(same) !== wanted) same = same.nextSibling;
-    } else if (same?.nodeName !== child.nodeName) {
-      same = null;
-    }
-    if (!same) {
-      old.insertBefore(child, next);
-      continue;
-    }
-    while (next !== same) {
-      const gone = next;
-      next = next.nextSibling;
-      gone.remove();
-    }
-    next = same.nextSibling;
-    sync(same, child);
-  }
-  while (next) {
+  const drop = () => {
     const gone = next;
     next = next.nextSibling;
     gone.remove();
+  };
+  for (const child of [...fresh.childNodes]) {
+    let same = pairs.get(child);
+    if (staying.has(same)) {
+      while (next !== same) drop();
+      next = next.nextSibling;
+    } else if (same) {
+      old.insertBefore(same, next);
+    } else if (child.nodeType !== Node.ELEMENT_NODE && next?.nodeName === child.nodeName) {
+      same = next;
+      next = next.nextSibling;
+    } else {
+      old.insertBefore(child, next);
+      continue;
+    }
+    sync(same, child);
   }
+  while (next) drop();
 };
 
 const refresh = async () => {
@@ -90,26 +132,46 @@ const refresh = async () => {
       const answer = await fetch(location.href, { headers, signal, redirect: "error" });
       if (!answer.ok) throw new Error(answer.status);
       const fresh = new DOMParser().parseFromString(await answer.text(), "text/html");
+      const focused = document.activeElement;
       sync(document.querySelector("main"), fresh.querySelector("main"));
+      if (focused.isConnected) focused.focus({ preventScroll: true });
       document.title = fresh.title;
       document.dispatchEvent(new Event("refreshed"));
+      refreshing.done();
       // The stream may have broken off meanwhile, and said so.
       if (events.readyState === EventSource.OPEN) say("即時更新中", true);
     } catch {
       say("沒有更新到，請重新整理這一頁", false);
+      refreshing.later();
     }
   } while (again);
   running = false;
 };
+const refreshing = backoff(refresh);
+
+const heard = () => {
+  clearTimeout(silence);
+  silence = setTimeout(() => {
+    say("即時更新中斷，正在重新連線", false);
+    listen();
+  }, SILENCE);
+};
 
 const listen = () => {
+  events?.close();
   events = new EventSource("/web/events");
+  heard();
   // A write may have come before the stream opened, or while it was closed.
   events.onopen = () => {
-    retry = FIRST_RETRY;
+    listening.done();
+    heard();
     refresh();
   };
-  events.onmessage = refresh;
+  events.onmessage = () => {
+    heard();
+    refresh();
+  };
+  events.addEventListener("beat", heard);
   events.onerror = () => {
     // The browser tries again by itself, unless the server refused, as it does once the
     // login has expired.
@@ -117,11 +179,12 @@ const listen = () => {
       say("即時更新中斷，正在重新連線", false);
       return;
     }
+    clearTimeout(silence);
     say("即時更新中斷，請重新整理這一頁", false);
-    setTimeout(listen, retry);
-    retry = Math.min(retry * 2, LAST_RETRY);
+    listening.later();
   };
 };
+const listening = backoff(listen);
 
 // Back on the page after a while away, it is right at once.
 document.addEventListener("visibilitychange", () => {

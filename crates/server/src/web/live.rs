@@ -11,7 +11,8 @@ use tokio::sync::broadcast::{Receiver, error::RecvError};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
-/// How often an idle stream sends a comment, so that no proxy takes it for dead.
+/// How often an idle stream sends a `beat`, so that no proxy takes it for dead and a page
+/// can tell that its connection is.
 const HEARTBEAT: Duration = Duration::from_secs(30);
 
 /// The longest a stream stays open; the page then opens another.
@@ -45,7 +46,9 @@ pub fn stream<T: Clone + Send + 'static>(
             ))
         },
     );
-    let beat = KeepAlive::new().interval(HEARTBEAT);
+    // Browsers pass on no event without data.
+    let beat = Event::default().event("beat").data("on");
+    let beat = KeepAlive::new().interval(HEARTBEAT).event(beat);
     Sse::new(messages).keep_alive(beat).into_response()
 }
 
@@ -57,6 +60,8 @@ mod tests {
     use std::time::Duration;
     use tokio::sync::{broadcast, watch};
     use tokio::time::Instant;
+
+    const BEAT: &str = "event: beat\ndata: on\n\n";
 
     async fn next(body: &mut Body) -> Option<String> {
         let frame = body.frame().await?.unwrap();
@@ -70,7 +75,7 @@ mod tests {
         let (_stop, closing) = watch::channel(false);
         let mut body = stream(listener, closing, Duration::from_secs(70)).into_body();
         for beats in 1..=2 {
-            assert!(next(&mut body).await.unwrap().starts_with(':'));
+            assert_eq!(next(&mut body).await.unwrap(), BEAT);
             assert_eq!(start.elapsed().as_secs(), beats * HEARTBEAT.as_secs());
         }
         assert_eq!(next(&mut body).await, None);
@@ -87,7 +92,7 @@ mod tests {
         }
         assert_eq!(next(&mut body).await.unwrap(), "data: change\n\n");
         // One message told them all.
-        assert!(next(&mut body).await.unwrap().starts_with(':'));
+        assert_eq!(next(&mut body).await.unwrap(), BEAT);
         writes.send(9).unwrap();
         assert_eq!(next(&mut body).await.unwrap(), "data: change\n\n");
         drop(writes);

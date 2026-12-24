@@ -37,6 +37,7 @@ async fn a_write_shows_on_the_open_pages_within_a_second() {
     assert_eq!(stream.status(), StatusCode::OK);
     assert_eq!(stream.headers()["content-type"], "text/event-stream");
     assert_eq!(stream.headers()["cache-control"], "no-store");
+    assert_eq!(stream.headers()["x-content-type-options"], "nosniff");
     let mut body = stream.into_body();
     // A session's status write, and the owner's edit of only the plan's settings.
     let status = json!({"to": "doing", "note": "just now", "ifVersion": {"workflow": 1},
