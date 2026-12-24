@@ -1,5 +1,5 @@
 //! One plan's board: its cards with what a small card shows of each, the cards of it that
-//! can start, and its milestones, decisions and findings.
+//! can start, and its milestones.
 
 use super::{Seen, Sweep, Who, in_sight, ready_cards, sources, sweep_of, unlocks};
 use crate::app::card::{bad_card, card_json, class, merged};
@@ -9,8 +9,8 @@ use crate::app::status::{card_of, data_schemas};
 use crate::app::token::Caller;
 use crate::store::index::card_ref;
 use crate::store::{
-    CardGroup, CardHead, MilestoneRow, PlanDecision, PlanDetail, PlanFinding, PlanWorkflowRows,
-    ReadStore, SchemaRow, StoreError,
+    CardGroup, CardHead, MilestoneRow, PlanDetail, PlanWorkflowRows, ReadStore, SchemaRow,
+    StoreError,
 };
 use cardplan_core::module::{Registry, TypeDef};
 use cardplan_core::readiness::Readiness;
@@ -37,10 +37,6 @@ pub struct PlanBoard {
     pub next: Vec<usize>,
     /// Each milestone with the codes of the cards it still waits on.
     pub milestones: Vec<(MilestoneRow, Vec<String>)>,
-    /// The decisions that are not superseded, by number.
-    pub decisions: Vec<PlanDecision>,
-    /// The findings, by number.
-    pub findings: Vec<PlanFinding>,
     /// The cycles cards of the plan are in, in cycle order.
     pub cycles: Vec<CardGroup>,
 }
@@ -111,8 +107,6 @@ pub async fn plan_board<S: ReadStore>(
     let sweep = sweep_of(store, caller, shown, Some(registry)).await?;
     let workflows = store.workflows(row.id).await?;
     let milestones = milestones(store, &sweep, &detail).await?;
-    let decisions = store.plan_decisions(row.id).await?;
-    let findings = store.plan_findings(row.id).await?;
     let groups = store.groups().await?;
 
     let seen = sweep.seen_in(Some(row.id));
@@ -158,18 +152,12 @@ pub async fn plan_board<S: ReadStore>(
         .into_iter()
         .filter(|g| g.dimension == CYCLE.0 && used.contains(g.key.as_str()))
         .collect();
-    let decisions = decisions
-        .into_iter()
-        .filter(|d| d.superseded_by.is_none())
-        .collect();
     Ok(Some(PlanBoard {
         detail,
         stats,
         cards,
         next,
         milestones,
-        decisions,
-        findings,
         cycles,
     }))
 }

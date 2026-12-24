@@ -1,13 +1,13 @@
 //! The plan board `/plans/{project}/{plan}`: the plan's head, the cards that can start,
 //! and its cards in lanes.
 
-use super::overview::{Counts, NextCard, shown_time};
+use super::overview::{Counts, NextCard};
 use crate::api::Store;
 use crate::app::board::{self, BoardCard, PlanBoard, Who};
 use crate::app::inbox;
 use crate::app::token::Caller;
 use crate::app::write::App;
-use crate::store::{MilestoneRow, PlanDetail, PlanFinding, Section, StoreError};
+use crate::store::{MilestoneRow, PlanDetail, Section, StoreError};
 use askama::Template;
 use cardplan_core::readiness::Readiness;
 use cardplan_core::workflow::StateClass;
@@ -24,8 +24,6 @@ pub struct Board {
     you: Vec<NextCard>,
     agent: Vec<NextCard>,
     columns: Vec<Column>,
-    decisions: Vec<DecisionLine>,
-    findings: Vec<FindingLine>,
     closed: Vec<ClosedCard>,
 }
 
@@ -77,23 +75,6 @@ struct Milestone {
     title: String,
     /// What it still waits on, or that it is reached.
     stand: String,
-}
-
-struct DecisionLine {
-    ord: i64,
-    title: String,
-    body: String,
-    /// When it was decided, as the overview writes times.
-    when: Option<String>,
-    reference: Option<String>,
-    card: Option<String>,
-    reopened: bool,
-}
-
-struct FindingLine {
-    finding: PlanFinding,
-    result: &'static str,
-    card: Option<String>,
 }
 
 struct ClosedCard {
@@ -154,35 +135,6 @@ fn view(project: &str, board: PlanBoard, inbox: usize) -> Board {
                     (Some(note), false) => note.clone(),
                     _ => c.state.clone(),
                 },
-            })
-            .collect(),
-        decisions: board
-            .decisions
-            .into_iter()
-            .map(|d| DecisionLine {
-                ord: d.ord,
-                title: d.title,
-                body: d.body,
-                when: d.decided_at.as_deref().map(shown_time),
-                reference: d.reference,
-                card: d.card_head.map(|(code, _)| code),
-                reopened: d.reopened,
-            })
-            .collect(),
-        findings: board
-            .findings
-            .into_iter()
-            .map(|finding| FindingLine {
-                result: match finding.result.as_str() {
-                    "pass" => "通過",
-                    "fail" => "沒過",
-                    _ => "新想法",
-                },
-                card: finding
-                    .card
-                    .as_ref()
-                    .and_then(|(_, head)| Some(head.as_ref()?.0.clone())),
-                finding,
             })
             .collect(),
         stats: Counts::from(board.stats),
@@ -290,19 +242,19 @@ fn milestone((row, waits): &(MilestoneRow, Vec<String>)) -> Milestone {
 }
 
 /// For each card, the position of the parent it shows under: one of `kept` that is not
-/// closed. Cards whose parents make a loop, which no write allows, show under none.
+/// closed, or that shows under such a card itself. Cards whose parents make a loop, which
+/// no write allows, show under none.
 fn holders(board: &PlanBoard, kept: &[usize]) -> Vec<Option<usize>> {
-    let open = kept.iter().filter(|i| !closed(&board.cards[**i]));
-    let open: HashMap<i64, usize> = open.map(|i| (board.cards[*i].id, *i)).collect();
+    let at: HashMap<i64, usize> = kept.iter().map(|i| (board.cards[*i].id, *i)).collect();
     let mut holders: Vec<Option<usize>> = board
         .cards
         .iter()
-        .map(|c| open.get(&c.parent.as_ref()?.id).copied())
+        .map(|c| at.get(&c.parent.as_ref()?.id).copied())
         .collect();
     for start in 0..holders.len() {
-        let mut at = holders[start];
+        let mut above = holders[start];
         let mut passed = BTreeSet::new();
-        while let Some(i) = at {
+        while let Some(i) = above {
             if i == start {
                 holders[start] = None;
                 break;
@@ -311,10 +263,19 @@ fn holders(board: &PlanBoard, kept: &[usize]) -> Vec<Option<usize>> {
             if !passed.insert(i) {
                 break;
             }
-            at = holders[i];
+            above = holders[i];
         }
     }
-    holders
+    // A closed card shows only under an open one, so it holds none without one above.
+    let shows = |mut i: usize| loop {
+        match holders[i] {
+            _ if !closed(&board.cards[i]) => return true,
+            Some(up) => i = up,
+            None => return false,
+        }
+    };
+    let held = holders.iter().map(|up| up.filter(|i| shows(*i)));
+    held.collect()
 }
 
 /// The card at the top of the group that the card `i` shows in.

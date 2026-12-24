@@ -12,6 +12,7 @@ use crate::api::{Shared, Store};
 use crate::store::StoreError;
 use askama::Template;
 use axum::Router;
+use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
@@ -219,8 +220,12 @@ async fn overview_page<S: Store>(State(state): State<WebState<S>>) -> Response {
 /// `GET /plans/{project}/{plan}`: the plan's board.
 async fn board_page<S: Store>(
     State(state): State<WebState<S>>,
-    Path((project, plan)): Path<(String, String)>,
+    path: Result<Path<(String, String)>, PathRejection>,
 ) -> Response {
+    // A path that is not text names no plan.
+    let Ok(Path((project, plan))) = path else {
+        return Refused::NotFound.into_response();
+    };
     match board::board(&state.app, &project, &plan).await {
         Ok(Some(view)) => page(StatusCode::OK, &view),
         Ok(None) => Refused::NotFound.into_response(),

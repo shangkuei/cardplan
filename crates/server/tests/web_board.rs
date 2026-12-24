@@ -1,6 +1,5 @@
 //! The plan board `/plans/{project}/{plan}`: the plan's head, the cards that can start,
-//! the lanes with their small cards, and the milestones, decisions, findings and
-//! closed cards.
+//! the lanes with their small cards, and the milestones and the closed cards.
 #![cfg(all(feature = "plugin-cycle", feature = "plugin-hierarchy"))]
 
 mod common;
@@ -197,15 +196,6 @@ async fn setup() -> Server {
            (3, 1, 'M3', 'Open day', NULL, NULL)"
             .to_owned(),
         "INSERT INTO milestone_dep (milestone_id, card_id) VALUES (1, 9), (1, 10), (2, 1)".to_owned(),
-        "INSERT INTO decision (id, plan_id, ord, title, body, decided_at, ref, card_id, reopened_at, superseded_by) VALUES
-           (2, 1, 2, 'Pickup only', 'No <i>delivery</i>', '2026-12-08T18:00:00.000Z', 'meeting', NULL, NULL, NULL),
-           (3, 1, 3, 'Prices', 'As in the shop', NULL, NULL, 1, '2026-12-09', NULL),
-           (1, 1, 1, 'Old one', 'gone', '2026-12-01', NULL, NULL, NULL, 2)"
-            .to_owned(),
-        "INSERT INTO finding (id, plan_id, ord, item, result, said, card_id) VALUES
-           (1, 1, 1, 'Scrolling', 'pass', 'smooth', 1), (2, 1, 2, 'Extras', 'fail', NULL, NULL),
-           (3, 1, 3, 'Count', 'new', 'show it', 2)"
-            .to_owned(),
     ] {
         sqlx::query(AssertSqlSafe(statement.clone()))
             .execute(s.store.pool())
@@ -355,7 +345,7 @@ async fn a_small_card_says_what_it_waits_on_unlocks_and_is() {
 }
 
 #[tokio::test]
-async fn milestones_decisions_findings_and_closed_cards_show() {
+async fn milestones_and_closed_cards_show() {
     let s = setup().await;
     let html = board(&s).await;
     let pay = block(&html, "data-lane", "pay");
@@ -372,21 +362,6 @@ async fn milestones_decisions_findings_and_closed_cards_show() {
     let none = block(&html, "data-lane", "");
     assert!(none.contains("Open day") && none.contains("還沒列出要等的卡片"));
     assert!(!none.contains("已達成"), "{none}");
-    assert_eq!(all(&html, "data-decision"), ["2", "3"]);
-    let two = block(&html, "data-decision", "2");
-    assert!(
-        two.contains("No &#60;i&#62;delivery") && two.contains("2026-12-08 18:00 UTC 決定"),
-        "{two}"
-    );
-    assert!(two.contains("meeting"), "{two}");
-    let three = block(&html, "data-decision", "3");
-    assert!(three.contains(r#"href="/cards/demo/A1""#), "{three}");
-    assert!(three.contains("重新討論中"), "{three}");
-    assert_eq!(all(&html, "data-finding"), ["1", "2", "3"]);
-    for (ord, shown) in [("1", "通過"), ("2", "沒過"), ("3", "新想法")] {
-        assert!(block(&html, "data-finding", ord).contains(shown));
-    }
-    assert!(block(&html, "data-finding", "3").contains(r#"href="/cards/demo/A2""#));
     assert_eq!(all(&html, "data-closed"), ["A1", "A6", "A8"]);
     assert!(block(&html, "data-closed", "A6").contains("merged PR 27"));
     assert!(block(&html, "data-closed", "A8").contains("已併入 A5"));
@@ -402,6 +377,49 @@ async fn a_child_whose_parent_is_not_shown_stays_in_its_own_lane() {
     assert!(chip(&html, "B4").contains("屬於 A4 Title A4"));
     assert!(!html.contains("收在"));
     assert_eq!(all(&html, "data-under"), ["A5"]);
+}
+
+#[tokio::test]
+async fn a_parent_in_another_plan_or_archived_is_named_only() {
+    let s = setup().await;
+    // B4 goes under D1, a card of p2, and A6 under Z1, which is archived.
+    s.sql(
+        "UPDATE card SET fields = json_set(fields, '$.hierarchy.parent',
+           CASE id WHEN 11 THEN 15 ELSE 14 END, '$.workflow.state', 'todo') WHERE id IN (6, 11)",
+    )
+    .await;
+    let html = board(&s).await;
+    assert!(chips(&html, "data-lane", "pay").contains(&"B4"));
+    assert!(chip(&html, "B4").contains("屬於 D1 Title D1"));
+    assert!(chip(&html, "A6").contains("屬於 Z1 Title Z1"));
+    assert_eq!(all(&html, "data-under"), ["A4", "A4"]);
+}
+
+#[tokio::test]
+async fn children_in_another_plan_count_until_it_is_archived() {
+    let s = setup().await;
+    s.sql(
+        r#"UPDATE card SET fields = json_set(fields, '$.hierarchy', json('{"_v": 1, "parent": 4}'))
+           WHERE id = 15"#,
+    )
+    .await;
+    assert!(chip(&board(&s).await, "A4").contains("子卡 1/4 完成"));
+    s.sql("UPDATE plan SET status = 'archived' WHERE id = 2")
+        .await;
+    assert!(chip(&board(&s).await, "A4").contains("子卡 1/3 完成"));
+}
+
+#[tokio::test]
+async fn a_done_card_that_shows_under_its_parent_keeps_its_own_children() {
+    let s = setup().await;
+    s.sql("UPDATE card SET fields = json_set(fields, '$.workflow.state', 'done') WHERE id = 5")
+        .await;
+    let html = board(&s).await;
+    assert_eq!(
+        chips(&html, "data-lane", "order"),
+        ["A2", "A3", "A4", "B4", "A5", "A9", "A6", "A7"]
+    );
+    assert!(chip(&html, "A9").contains("屬於 A5 Title A5"));
 }
 
 #[tokio::test]
@@ -446,7 +464,7 @@ async fn an_archived_plan_shows_its_board_without_cards_to_start() {
 #[tokio::test]
 async fn an_unknown_plan_is_not_found() {
     let s = setup().await;
-    for uri in ["/plans/demo/none", "/plans/none/p1"] {
+    for uri in ["/plans/demo/none", "/plans/none/p1", "/plans/%FF/p1"] {
         let page = owner_get(&s.router, uri).await;
         assert_eq!(page.status, StatusCode::NOT_FOUND, "{uri}");
         assert!(page.body.contains("找不到這一頁"));
