@@ -12,11 +12,10 @@ use common::web::{
 use serde_json::{Value, json};
 
 /// The web routes this module serves.
-const ROUTES: [&str; 9] = [
+const ROUTES: [&str; 8] = [
     "/",
     "/static/app.css",
     "/static/board.js",
-    "/static/card.js",
     "/plans/demo/p1",
     "/plans/demo/p1/flow",
     "/cards/demo/A1",

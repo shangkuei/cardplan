@@ -1,6 +1,5 @@
 //! The card page `/cards/{project}/{code}`: what the card says, where it stands in its
-//! workflow and what its next move needs, the cards around it, its events and its opening
-//! prompt.
+//! workflow and what its next move needs, the cards around it and its events.
 
 use super::board::{kind, mark, standing, waited};
 use super::overview::shown_time;
@@ -35,10 +34,6 @@ pub struct CardView {
     archived: bool,
     steps: Vec<Step>,
     next: String,
-    /// The opening prompt; `None` for a card that is not started again.
-    prompt: Option<String>,
-    /// Whether a session can start or go on with the card now.
-    startable: bool,
     kind: &'static str,
     condition: String,
     facts: Vec<Fact>,
@@ -108,8 +103,7 @@ pub async fn card<S: Store>(
 ) -> Result<Option<CardView>, StoreError> {
     let read = app.store().read().await?;
     let owner = Caller::web_owner();
-    let url = app.public_url();
-    let Some(card) = card_page(&read, app.registry(), &owner, project, code, url).await? else {
+    let Some(card) = card_page(&read, app.registry(), &owner, project, code).await? else {
         return Ok(None);
     };
     let inbox = inbox::list(&read, &owner).await?["items"]
@@ -121,10 +115,6 @@ pub async fn card<S: Store>(
 fn view(project: &str, card: CardPage, inbox: usize) -> CardView {
     let role = |name: &str| texts(&card.prime["roles"][name]);
     let one = |name: &str| (!role(name).is_empty()).then(|| role(name).join("、"));
-    let open = fixed(&card).is_none()
-        && card.sound
-        && card.this.class != Some(StateClass::Done)
-        && !card.prompt.trim().is_empty();
     let list = |name: &'static str, heading| (name, heading, lines(role(name)));
     let field = |at: &str| card.head.fields.pointer(at).and_then(Value::as_str);
     let lane = field("/plan/lane").map(|key| {
@@ -144,8 +134,6 @@ fn view(project: &str, card: CardPage, inbox: usize) -> CardView {
         archived: card.head.archived,
         steps: steps(&card),
         next: next(&card),
-        prompt: open.then(|| card.prompt.clone()),
-        startable: matches!(card.this.ready, Some(Readiness::Ready | Readiness::Doing)),
         kind: match fixed(&card) {
             Some(_) => "closed",
             None => kind(startable(&card), card.this.decides),

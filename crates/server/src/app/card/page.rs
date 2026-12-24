@@ -1,9 +1,9 @@
-//! One card as its page shows it: the card with the plan, workflow and prompt it goes by,
+//! One card as its page shows it: the card with the plan and workflow it goes by,
 //! and the cards around it with where each stands.
 
 use super::{around, bad_card, card_json, class, load, merged, targets};
 use crate::app::board::{CYCLE, Labels, PARENT, labels};
-use crate::app::prime::{allowed_next, applied_schemas, checked_prime, link_targets, prompt};
+use crate::app::prime::{allowed_next, applied_schemas, checked_prime, link_targets};
 use crate::app::status::{card_of, end_of, types_of, workflow_in};
 use crate::app::token::Caller;
 use crate::store::index::card_ref;
@@ -40,8 +40,6 @@ pub struct CardPage {
     pub session_next: Vec<String>,
     /// The moves the workflow lets someone make once no other card holds them back.
     pub ahead: Vec<String>,
-    /// The opening prompt.
-    pub prompt: String,
     /// The data schemas of the card's type.
     pub schemas: Vec<DataSchema>,
     /// Its latest events, newest first.
@@ -90,16 +88,12 @@ pub async fn card_page<S: ReadStore>(
     caller: &Caller,
     project: &str,
     code: &str,
-    public_url: Option<&str>,
 ) -> Result<Option<CardPage>, StoreError> {
     let Ok((set, _, head)) = load(store, caller, project, code).await? else {
         return Ok(None);
     };
     let Ok((prime, sound)) = checked_prime(store, registry, caller, project, code, None).await?
     else {
-        return Ok(None);
-    };
-    let Ok(prompt) = prompt(store, registry, caller, project, code, public_url).await? else {
         return Ok(None);
     };
     let rows: Vec<&SchemaRow> = set.rows.iter().collect();
@@ -231,7 +225,6 @@ pub async fn card_page<S: ReadStore>(
         plan,
         workflow,
         prime,
-        prompt,
     }))
 }
 
