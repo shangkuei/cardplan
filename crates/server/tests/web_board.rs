@@ -1,5 +1,6 @@
 //! The plan board `/plans/{project}/{plan}`: the plan's head, the cards that can start,
-//! the lanes with their small cards, and the milestones and the closed cards.
+//! the lanes or state classes with their small cards, the filters each browser keeps, and
+//! the milestones and the closed cards.
 #![cfg(all(feature = "plugin-cycle", feature = "plugin-hierarchy"))]
 
 mod common;
@@ -7,7 +8,7 @@ mod common;
 use axum::http::StatusCode;
 use cardplan_server::app::plugins;
 use cardplan_server::store::AdminStore;
-use common::web::{access, all, block, owner_get, stat, web_server_with};
+use common::web::{Page, access, all, block, claims, fetch, jwt, owner_get, stat, web_server_with};
 use common::{Server, follow};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
@@ -206,8 +207,8 @@ async fn setup() -> Server {
     s
 }
 
-async fn board(s: &Server) -> String {
-    let page = owner_get(&s.router, BOARD).await;
+async fn board(s: &Server, query: &str) -> String {
+    let page = owner_get(&s.router, &format!("{BOARD}{query}")).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     page.body
 }
@@ -225,7 +226,7 @@ fn chip<'a>(html: &'a str, code: &str) -> &'a str {
 #[tokio::test]
 async fn the_head_shows_the_plan_and_the_listing_s_counts() {
     let s = setup().await;
-    let html = board(&s).await;
+    let html = board(&s, "").await;
     for shown in [
         "Shop &#60;one&#62;",
         "Tea",
@@ -265,7 +266,7 @@ async fn the_head_shows_the_plan_and_the_listing_s_counts() {
 #[tokio::test]
 async fn the_cards_that_can_start_are_this_plan_s_part_of_next() {
     let s = setup().await;
-    let html = board(&s).await;
+    let html = board(&s, "").await;
     let (_, next) = s.get("/api/v1/next", &s.owner).await;
     let of = |who: &str| -> Vec<String> {
         let cards = next["cards"].as_array().unwrap().iter();
@@ -284,7 +285,7 @@ async fn the_cards_that_can_start_are_this_plan_s_part_of_next() {
 #[tokio::test]
 async fn lanes_hold_the_cards_not_closed_with_children_under_their_parent() {
     let s = setup().await;
-    let html = board(&s).await;
+    let html = board(&s, "").await;
     assert_eq!(all(&html, "data-lane"), ["order", "pay", ""]);
     // In progress, then what can start or waits, then deferred. A6 is closed and shows only
     // under its parent; A9 follows its own parent there.
@@ -311,7 +312,7 @@ async fn lanes_hold_the_cards_not_closed_with_children_under_their_parent() {
 #[tokio::test]
 async fn a_small_card_says_what_it_waits_on_unlocks_and_is() {
     let s = setup().await;
-    let html = board(&s).await;
+    let html = board(&s, "").await;
     let a2 = chip(&html, "A2");
     assert!(a2.contains(r#"href="/cards/demo/A2""#), "{a2}");
     assert!(a2.contains(r#"data-class="active""#), "{a2}");
@@ -347,7 +348,7 @@ async fn a_small_card_says_what_it_waits_on_unlocks_and_is() {
 #[tokio::test]
 async fn milestones_and_closed_cards_show() {
     let s = setup().await;
-    let html = board(&s).await;
+    let html = board(&s, "").await;
     let pay = block(&html, "data-lane", "pay");
     assert!(
         pay.contains("Card payment") && pay.contains("等 B1、B2 完成"),
@@ -375,7 +376,7 @@ async fn a_milestone_says_which_card_it_waits_on_is_archived() {
          WHERE id = 10",
     )
     .await;
-    let html = board(&s).await;
+    let html = board(&s, "").await;
     let pay = block(&html, "data-lane", "pay");
     assert!(pay.contains("等 B1、B2（已封存） 完成"), "{pay}");
 }
@@ -388,20 +389,118 @@ async fn a_deferred_card_shows_what_it_unlocks() {
            WHERE id = 10"#,
     )
     .await;
-    let html = board(&s).await;
+    let html = board(&s, "").await;
     let deferred = chip(&html, "A7");
     assert!(deferred.contains("完成後可開 B2"), "{deferred}");
 }
 
 #[tokio::test]
+async fn the_state_view_has_a_column_for_each_class_and_nests_nothing() {
+    let s = setup().await;
+    let html = board(&s, "?by=state").await;
+    assert_eq!(
+        all(&html, "data-column"),
+        ["open", "active", "parked", "done", "unknown"]
+    );
+    assert_eq!(
+        chips(&html, "data-column", "open"),
+        ["B1", "B4", "C1", "A9", "A4", "A5", "B2"]
+    );
+    assert_eq!(chips(&html, "data-column", "active"), ["A2", "A3"]);
+    assert_eq!(chips(&html, "data-column", "parked"), ["A7"]);
+    assert_eq!(chips(&html, "data-column", "done"), ["A1", "A6", "A8"]);
+    assert_eq!(chips(&html, "data-column", "unknown"), ["B5"]);
+    assert!(all(&html, "data-under").is_empty());
+    assert!(chip(&html, "A5").contains("屬於 A4 Title A4"));
+    assert!(chip(&html, "A8").contains("已併入 A5"));
+    // Hiding the deferred cards hides their column.
+    let html = board(&s, "?by=state&hide=1").await;
+    assert!(!all(&html, "data-column").contains(&"parked"));
+}
+
+#[tokio::test]
+async fn filters_go_by_the_state_of_a_card_whose_readiness_is_unknown() {
+    let s = setup().await;
+    // B5's state has no class, so nobody can say whether what starts after it is ready.
+    s.sql(
+        r#"UPDATE card SET fields = json_set(fields, '$.links.items', json('[{"to": 12, "kind": "start"}]'))
+           WHERE id IN (2, 7)"#,
+    )
+    .await;
+    for by in ["lane", "state"] {
+        let html = board(&s, &format!("?by={by}&hide=1")).await;
+        assert!(!all(&html, "data-chip").contains(&"A7"), "{by}");
+        let html = board(&s, &format!("?by={by}&show=doing")).await;
+        let mut shown = all(&html, "data-chip");
+        shown.sort_unstable();
+        assert_eq!(shown, ["A2", "A3"], "{by}");
+    }
+}
+
+#[tokio::test]
+async fn the_counts_and_the_cards_that_can_start_ignore_the_filters() {
+    let s = setup().await;
+    let whole = board(&s, "").await;
+    let html = board(&s, "?by=state&show=doing&who=agent&hide=1").await;
+    for key in [
+        "open",
+        "ready",
+        "to_decide",
+        "wait",
+        "doing",
+        "later",
+        "closed",
+    ] {
+        assert_eq!(stat(&html, key), stat(&whole, key), "{key}");
+    }
+    assert_eq!(all(&html, "data-card"), all(&whole, "data-card"));
+    assert_eq!(all(&html, "data-closed"), all(&whole, "data-closed"));
+}
+
+#[tokio::test]
+async fn filters_keep_the_cards_that_match_all_of_them() {
+    let s = setup().await;
+    for (query, codes) in [
+        ("?show=ready", vec!["A9", "B4", "C1"]),
+        ("?show=doing", vec!["A2", "A3"]),
+        ("?show=decide", vec!["B1"]),
+        ("?who=you", vec!["B1", "C1"]),
+        ("?who=agent&show=ready", vec!["A9", "B4"]),
+        ("?phase=v2", vec!["A7"]),
+        ("?cycle=w52", vec!["A3", "B1"]),
+        ("?phase=v2&hide=1", vec![]),
+        // A value the plan does not have, or no longer has, filters nothing out.
+        (
+            "?phase=gone&cycle=w02&show=x&who=y&by=z",
+            vec![
+                "A2", "A3", "A4", "B4", "A5", "A9", "A6", "A7", "B1", "B2", "B5", "C1",
+            ],
+        ),
+    ] {
+        let html = board(&s, query).await;
+        assert_eq!(all(&html, "data-chip"), codes, "{query}");
+    }
+    // Only cycles the plan's cards are in are offered.
+    let html = board(&s, "").await;
+    let cycle = &html[html.find(r#"name="cycle""#).unwrap()..];
+    let cycle = &cycle[..cycle.find("</select>").unwrap()];
+    assert_eq!(all(cycle, "value"), ["", "w52", "w01"]);
+    assert!(cycle.contains("Week 52（12/21–12/27）"), "{cycle}");
+}
+
+#[tokio::test]
 async fn a_child_whose_parent_is_not_shown_stays_in_its_own_lane() {
     let s = setup().await;
-    s.sql("UPDATE card SET fields = json_set(fields, '$.workflow.state', 'done') WHERE id = 4")
-        .await;
-    let html = board(&s).await;
-    assert_eq!(chips(&html, "data-lane", "pay"), ["B1", "B4", "B2", "B5"]);
+    // The filter hides A4 and A5.
+    let html = board(&s, "?show=ready").await;
+    assert_eq!(chips(&html, "data-lane", "pay"), ["B4"]);
     assert!(chip(&html, "B4").contains("屬於 A4 Title A4"));
     assert!(!html.contains("收在"));
+    // A closed parent is not on the board either.
+    s.sql("UPDATE card SET fields = json_set(fields, '$.workflow.state', 'done') WHERE id = 4")
+        .await;
+    let html = board(&s, "").await;
+    assert_eq!(chips(&html, "data-lane", "pay"), ["B1", "B4", "B2", "B5"]);
     assert_eq!(all(&html, "data-under"), ["A5"]);
 }
 
@@ -414,7 +513,7 @@ async fn a_parent_in_another_plan_or_archived_is_named_only() {
            CASE id WHEN 11 THEN 15 ELSE 14 END, '$.workflow.state', 'todo') WHERE id IN (6, 11)",
     )
     .await;
-    let html = board(&s).await;
+    let html = board(&s, "").await;
     assert!(chips(&html, "data-lane", "pay").contains(&"B4"));
     assert!(chip(&html, "B4").contains("屬於 D1 Title D1"));
     assert!(chip(&html, "A6").contains("屬於 Z1 Title Z1"));
@@ -429,10 +528,10 @@ async fn children_in_another_plan_count_until_it_is_archived() {
            WHERE id = 15"#,
     )
     .await;
-    assert!(chip(&board(&s).await, "A4").contains("子卡 1/4 完成"));
+    assert!(chip(&board(&s, "").await, "A4").contains("子卡 1/4 完成"));
     s.sql("UPDATE plan SET status = 'archived' WHERE id = 2")
         .await;
-    assert!(chip(&board(&s).await, "A4").contains("子卡 1/3 完成"));
+    assert!(chip(&board(&s, "").await, "A4").contains("子卡 1/3 完成"));
 }
 
 #[tokio::test]
@@ -440,7 +539,7 @@ async fn a_done_card_that_shows_under_its_parent_keeps_its_own_children() {
     let s = setup().await;
     s.sql("UPDATE card SET fields = json_set(fields, '$.workflow.state', 'done') WHERE id = 5")
         .await;
-    let html = board(&s).await;
+    let html = board(&s, "").await;
     assert_eq!(
         chips(&html, "data-lane", "order"),
         ["A2", "A3", "A4", "B4", "A5", "A9", "A6", "A7"]
@@ -456,7 +555,7 @@ async fn cards_whose_parents_make_a_loop_still_show() {
            WHERE id = 5"#,
     )
     .await;
-    let html = board(&s).await;
+    let html = board(&s, "").await;
     let mut codes = chips(&html, "data-lane", "order");
     codes.sort_unstable();
     assert_eq!(codes, ["A2", "A3", "A4", "A5", "A6", "A7", "A9", "B4"]);
@@ -470,10 +569,64 @@ async fn a_plan_without_the_plugins_shows_nothing_of_them() {
            WHERE name = 'type'"#,
     )
     .await;
-    let html = board(&s).await;
-    for gone in ["子卡", "屬於", "收在", "Week"] {
+    let html = board(&s, "").await;
+    for gone in ["子卡", "屬於", "收在", "Week", r#"name="cycle""#, "衝刺"] {
         assert!(!html.contains(gone), "{gone}");
     }
+}
+
+async fn with_cookie(s: &Server, uri: &str, cookie: &str) -> Page {
+    let token = jwt(&claims());
+    let headers = [
+        ("cf-access-jwt-assertion", token.as_str()),
+        ("cookie", cookie),
+    ];
+    fetch(&s.router, uri, &headers).await
+}
+
+#[tokio::test]
+async fn the_browser_keeps_the_last_choice_for_each_plan() {
+    let s = setup().await;
+    let page = owner_get(&s.router, &format!("{BOARD}?by=state&show=&who=you")).await;
+    let set = page.headers["set-cookie"].to_str().unwrap().to_owned();
+    for part in [
+        "Path=/plans/demo/p1",
+        "HttpOnly",
+        "Secure",
+        "SameSite=Lax",
+        "Max-Age=",
+    ] {
+        assert!(set.contains(part), "{part}: {set}");
+    }
+    let cookie = format!("other=1; {}", set.split(';').next().unwrap());
+    let kept = with_cookie(&s, BOARD, &cookie).await;
+    assert_eq!(all(&kept.body, "data-chip"), ["B1", "C1"]);
+    assert!(!all(&kept.body, "data-column").is_empty());
+    // Opening the page changes nothing the browser keeps.
+    assert!(!kept.headers.contains_key("set-cookie"));
+    // A choice in the address wins, and an empty one clears the filter.
+    let cleared = with_cookie(&s, &format!("{BOARD}?by=lane&show=&who="), &cookie).await;
+    assert_eq!(all(&cleared.body, "data-chip").len(), 12);
+    // A cookie that is not one of ours filters nothing.
+    let junk = with_cookie(&s, BOARD, "board=%ff%zz&&==").await;
+    assert_eq!(junk.status, StatusCode::OK);
+    assert_eq!(all(&junk.body, "data-chip").len(), 12);
+}
+
+#[tokio::test]
+async fn a_phase_key_of_any_characters_survives_the_cookie() {
+    let s = setup().await;
+    s.sql(
+        "INSERT INTO phase (plan_id, key, title, note, ord) VALUES (1, '第;1&=%', 'Odd', NULL, 2)",
+    )
+    .await;
+    s.sql("UPDATE card SET fields = json_set(fields, '$.plan.phase', '第;1&=%') WHERE id = 2")
+        .await;
+    let page = owner_get(&s.router, &format!("{BOARD}?phase=%E7%AC%AC%3B1%26%3D%25")).await;
+    assert_eq!(all(&page.body, "data-chip"), ["A2"]);
+    let set = page.headers["set-cookie"].to_str().unwrap();
+    let kept = with_cookie(&s, BOARD, set.split(';').next().unwrap()).await;
+    assert_eq!(all(&kept.body, "data-chip"), ["A2"]);
 }
 
 #[tokio::test]
@@ -490,7 +643,7 @@ async fn a_child_in_a_plan_with_the_plugin_is_not_counted_in_one_without_it() {
     ] {
         s.sql(statement).await;
     }
-    assert!(!board(&s).await.contains("子卡"));
+    assert!(!board(&s, "").await.contains("子卡"));
 }
 
 #[tokio::test]
@@ -498,7 +651,7 @@ async fn an_archived_plan_shows_its_board_without_cards_to_start() {
     let s = setup().await;
     s.sql("UPDATE plan SET status = 'archived' WHERE id = 1")
         .await;
-    let html = board(&s).await;
+    let html = board(&s, "").await;
     assert!(html.contains("已封存"));
     assert!(all(&html, "data-card").is_empty());
     assert_eq!(all(&html, "data-chip").len(), 12);
@@ -521,4 +674,19 @@ async fn a_plan_with_nothing_in_it_shows() {
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert!(all(&page.body, "data-chip").is_empty());
     assert!(!page.body.contains("progressbar"));
+}
+
+#[tokio::test]
+async fn the_page_may_run_only_the_server_s_own_script() {
+    let s = setup().await;
+    let page = owner_get(&s.router, BOARD).await;
+    let policy = page.headers["content-security-policy"].to_str().unwrap();
+    assert!(policy.contains("default-src 'none'") && policy.contains("script-src 'self'"));
+    assert!(
+        page.body
+            .contains(r#"<script src="/static/board.js" defer></script>"#)
+    );
+    let script = owner_get(&s.router, "/static/board.js").await;
+    assert_eq!(script.status, StatusCode::OK);
+    assert!(script.content_type.starts_with("text/javascript"));
 }

@@ -14,14 +14,18 @@ use askama::Template;
 use axum::Router;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
+use board::Filters;
 use std::sync::Arc;
 
 /// The stylesheet every page links.
 const STYLESHEET: &str = include_str!("../static/app.css");
+
+/// The plan board's script.
+const BOARD_SCRIPT: &str = include_str!("../static/board.js");
 
 /// Shared state of the web handlers.
 struct WebState<S> {
@@ -43,6 +47,7 @@ pub fn router<S: Store>(app: Shared<S>, access: Option<Arc<Access>>) -> Router {
         .route("/", get(overview_page::<S>))
         .route("/plans/{project}/{plan}", get(board_page::<S>))
         .route("/static/app.css", get(stylesheet))
+        .route("/static/board.js", get(board_script))
         // Pages the overview links to that later work adds; until then they say so.
         .route("/plans/{project}/{plan}/flow", get(not_yet))
         .route("/cards/{project}/{code}", get(not_yet))
@@ -181,9 +186,9 @@ impl From<StoreError> for Refused {
 
 /// What every page allows the browser: its own stylesheet and inline styles (the
 /// widths of progress bars; `style-src-attr` alone is unknown to Safari before 15.4),
-/// no scripts yet, and no framing by other sites.
+/// its own script files, and no framing by other sites.
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'self' 'unsafe-inline'; \
-    img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+    script-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
 /// `template` rendered as an HTML response with `status`; never cached, since every
 /// page shows the store as it is now.
@@ -217,20 +222,33 @@ async fn overview_page<S: Store>(State(state): State<WebState<S>>) -> Response {
     }
 }
 
-/// `GET /plans/{project}/{plan}`: the plan's board.
+/// `GET /plans/{project}/{plan}`: the plan's board, with the filters of the address, else
+/// those the browser kept. An address that chooses filters makes the browser keep them.
 async fn board_page<S: Store>(
     State(state): State<WebState<S>>,
     path: Result<Path<(String, String)>, PathRejection>,
+    uri: Uri,
+    headers: HeaderMap,
 ) -> Response {
     // A path that is not text names no plan.
     let Ok(Path((project, plan))) = path else {
         return Refused::NotFound.into_response();
     };
-    match board::board(&state.app, &project, &plan).await {
-        Ok(Some(view)) => page(StatusCode::OK, &view),
-        Ok(None) => Refused::NotFound.into_response(),
-        Err(e) => Refused::from(e).into_response(),
+    let chosen = Filters::chosen(&uri);
+    let kept = || Filters::remembered(&headers).unwrap_or_default();
+    let filters = chosen.clone().unwrap_or_else(kept);
+    let view = match board::board(&state.app, &project, &plan, &filters).await {
+        Ok(Some(view)) => view,
+        Ok(None) => return Refused::NotFound.into_response(),
+        Err(e) => return Refused::from(e).into_response(),
+    };
+    let mut response = page(StatusCode::OK, &view);
+    // The plan exists, so its slugs are safe in the cookie's path.
+    let cookie = chosen.map(|f| f.cookie(&project, &plan));
+    if let Some(cookie) = cookie.and_then(|c| HeaderValue::from_str(&c).ok()) {
+        response.headers_mut().insert(header::SET_COOKIE, cookie);
     }
+    response
 }
 
 /// A page that later work adds.
@@ -240,13 +258,23 @@ async fn not_yet() -> Response {
 
 /// `GET /static/app.css`: the embedded stylesheet.
 async fn stylesheet() -> Response {
+    embedded("text/css; charset=utf-8", STYLESHEET)
+}
+
+/// `GET /static/board.js`: the plan board's script.
+async fn board_script() -> Response {
+    embedded("text/javascript; charset=utf-8", BOARD_SCRIPT)
+}
+
+/// A file built into the server.
+fn embedded(content_type: &'static str, body: &'static str) -> Response {
     (
         [
-            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+            (header::CONTENT_TYPE, content_type),
             (header::CACHE_CONTROL, "no-cache"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
-        STYLESHEET,
+        body,
     )
         .into_response()
 }

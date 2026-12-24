@@ -1,5 +1,9 @@
 //! The plan board `/plans/{project}/{plan}`: the plan's head, the cards that can start,
-//! and its cards in lanes.
+//! and its cards in lanes or by state class, with the filters each browser keeps.
+
+mod filters;
+
+pub use filters::Filters;
 
 use super::overview::{Counts, NextCard};
 use crate::api::Store;
@@ -7,7 +11,7 @@ use crate::app::board::{self, Awaited, BoardCard, PlanBoard, Who};
 use crate::app::inbox;
 use crate::app::token::Caller;
 use crate::app::write::App;
-use crate::store::{MilestoneRow, PlanDetail, Section, StoreError};
+use crate::store::{CardGroup, MilestoneRow, PlanDetail, Section, StoreError};
 use askama::Template;
 use cardplan_core::readiness::Readiness;
 use cardplan_core::workflow::StateClass;
@@ -23,17 +27,36 @@ pub struct Board {
     inbox: usize,
     you: Vec<NextCard>,
     agent: Vec<NextCard>,
+    by_state: bool,
+    hide: bool,
+    /// This page by lanes and by state, with the other filters as they are.
+    lanes_href: String,
+    states_href: String,
+    selects: Vec<Select>,
     columns: Vec<Column>,
     closed: Vec<ClosedCard>,
 }
 
-/// A lane.
+/// A filter with its choices.
+struct Select {
+    name: &'static str,
+    label: &'static str,
+    choices: Vec<Choice>,
+}
+
+struct Choice {
+    value: String,
+    label: String,
+    selected: bool,
+}
+
+/// A lane, or the cards of one state class.
 struct Column {
-    /// The lane's key; empty for the cards in no lane.
+    /// The lane's key (empty for the cards in no lane), or the class.
     key: String,
     title: String,
     note: Option<String>,
-    /// How far the lane is; `None` without cards.
+    /// How far a lane is; a lane without cards and a state class have none.
     progress: Option<Progress>,
     chips: Vec<Chip>,
     /// The lane's cards shown under a parent in another lane.
@@ -83,12 +106,13 @@ struct ClosedCard {
     about: String,
 }
 
-/// The board of `plan` in `project` as the owner sees it, from one read of the store; `None`
-/// when there is no such plan.
+/// The board of `plan` in `project` as the owner sees it with `filters`, from one read of
+/// the store; `None` when there is no such plan.
 pub async fn board<S: Store>(
     app: &App<S>,
     project: &str,
     plan: &str,
+    filters: &Filters,
 ) -> Result<Option<Board>, StoreError> {
     let read = app.store().read().await?;
     let owner = Caller::web_owner();
@@ -98,10 +122,11 @@ pub async fn board<S: Store>(
     let inbox = inbox::list(&read, &owner).await?["items"]
         .as_array()
         .map_or(0, Vec::len);
-    Ok(Some(view(project, board, inbox)))
+    Ok(Some(view(project, board, filters, inbox)))
 }
 
-fn view(project: &str, board: PlanBoard, inbox: usize) -> Board {
+fn view(project: &str, board: PlanBoard, asked: &Filters, inbox: usize) -> Board {
+    let filters = asked.of_plan(&board);
     let (mut you, mut agent) = (Vec::new(), Vec::new());
     for card in board.next.iter().filter_map(|i| board.cards.get(*i)) {
         let list = match card.who {
@@ -117,14 +142,29 @@ fn view(project: &str, board: PlanBoard, inbox: usize) -> Board {
             decide: card.decides,
         });
     }
-    let columns = lanes(&board);
+    let columns = match filters.by_state {
+        true => states(&board, &filters),
+        false => lanes(&board, &filters),
+    };
     let closed = board.cards.iter().filter(|c| closed(c));
+    let here = |by_state| {
+        let filters = Filters {
+            by_state,
+            ..filters.clone()
+        };
+        format!("?{}#board", filters.query())
+    };
     Board {
         project: project.to_owned(),
         archived: board.detail.row.status != "active",
         inbox,
         you,
         agent,
+        by_state: filters.by_state,
+        hide: filters.hide,
+        lanes_href: here(false),
+        states_href: here(true),
+        selects: selects(&board, &filters),
         columns,
         closed: closed
             .map(|c| ClosedCard {
@@ -139,6 +179,86 @@ fn view(project: &str, board: PlanBoard, inbox: usize) -> Board {
             .collect(),
         stats: Counts::from(board.stats),
         detail: board.detail,
+    }
+}
+
+/// The filters above the board: phases only when the plan has any, cycles only when some
+/// card is in one.
+fn selects(board: &PlanBoard, filters: &Filters) -> Vec<Select> {
+    let select = |name, label, all: &str, chosen: Option<&str>, choices: Vec<(&str, String)>| {
+        let every = Choice {
+            value: String::new(),
+            label: all.to_owned(),
+            selected: chosen.is_none(),
+        };
+        let choices = choices.into_iter().map(|(value, label)| Choice {
+            value: value.to_owned(),
+            label,
+            selected: chosen == Some(value),
+        });
+        Select {
+            name,
+            label,
+            choices: std::iter::once(every).chain(choices).collect(),
+        }
+    };
+    let fixed = |choices: &[(&'static str, &str)]| {
+        let choices = choices.iter();
+        choices.map(|(v, l)| (*v, (*l).to_owned())).collect()
+    };
+    let mut out = vec![
+        select(
+            "show",
+            "顯示",
+            "全部",
+            filters.show.as_deref(),
+            fixed(&[
+                ("ready", "只看可以開"),
+                ("doing", "只看進行中"),
+                ("decide", "只看待決定"),
+            ]),
+        ),
+        select(
+            "who",
+            "誰做",
+            "不限",
+            filters.who.as_deref(),
+            fixed(&[("you", "你動手或決定"), ("agent", "交給 session")]),
+        ),
+    ];
+    if !board.detail.phases.is_empty() {
+        let phases = board.detail.phases.iter();
+        out.push(select(
+            "phase",
+            "階段",
+            "不限",
+            filters.phase.as_deref(),
+            phases.map(|p| (p.key.as_str(), p.title.clone())).collect(),
+        ));
+    }
+    if !board.cycles.is_empty() {
+        let cycles = board.cycles.iter();
+        out.push(select(
+            "cycle",
+            "衝刺",
+            "不限",
+            filters.cycle.as_deref(),
+            cycles.map(|c| (c.key.as_str(), dated(c))).collect(),
+        ));
+    }
+    out
+}
+
+/// A cycle's title with its days, such as `Week 52（12/21–12/27）`.
+fn dated(cycle: &CardGroup) -> String {
+    let day = |at: &Option<String>| {
+        let mut parts = at.as_deref()?.split('-').skip(1);
+        let mut number = || parts.next()?.parse::<u8>().ok();
+        Some(format!("{}/{}", number()?, number()?))
+    };
+    match (day(&cycle.starts_on), day(&cycle.ends_on)) {
+        (Some(from), Some(to)) => format!("{}（{from}–{to}）", cycle.title),
+        _ => cycle.title.clone(),
     }
 }
 
@@ -160,18 +280,63 @@ fn rank(card: &BoardCard) -> u8 {
     }
 }
 
-/// The positions of the cards, by [`rank`] and id.
-fn ranked(board: &PlanBoard) -> Vec<usize> {
-    let mut ranked: Vec<usize> = (0..board.cards.len()).collect();
-    ranked.sort_by_key(|i| (rank(&board.cards[*i]), board.cards[*i].id));
-    ranked
+/// The positions of the cards `filters` keep, by [`rank`] and id.
+fn kept(board: &PlanBoard, filters: &Filters) -> Vec<usize> {
+    let cards = board.cards.iter().enumerate();
+    let mut kept: Vec<usize> = cards
+        .filter(|(_, c)| filters.keep(c))
+        .map(|(i, _)| i)
+        .collect();
+    kept.sort_by_key(|i| (rank(&board.cards[*i]), board.cards[*i].id));
+    kept
+}
+
+/// A column for each state class, each card on its own.
+fn states(board: &PlanBoard, filters: &Filters) -> Vec<Column> {
+    let kept = kept(board, filters);
+    let columns = [
+        (Some(StateClass::Open), "還沒開", "可以開、待決定與等待中"),
+        (
+            Some(StateClass::Active),
+            "進行中",
+            "每張寫出自己流程的狀態名",
+        ),
+        (Some(StateClass::Parked), "延後", "先擱著，不算在待辦裡"),
+        (Some(StateClass::Done), "已關", "完成或已併入"),
+        (None, "無法判斷", "狀態不在這種卡的流程裡"),
+    ];
+    let of = |class: Option<StateClass>| {
+        let cards = kept.iter().map(|i| &board.cards[*i]);
+        cards
+            .filter(move |c| match closed(c) {
+                true => class == Some(StateClass::Done),
+                false => c.class == class,
+            })
+            .map(|c| chip(board, c, None))
+            .collect::<Vec<Chip>>()
+    };
+    columns
+        .into_iter()
+        .filter(|(class, ..)| !(filters.hide && *class == Some(StateClass::Parked)))
+        .map(|(class, title, note)| (class, title, note, of(class)))
+        .filter(|(class, _, _, chips)| class.is_some() || !chips.is_empty())
+        .map(|(class, title, note, chips)| Column {
+            key: class.map_or("unknown", StateClass::as_str).to_owned(),
+            title: format!("{title}（{}）", chips.len()),
+            note: Some(note.to_owned()),
+            progress: None,
+            chips,
+            away: vec![],
+            milestones: vec![],
+        })
+        .collect()
 }
 
 /// A column for each lane, then one for what is in no lane. A card shows under its parent
 /// while the parent shows on the board, else in its own lane; closed cards show only
 /// under their parent.
-fn lanes(board: &PlanBoard) -> Vec<Column> {
-    let kept = ranked(board);
+fn lanes(board: &PlanBoard, filters: &Filters) -> Vec<Column> {
+    let kept = kept(board, filters);
     let holders = holders(board, &kept);
     let mut lanes = board.detail.lanes.clone();
     let known: BTreeSet<String> = lanes.iter().map(|l| l.key.clone()).collect();

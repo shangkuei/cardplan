@@ -75,6 +75,7 @@ section { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .box.list { padding: 0 18px; gap: 0; }
 .wrap.wide { max-width: 1240px; }
 .lede { color: var(--ink-2); max-width: 62ch; white-space: pre-line; }
+.row { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; }
 /* A card's round mark: the outline tells its state class, the arrow points at its text. */
 .mark { position: relative; flex: none; min-width: 36px; height: 36px; padding: 0 6px; border-radius: 18px; display: inline-grid; place-items: center; font-weight: 700; font-size: 12px; line-height: 1; border: 2px dashed var(--ink-3); color: var(--ink-2); background: var(--panel); }
 .mark::after { content: ""; position: absolute; right: -8px; top: 50%; transform: translateY(-50%); border: 5px solid transparent; border-right: 0; border-left: 7px solid var(--ink-3); }
@@ -88,6 +89,14 @@ section { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .mark.dot { min-width: 20px; height: 20px; padding: 0; } .mark.dot::after { right: -7px; border-width: 4px 0 4px 5px; }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 13px; color: var(--ink-2); }
 .legend span { display: inline-flex; align-items: center; gap: 12px; }
+.switch { display: inline-flex; border: 1px solid var(--rule); border-radius: 4px; overflow: hidden; background: var(--panel); }
+.switch a { display: inline-flex; align-items: center; min-height: var(--touch); padding: 0 16px; font-size: 14px; color: var(--ink); text-decoration: none; }
+.switch a[aria-current] { background: var(--pen); color: var(--on-pen); font-weight: 500; }
+.filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px 12px; align-items: end; }
+.filters label { display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: var(--ink-2); min-width: 0; }
+.filters select, .filters button { font: inherit; font-size: 15px; min-height: var(--touch); width: 100%; color: var(--ink); background: var(--panel); border: 1px solid var(--rule); border-radius: 4px; padding: 0 8px; }
+.filters label.check { flex-direction: row; align-items: center; gap: 8px; min-height: var(--touch); font-size: 14px; color: var(--ink); }
+.check input { width: 20px; height: 20px; accent-color: var(--pen); flex: none; }
 .board { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 14px; align-items: start; }
 .lane { background: var(--panel); border: 1px solid var(--rule); border-radius: 4px; padding: 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .lane-head { display: flex; flex-direction: column; gap: 6px; padding-bottom: 10px; margin-bottom: 2px; border-bottom: 1px solid var(--rule); }
@@ -104,4 +113,5 @@ section { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .below { display: flex; flex-direction: column; gap: 6px; margin-left: 18px; padding-left: 12px; border-left: 1px solid var(--rule); }
 .milestone { border-top: 1px solid var(--rule); padding-top: 10px; font-size: 13.5px; display: flex; flex-direction: column; gap: 2px; }
 .fold > summary { cursor: pointer; font-size: 19px; font-weight: 700; min-height: var(--touch); align-content: center; }
-.chip:focus-visible, .fold > summary:focus-visible { outline: 2px solid var(--pen); outline-offset: 2px; }
+.chip:focus-visible, .switch a:focus-visible, .filters :focus-visible, .fold > summary:focus-visible { outline: 2px solid var(--pen); outline-offset: 2px; }
+.switch a:focus-visible { outline-offset: -4px; outline-color: currentColor; }
