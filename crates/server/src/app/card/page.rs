@@ -46,6 +46,8 @@ pub struct CardPage {
     pub schemas: Vec<DataSchema>,
     /// Its latest events, newest first.
     pub events: Vec<CardEvent>,
+    /// Whether a session holds it.
+    pub claimed: bool,
     /// Who made its claim; `None` when it has none or no event tells.
     pub claimed_by: Option<String>,
     /// The card itself, as the cards around it are shown.
@@ -182,7 +184,8 @@ pub async fn card_page<S: ReadStore>(
         allowed_next(&workflow, &head.state, ready, gated, session)
     };
     // A session writes to an active card only with its claim.
-    let unclaimed = this.class == Some(StateClass::Active) && claimed_at.is_none();
+    let claimed = !head.fields["workflow"]["claim_hash"].is_null();
+    let unclaimed = this.class == Some(StateClass::Active) && !claimed;
     let mut session_next = match &this.ready {
         Some(ready) if !unclaimed => next(ready, gated, true),
         _ => vec![],
@@ -199,6 +202,7 @@ pub async fn card_page<S: ReadStore>(
             .and_then(|p| p.repo),
         schemas: applied_schemas(&rows, &head, def).unwrap_or_default(),
         events,
+        claimed,
         claimed_by,
         sound: sound && this.ready.is_some(),
         missing,

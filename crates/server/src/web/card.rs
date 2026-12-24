@@ -37,8 +37,8 @@ pub struct CardView {
     next: String,
     /// The opening prompt; `None` for a card that is not started again.
     prompt: Option<String>,
-    /// Whether a session can start or go on with the card now.
-    startable: bool,
+    /// Why a new session cannot take the card now; `None` when it can.
+    untaken: Option<&'static str>,
     kind: &'static str,
     condition: String,
     facts: Vec<Fact>,
@@ -145,7 +145,7 @@ fn view(project: &str, card: CardPage, inbox: usize) -> CardView {
         steps: steps(&card),
         next: next(&card),
         prompt: open.then(|| card.prompt.clone()),
-        startable: matches!(card.this.ready, Some(Readiness::Ready | Readiness::Doing)),
+        untaken: untaken(&card),
         kind: match fixed(&card) {
             Some(_) => "closed",
             None => kind(startable(&card), card.this.decides),
@@ -353,6 +353,28 @@ fn field_name(card: &CardPage, path: &str) -> String {
 fn startable(card: &CardPage) -> Option<&Readiness> {
     let ready = card.this.ready.as_ref();
     ready.filter(|r| card.sound || **r != Readiness::Ready)
+}
+
+/// Why a new session cannot take the card now, as the write path would answer it.
+fn untaken(card: &CardPage) -> Option<&'static str> {
+    let active = |key: &str| {
+        let state = card.workflow.state(key);
+        state.is_some_and(|s| s.class == StateClass::Active)
+    };
+    let moves = card.prime["allowed_next"].as_array().into_iter().flatten();
+    let mut moves = moves.filter_map(|m| m["to"].as_str());
+    match &card.this.ready {
+        Some(Readiness::Ready)
+            if moves.any(active) || card.session_next.iter().any(|to| active(to)) =>
+        {
+            None
+        }
+        Some(Readiness::Doing) if card.claimed => {
+            Some("已有 session 認領，新的 session 不能接手。")
+        }
+        Some(Readiness::Doing) => Some("已經開始但沒有人認領，session 不能接手。"),
+        _ => Some("現在還不能開工。"),
+    }
 }
 
 /// Whether the card can start, in words.

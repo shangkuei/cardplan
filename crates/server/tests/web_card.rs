@@ -651,17 +651,30 @@ async fn a_card_that_no_longer_changes_is_not_offered_to_start() {
 }
 
 #[tokio::test]
-async fn a_card_that_cannot_start_yet_shows_its_prompt_without_offering_it() {
+async fn the_opening_prompt_says_when_a_new_session_cannot_take_the_card() {
     let s = setup().await;
-    s.sql("UPDATE card SET fields = json_set(fields, '$.extra', json('{\"prompt\": \"Go\"}')) WHERE id IN (4, 7, 12)")
+    s.sql("UPDATE card SET fields = json_set(fields, '$.extra', json('{\"prompt\": \"Go\"}')) WHERE id IN (4, 7, 9, 12)")
         .await;
-    for (code, offered) in [("A4", false), ("A7", false), ("E1", true)] {
+    s.sql(r#"UPDATE schema_def SET body = json_set(body, '$.types.op.schemas', json('["extra"]')) WHERE name = 'type'"#)
+        .await;
+    let waits = "現在還不能開工。";
+    for (code, why) in [
+        ("A4", Some(waits)),
+        ("A7", Some(waits)),
+        ("A2", Some("已有 session 認領，新的 session 不能接手。")),
+        ("E1", Some("已經開始但沒有人認領，session 不能接手。")),
+        ("C1", None),
+    ] {
         let html = page(&s, code).await;
-        assert!(html.contains("<pre"), "{code}");
-        assert_eq!(html.contains("data-prompt"), offered, "{code}");
-        assert_eq!(html.contains("複製開場指令"), offered, "{code}");
-        assert_eq!(html.contains("還不能開工"), !offered, "{code}");
+        assert!(html.contains("複製開場指令"), "{code}");
+        let told = html.split_once("data-untaken>");
+        let told = told.and_then(|(_, rest)| Some(rest.split_once("</span>")?.0));
+        assert_eq!(told, why, "{code}");
     }
+    // Nor when its state has no move to one where the work goes on.
+    s.sql("DELETE FROM workflow_transition WHERE from_key = 'todo' AND to_key = 'doing'")
+        .await;
+    assert!(page(&s, "C1").await.contains(waits));
 }
 
 #[tokio::test]
