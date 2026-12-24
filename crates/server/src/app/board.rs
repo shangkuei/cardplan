@@ -4,6 +4,7 @@
 mod plan;
 
 pub use plan::{Awaited, BoardCard, Parent, PlanBoard, plan_board};
+pub(super) use plan::{CYCLE, Labels, PARENT, labels};
 
 use super::card::{bad_card, card_json, class, merged, readable, targets};
 use super::prime::{link_targets, unlocked_by};

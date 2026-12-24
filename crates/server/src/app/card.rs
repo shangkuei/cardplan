@@ -1,5 +1,7 @@
 //! Card reads: a plan's cards with filters, and one card.
 
+pub mod page;
+
 use super::plugins;
 use super::refs;
 use super::schema::TYPE;

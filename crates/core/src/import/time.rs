@@ -82,6 +82,14 @@ pub fn normalize(text: &str) -> Option<String> {
     ))
 }
 
+/// The seconds from 1970-01-01 UTC to the time `text`, which [`normalize`] accepts.
+pub fn unix_seconds(text: &str) -> Option<i64> {
+    let utc = normalize(text)?;
+    let number = |at: std::ops::Range<usize>| utc.get(at)?.parse::<i64>().ok();
+    let days = days_from_civil(number(0..4)?, number(5..7)?, number(8..10)?);
+    Some(days * 86_400 + number(11..13)? * 3_600 + number(14..16)? * 60 + number(17..19)?)
+}
+
 /// Whether `text` is a day that exists, written `YYYY-MM-DD`.
 pub fn is_date(text: &str) -> bool {
     text.len() == 10 && normalize(&format!("{text}T00:00:00Z")).is_some()
@@ -127,7 +135,22 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize;
+    use super::{normalize, unix_seconds};
+
+    #[test]
+    fn a_time_counts_its_seconds_from_1970() {
+        for (text, want) in [
+            ("1970-01-01T00:00:00Z", Some(0)),
+            ("1969-12-31T23:59:59.999Z", Some(-1)),
+            ("2001-09-09T01:46:40Z", Some(1_000_000_000)),
+            ("2024-02-29T12:00:00.5Z", Some(1_709_208_000)),
+            ("2024-02-29T14:00:00+02:00", Some(1_709_208_000)),
+            ("2024-02-30T00:00:00Z", None),
+            ("yesterday", None),
+        ] {
+            assert_eq!(unix_seconds(text), want, "{text}");
+        }
+    }
 
     #[test]
     fn fractions_become_exactly_three_digits() {

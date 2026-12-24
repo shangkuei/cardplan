@@ -850,6 +850,7 @@ impl ReadStore for SqliteRead {
                     to_state: r.try_get(6)?,
                     note: r.try_get(7)?,
                     pr: r.try_get(8)?,
+                    op: r.try_get(9)?,
                 })
             })
             .collect::<Result<_, sqlx::Error>>()

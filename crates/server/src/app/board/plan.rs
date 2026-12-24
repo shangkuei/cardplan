@@ -21,8 +21,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The plugin fields the board shows, as `(plugin, field)`; a card shows one only when its
 /// type lists the plugin.
-const CYCLE: (&str, &str) = ("cycle", "key");
-const PARENT: (&str, &str) = ("hierarchy", "parent");
+pub(in crate::app) const CYCLE: (&str, &str) = ("cycle", "key");
+pub(in crate::app) const PARENT: (&str, &str) = ("hierarchy", "parent");
 
 /// A plan's board.
 pub struct PlanBoard {
@@ -223,9 +223,9 @@ fn closed(head: &CardHead) -> bool {
 
 /// The label of each state of the plan's workflows, by type (`None` for the workflow of
 /// every other type) and state.
-type Labels = HashMap<Option<String>, HashMap<String, String>>;
+pub(in crate::app) type Labels = HashMap<Option<String>, HashMap<String, String>>;
 
-fn labels(workflows: &PlanWorkflowRows) -> Labels {
+pub(in crate::app) fn labels(workflows: &PlanWorkflowRows) -> Labels {
     let own = workflows.types.iter().map(|(ty, w)| (Some(ty.clone()), w));
     own.chain([(None, &workflows.default)])
         .map(|(ty, w)| {
