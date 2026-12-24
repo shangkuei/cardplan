@@ -509,7 +509,7 @@ fn stay_done(workflow: &Workflow, state: &str, moves: Vec<String>, stuck: bool) 
 /// bad stored data (an unknown gate included), which leaves no move. A move that a rule
 /// refuses until a field has a value (`field_required`, `decision_empty`) is listed; the
 /// caller names those fields.
-fn allowed_next(
+pub(super) fn allowed_next(
     workflow: &Workflow,
     state: &str,
     ready: &Readiness,

@@ -297,6 +297,8 @@ pub struct CardEvent {
     pub note: Option<String>,
     /// The PR number the write set.
     pub pr: Option<i64>,
+    /// The operation its payload names, such as `archive`.
+    pub op: Option<String>,
 }
 
 /// An event as the overview lists it, with the slugs and card it belongs to.

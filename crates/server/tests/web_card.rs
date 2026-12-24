@@ -451,6 +451,18 @@ async fn the_opening_prompt_is_the_one_the_api_composes() {
     assert_eq!(plain.trim(), prompt.trim());
     assert!(html.contains(r#"<script src="/static/card.js" defer></script>"#));
     // A card that is closed or archived is not started again.
+    // Nor one that no write can move: its own state is bad, or a link names no card.
+    s.sql("UPDATE card SET fields = json_set(fields, '$.extra', json('{\"prompt\": \"Go\"}')) WHERE id IN (12, 13)")
+        .await;
+    assert!(page(&s, "E1").await.contains("<pre"));
+    s.sql(
+        r#"UPDATE card SET fields = json_set(fields, '$.links',
+             json('{"_v": 1, "items": [{"to": 999, "kind": "start"}]}')) WHERE id = 12"#,
+    )
+    .await;
+    for code in ["E1", "F1"] {
+        assert!(!page(&s, code).await.contains("<pre"), "{code}");
+    }
     // Also when a card it waited on has bad data.
     s.sql(
         r#"UPDATE card SET fields = json_set(fields, '$.links',
@@ -514,6 +526,10 @@ async fn a_claim_older_than_the_events_shown_keeps_its_holder() {
         ),
         ("'link', NULL, NULL, NULL, NULL", "更動連結"),
         ("'status', 'review', 'review', '', 32", "清掉備註"),
+        (
+            "'status', 'review', 'review', '', NULL",
+            "更新狀態資料，拿掉 PR",
+        ),
     ] {
         let event = format!(
             "INSERT INTO event (write_id, project_id, plan_id, card_id, kind, from_state, to_state, note, pr_number, actor, token_id, via, created_at)
@@ -528,6 +544,20 @@ async fn a_claim_older_than_the_events_shown_keeps_its_holder() {
         assert!(!shown.contains("#32") && !shown.contains("step"), "{shown}");
         assert!(!shown.contains(r#"class="note""#), "{shown}");
     }
+    // A PR put back shows again; a workflow edit's move in between tells nothing of it.
+    s.sql(
+        r#"INSERT INTO event (write_id, project_id, plan_id, card_id, kind, from_state, to_state, note, pr_number, payload, actor, token_id, via, created_at) VALUES
+             ('x1', 1, 1, 2, 'status', 'review', 'review', '', 32, NULL, 'other', 9, 'cli', 't'),
+             ('x2', 1, 1, 2, 'status', 'doing', 'review', NULL, NULL, '{"op": "state_map"}', 'other', 9, 'cli', 't'),
+             ('x3', 1, 1, 2, 'status', 'review', 'review', '', 32, NULL, 'other', 9, 'cli', 't'),
+             ('x4', 1, 1, 2, 'content', NULL, NULL, NULL, NULL, '{"op": "archive"}', 'other', 9, 'cli', 't')"#,
+    )
+    .await;
+    let html = page(&s, "A2").await;
+    let events: Vec<&str> = section(&html, "events").split("</li>").collect();
+    assert!(events[0].contains("封存"), "{}", events[0]);
+    assert!(!events[1].contains("#32") && !events[2].contains("拿掉"));
+    assert!(events[3].contains("PR #32"), "{}", events[3]);
     s.sql("DELETE FROM event WHERE card_id = 2").await;
     assert!(section(&page(&s, "A2").await, "now").contains("找不到是誰認領"));
 }
@@ -594,6 +624,18 @@ async fn moves_only_a_session_makes_say_so() {
         next(&page(&s, "A4").await),
         "下一步：可以移到「延後」。等 A2 完成，才能移到「進行中」。"
     );
+    // A session never takes a card straight from open to done, or back.
+    s.sql(
+        "INSERT INTO workflow_transition (workflow_id, from_key, to_key, owner_ok)
+           SELECT id, 'todo', 'done', 0 FROM workflow WHERE name = 'deferrable-pr'
+           UNION ALL SELECT id, 'done', 'todo', 0 FROM workflow WHERE name = 'deferrable-pr'",
+    )
+    .await;
+    assert_eq!(
+        next(&page(&s, "E1").await),
+        "下一步：可以移到「延後」。session 可以移到「進行中」。"
+    );
+    assert_eq!(next(&page(&s, "A5").await), "下一步：已經完成。");
 }
 
 #[tokio::test]

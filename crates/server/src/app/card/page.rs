@@ -3,14 +3,14 @@
 
 use super::{around, bad_card, card_json, class, load, merged, targets};
 use crate::app::board::{CYCLE, Labels, PARENT, labels};
-use crate::app::prime::{applied_schemas, checked_prime, link_targets, prompt};
+use crate::app::prime::{allowed_next, applied_schemas, checked_prime, link_targets, prompt};
 use crate::app::status::{card_of, end_of, types_of, workflow_in};
 use crate::app::token::Caller;
 use crate::store::index::card_ref;
 use crate::store::{
     CardEvent, CardGroup, CardHead, PlanDecision, PlanDetail, ReadStore, SchemaRow, StoreError,
 };
-use cardplan_core::module::{LinkKind, Registry, missing_fields};
+use cardplan_core::module::{Caller as By, LinkKind, Registry, missing_fields};
 use cardplan_core::readiness::Readiness;
 use cardplan_core::schema::DataSchema;
 use cardplan_core::workflow::{StateClass, Workflow};
@@ -36,6 +36,10 @@ pub struct CardPage {
     pub sound: bool,
     /// The fields a move to each state still needs.
     pub missing: HashMap<String, Vec<String>>,
+    /// The moves only a session may make now.
+    pub session_next: Vec<String>,
+    /// The moves the workflow lets someone make once no other card holds them back.
+    pub ahead: Vec<String>,
     /// The opening prompt.
     pub prompt: String,
     /// The data schemas of the card's type.
@@ -166,6 +170,26 @@ pub async fn card_page<S: ReadStore>(
     let claimed_by = taken.map(|e| e.actor.clone());
     let decisions = store.plan_decisions(head.plan_id).await?;
     let this = to(head.id).ok_or_else(|| StoreError::Internal(format!("no card {}", head.id)))?;
+    let finishes: Vec<(Near, Option<bool>)> = link_targets(&head, LinkKind::Finish)
+        .filter_map(|id| {
+            let near = to(id)?;
+            let met = !open(&near);
+            Some((near, (!met || !unread.contains(&id)).then_some(met)))
+        })
+        .collect();
+    let gated = finishes.iter().any(|(_, met)| *met == Some(false));
+    let next = |ready: &Readiness, gated, session| {
+        allowed_next(&workflow, &head.state, ready, gated, session)
+    };
+    // A session writes to an active card only with its claim.
+    let unclaimed = this.class == Some(StateClass::Active) && claimed_at.is_none();
+    let mut session_next = match &this.ready {
+        Some(ready) if !unclaimed => next(ready, gated, true),
+        _ => vec![],
+    };
+    session_next.retain(|to| !workflow.allows(&head.state, to, By::Owner));
+    let mut ahead = next(&Readiness::Ready, false, false);
+    ahead.extend(next(&Readiness::Ready, false, true));
     Ok(Some(CardPage {
         repo: projects
             .into_iter()
@@ -174,8 +198,10 @@ pub async fn card_page<S: ReadStore>(
         schemas: applied_schemas(&rows, &head, def).unwrap_or_default(),
         events,
         claimed_by,
-        sound,
+        sound: sound && this.ready.is_some(),
         missing,
+        session_next,
+        ahead,
         this,
         merged_into: head
             .fields
@@ -186,13 +212,7 @@ pub async fn card_page<S: ReadStore>(
         starts: link_targets(&head, LinkKind::Start)
             .filter_map(to)
             .collect(),
-        finishes: link_targets(&head, LinkKind::Finish)
-            .filter_map(|id| {
-                let near = to(id)?;
-                let met = !open(&near);
-                Some((near, (!met || !unread.contains(&id)).then_some(met)))
-            })
-            .collect(),
+        finishes,
         blocks: around
             .blocked
             .into_iter()

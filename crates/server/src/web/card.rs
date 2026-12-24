@@ -13,7 +13,7 @@ use crate::app::write::App;
 use crate::store::{CardEvent, StoreError};
 use askama::Template;
 use cardplan_core::import::time::unix_seconds;
-use cardplan_core::module::{Caller as By, LinkKind};
+use cardplan_core::module::LinkKind;
 use cardplan_core::readiness::Readiness;
 use cardplan_core::workflow::StateClass;
 use serde_json::Value;
@@ -279,28 +279,16 @@ fn next(card: &CardPage) -> String {
     if !moves.is_empty() {
         out += &format!("可以移到{}。", either(&moves));
     }
-    let unmet = card.finishes.iter().any(|(_, met)| *met == Some(false));
-    let can = |to: &str, by: By| card.workflow.allows(&card.head.state, to, by);
-    // The moves only a session makes, as `allowed_next` lets the owner make theirs.
-    let states = card.workflow.states().iter();
-    let theirs: Vec<String> = states
-        .filter(|s| can(&s.key, By::Session) && !can(&s.key, By::Owner))
-        .filter(|s| match s.class {
-            StateClass::Active => matches!(ready, Readiness::Ready | Readiness::Doing),
-            StateClass::Done => !unmet,
-            _ => true,
-        })
-        .map(|s| label(&s.key))
-        .collect();
-    if !theirs.is_empty() {
-        out += &format!("session 可以移到{}。", either(&theirs));
+    if !card.session_next.is_empty() {
+        let moves: Vec<String> = card.session_next.iter().map(|to| label(to)).collect();
+        out += &format!("session 可以移到{}。", either(&moves));
     }
     // The moves the workflow has that other cards still hold back.
     let held = |class: StateClass| -> Vec<String> {
         let states = card.workflow.states().iter();
         states
             .filter(|s| s.class == class)
-            .filter(|s| can(&s.key, By::Owner) || can(&s.key, By::Session))
+            .filter(|s| card.ahead.contains(&s.key))
             .map(|s| label(&s.key))
             .collect()
     };
@@ -318,7 +306,7 @@ fn next(card: &CardPage) -> String {
         })
         .collect();
     let ends = held(StateClass::Done);
-    if *ready != Readiness::Closed && unmet && !ends.is_empty() {
+    if *ready != Readiness::Closed && !gates.is_empty() && !ends.is_empty() {
         out += &format!("移到{}還差 {}。", either(&ends), gates.join("、"));
     }
     match out.is_empty() {
@@ -526,22 +514,28 @@ fn around(card: &CardPage) -> Vec<(&'static str, String, Vec<Around>)> {
     .collect()
 }
 
-/// `older` are the events before it, newest first. A status event carries the note and PR
-/// the card has after it, so one the card had before is left out.
+/// `older` are the events before it, newest first. A status write records the note and PR
+/// the card has after it, so only what differs from the write before is told.
 fn event(card: &CardPage, e: &CardEvent, older: &[CardEvent]) -> EventLine {
-    let had = older.iter().find_map(|o| o.note.as_ref());
-    let note = e.note.as_ref().filter(|n| Some(*n) != had);
-    let had = older.iter().find_map(|o| o.pr);
-    let pr = e.pr.filter(|pr| Some(*pr) != had);
+    // A workflow edit that moves cards records neither.
+    let records = |e: &&CardEvent| e.kind == "status" && e.op.as_deref() != Some("state_map");
+    let had = older.iter().find(records).filter(|_| records(&e));
+    let noted = |e: &CardEvent| e.note.clone().filter(|n| !n.is_empty());
+    let had_note = had.and_then(noted);
+    let note = noted(e).filter(|n| Some(n) != had_note.as_ref());
+    let had_pr = had.and_then(|o| o.pr);
+    let pr = e.pr.filter(|pr| Some(*pr) != had_pr);
     let label = |key: &String| {
         let state = card.workflow.state(key);
         state.map_or(key, |s| &s.label).clone()
     };
-    let what = match (&e.from_state, &e.to_state, e.kind.as_str()) {
+    let mut what = match (&e.from_state, &e.to_state, e.kind.as_str()) {
+        _ if e.op.as_deref() == Some("archive") => "封存".to_owned(),
+        _ if e.op.as_deref() == Some("unarchive") => "取消封存".to_owned(),
         // A write that stays in the state.
         (Some(from), Some(to), _) if from == to => match note {
-            Some(note) if note.is_empty() => "清掉備註".to_owned(),
             Some(_) => "加上備註".to_owned(),
+            None if had_note.is_some() && noted(e).is_none() => "清掉備註".to_owned(),
             None => "更新狀態資料".to_owned(),
         },
         (Some(from), Some(to), _) => format!("{} → {}", label(from), label(to)),
@@ -552,9 +546,12 @@ fn event(card: &CardPage, e: &CardEvent, older: &[CardEvent]) -> EventLine {
         (_, _, "link") => "更動連結".to_owned(),
         _ => "其他更動".to_owned(),
     };
+    if had_pr.is_some() && e.pr.is_none() {
+        what += "，拿掉 PR";
+    }
     EventLine {
         what,
-        note: note.filter(|n| !n.is_empty()).cloned(),
+        note,
         pr,
         at: e.created_at.clone(),
         when: shown_time(&e.created_at),
