@@ -117,7 +117,7 @@
 <tr data-finding="{{ f.finding.ord }}">
 <th scope="row">{{ f.finding.item }}</th>
 <td class="result" data-result="{{ f.finding.result }}">{{ f.result }}</td>
-<td>{% if let Some(said) = f.finding.said %}{{ said }}{% endif %}</td>
+<td class="said">{% if let Some(said) = f.finding.said %}{{ said }}{% endif %}</td>
 <td>{% if let Some(code) = f.card %}<a href="/cards/{{ project }}/{{ code }}">{{ code }}</a>{% endif %}</td>
 </tr>
 {% endfor %}

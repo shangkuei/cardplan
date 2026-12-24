@@ -112,7 +112,7 @@ section { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .why[data-kind="wait"], .why[data-kind="unknown"] { color: var(--block); }
 .below { display: flex; flex-direction: column; gap: 6px; margin-left: 18px; padding-left: 12px; border-left: 1px solid var(--rule); }
 .milestone { border-top: 1px solid var(--rule); padding-top: 10px; font-size: 13.5px; display: flex; flex-direction: column; gap: 2px; }
-.event .text { white-space: pre-line; overflow-wrap: anywhere; }
+.event .text, .table .said { white-space: pre-line; } .event, .table .said { overflow-wrap: anywhere; } .event .from > * { min-width: 0; }
 .event .from { display: flex; flex-wrap: wrap; gap: 0 12px; align-items: center; font-size: 13px; color: var(--ink-2); }
 .table { overflow-x: auto; background: var(--panel); border: 1px solid var(--rule); border-radius: 4px; }
 .table table { border-collapse: collapse; width: 100%; min-width: 520px; font-size: 14px; }

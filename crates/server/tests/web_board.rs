@@ -380,13 +380,18 @@ async fn milestones_decisions_findings_and_closed_cards_show() {
     );
     assert!(two.contains("meeting"), "{two}");
     let three = block(&html, "data-decision", "3");
-    assert!(three.contains(r#"href="/cards/demo/A1""#), "{three}");
+    assert!(
+        three.contains(r#"<a href="/cards/demo/A1">來自 A1</a>"#),
+        "{three}"
+    );
     assert!(three.contains("重新討論中"), "{three}");
     assert_eq!(all(&html, "data-finding"), ["1", "2", "3"]);
     for (ord, shown) in [("1", "通過"), ("2", "沒過"), ("3", "新想法")] {
         assert!(block(&html, "data-finding", ord).contains(shown));
     }
-    assert!(block(&html, "data-finding", "3").contains(r#"href="/cards/demo/A2""#));
+    let found = block(&html, "data-finding", "3");
+    assert!(found.contains(r#"href="/cards/demo/A2""#));
+    assert!(found.contains("Count") && found.contains("show it"));
     assert_eq!(all(&html, "data-closed"), ["A1", "A6", "A8"]);
     assert!(block(&html, "data-closed", "A6").contains("merged PR 27"));
     assert!(block(&html, "data-closed", "A8").contains("已併入 A5"));
@@ -478,7 +483,9 @@ async fn the_counts_and_the_cards_that_can_start_ignore_the_filters() {
         assert_eq!(stat(&html, key), stat(&whole, key), "{key}");
     }
     assert_eq!(all(&html, "data-card"), all(&whole, "data-card"));
-    assert_eq!(all(&html, "data-closed"), all(&whole, "data-closed"));
+    for list in ["data-closed", "data-decision", "data-finding"] {
+        assert_eq!(all(&html, list), all(&whole, list), "{list}");
+    }
 }
 
 #[tokio::test]
@@ -698,6 +705,9 @@ async fn a_plan_with_nothing_in_it_shows() {
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert!(all(&page.body, "data-chip").is_empty());
     assert!(!page.body.contains("progressbar"));
+    for section in ["decisions-h", "findings-h"] {
+        assert!(!page.body.contains(section), "{section}");
+    }
 }
 
 #[tokio::test]
