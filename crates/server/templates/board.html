@@ -86,6 +86,47 @@
 </div>
 </section>
 
+{% if !decisions.is_empty() %}
+<section aria-labelledby="decisions-h">
+<h2 id="decisions-h">已定的事</h2>
+<ol class="list box">
+{% for d in decisions %}
+<li class="event" data-decision="{{ d.ord }}">
+<b>{{ d.ord }}. {{ d.title }}</b>
+<span class="text">{{ d.body }}</span>
+<span class="from">
+{% if d.reopened %}<span class="badge">重新討論中</span>{% endif %}
+{% if let Some(when) = d.when %}<span>{{ when }} 決定</span>{% endif %}
+{% if let Some(reference) = d.reference %}<span>{{ reference }}</span>{% endif %}
+{% if let Some(code) = d.card %}<a href="/cards/{{ project }}/{{ code }}">來自 {{ code }}</a>{% endif %}
+</span>
+</li>
+{% endfor %}
+</ol>
+</section>
+{% endif %}
+
+{% if !findings.is_empty() %}
+<section aria-labelledby="findings-h">
+<h2 id="findings-h">測試結果</h2>
+<div class="table" tabindex="0" role="region" aria-labelledby="findings-h">
+<table>
+<thead><tr><th scope="col">測了什麼</th><th scope="col">結果</th><th scope="col">你寫的</th><th scope="col">卡片</th></tr></thead>
+<tbody>
+{% for f in findings %}
+<tr data-finding="{{ f.finding.ord }}">
+<th scope="row">{{ f.finding.item }}</th>
+<td class="result" data-result="{{ f.finding.result }}">{{ f.result }}</td>
+<td class="said">{% if let Some(said) = f.finding.said %}{{ said }}{% endif %}</td>
+<td>{% if let Some(code) = f.card %}<a href="/cards/{{ project }}/{{ code }}">{{ code }}</a>{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+</section>
+{% endif %}
+
 {% if !closed.is_empty() %}
 <details class="fold">
 <summary>已關的卡片（{{ closed.len() }}）</summary>
