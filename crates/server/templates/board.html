@@ -1,5 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ detail.row.title }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/app.css">
+<script src="/static/board.js" defer></script>{% endblock %}
 {% block wrap %}wrap wide{% endblock %}
 {% block body %}
 <header class="masthead">
@@ -26,8 +28,24 @@
 {% include "next_groups.html" %}
 </section>
 
-<section aria-labelledby="board-h">
-<h2 id="board-h">看板（{{ detail.lane_label }}）</h2>
+<section id="board" aria-labelledby="board-h">
+<div class="row">
+<h2 id="board-h">看板</h2>
+<nav class="switch" aria-label="怎麼分欄">
+<a href="{{ lanes_href }}"{% if !by_state %} aria-current="true"{% endif %}>依分欄（{{ detail.lane_label }}）</a>
+<a href="{{ states_href }}"{% if by_state %} aria-current="true"{% endif %}>依狀態</a>
+</nav>
+</div>
+<form class="filters" action="#board" data-auto autocomplete="off">
+<input type="hidden" name="by" value="{% if by_state %}state{% else %}lane{% endif %}">
+{% for f in selects %}
+<label>{{ f.label }}<select name="{{ f.name }}">
+{% for o in f.choices %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
+</select></label>
+{% endfor %}
+<label class="check"><input type="checkbox" name="hide" value="1"{% if hide %} checked{% endif %}> 隱藏延後的卡</label>
+<button>套用</button>
+</form>
 <p class="legend">
 <span><i class="mark dot" data-class="open"></i>還沒開</span>
 <span><i class="mark dot" data-class="active"></i>進行中</span>
@@ -36,7 +54,7 @@
 </p>
 <div class="board">
 {% for l in columns %}
-<div class="lane" data-lane="{{ l.key }}">
+<div class="lane" {% if by_state %}data-column{% else %}data-lane{% endif %}="{{ l.key }}">
 <div class="lane-head">
 <h3>{{ l.title }}</h3>
 {% if let Some(note) = l.note %}<p>{{ note }}</p>{% endif %}
@@ -56,7 +74,7 @@
 {% endif %}
 {% endfor %}
 {% for line in l.away %}<p class="muted small">{{ line }}</p>{% endfor %}
-{% if l.chips.is_empty() && l.away.is_empty() %}<p class="empty">沒有還沒關的卡片。</p>{% endif %}
+{% if l.chips.is_empty() && l.away.is_empty() %}<p class="empty">沒有符合的卡片。</p>{% endif %}
 {% for m in l.milestones %}
 <div class="milestone">
 <b>里程碑：{{ m.title }}</b>
