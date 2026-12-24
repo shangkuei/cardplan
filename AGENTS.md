@@ -18,9 +18,11 @@ The design is kept outside this repository; the owner points each session to it.
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo clippy -p cardplan-server --all-targets --no-default-features --locked -- -D warnings   # the server with its plugins off
 cargo test --workspace --all-features --locked
 cargo build -p cardplan-core --target wasm32-unknown-unknown --locked
 scripts/check-cli-deps.sh   # cardplan links nothing but cardplan-core and client crates
+scripts/check-plugin-deps.sh   # plugin crates link nothing but cardplan-core and what it links
 .githooks/test-commit-msg.sh   # tests for the commit-msg hook (CI also runs the hook on the PR title)
 ```
 
