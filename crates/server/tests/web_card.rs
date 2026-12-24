@@ -396,6 +396,12 @@ async fn the_cards_around_it_say_where_they_stand() {
     assert_eq!(all(children, "data-near"), ["A2", "A5"]);
     assert!(children.contains("子卡（1/2 完成）"), "{children}");
     assert!(section(&page(&s, "B1").await, "blocks").contains("等這張決定才能完成"));
+    // A child of a card of another plan shows there.
+    s.sql("UPDATE card SET fields = json_set(fields, '$.hierarchy.parent', 11) WHERE id = 5")
+        .await;
+    s.sql("UPDATE card_index SET value = '11' WHERE card_id = 5 AND path = 'hierarchy.parent'")
+        .await;
+    assert!(section(&page(&s, "X1").await, "children").contains(r#"data-near="A5""#));
 }
 
 #[tokio::test]
@@ -445,7 +451,13 @@ async fn the_opening_prompt_is_the_one_the_api_composes() {
     assert_eq!(plain.trim(), prompt.trim());
     assert!(html.contains(r#"<script src="/static/card.js" defer></script>"#));
     // A card that is closed or archived is not started again.
-    for code in ["A1", "A8", "Z1"] {
+    // Also when a card it waited on has bad data.
+    s.sql(
+        r#"UPDATE card SET fields = json_set(fields, '$.links',
+             json('{"_v": 1, "items": [{"to": 13, "kind": "start"}]}')) WHERE id = 5"#,
+    )
+    .await;
+    for code in ["A1", "A5", "A8", "Z1"] {
         assert!(!page(&s, code).await.contains("<pre"), "{code}");
     }
 }
@@ -482,14 +494,40 @@ async fn a_claim_older_than_the_events_shown_keeps_its_holder() {
            ('m', 1, 1, 2, 'status', 'other', 9, 'cli', 'review', 'review', 'step <i>25', 32, '2026-12-21T01:00:00.000Z')",
     )
     .await;
-    let html = page(&s, "A2").await;
-    let events = section(&html, "events");
-    let latest = events.split("</li>").next().unwrap();
+    let latest = async || {
+        let html = page(&s, "A2").await;
+        let events = section(&html, "events");
+        events.split("</li>").next().unwrap().to_owned()
+    };
+    let shown = latest().await;
     assert!(
-        latest.contains("更新狀態資料") && latest.contains("PR #32"),
-        "{latest}"
+        shown.contains("更新狀態資料") && shown.contains("PR #32"),
+        "{shown}"
     );
-    assert!(!latest.contains("step"), "{latest}");
+    assert!(!shown.contains("step"), "{shown}");
+    // Nor after an event that carries neither.
+    for (values, want) in [
+        ("'content', NULL, NULL, NULL, NULL", "更新內容"),
+        (
+            "'status', 'review', 'review', 'step <i>25', 32",
+            "更新狀態資料",
+        ),
+        ("'link', NULL, NULL, NULL, NULL", "更動連結"),
+        ("'status', 'review', 'review', '', 32", "清掉備註"),
+    ] {
+        let event = format!(
+            "INSERT INTO event (write_id, project_id, plan_id, card_id, kind, from_state, to_state, note, pr_number, actor, token_id, via, created_at)
+               VALUES ('v{want}', 1, 1, 2, {values}, 'other', 9, 'cli', '2026-12-21T02:00:00.000Z')"
+        );
+        sqlx::query(AssertSqlSafe(event))
+            .execute(s.store.pool())
+            .await
+            .unwrap();
+        let shown = latest().await;
+        assert!(shown.contains(want), "{want}: {shown}");
+        assert!(!shown.contains("#32") && !shown.contains("step"), "{shown}");
+        assert!(!shown.contains(r#"class="note""#), "{shown}");
+    }
     s.sql("DELETE FROM event WHERE card_id = 2").await;
     assert!(section(&page(&s, "A2").await, "now").contains("找不到是誰認領"));
 }

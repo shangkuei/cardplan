@@ -17,6 +17,10 @@ use cardplan_core::workflow::{StateClass, Workflow};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
+/// The events read: more than the page shows, to tell what each changed and who holds the
+/// card, without reading a very long history.
+const HISTORY: i64 = 1000;
+
 /// A card with everything its page shows.
 pub struct CardPage {
     pub head: CardHead,
@@ -129,7 +133,8 @@ pub async fn card_page<S: ReadStore>(
     let around = around(store, registry, &head, &rows).await?;
     let mut heads = around.others;
     let mut children = Vec::new();
-    if registry.plugin(PARENT.0).is_some() && types.iter().any(|(_, def)| def.uses(PARENT.0)) {
+    if registry.plugin(PARENT.0).is_some() {
+        // The index holds the parent only of cards whose own type uses the plugin.
         let under = [(format!("{}.{}", PARENT.0, PARENT.1), head.id.to_string())];
         for plan in store.plans(Some(project)).await? {
             if plan.status != "active" && plan.id != head.plan_id {
@@ -153,17 +158,12 @@ pub async fn card_page<S: ReadStore>(
         let mut refs = gates.filter_map(|g| g["ref"].as_str());
         refs.any(|r| r == format!("{project}/{}", n.code))
     };
-    let events = store.card_events(head.id, super::RECENT_EVENTS).await?;
+    let events = store.card_events(head.id, HISTORY).await?;
     let claimed_at = head.fields["workflow"]["claimed_at"].as_str();
-    let by = |events: &[CardEvent]| {
-        let taken = events.iter().find(|e| Some(&*e.created_at) == claimed_at);
-        taken.map(|e| e.actor.clone())
-    };
-    let claimed_by = match by(&events) {
-        // The claim is older than the events shown.
-        None if claimed_at.is_some() => by(&store.card_events(head.id, i64::MAX).await?),
-        found => found,
-    };
+    let taken = events
+        .iter()
+        .find(|e| Some(e.created_at.as_str()) == claimed_at);
+    let claimed_by = taken.map(|e| e.actor.clone());
     let decisions = store.plan_decisions(head.plan_id).await?;
     let this = to(head.id).ok_or_else(|| StoreError::Internal(format!("no card {}", head.id)))?;
     Ok(Some(CardPage {

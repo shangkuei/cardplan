@@ -5,6 +5,7 @@
 use super::board::{kind, mark, standing, waited};
 use super::overview::shown_time;
 use crate::api::Store;
+use crate::app::card::RECENT_EVENTS;
 use crate::app::card::page::{CardPage, Near, card_page};
 use crate::app::inbox;
 use crate::app::token::Caller;
@@ -119,7 +120,7 @@ fn view(project: &str, card: CardPage, inbox: usize) -> CardView {
     let role = |name: &str| texts(&card.prime["roles"][name]);
     let one = |name: &str| (!role(name).is_empty()).then(|| role(name).join("、"));
     let open = fixed(&card).is_none()
-        && card.this.ready != Some(Readiness::Closed)
+        && card.this.class != Some(StateClass::Done)
         && !card.prompt.trim().is_empty();
     let list = |name: &'static str, heading| (name, heading, lines(role(name)));
     let field = |at: &str| card.head.fields.pointer(at).and_then(Value::as_str);
@@ -167,6 +168,7 @@ fn view(project: &str, card: CardPage, inbox: usize) -> CardView {
         other: other(&card),
         around: around(&card),
         events: (card.events.iter().enumerate())
+            .take(RECENT_EVENTS as usize)
             .map(|(i, e)| event(&card, e, &card.events[i + 1..]))
             .collect(),
         project: project.to_owned(),
@@ -502,32 +504,34 @@ fn around(card: &CardPage) -> Vec<(&'static str, String, Vec<Around>)> {
 }
 
 /// `older` are the events before it, newest first. A status event carries the note and PR
-/// the card has after it, so one that an older event already shows is left out.
+/// the card has after it, so one the card had before is left out.
 fn event(card: &CardPage, e: &CardEvent, older: &[CardEvent]) -> EventLine {
-    let before = older.iter().find(|o| o.to_state.is_some());
-    let new_to = |same: bool| e.to_state.is_none() || !same;
-    let note = e.note.clone();
-    let note = note.filter(|_| new_to(before.is_some_and(|o| o.note == e.note)));
-    let pr =
-        e.pr.filter(|_| new_to(before.is_some_and(|o| o.pr == e.pr)));
+    let had = older.iter().find_map(|o| o.note.as_ref());
+    let note = e.note.as_ref().filter(|n| Some(*n) != had);
+    let had = older.iter().find_map(|o| o.pr);
+    let pr = e.pr.filter(|pr| Some(*pr) != had);
     let label = |key: &String| {
         let state = card.workflow.state(key);
         state.map_or(key, |s| &s.label).clone()
     };
     let what = match (&e.from_state, &e.to_state, e.kind.as_str()) {
         // A write that stays in the state.
-        (Some(from), Some(to), _) if from == to && note.is_some() => "加上備註".to_owned(),
-        (Some(from), Some(to), _) if from == to => "更新狀態資料".to_owned(),
+        (Some(from), Some(to), _) if from == to => match note {
+            Some(note) if note.is_empty() => "清掉備註".to_owned(),
+            Some(_) => "加上備註".to_owned(),
+            None => "更新狀態資料".to_owned(),
+        },
         (Some(from), Some(to), _) => format!("{} → {}", label(from), label(to)),
         (None, Some(_), _) => "建立卡片".to_owned(),
         (_, _, "content") => "更新內容".to_owned(),
         (_, _, "reservation") => "更動預留編號".to_owned(),
         (_, _, "inbox") => "處理收件匣的一項".to_owned(),
-        (_, _, kind) => kind.to_owned(),
+        (_, _, "link") => "更動連結".to_owned(),
+        _ => "其他更動".to_owned(),
     };
     EventLine {
         what,
-        note,
+        note: note.filter(|n| !n.is_empty()).cloned(),
         pr,
         at: e.created_at.clone(),
         when: shown_time(&e.created_at),
