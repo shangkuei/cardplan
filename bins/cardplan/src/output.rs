@@ -64,7 +64,7 @@ pub fn cell(value: &Value) -> String {
 /// `s` with each hidden character (see `hidden`) replaced by `?`, so the reader sees
 /// that something was there. Tag characters stay only inside an emoji tag sequence
 /// (a black flag, tags, and the cancel tag), as in subdivision flags.
-fn clean(s: &str) -> String {
+pub fn clean(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
@@ -312,25 +312,31 @@ pub fn failure(failure: &Failure) {
     match failure {
         Failure::Local(message) => errln!("error: {message}"),
         Failure::Api { status, body } => {
-            let code = body.get("code").and_then(Value::as_str).unwrap_or("error");
-            let message = body.get("message").and_then(Value::as_str).unwrap_or("");
-            errln!("error: {status} {code}: {message}");
-            if (300..400).contains(status) {
-                errln!(
-                    "the server answered with a redirect, which the CLI does not follow; check the server address (https://, or a path prefix)"
-                );
-            }
-            for key in ["detail", "current"] {
-                if let Some(v) = body.get(key) {
-                    errln!("{key}: {v}");
-                }
-            }
-            if body.get("code").is_none() && !body.is_null() {
-                errln!("{}", cell(body));
+            for line in api_error(*status, body) {
+                errln!("{line}");
             }
         }
         Failure::Unknown | Failure::Replayed => {}
     }
+}
+
+/// The lines that say the server answered with an error, its text cleaned as in a cell.
+fn api_error(status: u16, body: &Value) -> Vec<String> {
+    let code = body.get("code").and_then(Value::as_str).unwrap_or("error");
+    let message = body.get("message").and_then(Value::as_str).unwrap_or("");
+    let mut lines = vec![clean(&format!("error: {status} {code}: {message}"))];
+    if (300..400).contains(&status) {
+        lines.push("the server answered with a redirect, which the CLI does not follow; check the server address (https://, or a path prefix)".into());
+    }
+    for key in ["detail", "current"] {
+        if let Some(v) = body.get(key) {
+            lines.push(clean(&format!("{key}: {v}")));
+        }
+    }
+    if body.get("code").is_none() && !body.is_null() {
+        lines.push(cell(body));
+    }
+    lines
 }
 
 #[cfg(test)]
@@ -385,6 +391,35 @@ mod tests {
         let rows = vec![vec!["a\u{00AD}b\u{3164}c\u{E0041}d".to_owned()]];
         assert_eq!(table(&["T"], &rows), "T\na?b?c?d\n");
         assert_eq!(cell(&Value::String("v\x1b[1m".into())), "v?[1m");
+    }
+
+    #[test]
+    fn an_error_answer_prints_cleaned() {
+        let body = serde_json::json!({
+            "code": "bad\x1b[2J",
+            "message": "a\x1b]0;title\x07b\nc\u{202E}d 計畫",
+            "detail": {"p\u{9b}": "q\u{200B}\x7f"},
+            "current": "r\u{2066}",
+        });
+        assert_eq!(
+            api_error(422, &body),
+            [
+                "error: 422 bad?[2J: a?]0;title?b?c?d 計畫",
+                r#"detail: {"p?":"q??"}"#,
+                r#"current: "r?""#,
+            ]
+        );
+        // JSON without cardplan's `code`, as a gateway answers.
+        assert_eq!(
+            api_error(
+                403,
+                &serde_json::json!({"message": "no\x1b[8m", "x": "\u{9b}"})
+            ),
+            [
+                "error: 403 error: no?[8m",
+                r#"{"message":"no\u001b[8m","x":"?"}"#,
+            ]
+        );
     }
 
     #[test]

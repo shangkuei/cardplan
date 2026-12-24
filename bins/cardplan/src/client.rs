@@ -1,6 +1,7 @@
 //! The HTTP side: one blocking client that sends a request exactly as given and sorts
 //! the answer into a definite one or an unknown outcome.
 
+use crate::output::clean;
 use crate::settings::{Server, Settings};
 use reqwest::blocking::Client as Http;
 use reqwest::redirect::Policy;
@@ -397,14 +398,16 @@ impl Api for Client {
     }
 }
 
-/// A 5xx answer in words, with the error code and message the server sent, if any.
+/// A 5xx answer in words, with the error code and message the server sent, if any,
+/// cleaned as in a table cell.
 fn server_error(status: u16, body: &[u8]) -> String {
     let value: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-    match (value["code"].as_str(), value["message"].as_str()) {
+    let said = match (value["code"].as_str(), value["message"].as_str()) {
         (Some(code), Some(message)) => format!("the server answered {status} {code}: {message}"),
         (Some(code), None) => format!("the server answered {status} {code}"),
         _ => format!("the server answered {status}"),
-    }
+    };
+    clean(&said)
 }
 
 #[cfg(test)]
@@ -679,5 +682,20 @@ mod tests {
             "the server answered 500 internal: the server failed"
         );
         assert_eq!(server_error(502, b"<html>"), "the server answered 502");
+    }
+
+    #[test]
+    fn a_5xx_reason_is_cleaned() {
+        assert_eq!(
+            server_error(
+                502,
+                r#"{"code":"x\u001b[2J","message":"a\u001b]0;t\u0007\nb\u202e"}"#.as_bytes()
+            ),
+            "the server answered 502 x?[2J: a?]0;t??b?"
+        );
+        assert_eq!(
+            server_error(500, r#"{"code":"x\u009b"}"#.as_bytes()),
+            "the server answered 500 x?"
+        );
     }
 }
