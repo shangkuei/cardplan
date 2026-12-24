@@ -1,10 +1,13 @@
 //! What the board shows: the choices in the page's address, which the browser keeps for
 //! each plan in a cookie.
 
+use super::closed;
 use crate::app::board::{BoardCard, PlanBoard, Who};
+use crate::web::access::cookies;
 use axum::extract::Query;
-use axum::http::{HeaderMap, Uri, header};
+use axum::http::{HeaderMap, Uri};
 use cardplan_core::readiness::Readiness;
+use cardplan_core::workflow::StateClass;
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -54,13 +57,7 @@ impl Filters {
 
     /// The choices the browser kept, if any.
     pub fn remembered(headers: &HeaderMap) -> Option<Self> {
-        let cookies = headers.get_all(header::COOKIE).iter();
-        cookies
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(';'))
-            .filter_map(|pair| pair.trim().split_once('='))
-            .filter(|(name, _)| *name == COOKIE)
-            .find_map(|(_, value)| Self::chosen(&format!("/?{value}").parse().ok()?))
+        cookies(headers, COOKIE).find_map(|value| Self::chosen(&format!("/?{value}").parse().ok()?))
     }
 
     /// The `Set-Cookie` value that keeps these choices for the page of `plan`.
@@ -102,10 +99,12 @@ impl Filters {
 
     /// Whether the board shows `card`.
     pub fn keep(&self, card: &BoardCard) -> bool {
+        // By class, as the columns by state are: a card's readiness can be unknown.
+        let is = |class| !closed(card) && card.class == Some(class);
         let show = match self.show.as_deref() {
             Some("ready") => card.ready == Some(Readiness::Ready) && !card.decides,
             Some("decide") => card.ready == Some(Readiness::Ready) && card.decides,
-            Some(_) => card.ready == Some(Readiness::Doing),
+            Some(_) => is(StateClass::Active),
             None => true,
         };
         // A card whose type is unknown is listed with the owner's.
@@ -116,7 +115,7 @@ impl Filters {
             .is_none_or(|w| Who::parse(w) == Some(who))
             && (self.phase.is_none() || self.phase == card.phase)
             && (self.cycle.is_none() || self.cycle == card.cycle)
-            && !(self.hide && card.ready == Some(Readiness::Later))
+            && !(self.hide && is(StateClass::Parked))
     }
 }
 
@@ -136,6 +135,7 @@ fn escaped(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::{HeaderValue, header};
 
     #[test]
     fn choices_survive_the_address_and_the_cookie() {
@@ -152,7 +152,8 @@ mod tests {
         let cookie = filters.cookie("a", "b");
         let pair = cookie.split(';').next().unwrap();
         let mut headers = HeaderMap::new();
-        headers.insert(header::COOKIE, format!("x=1; {pair}").parse().unwrap());
+        let others = [b"name=\xe8\x8c\xb6; ", pair.as_bytes()].concat();
+        headers.insert(header::COOKIE, HeaderValue::from_bytes(&others).unwrap());
         assert_eq!(Filters::remembered(&headers), Some(filters));
     }
 

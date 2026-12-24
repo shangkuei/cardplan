@@ -73,7 +73,7 @@ impl Access {
     pub fn check(&self, headers: &HeaderMap) -> Result<(), Refusal> {
         let header = assertion(headers).into_iter();
         let mut refusal = Refusal::Unauthenticated;
-        for token in header.chain(cookies(headers).take(MAX_COOKIES).map(Some)) {
+        for token in header.chain(cookies(headers, COOKIE).take(MAX_COOKIES).map(Some)) {
             let outcome = token.map_or(Err(Refusal::Unauthenticated), |t| self.verify(t));
             match outcome {
                 Ok(()) => return Ok(()),
@@ -121,23 +121,23 @@ fn assertion(headers: &HeaderMap) -> Option<Option<&str>> {
     Some(first.to_str().ok().filter(|t| !t.is_empty()))
 }
 
-/// The values of the Access cookies, read as bytes so that another cookie's bytes that
-/// are not text do not hide them.
-fn cookies(headers: &HeaderMap) -> impl Iterator<Item = &str> {
+/// The values of the cookies called `name`, read as bytes so that another cookie's bytes
+/// that are not text do not hide them.
+pub fn cookies<'a>(headers: &'a HeaderMap, name: &'a str) -> impl Iterator<Item = &'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .flat_map(|v| v.as_bytes().split(|b| *b == b';'))
         .filter_map(|pair| {
             let at = pair.iter().position(|b| *b == b'=')?;
-            let (name, value) = (pair[..at].trim_ascii(), &pair[at + 1..]);
+            let (key, value) = (pair[..at].trim_ascii(), &pair[at + 1..]);
             let value = value.trim_ascii();
             // A cookie value may come in double quotes.
             let value = value
                 .strip_prefix(b"\"")
                 .and_then(|v| v.strip_suffix(b"\""))
                 .unwrap_or(value);
-            (name == COOKIE.as_bytes()).then_some(value)
+            (key == name.as_bytes()).then_some(value)
         })
         .filter_map(|value| std::str::from_utf8(value).ok())
         .filter(|value| !value.is_empty())

@@ -419,6 +419,45 @@ async fn the_state_view_has_a_column_for_each_class_and_nests_nothing() {
 }
 
 #[tokio::test]
+async fn filters_go_by_the_state_of_a_card_whose_readiness_is_unknown() {
+    let s = setup().await;
+    // B5's state has no class, so nobody can say whether what starts after it is ready.
+    s.sql(
+        r#"UPDATE card SET fields = json_set(fields, '$.links.items', json('[{"to": 12, "kind": "start"}]'))
+           WHERE id IN (2, 7)"#,
+    )
+    .await;
+    for by in ["lane", "state"] {
+        let html = board(&s, &format!("?by={by}&hide=1")).await;
+        assert!(!all(&html, "data-chip").contains(&"A7"), "{by}");
+        let html = board(&s, &format!("?by={by}&show=doing")).await;
+        let mut shown = all(&html, "data-chip");
+        shown.sort_unstable();
+        assert_eq!(shown, ["A2", "A3"], "{by}");
+    }
+}
+
+#[tokio::test]
+async fn the_counts_and_the_cards_that_can_start_ignore_the_filters() {
+    let s = setup().await;
+    let whole = board(&s, "").await;
+    let html = board(&s, "?by=state&show=doing&who=agent&hide=1").await;
+    for key in [
+        "open",
+        "ready",
+        "to_decide",
+        "wait",
+        "doing",
+        "later",
+        "closed",
+    ] {
+        assert_eq!(stat(&html, key), stat(&whole, key), "{key}");
+    }
+    assert_eq!(all(&html, "data-card"), all(&whole, "data-card"));
+    assert_eq!(all(&html, "data-closed"), all(&whole, "data-closed"));
+}
+
+#[tokio::test]
 async fn filters_keep_the_cards_that_match_all_of_them() {
     let s = setup().await;
     for (query, codes) in [
