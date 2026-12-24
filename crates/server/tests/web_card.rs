@@ -448,10 +448,9 @@ async fn the_opening_prompt_is_the_one_the_api_composes() {
         .replace("&#39;", "'")
         .replace("&#38;", "&");
     assert!(prompt.contains("Start with the form."), "{prompt}");
-    assert_eq!(plain.trim(), prompt.trim());
+    assert_eq!(plain, prompt);
     assert!(html.contains(r#"<script src="/static/card.js" defer></script>"#));
-    // A card that is closed or archived is not started again.
-    // Nor one that no write can move: its own state is bad, or a link names no card.
+    // Not offered for a card that no write can move: its own state is bad, or a link names no card.
     s.sql("UPDATE card SET fields = json_set(fields, '$.extra', json('{\"prompt\": \"Go\"}')) WHERE id IN (12, 13)")
         .await;
     assert!(page(&s, "E1").await.contains("<pre"));
@@ -469,6 +468,7 @@ async fn the_opening_prompt_is_the_one_the_api_composes() {
              json('{"_v": 1, "items": [{"to": 13, "kind": "start"}]}')) WHERE id = 5"#,
     )
     .await;
+    // Nor for one that is closed or archived.
     for code in ["A1", "A5", "A8", "Z1"] {
         assert!(!page(&s, code).await.contains("<pre"), "{code}");
     }
@@ -671,10 +671,55 @@ async fn the_opening_prompt_says_when_a_new_session_cannot_take_the_card() {
         let told = told.and_then(|(_, rest)| Some(rest.split_once("</span>")?.0));
         assert_eq!(told, why, "{code}");
     }
-    // Nor when its state has no move to one where the work goes on.
-    s.sql("DELETE FROM workflow_transition WHERE from_key = 'todo' AND to_key = 'doing'")
+    // Only a session's own moves count: one the workflow leaves to it alone lets it start,
+    // one left to the owner does not.
+    let refuses = "照流程，session 不能開始這張卡。";
+    for (rule, told) in [
+        (
+            "UPDATE workflow_transition SET owner_ok = 0, session_ok = 1
+               WHERE from_key = 'todo' AND to_key = 'doing'",
+            false,
+        ),
+        (
+            "UPDATE workflow_transition SET owner_ok = 1, session_ok = 0
+               WHERE from_key = 'todo' AND to_key = 'doing'",
+            true,
+        ),
+    ] {
+        s.sql(rule).await;
+        let html = page(&s, "C1").await;
+        assert_eq!(html.contains(refuses), told, "{rule}");
+        assert_eq!(html.contains("data-untaken"), told, "{rule}");
+    }
+}
+
+#[tokio::test]
+async fn the_opening_prompt_says_when_a_field_must_be_filled_in_first() {
+    let s = setup().await;
+    s.sql("UPDATE card SET fields = json_set(fields, '$.extra', json('{\"prompt\": \"Go\"}')) WHERE id = 9")
         .await;
-    assert!(page(&s, "C1").await.contains(waits));
+    s.sql(r#"UPDATE schema_def SET body = json_set(body, '$.types.op.schemas', json('["extra"]')) WHERE name = 'type'"#)
+        .await;
+    for (rule, told) in [
+        (
+            r#"UPDATE workflow_state SET rules = '[{"rule": "require_field", "field": "extra.done_when"}]' WHERE key = 'doing'"#,
+            true,
+        ),
+        // A session writes the note itself.
+        (
+            r#"UPDATE workflow_state SET rules = '[{"rule": "require_field", "field": "workflow.note"}]' WHERE key = 'doing'"#,
+            false,
+        ),
+    ] {
+        s.sql(rule).await;
+        let html = page(&s, "C1").await;
+        assert_eq!(
+            html.contains("要先補上「下一步」列出的欄位"),
+            told,
+            "{rule}"
+        );
+        assert_eq!(html.contains("data-untaken"), told, "{rule}");
+    }
 }
 
 #[tokio::test]

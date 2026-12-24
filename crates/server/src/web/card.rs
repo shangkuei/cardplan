@@ -13,7 +13,7 @@ use crate::app::write::App;
 use crate::store::{CardEvent, StoreError};
 use askama::Template;
 use cardplan_core::import::time::unix_seconds;
-use cardplan_core::module::LinkKind;
+use cardplan_core::module::{Caller as By, LinkKind};
 use cardplan_core::readiness::Readiness;
 use cardplan_core::workflow::StateClass;
 use serde_json::Value;
@@ -357,24 +357,26 @@ fn startable(card: &CardPage) -> Option<&Readiness> {
 
 /// Why a new session cannot take the card now, as the write path would answer it.
 fn untaken(card: &CardPage) -> Option<&'static str> {
-    let active = |key: &str| {
-        let state = card.workflow.state(key);
-        state.is_some_and(|s| s.class == StateClass::Active)
-    };
-    let moves = card.prime["allowed_next"].as_array().into_iter().flatten();
-    let mut moves = moves.filter_map(|m| m["to"].as_str());
     match &card.this.ready {
-        Some(Readiness::Ready)
-            if moves.any(active) || card.session_next.iter().any(|to| active(to)) =>
-        {
-            None
-        }
+        Some(Readiness::Ready) => {}
         Some(Readiness::Doing) if card.claimed => {
-            Some("已有 session 認領，新的 session 不能接手。")
+            return Some("已有 session 認領，新的 session 不能接手。");
         }
-        Some(Readiness::Doing) => Some("已經開始但沒有人認領，session 不能接手。"),
-        _ => Some("現在還不能開工。"),
+        Some(Readiness::Doing) => return Some("已經開始但沒有人認領，session 不能接手。"),
+        _ => return Some("現在還不能開工。"),
     }
+    let states = card.workflow.states().iter();
+    let mut starts = states
+        .filter(|s| s.class == StateClass::Active)
+        .filter(|s| (card.workflow).allows(&card.head.state, &s.key, By::Session))
+        .peekable();
+    if starts.peek().is_none() {
+        return Some("照流程，session 不能開始這張卡。");
+    }
+    // Of the fields a move needs, a status write sends only these itself.
+    let sent = |field: &String| field == "workflow.pr" || field == "workflow.note";
+    let mut ready = starts.map(|s| card.missing.get(&s.key).into_iter().flatten().all(sent));
+    (!ready.any(|ready| ready)).then_some("要先補上「下一步」列出的欄位，session 才能開始。")
 }
 
 /// Whether the card can start, in words.
