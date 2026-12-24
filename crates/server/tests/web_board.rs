@@ -1,6 +1,6 @@
 //! The plan board `/plans/{project}/{plan}`: the plan's head, the cards that can start,
 //! the lanes or state classes with their small cards, the filters each browser keeps, and
-//! the milestones and the closed cards.
+//! the milestones, decisions, findings and closed cards.
 #![cfg(all(feature = "plugin-cycle", feature = "plugin-hierarchy"))]
 
 mod common;
@@ -197,6 +197,15 @@ async fn setup() -> Server {
            (3, 1, 'M3', 'Open day', NULL, NULL)"
             .to_owned(),
         "INSERT INTO milestone_dep (milestone_id, card_id) VALUES (1, 9), (1, 10), (2, 1)".to_owned(),
+        "INSERT INTO decision (id, plan_id, ord, title, body, decided_at, ref, card_id, reopened_at, superseded_by) VALUES
+           (2, 1, 2, 'Pickup only', 'No <i>delivery</i>', '2026-12-08T18:00:00.000Z', 'meeting', NULL, NULL, NULL),
+           (3, 1, 3, 'Prices', 'As in the shop', NULL, NULL, 1, '2026-12-09', NULL),
+           (1, 1, 1, 'Old one', 'gone', '2026-12-01', NULL, NULL, NULL, 2)"
+            .to_owned(),
+        "INSERT INTO finding (id, plan_id, ord, item, result, said, card_id) VALUES
+           (1, 1, 1, 'Scrolling', 'pass', 'smooth', 1), (2, 1, 2, 'Extras', 'fail', NULL, NULL),
+           (3, 1, 3, 'Count', 'new', 'show it', 2)"
+            .to_owned(),
     ] {
         sqlx::query(AssertSqlSafe(statement.clone()))
             .execute(s.store.pool())
@@ -346,7 +355,7 @@ async fn a_small_card_says_what_it_waits_on_unlocks_and_is() {
 }
 
 #[tokio::test]
-async fn milestones_and_closed_cards_show() {
+async fn milestones_decisions_findings_and_closed_cards_show() {
     let s = setup().await;
     let html = board(&s, "").await;
     let pay = block(&html, "data-lane", "pay");
@@ -363,6 +372,21 @@ async fn milestones_and_closed_cards_show() {
     let none = block(&html, "data-lane", "");
     assert!(none.contains("Open day") && none.contains("還沒列出要等的卡片"));
     assert!(!none.contains("已達成"), "{none}");
+    assert_eq!(all(&html, "data-decision"), ["2", "3"]);
+    let two = block(&html, "data-decision", "2");
+    assert!(
+        two.contains("No &#60;i&#62;delivery") && two.contains("2026-12-08 18:00 UTC 決定"),
+        "{two}"
+    );
+    assert!(two.contains("meeting"), "{two}");
+    let three = block(&html, "data-decision", "3");
+    assert!(three.contains(r#"href="/cards/demo/A1""#), "{three}");
+    assert!(three.contains("重新討論中"), "{three}");
+    assert_eq!(all(&html, "data-finding"), ["1", "2", "3"]);
+    for (ord, shown) in [("1", "通過"), ("2", "沒過"), ("3", "新想法")] {
+        assert!(block(&html, "data-finding", ord).contains(shown));
+    }
+    assert!(block(&html, "data-finding", "3").contains(r#"href="/cards/demo/A2""#));
     assert_eq!(all(&html, "data-closed"), ["A1", "A6", "A8"]);
     assert!(block(&html, "data-closed", "A6").contains("merged PR 27"));
     assert!(block(&html, "data-closed", "A8").contains("已併入 A5"));
