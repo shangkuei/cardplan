@@ -378,7 +378,10 @@ async fn milestones_decisions_findings_and_closed_cards_show() {
         two.contains("No &#60;i&#62;delivery") && two.contains("2026-12-08 18:00 UTC 決定"),
         "{two}"
     );
-    assert!(two.contains("meeting"), "{two}");
+    assert!(
+        two.contains("meeting") && !two.contains("重新討論中"),
+        "{two}"
+    );
     let three = block(&html, "data-decision", "3");
     assert!(
         three.contains(r#"<a href="/cards/demo/A1">來自 A1</a>"#),
