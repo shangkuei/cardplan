@@ -184,6 +184,11 @@ async fn sweep_of<S: ReadStore>(
 impl Sweep {
     /// Every card the board shows, in plan order, with its readiness.
     fn seen(&self) -> Vec<Seen<'_>> {
+        self.seen_in(None)
+    }
+
+    /// The cards of [`Self::seen`] that are in `only`, when given.
+    fn seen_in(&self, only: Option<i64>) -> Vec<Seen<'_>> {
         let plans: HashMap<i64, (usize, &PlanRow)> = self
             .plans
             .iter()
@@ -192,7 +197,7 @@ impl Sweep {
             .collect();
         let mut out = Vec::new();
         for head in &self.heads {
-            if head.archived || merged(head) {
+            if only.is_some_and(|plan| plan != head.plan_id) || !in_sight(head) {
                 continue;
             }
             let Some(&(plan_ord, plan)) = plans.get(&head.plan_id) else {
@@ -244,19 +249,21 @@ impl Sweep {
     }
 }
 
+/// Neither archived nor merged.
+fn in_sight(head: &CardHead) -> bool {
+    !head.archived && !merged(head)
+}
+
 /// The cards with a start link to each card, among the cards shown, each once. Keyed by
 /// project too: a link resolves only within its card's project.
 type Sources<'a> = HashMap<(i64, i64), Vec<&'a CardHead>>;
 
-fn sources<'a>(seen: &[Seen<'a>]) -> Sources<'a> {
+fn sources<'a>(heads: impl Iterator<Item = &'a CardHead>) -> Sources<'a> {
     let mut sources = Sources::new();
-    for s in seen {
-        let to: BTreeSet<i64> = link_targets(s.head, LinkKind::Start).collect();
+    for head in heads {
+        let to: BTreeSet<i64> = link_targets(head, LinkKind::Start).collect();
         for id in to {
-            sources
-                .entry((s.head.project_id, id))
-                .or_default()
-                .push(s.head);
+            sources.entry((head.project_id, id)).or_default().push(head);
         }
     }
     sources
@@ -308,7 +315,7 @@ pub async fn next<S: ReadStore>(
 ) -> Result<Value, StoreError> {
     let sweep = sweep(store, caller).await?;
     let seen = sweep.seen();
-    let sources = sources(&seen);
+    let sources = sources(seen.iter().map(|s| s.head));
     let ready = ready_cards(&sweep, &seen, &sources)
         .into_iter()
         .filter(|(s, _)| phase.is_none_or(|p| s.phase() == Some(p)))

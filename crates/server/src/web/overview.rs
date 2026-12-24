@@ -37,7 +37,7 @@ struct EventLine {
 
 /// A stored time (`2026-12-11T06:06:04.123Z`) to the minute, marked UTC; anything else
 /// as stored.
-fn shown_time(at: &str) -> String {
+pub(super) fn shown_time(at: &str) -> String {
     match (at.get(..10), at.get(10..11), at.get(11..16)) {
         (Some(day), Some("T"), Some(minute)) if at.ends_with('Z') => {
             format!("{day} {minute} UTC")

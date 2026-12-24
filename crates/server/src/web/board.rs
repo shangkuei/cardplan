@@ -1,7 +1,7 @@
 //! The plan board `/plans/{project}/{plan}`: the plan's head, the cards that can start,
 //! and its cards in lanes.
 
-use super::overview::{Counts, NextCard};
+use super::overview::{Counts, NextCard, shown_time};
 use crate::api::Store;
 use crate::app::board::{self, BoardCard, PlanBoard, Who};
 use crate::app::inbox;
@@ -75,15 +75,16 @@ struct Chip {
 
 struct Milestone {
     title: String,
-    /// The codes of the cards it still waits on, joined; `None` when it is reached.
-    waits: Option<String>,
+    /// What it still waits on, or that it is reached.
+    stand: String,
 }
 
 struct DecisionLine {
     ord: i64,
     title: String,
     body: String,
-    day: Option<String>,
+    /// When it was decided, as the overview writes times.
+    when: Option<String>,
     reference: Option<String>,
     card: Option<String>,
     reopened: bool,
@@ -162,9 +163,7 @@ fn view(project: &str, board: PlanBoard, inbox: usize) -> Board {
                 ord: d.ord,
                 title: d.title,
                 body: d.body,
-                day: d
-                    .decided_at
-                    .map(|at| at.get(..10).unwrap_or(&at).to_owned()),
+                when: d.decided_at.as_deref().map(shown_time),
                 reference: d.reference,
                 card: d.card_head.map(|(code, _)| code),
                 reopened: d.reopened,
@@ -280,7 +279,13 @@ fn lanes(board: &PlanBoard) -> Vec<Column> {
 fn milestone((row, waits): &(MilestoneRow, Vec<String>)) -> Milestone {
     Milestone {
         title: row.title.clone(),
-        waits: (!waits.is_empty()).then(|| waits.join("、")),
+        stand: if row.deps.is_empty() {
+            "還沒列出要等的卡片".to_owned()
+        } else if waits.is_empty() {
+            "已達成".to_owned()
+        } else {
+            format!("等 {} 完成", waits.join("、"))
+        },
     }
 }
 

@@ -1,7 +1,7 @@
 //! One plan's board: its cards with what a small card shows of each, the cards of it that
 //! can start, and its milestones, decisions and findings.
 
-use super::{Seen, Sweep, Who, ready_cards, sources, sweep_of, unlocks};
+use super::{Seen, Sweep, Who, in_sight, ready_cards, sources, sweep_of, unlocks};
 use crate::app::card::{bad_card, card_json, class, merged};
 use crate::app::project::plans;
 use crate::app::stats::Stats;
@@ -75,7 +75,8 @@ pub struct BoardCard {
     /// The key of the cycle it is in.
     pub cycle: Option<String>,
     pub parent: Option<Parent>,
-    /// How many of the cards directly under it are closed, and how many there are.
+    /// How many of the cards directly under it, in the plans the board reads, are closed,
+    /// and how many there are.
     pub children: (usize, usize),
 }
 
@@ -114,8 +115,8 @@ pub async fn plan_board<S: ReadStore>(
     let findings = store.plan_findings(row.id).await?;
     let groups = store.groups().await?;
 
-    let seen = sweep.seen();
-    let sources = sources(&seen);
+    let seen = sweep.seen_in(Some(row.id));
+    let sources = sources(sweep.heads.iter().filter(|h| in_sight(h)));
     let by_id: HashMap<i64, &Seen> = seen.iter().map(|s| (s.head.id, s)).collect();
     let view = View {
         sweep: &sweep,
@@ -222,7 +223,7 @@ fn labels(workflows: &PlanWorkflowRows) -> Labels {
 }
 
 /// How many cards that are not archived are directly under each card: the closed ones,
-/// and all of them.
+/// and all of them. Like the rest of the board, it leaves out other archived plans.
 fn children(sweep: &Sweep, registry: &Registry) -> HashMap<i64, (usize, usize)> {
     let mut out: HashMap<i64, (usize, usize)> = HashMap::new();
     for head in sweep.heads.iter().filter(|h| !h.archived) {

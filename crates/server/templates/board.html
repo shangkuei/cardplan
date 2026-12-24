@@ -60,7 +60,7 @@
 {% for m in l.milestones %}
 <div class="milestone">
 <b>里程碑：{{ m.title }}</b>
-<span class="muted">{% if let Some(codes) = m.waits %}等 {{ codes }} 完成{% else %}已達成{% endif %}</span>
+<span class="muted">{{ m.stand }}</span>
 </div>
 {% endfor %}
 </div>
@@ -78,7 +78,7 @@
 <span class="text">{{ d.body }}</span>
 <span class="from">
 {% if d.reopened %}<span class="badge">重新討論中</span>{% endif %}
-{% if let Some(day) = d.day %}<span>{{ day }} 決定</span>{% endif %}
+{% if let Some(when) = d.when %}<span>{{ when }} 決定</span>{% endif %}
 {% if let Some(reference) = d.reference %}<span>{{ reference }}</span>{% endif %}
 {% if let Some(code) = d.card %}<a href="/cards/{{ project }}/{{ code }}">來自 {{ code }}</a>{% endif %}
 </span>
