@@ -37,6 +37,8 @@ pub struct CardView {
     next: String,
     /// The opening prompt; `None` for a card that is not started again.
     prompt: Option<String>,
+    /// Whether a session can start or go on with the card now.
+    startable: bool,
     kind: &'static str,
     condition: String,
     facts: Vec<Fact>,
@@ -143,6 +145,7 @@ fn view(project: &str, card: CardPage, inbox: usize) -> CardView {
         steps: steps(&card),
         next: next(&card),
         prompt: open.then(|| card.prompt.clone()),
+        startable: matches!(card.this.ready, Some(Readiness::Ready | Readiness::Doing)),
         kind: match fixed(&card) {
             Some(_) => "closed",
             None => kind(startable(&card), card.this.decides),
@@ -203,7 +206,8 @@ fn lines(texts: Vec<String>) -> Vec<Line> {
 }
 
 /// The states of the card's workflow in order. A parked state shows only while the card
-/// is in it, first; so does a state the workflow lacks.
+/// is in it, first; so does a state the workflow lacks. Of the ways to be done, a done card
+/// shows only its own.
 fn steps(card: &CardPage) -> Vec<Step> {
     if card.this.merged {
         return vec![Step {
@@ -212,7 +216,11 @@ fn steps(card: &CardPage) -> Vec<Step> {
         }];
     }
     let states = card.workflow.states().iter();
-    let line: Vec<_> = states.filter(|s| s.class != StateClass::Parked).collect();
+    let done = card.this.class == Some(StateClass::Done);
+    let line: Vec<_> = states
+        .filter(|s| s.class != StateClass::Parked)
+        .filter(|s| !done || s.class != StateClass::Done || s.key == card.head.state)
+        .collect();
     let here = line.iter().position(|s| s.key == card.head.state);
     let mut steps = Vec::new();
     if here.is_none() {
@@ -531,6 +539,9 @@ fn event(card: &CardPage, e: &CardEvent, older: &[CardEvent]) -> EventLine {
     };
     let mut what = match (&e.from_state, &e.to_state, e.kind.as_str()) {
         _ if e.op.as_deref() == Some("archive") => "封存".to_owned(),
+        (Some(from), Some(to), _) if e.op.as_deref() == Some("unarchive") && from != to => {
+            format!("取消封存，{} → {}", label(from), label(to))
+        }
         _ if e.op.as_deref() == Some("unarchive") => "取消封存".to_owned(),
         // A write that stays in the state.
         (Some(from), Some(to), _) if from == to => match note {

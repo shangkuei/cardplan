@@ -127,7 +127,7 @@ section { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 /* The card page. */
 .card-title { display: flex; gap: 18px; align-items: center; } .card-title > div { min-width: 0; overflow-wrap: anywhere; }
 .mark.lg { min-width: 48px; height: 48px; border-radius: 24px; padding: 0 9px; font-size: 16px; }
-.badges { display: flex; flex-wrap: wrap; gap: 6px 8px; } .badge.plain { color: var(--ink-2); background: var(--code-bg); }
+.badges { display: flex; flex-wrap: wrap; gap: 6px 8px; } .badge.plain { color: var(--ink-2); background: var(--code-bg); white-space: normal; overflow-wrap: anywhere; border-radius: 12px; }
 .steps { display: flex; flex-wrap: wrap; gap: 6px 0; list-style: none; margin: 0; padding: 0; font-size: 14px; }
 .steps li { display: flex; align-items: center; color: var(--ink-2); }
 .steps li + li::before { content: ""; width: 18px; height: 1px; background: var(--ink-3); margin: 0 6px; }

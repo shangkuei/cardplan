@@ -189,7 +189,9 @@ pub async fn card_page<S: ReadStore>(
     };
     session_next.retain(|to| !workflow.allows(&head.state, to, By::Owner));
     let mut ahead = next(&Readiness::Ready, false, false);
-    ahead.extend(next(&Readiness::Ready, false, true));
+    if !unclaimed {
+        ahead.extend(next(&Readiness::Ready, false, true));
+    }
     Ok(Some(CardPage {
         repo: projects
             .into_iter()

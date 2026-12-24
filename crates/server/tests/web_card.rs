@@ -651,6 +651,68 @@ async fn a_card_that_no_longer_changes_is_not_offered_to_start() {
 }
 
 #[tokio::test]
+async fn a_card_that_cannot_start_yet_shows_its_prompt_without_offering_it() {
+    let s = setup().await;
+    s.sql("UPDATE card SET fields = json_set(fields, '$.extra', json('{\"prompt\": \"Go\"}')) WHERE id IN (4, 7, 12)")
+        .await;
+    for (code, offered) in [("A4", false), ("A7", false), ("E1", true)] {
+        let html = page(&s, code).await;
+        assert!(html.contains("<pre"), "{code}");
+        assert_eq!(html.contains("data-prompt"), offered, "{code}");
+        assert_eq!(html.contains("複製開場指令"), offered, "{code}");
+        assert_eq!(html.contains("還不能開工"), !offered, "{code}");
+    }
+}
+
+#[tokio::test]
+async fn a_card_done_one_way_did_not_pass_the_other() {
+    let s = setup().await;
+    s.sql(
+        "INSERT INTO workflow_state (workflow_id, ord, key, label, class)
+           SELECT id, 90, 'dropped', 'Dropped', 'done' FROM workflow WHERE name = 'deferrable-pr'",
+    )
+    .await;
+    s.sql("UPDATE card SET fields = json_set(fields, '$.workflow.state', 'dropped') WHERE id = 5")
+        .await;
+    let html = page(&s, "A5").await;
+    let steps = &html[html.find("<ol class=\"steps\"").unwrap()..];
+    let steps = &steps[..steps.find("</ol>").unwrap()];
+    assert!(
+        steps.contains("Dropped") && !steps.contains("完成"),
+        "{steps}"
+    );
+}
+
+#[tokio::test]
+async fn a_card_taken_back_from_the_archive_says_where_it_went() {
+    let s = setup().await;
+    s.sql(
+        r#"INSERT INTO event (write_id, project_id, plan_id, card_id, kind, actor, token_id, via, from_state, to_state, payload, created_at) VALUES
+           ('u1', 1, 1, 2, 'content', 'owner', 9, 'cli', 'review', 'todo', '{"op": "unarchive"}', '2026-12-22T00:00:00.000Z')"#,
+    )
+    .await;
+    let html = page(&s, "A2").await;
+    let events = section(&html, "events");
+    assert!(events.contains("取消封存，審查中 → 還沒開"), "{events}");
+}
+
+#[tokio::test]
+async fn an_unclaimed_active_card_is_not_said_to_lack_only_a_gate() {
+    let s = setup().await;
+    s.sql(
+        "UPDATE workflow_transition SET owner_ok = 0, session_ok = 1
+           WHERE from_key = 'review' AND to_key = 'done'",
+    )
+    .await;
+    assert!(next(&page(&s, "A2").await).contains("還差 B1 的決定"));
+    s.sql("UPDATE card SET fields = json_remove(fields, '$.workflow.claimed_at', '$.workflow.claim_hash') WHERE id = 2")
+        .await;
+    let html = page(&s, "A2").await;
+    let next = next(&html);
+    assert!(!next.contains("還差"), "{next}");
+}
+
+#[tokio::test]
 async fn an_empty_prompt_is_not_offered() {
     let s = setup().await;
     let (_, _, prompt) = s.get_raw("/api/v1/cards/demo/C1/prompt", &s.owner).await;
