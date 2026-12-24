@@ -131,11 +131,13 @@ const refresh = async () => {
   running = true;
   do {
     again = false;
+    const stop = new AbortController();
+    const slow = setTimeout(() => stop.abort(), PATIENCE);
     try {
       // The header keeps a page in the background from changing the filters kept.
       const headers = { "x-refresh": "1" };
-      const signal = AbortSignal.timeout(PATIENCE);
-      const answer = await fetch(location.href, { headers, signal, redirect: "error" });
+      const options = { headers, signal: stop.signal, redirect: "error" };
+      const answer = await fetch(location.href, options);
       if (!answer.ok) throw new Error(answer.status);
       const fresh = new DOMParser().parseFromString(await answer.text(), "text/html");
       const focused = document.activeElement;
@@ -150,6 +152,7 @@ const refresh = async () => {
       say("沒有更新到，請重新整理這一頁", false);
       refreshing.later();
     }
+    clearTimeout(slow);
   } while (again);
   running = false;
 };
