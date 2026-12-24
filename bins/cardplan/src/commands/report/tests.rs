@@ -290,6 +290,16 @@ fn refusals_that_prove_nothing_was_applied_drop_the_write() {
 }
 
 #[test]
+fn a_refusal_names_the_servers_code_cleaned() {
+    let k = kept(Some(2), Some("c1"));
+    let api = scripted(vec![refused(403, "no\x1b[2J\u{202E}")]);
+    let Err(Failure::Local(e)) = send(&api, &k.1, &resolved(&["note", "C1", "a"], None)) else {
+        panic!("refused")
+    };
+    assert!(e.contains("(403 no?[2J?)"), "{e}");
+}
+
+#[test]
 fn a_lost_scope_drops_the_write_and_says_it_cannot_be_checked() {
     let k = kept(Some(2), Some("c1"));
     let api = scripted(vec![refused(403, "out_of_scope")]);

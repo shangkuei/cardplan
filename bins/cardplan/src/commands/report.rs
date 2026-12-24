@@ -492,6 +492,7 @@ fn settle(
         403 | 409 if status == 403 || code == "claim_lost" => {
             drop_pending(file, pending, status == 409)?;
             let sent: Value = serde_json::from_str(&pending.body).unwrap_or(Value::Null);
+            let code = output::clean(code);
             let message = if status == 409 {
                 format!(
                     "the write to {} was applied, but its claim cannot be rebuilt: ask the owner to take the card over",
