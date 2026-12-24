@@ -1,4 +1,4 @@
-//! The inbox page `/inbox`: what sessions left for the owner in every plan, newest first,
+//! The inbox page `/inbox`: what sessions left for the owner in active plans, newest first,
 //! each with its card, where it came from and how to settle it.
 
 mod common;
@@ -76,6 +76,7 @@ async fn an_item_says_what_it_asks_and_where_it_came_from() {
     assert!(item(&html, "2").contains("要你回答"));
     // Neither a PR nor a note.
     let other = item(&html, "3");
+    assert!(other.contains("line one\nline two") && other.contains(r#"class="ask long""#));
     assert!(
         !other.contains("PR #") && !other.contains("備註"),
         "{other}"
@@ -92,6 +93,32 @@ async fn a_pr_of_a_project_without_a_repository_is_plain_text() {
         first.contains("PR #31") && !first.contains("/pull/"),
         "{first}"
     );
+}
+
+#[tokio::test]
+async fn an_item_of_another_project_goes_by_its_own_plan_and_repository() {
+    let s = setup().await;
+    for sql in [
+        "UPDATE project SET repo = 'other/site' WHERE id = 2",
+        "UPDATE plan SET slug = 'p1', title = 'Site' WHERE project_id = 2",
+        "INSERT INTO card (id, title, fields)
+           SELECT 20, 'Else', json_set(c.fields, '$.plan.project_id', 2, '$.plan.plan_id', p.id)
+             FROM card c, plan p WHERE c.id = 1 AND p.project_id = 2",
+        "INSERT INTO inbox_item (id, card_id, event_id, seq, kind, text, created_at)
+           VALUES (6, 20, 1, 4, 'ask', 'other', '2026-12-11T01:00:00.000Z')",
+    ] {
+        s.sql(sql).await;
+    }
+    let html = page(&s).await;
+    let other = item(&html, "6");
+    for shown in [
+        r#"<a href="/cards/other/A1">"#,
+        r#"<a href="/plans/other/p1">Site</a>"#,
+        r#"<a href="https://github.com/other/site/pull/31">"#,
+    ] {
+        assert!(other.contains(shown), "{shown}: {other}");
+    }
+    assert!(item(&html, "1").contains("github.com/demo/shop/"));
 }
 
 #[tokio::test]
