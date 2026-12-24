@@ -1,0 +1,11 @@
+<a class="chip" data-chip="{{ c.code }}" href="/cards/{{ project }}/{{ c.code }}"{% if let Some(top) = c.under %} data-under="{{ top }}"{% endif %}>
+<span class="mark" data-class="{{ c.class }}">{{ c.code }}</span>
+<span class="about">
+<span class="name">{{ c.title }}</span>
+<span class="why" data-kind="{{ c.kind }}">{{ c.why }}</span>
+{% if let Some(codes) = c.unlocks %}<span class="why">完成後可開 {{ codes }}</span>{% endif %}
+{% if let Some((done, all)) = c.children %}<span class="family">子卡 {{ done }}/{{ all }} 完成</span>{% endif %}
+{% if let Some(parent) = c.parent %}<span class="family">屬於 {{ parent }}</span>{% endif %}
+<span class="meta">{{ c.meta }}</span>
+</span>
+</a>

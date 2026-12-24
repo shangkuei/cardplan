@@ -55,23 +55,23 @@ struct PlanLine {
 }
 
 /// A plan's counts as the plan listing gives them, and its progress.
-struct Counts {
-    open: u64,
-    ready: u64,
-    to_decide: u64,
-    wait: u64,
-    doing: u64,
-    later: u64,
-    closed: u64,
-    done: u64,
-    merged: u64,
+pub(super) struct Counts {
+    pub(super) open: u64,
+    pub(super) ready: u64,
+    pub(super) to_decide: u64,
+    pub(super) wait: u64,
+    pub(super) doing: u64,
+    pub(super) later: u64,
+    pub(super) closed: u64,
+    pub(super) done: u64,
+    pub(super) merged: u64,
     /// Cards whose readiness the stored data leaves unknown (logged).
-    unknown: u64,
+    pub(super) unknown: u64,
     /// Every card counted, unknown ones included.
-    total: u64,
+    pub(super) total: u64,
     /// Percent of `total` closed, and in progress.
-    closed_pct: u64,
-    doing_pct: u64,
+    pub(super) closed_pct: u64,
+    pub(super) doing_pct: u64,
 }
 
 impl From<Stats> for Counts {
@@ -98,13 +98,14 @@ impl From<Stats> for Counts {
 }
 
 /// A card that can start.
-struct NextCard {
-    project: String,
-    code: String,
-    title: String,
-    plan: String,
+pub(super) struct NextCard {
+    pub(super) project: String,
+    pub(super) code: String,
+    pub(super) title: String,
+    /// What the list says beside the title, such as its plan.
+    pub(super) about: String,
     /// A decision card: shown as waiting on a decision.
-    decide: bool,
+    pub(super) decide: bool,
 }
 
 /// The overview as the owner sees it, from one read of the store.
@@ -135,7 +136,7 @@ pub async fn overview<S: Store>(app: &App<S>) -> Result<Overview, StoreError> {
             project: text("ref").split('/').next().unwrap_or_default().to_owned(),
             code: text("code"),
             title: text("title"),
-            plan: text("plan"),
+            about: text("plan"),
             decide: card["decide"] == Value::Bool(true),
         };
         if card["who"] == "agent" {

@@ -3,7 +3,7 @@
 
 use super::card::{bad_card, card_json, merged, targets};
 use super::project::plan_json;
-use crate::store::{PlanRow, ReadStore, StoreError};
+use crate::store::{CardHead, PlanRow, ReadStore, StoreError};
 use cardplan_core::readiness::Readiness;
 use serde_json::{Value, json};
 
@@ -29,6 +29,22 @@ pub struct Stats {
 }
 
 impl Stats {
+    /// Counts one card that is not archived, whose readiness is `ready` (`None` when the
+    /// stored data leaves it unknown).
+    pub(super) fn add(&mut self, head: &CardHead, ready: Option<&Readiness>) {
+        let slot = match ready {
+            None => &mut self.unknown,
+            Some(Readiness::Closed) if merged(head) => &mut self.merged,
+            Some(Readiness::Closed) => &mut self.done,
+            Some(Readiness::Doing) => &mut self.doing,
+            Some(Readiness::Later) => &mut self.later,
+            Some(Readiness::Wait(_)) => &mut self.wait,
+            Some(Readiness::Ready) if head.decides => &mut self.to_decide,
+            Some(Readiness::Ready) => &mut self.ready,
+        };
+        *slot += 1;
+    }
+
     /// Cards not started: ready + to decide + waiting.
     pub fn open(&self) -> u64 {
         self.ready + self.to_decide + self.wait
@@ -73,21 +89,7 @@ pub async fn stats<S: ReadStore>(store: &S, plan_id: i64) -> Result<Stats, Store
                 None
             }
         };
-        match ready {
-            None => out.unknown += 1,
-            Some(Readiness::Closed) if merged(head) => out.merged += 1,
-            Some(Readiness::Closed) => out.done += 1,
-            Some(Readiness::Doing) => out.doing += 1,
-            Some(Readiness::Later) => out.later += 1,
-            Some(Readiness::Wait(_)) => out.wait += 1,
-            Some(Readiness::Ready) => {
-                if head.decides {
-                    out.to_decide += 1;
-                } else {
-                    out.ready += 1;
-                }
-            }
-        }
+        out.add(head, ready.as_ref());
     }
     Ok(out)
 }
