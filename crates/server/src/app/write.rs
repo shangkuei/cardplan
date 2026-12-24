@@ -10,7 +10,7 @@ use crate::store::{
 use cardplan_core::module::Registry;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 /// Committed writes kept for slow subscribers before they miss some.
 const PUBLISH_CAPACITY: usize = 1024;
@@ -86,6 +86,7 @@ pub struct App<S> {
     secret: Secret,
     registry: Registry,
     committed: broadcast::Sender<Committed>,
+    closing: watch::Sender<bool>,
     public_url: Option<super::prime::PublicUrl>,
 }
 
@@ -118,6 +119,7 @@ impl<S: WriteStore> App<S> {
             secret,
             registry,
             committed: broadcast::channel(PUBLISH_CAPACITY).0,
+            closing: watch::channel(false).0,
             public_url: None,
         }
     }
@@ -153,6 +155,16 @@ impl<S: WriteStore> App<S> {
     /// Committed writes that appended events, from now on.
     pub fn subscribe(&self) -> broadcast::Receiver<Committed> {
         self.committed.subscribe()
+    }
+
+    /// Whether the server is stopping, for answers that would otherwise stay open.
+    pub fn closing(&self) -> watch::Receiver<bool> {
+        self.closing.subscribe()
+    }
+
+    /// Tells the answers that stay open that the server is stopping.
+    pub fn close(&self) {
+        self.closing.send_replace(true);
     }
 
     /// Runs one write: authorize, look up the receipt, read, decide, write, store the

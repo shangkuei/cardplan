@@ -90,6 +90,7 @@ struct Around {
 }
 
 struct EventLine {
+    id: i64,
     what: String,
     note: Option<String>,
     pr: Option<i64>,
@@ -585,6 +586,7 @@ fn event(card: &CardPage, e: &CardEvent, older: &[CardEvent]) -> EventLine {
         what += "，拿掉 PR";
     }
     EventLine {
+        id: e.id,
         what,
         note,
         pr,

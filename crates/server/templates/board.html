@@ -21,6 +21,7 @@
 {% endif %}
 {% let s = stats %}
 {% include "tally.html" %}
+{% include "live.html" %}
 </header>
 
 <section aria-labelledby="next-h">
@@ -68,7 +69,7 @@
 {% for c in l.chips %}
 {% include "chip.html" %}
 {% if !c.below.is_empty() %}
-<div class="below">
+<div class="below" data-below="{{ c.code }}">
 {% for c in c.below %}{% include "chip.html" %}{% endfor %}
 </div>
 {% endif %}
@@ -76,7 +77,7 @@
 {% for line in l.away %}<p class="muted small">{{ line }}</p>{% endfor %}
 {% if l.chips.is_empty() && l.away.is_empty() %}<p class="empty">沒有符合的卡片。</p>{% endif %}
 {% for m in l.milestones %}
-<div class="milestone">
+<div class="milestone" data-milestone="{{ m.title }}">
 <b>里程碑：{{ m.title }}</b>
 <span class="muted">{{ m.stand }}</span>
 </div>

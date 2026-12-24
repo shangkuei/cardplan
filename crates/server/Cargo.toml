@@ -31,6 +31,7 @@ axum.workspace = true
 cardplan-core.workspace = true
 cardplan-plugin-cycle = { workspace = true, optional = true }
 cardplan-plugin-hierarchy = { workspace = true, optional = true }
+futures-util.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
 jsonwebtoken.workspace = true
@@ -52,3 +53,4 @@ http-body-util.workspace = true
 getrandom = { workspace = true, features = ["sys_rng"] }
 jsonwebtoken = { workspace = true, features = ["use_pem"] }
 rsa.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
