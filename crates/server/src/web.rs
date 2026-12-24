@@ -28,6 +28,9 @@ const STYLESHEET: &str = include_str!("../static/app.css");
 /// The plan board's script.
 const BOARD_SCRIPT: &str = include_str!("../static/board.js");
 
+/// The card page's script.
+const CARD_SCRIPT: &str = include_str!("../static/card.js");
+
 /// Shared state of the web handlers.
 struct WebState<S> {
     app: Shared<S>,
@@ -50,6 +53,7 @@ pub fn router<S: Store>(app: Shared<S>, access: Option<Arc<Access>>) -> Router {
         .route("/cards/{project}/{code}", get(card_page::<S>))
         .route("/static/app.css", get(stylesheet))
         .route("/static/board.js", get(board_script))
+        .route("/static/card.js", get(card_script))
         // Pages the overview links to that later work adds; until then they say so.
         .route("/plans/{project}/{plan}/flow", get(not_yet))
         .route("/inbox", get(not_yet))
@@ -281,6 +285,11 @@ async fn stylesheet() -> Response {
 /// `GET /static/board.js`: the plan board's script.
 async fn board_script() -> Response {
     embedded("text/javascript; charset=utf-8", BOARD_SCRIPT)
+}
+
+/// `GET /static/card.js`: the card page's script.
+async fn card_script() -> Response {
+    embedded("text/javascript; charset=utf-8", CARD_SCRIPT)
 }
 
 /// A file built into the server.

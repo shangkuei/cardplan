@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ code }} {{ title }}{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/app.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/app.css">
+<script src="/static/card.js" defer></script>{% endblock %}
 {% block wrap %}wrap wide{% endblock %}
 {% block body %}
 <header class="masthead">
@@ -22,6 +23,15 @@
 {% endfor %}
 </ol>
 <p>下一步：{{ next }}</p>
+{% if let Some(prompt) = prompt %}
+<div class="prompt"{% if startable %} data-prompt{% endif %}>
+{% if startable %}<button type="button" hidden>複製開場指令</button>
+<span class="muted small" role="status"></span>{% endif %}
+<details><summary>開場指令全文{% if !startable %}（還不能開工）{% endif %}</summary>
+<pre tabindex="0">{{ prompt }}</pre>
+</details>
+</div>
+{% endif %}
 </header>
 
 <div class="cols">

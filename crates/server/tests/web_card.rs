@@ -1,5 +1,6 @@
 //! The card page `/cards/{project}/{code}`: what the card says by role, where it stands in
-//! its workflow, what its next move still needs, the cards around it and its events.
+//! its workflow, what its next move still needs, the cards around it, its events and its
+//! opening prompt.
 #![cfg(all(feature = "plugin-cycle", feature = "plugin-hierarchy"))]
 
 mod common;
@@ -433,6 +434,47 @@ async fn events_show_newest_first_with_the_states_labels() {
 }
 
 #[tokio::test]
+async fn the_opening_prompt_is_the_one_the_api_composes() {
+    let s = setup().await;
+    let html = page(&s, "A2").await;
+    let (_, _, prompt) = s.get_raw("/api/v1/cards/demo/A2/prompt", &s.owner).await;
+    let prompt = String::from_utf8(prompt).unwrap();
+    let at = &html[html.find("<pre").unwrap()..];
+    let shown = &at[at.find('>').unwrap() + 1..at.find("</pre>").unwrap()];
+    let plain = shown
+        .replace("&#60;", "<")
+        .replace("&#62;", ">")
+        .replace("&#34;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#38;", "&");
+    assert!(prompt.contains("Start with the form."), "{prompt}");
+    assert_eq!(plain.trim(), prompt.trim());
+    assert!(html.contains(r#"<script src="/static/card.js" defer></script>"#));
+    // A card that is closed or archived is not started again.
+    // Nor one that no write can move: its own state is bad, or a link names no card.
+    s.sql("UPDATE card SET fields = json_set(fields, '$.extra', json('{\"prompt\": \"Go\"}')) WHERE id IN (12, 13)")
+        .await;
+    assert!(page(&s, "E1").await.contains("<pre"));
+    s.sql(
+        r#"UPDATE card SET fields = json_set(fields, '$.links',
+             json('{"_v": 1, "items": [{"to": 999, "kind": "start"}]}')) WHERE id = 12"#,
+    )
+    .await;
+    for code in ["E1", "F1"] {
+        assert!(!page(&s, code).await.contains("<pre"), "{code}");
+    }
+    // Also when a card it waited on has bad data.
+    s.sql(
+        r#"UPDATE card SET fields = json_set(fields, '$.links',
+             json('{"_v": 1, "items": [{"to": 13, "kind": "start"}]}')) WHERE id = 5"#,
+    )
+    .await;
+    for code in ["A1", "A5", "A8", "Z1"] {
+        assert!(!page(&s, code).await.contains("<pre"), "{code}");
+    }
+}
+
+#[tokio::test]
 async fn an_unknown_card_is_not_found() {
     let s = setup().await;
     for uri in ["/cards/demo/NO1", "/cards/none/A1", "/cards/%FF/A1"] {
@@ -542,6 +584,7 @@ async fn a_gate_with_bad_data_is_not_shown_as_met() {
         now.contains("無法判斷：還沒開") && !now.contains("可以開"),
         "{now}"
     );
+    assert!(!html.contains("<pre"));
 }
 
 #[tokio::test]
@@ -604,6 +647,21 @@ async fn a_card_that_no_longer_changes_is_not_offered_to_start() {
     let html = page(&s, "A2").await;
     assert_eq!(next(&html), "下一步：計畫已封存，不再更動。");
     assert!(section(&html, "now").contains("計畫已封存"));
+    assert!(!html.contains("<pre"));
+}
+
+#[tokio::test]
+async fn a_card_that_cannot_start_yet_shows_its_prompt_without_offering_it() {
+    let s = setup().await;
+    s.sql("UPDATE card SET fields = json_set(fields, '$.extra', json('{\"prompt\": \"Go\"}')) WHERE id IN (4, 7, 12)")
+        .await;
+    for (code, offered) in [("A4", false), ("A7", false), ("E1", true)] {
+        let html = page(&s, code).await;
+        assert!(html.contains("<pre"), "{code}");
+        assert_eq!(html.contains("data-prompt"), offered, "{code}");
+        assert_eq!(html.contains("複製開場指令"), offered, "{code}");
+        assert_eq!(html.contains("還不能開工"), !offered, "{code}");
+    }
 }
 
 #[tokio::test]
@@ -652,6 +710,14 @@ async fn an_unclaimed_active_card_is_not_said_to_lack_only_a_gate() {
     let html = page(&s, "A2").await;
     let next = next(&html);
     assert!(!next.contains("還差"), "{next}");
+}
+
+#[tokio::test]
+async fn an_empty_prompt_is_not_offered() {
+    let s = setup().await;
+    let (_, _, prompt) = s.get_raw("/api/v1/cards/demo/C1/prompt", &s.owner).await;
+    assert!(prompt.trim_ascii().is_empty());
+    assert!(!page(&s, "C1").await.contains("data-prompt"));
 }
 
 #[tokio::test]
