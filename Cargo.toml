@@ -17,6 +17,7 @@ cardplan-core = { path = "crates/core" }
 cardplan-plugin-cycle = { path = "crates/plugins/cycle" }
 cardplan-plugin-hierarchy = { path = "crates/plugins/hierarchy" }
 clap = { version = "4", features = ["derive"] }
+futures-util = { version = "0.3.34", default-features = false }
 getrandom = "0.4"
 hmac = "0.13"
 http-body-util = "0.1.5"

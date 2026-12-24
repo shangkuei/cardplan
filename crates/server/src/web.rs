@@ -6,6 +6,7 @@ pub mod access;
 mod board;
 mod card;
 mod inbox;
+mod live;
 mod overview;
 
 pub use access::{Access, Refusal};
@@ -13,15 +14,16 @@ pub use access::{Access, Refusal};
 use crate::api::{Shared, Store};
 use crate::store::StoreError;
 use askama::Template;
-use axum::Router;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
+use axum::{Extension, Router};
 use board::Filters;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The stylesheet every page links.
 const STYLESHEET: &str = include_str!("../static/app.css");
@@ -31,6 +33,12 @@ const BOARD_SCRIPT: &str = include_str!("../static/board.js");
 
 /// The card page's script.
 const CARD_SCRIPT: &str = include_str!("../static/card.js");
+
+/// The script that keeps every page up to date.
+const LIVE_SCRIPT: &str = include_str!("../static/live.js");
+
+/// The header live.js sends when it fetches a page again.
+const REFRESH_HEADER: &str = "x-refresh";
 
 /// Shared state of the web handlers.
 struct WebState<S> {
@@ -53,9 +61,11 @@ pub fn router<S: Store>(app: Shared<S>, access: Option<Arc<Access>>) -> Router {
         .route("/plans/{project}/{plan}", get(board_page::<S>))
         .route("/cards/{project}/{code}", get(card_page::<S>))
         .route("/inbox", get(inbox_page::<S>))
+        .route("/web/events", get(live_events::<S>))
         .route("/static/app.css", get(stylesheet))
         .route("/static/board.js", get(board_script))
         .route("/static/card.js", get(card_script))
+        .route("/static/live.js", get(live_script))
         // Pages the overview links to that later work adds; until then they say so.
         .route("/plans/{project}/{plan}/flow", get(not_yet))
         .route("/events", get(not_yet))
@@ -64,33 +74,39 @@ pub fn router<S: Store>(app: Shared<S>, access: Option<Arc<Access>>) -> Router {
         .with_state(WebState { app })
 }
 
+/// When the token that let a request in expires, in seconds from 1970.
+#[derive(Clone, Copy)]
+struct Expiry(u64);
+
 /// Lets a request through only with the owner's Access token.
 async fn guard(
     State(access): State<Option<Arc<Access>>>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
-    match refusal(access.as_deref(), request.headers()) {
-        None => next.run(request).await,
-        Some(why) => why.into_response(),
+    match admit(access.as_deref(), request.headers()) {
+        Ok(expiry) => {
+            request.extensions_mut().insert(expiry);
+            next.run(request).await
+        }
+        Err(why) => why.into_response(),
     }
 }
 
-/// Why `access` refuses a request with `headers`, if it does.
-fn refusal(access: Option<&Access>, headers: &HeaderMap) -> Option<Refused> {
-    match access {
-        None => Some(Refused::NotSetUp),
-        Some(access) => access.check(headers).err().map(|r| match r {
-            Refusal::Unauthenticated => Refused::SignIn,
-            Refusal::Forbidden => Refused::NotOwner,
-        }),
-    }
+/// Whether `access` lets a request with `headers` in.
+fn admit(access: Option<&Access>, headers: &HeaderMap) -> Result<Expiry, Refused> {
+    let access = access.ok_or(Refused::NotSetUp)?;
+    access.check(headers).map(Expiry).map_err(|r| match r {
+        Refusal::Unauthenticated => Refused::SignIn,
+        Refusal::Forbidden => Refused::NotOwner,
+    })
 }
 
 /// The answer to a path outside the API that no route serves: a 404 page, behind Access
 /// like every web page.
 pub fn not_found(access: Option<&Access>, headers: &HeaderMap) -> Response {
-    refusal(access, headers)
+    admit(access, headers)
+        .err()
         .unwrap_or(Refused::NotFound)
         .into_response()
 }
@@ -192,9 +208,9 @@ impl From<StoreError> for Refused {
 
 /// What every page allows the browser: its own stylesheet and inline styles (the
 /// widths of progress bars; `style-src-attr` alone is unknown to Safari before 15.4),
-/// its own script files, and no framing by other sites.
+/// its own script files and requests by them, and no framing by other sites.
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'self' 'unsafe-inline'; \
-    script-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+    script-src 'self'; connect-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
 /// `template` rendered as an HTML response with `status`; never cached, since every
 /// page shows the store as it is now.
@@ -229,7 +245,8 @@ async fn overview_page<S: Store>(State(state): State<WebState<S>>) -> Response {
 }
 
 /// `GET /plans/{project}/{plan}`: the plan's board, with the filters of the address, else
-/// those the browser kept. An address that chooses filters makes the browser keep them.
+/// those the browser kept. An address that chooses filters makes the browser keep them,
+/// except when an open page only fetches itself again.
 async fn board_page<S: Store>(
     State(state): State<WebState<S>>,
     path: Result<Path<(String, String)>, PathRejection>,
@@ -250,6 +267,7 @@ async fn board_page<S: Store>(
     };
     let mut response = page(StatusCode::OK, &view);
     // The plan exists, so its slugs are safe in the cookie's path.
+    let chosen = chosen.filter(|_| !headers.contains_key(REFRESH_HEADER));
     let cookie = chosen.map(|f| f.cookie(&project, &plan));
     if let Some(cookie) = cookie.and_then(|c| HeaderValue::from_str(&c).ok()) {
         response.headers_mut().insert(header::SET_COOKIE, cookie);
@@ -281,6 +299,20 @@ async fn inbox_page<S: Store>(State(state): State<WebState<S>>) -> Response {
     }
 }
 
+/// `GET /web/events`: a message for each write, until the caller's token is refused.
+async fn live_events<S: Store>(
+    State(state): State<WebState<S>>,
+    Extension(Expiry(expiry)): Extension<Expiry>,
+) -> Response {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.unwrap_or_default();
+    let refused = Duration::from_secs(expiry.saturating_add(access::LEEWAY_SECONDS));
+    let mut response = live::stream(state.app.subscribe(), refused.saturating_sub(now));
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
 /// A page that later work adds.
 async fn not_yet() -> Response {
     Refused::NotYet.into_response()
@@ -299,6 +331,11 @@ async fn board_script() -> Response {
 /// `GET /static/card.js`: the card page's script.
 async fn card_script() -> Response {
     embedded("text/javascript; charset=utf-8", CARD_SCRIPT)
+}
+
+/// `GET /static/live.js`: the script that keeps every page up to date.
+async fn live_script() -> Response {
+    embedded("text/javascript; charset=utf-8", LIVE_SCRIPT)
 }
 
 /// A file built into the server.

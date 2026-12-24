@@ -158,3 +158,6 @@ section { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .inbox { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; } .inbox .badges { align-items: center; }
 .inbox .ask { font-size: 16px; font-weight: 500; } .inbox .from { display: flex; flex-wrap: wrap; gap: 0 16px; align-items: center; font-size: 14px; overflow-wrap: anywhere; }
 .inbox .from a { display: inline-flex; align-items: center; min-height: var(--touch); }
+/* Live updates. */
+.live { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--block); } .live:empty { display: none; } .live.on { color: var(--ink-2); }
+.live::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; } .live.on::before { background: var(--done); }

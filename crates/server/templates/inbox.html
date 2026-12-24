@@ -12,6 +12,7 @@
 <span class="decide" data-stat="ask"><b>{{ asks }}</b> 要你回答</span>
 <span data-stat="todo"><b>{{ todos }}</b> 要你動手</span>
 </div>{% endif %}
+{% include "live.html" %}
 </header>
 {% if items.is_empty() %}<p class="empty">沒有等你處理的事。</p>{% else %}
 <ol class="inbox">

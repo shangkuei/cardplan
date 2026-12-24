@@ -68,15 +68,15 @@ impl Access {
 
     /// Whether the request's tokens let the owner in: the Access header's, then each
     /// Access cookie's (a browser may send another app's cookie of the same name); one
-    /// that verifies is enough. Two Access headers, or an empty one, count as a token that
+    /// that verifies is enough, and its expiry is answered, in seconds from 1970. Two Access headers, or an empty one, count as a token that
     /// does not verify.
-    pub fn check(&self, headers: &HeaderMap) -> Result<(), Refusal> {
+    pub fn check(&self, headers: &HeaderMap) -> Result<u64, Refusal> {
         let header = assertion(headers).into_iter();
         let mut refusal = Refusal::Unauthenticated;
         for token in header.chain(cookies(headers, COOKIE).take(MAX_COOKIES).map(Some)) {
             let outcome = token.map_or(Err(Refusal::Unauthenticated), |t| self.verify(t));
             match outcome {
-                Ok(()) => return Ok(()),
+                Ok(expiry) => return Ok(expiry),
                 Err(Refusal::Forbidden) => refusal = Refusal::Forbidden,
                 Err(Refusal::Unauthenticated) => {}
             }
@@ -84,8 +84,8 @@ impl Access {
         Err(refusal)
     }
 
-    /// Whether `token` lets the owner in.
-    pub fn verify(&self, token: &str) -> Result<(), Refusal> {
+    /// Whether `token` lets the owner in, and when it expires.
+    pub fn verify(&self, token: &str) -> Result<u64, Refusal> {
         let header = jsonwebtoken::decode_header(token).map_err(|_| Refusal::Unauthenticated)?;
         let key = header
             .kid
@@ -103,7 +103,8 @@ impl Access {
             .claims;
         let email = claims.get("email").and_then(Value::as_str).unwrap_or("");
         if !email.is_empty() && email.eq_ignore_ascii_case(&self.owner_email) {
-            Ok(())
+            // A number, since it verified; `as` cuts a fraction off.
+            Ok(claims["exp"].as_f64().unwrap_or(0.0) as u64)
         } else {
             Err(Refusal::Forbidden)
         }

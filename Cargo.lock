@@ -325,6 +325,7 @@ dependencies = [
  "cardplan-core",
  "cardplan-plugin-cycle",
  "cardplan-plugin-hierarchy",
+ "futures-util",
  "getrandom 0.4.4",
  "hmac",
  "http-body-util",
