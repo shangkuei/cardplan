@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use cardplan_server::app::plugins;
 use cardplan_server::store::AdminStore;
 use common::web::{access, all, block, owner_get, web_server_with};
-use common::{Server, follow};
+use common::{SESSION, Server, follow};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 
@@ -545,6 +545,55 @@ async fn a_gate_with_bad_data_is_not_shown_as_met() {
         "{gate}"
     );
     assert!(next(&html).contains("無法判斷"), "{}", next(&html));
+    // A write on the card would fail, so it is not offered to start.
+    s.sql("UPDATE card SET fields = json_set(fields, '$.workflow.state', 'todo') WHERE id = 2")
+        .await;
+    let html = page(&s, "A2").await;
+    let now = section(&html, "now");
+    assert!(
+        now.contains("無法判斷：還沒開") && !now.contains("可以開"),
+        "{now}"
+    );
+    assert!(!html.contains("<pre"));
+}
+
+#[tokio::test]
+async fn a_claim_made_through_the_api_names_its_holder() {
+    let s = setup().await;
+    s.sql("UPDATE card SET fields = json_set(fields, '$.workflow.state', 'todo') WHERE id = 12")
+        .await;
+    let body = json!({"to": "doing", "ifVersion": {"workflow": 1}});
+    let uri = "/api/v1/cards/demo/E1/status";
+    let (status, out) = s
+        .send("POST", uri, Some(SESSION), Some("c1"), Some(body))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    let html = page(&s, "E1").await;
+    let now = section(&html, "now");
+    assert!(
+        now.contains("剛剛") && !now.contains("找不到是誰認領"),
+        "{now}"
+    );
+}
+
+#[tokio::test]
+async fn moves_only_a_session_makes_say_so() {
+    let s = setup().await;
+    s.sql(
+        "UPDATE workflow_transition SET owner_ok = 0, session_ok = 1
+           WHERE from_key = 'todo' AND to_key = 'doing'",
+    )
+    .await;
+    s.sql("UPDATE card SET fields = json_set(fields, '$.workflow.state', 'todo') WHERE id = 12")
+        .await;
+    assert_eq!(
+        next(&page(&s, "E1").await),
+        "下一步：可以移到「延後」。session 可以移到「進行中」。"
+    );
+    assert_eq!(
+        next(&page(&s, "A4").await),
+        "下一步：可以移到「延後」。等 A2 完成，才能移到「進行中」。"
+    );
 }
 
 #[tokio::test]

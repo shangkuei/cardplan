@@ -120,6 +120,7 @@ fn view(project: &str, card: CardPage, inbox: usize) -> CardView {
     let role = |name: &str| texts(&card.prime["roles"][name]);
     let one = |name: &str| (!role(name).is_empty()).then(|| role(name).join("、"));
     let open = fixed(&card).is_none()
+        && card.sound
         && card.this.class != Some(StateClass::Done)
         && !card.prompt.trim().is_empty();
     let list = |name: &'static str, heading| (name, heading, lines(role(name)));
@@ -144,7 +145,7 @@ fn view(project: &str, card: CardPage, inbox: usize) -> CardView {
         prompt: open.then(|| card.prompt.clone()),
         kind: match fixed(&card) {
             Some(_) => "closed",
-            None => kind(card.this.ready.as_ref(), card.this.decides),
+            None => kind(startable(&card), card.this.decides),
         },
         condition: condition(&card),
         facts: facts(&card),
@@ -278,12 +279,28 @@ fn next(card: &CardPage) -> String {
     if !moves.is_empty() {
         out += &format!("可以移到{}。", either(&moves));
     }
+    let unmet = card.finishes.iter().any(|(_, met)| *met == Some(false));
+    let can = |to: &str, by: By| card.workflow.allows(&card.head.state, to, by);
+    // The moves only a session makes, as `allowed_next` lets the owner make theirs.
+    let states = card.workflow.states().iter();
+    let theirs: Vec<String> = states
+        .filter(|s| can(&s.key, By::Session) && !can(&s.key, By::Owner))
+        .filter(|s| match s.class {
+            StateClass::Active => matches!(ready, Readiness::Ready | Readiness::Doing),
+            StateClass::Done => !unmet,
+            _ => true,
+        })
+        .map(|s| label(&s.key))
+        .collect();
+    if !theirs.is_empty() {
+        out += &format!("session 可以移到{}。", either(&theirs));
+    }
     // The moves the workflow has that other cards still hold back.
     let held = |class: StateClass| -> Vec<String> {
         let states = card.workflow.states().iter();
         states
             .filter(|s| s.class == class)
-            .filter(|s| card.workflow.allows(&card.head.state, &s.key, By::Owner))
+            .filter(|s| can(&s.key, By::Owner) || can(&s.key, By::Session))
             .map(|s| label(&s.key))
             .collect()
     };
@@ -301,7 +318,7 @@ fn next(card: &CardPage) -> String {
         })
         .collect();
     let ends = held(StateClass::Done);
-    if *ready != Readiness::Closed && !gates.is_empty() && !ends.is_empty() {
+    if *ready != Readiness::Closed && unmet && !ends.is_empty() {
         out += &format!("移到{}還差 {}。", either(&ends), gates.join("、"));
     }
     match out.is_empty() {
@@ -336,17 +353,23 @@ fn field_name(card: &CardPage, path: &str) -> String {
     }
 }
 
+/// Where the card stands; `None` too when bad stored data keeps a ready card from starting.
+fn startable(card: &CardPage) -> Option<&Readiness> {
+    let ready = card.this.ready.as_ref();
+    ready.filter(|r| card.sound || **r != Readiness::Ready)
+}
+
 /// Whether the card can start, in words.
 fn condition(card: &CardPage) -> String {
     if let Some(why) = fixed(card) {
         return why;
     }
-    match &card.this.ready {
+    match startable(card) {
         Some(Readiness::Closed) => "已關".to_owned(),
         Some(Readiness::Doing) => "已經開始".to_owned(),
         Some(Readiness::Later) => "延後中".to_owned(),
         Some(Readiness::Ready) if card.this.decides => "可以開，等你決定".to_owned(),
-        ready => standing(ready.as_ref(), false, &card.this.state),
+        ready => standing(ready, false, &card.this.state),
     }
 }
 
