@@ -566,16 +566,8 @@ fn chip(board: &PlanBoard, card: &BoardCard, under: Option<&BoardCard>) -> Chip 
     Chip {
         code: card.code.clone(),
         title: card.title.clone(),
-        class: match card.class {
-            _ if card.merged => StateClass::Done.as_str(),
-            Some(class) => class.as_str(),
-            None => "unknown",
-        },
-        kind: match &card.ready {
-            Some(Readiness::Ready) if card.decides => "decide",
-            Some(ready) => ready.as_str(),
-            None => "unknown",
-        },
+        class: mark(card.class, card.merged),
+        kind: kind(card.ready.as_ref(), card.decides),
         why: why(card),
         unlocks: (!card.unlocks.is_empty()).then(|| card.unlocks.join("、")),
         children: (card.children.1 > 0).then_some(card.children),
@@ -586,6 +578,24 @@ fn chip(board: &PlanBoard, card: &BoardCard, under: Option<&BoardCard>) -> Chip 
         meta: meta.into_iter().flatten().collect::<Vec<_>>().join(" · "),
         under: under.map(|c| c.code.clone()),
         below: vec![],
+    }
+}
+
+/// The class a card's round mark is styled by.
+pub(super) fn mark(class: Option<StateClass>, merged: bool) -> &'static str {
+    match class {
+        _ if merged => StateClass::Done.as_str(),
+        Some(class) => class.as_str(),
+        None => "unknown",
+    }
+}
+
+/// What the words on where a card stands are styled by.
+pub(super) fn kind(ready: Option<&Readiness>, decides: bool) -> &'static str {
+    match ready {
+        Some(Readiness::Ready) if decides => "decide",
+        Some(ready) => ready.as_str(),
+        None => "unknown",
     }
 }
 
@@ -600,16 +610,25 @@ fn why(card: &BoardCard) -> String {
             Some(code) => format!("已併入 {code}"),
             None => "已併入別張卡".to_owned(),
         },
-        Some(Readiness::Closed) => card.state.clone(),
         Some(Readiness::Doing | Readiness::Later) => noted(),
-        Some(Readiness::Wait(codes)) => {
-            let mut once = BTreeSet::new();
-            let codes = codes.iter().filter(|c| once.insert(c.as_str()));
-            let codes: Vec<&str> = codes.map(String::as_str).collect();
-            format!("等 {} 完成", codes.join("、"))
-        }
-        Some(Readiness::Ready) if card.decides => "待決定".to_owned(),
-        Some(Readiness::Ready) => "可以開".to_owned(),
-        None => format!("無法判斷：{}", card.state),
+        ready => standing(ready.as_ref(), card.decides, &card.state),
     }
+}
+
+/// Where a card that is not merged stands, in words; `state` is the label of its state.
+pub(super) fn standing(ready: Option<&Readiness>, decides: bool, state: &str) -> String {
+    match ready {
+        Some(Readiness::Closed | Readiness::Doing | Readiness::Later) => state.to_owned(),
+        Some(Readiness::Wait(codes)) => format!("等 {} 完成", waited(codes)),
+        Some(Readiness::Ready) if decides => "待決定".to_owned(),
+        Some(Readiness::Ready) => "可以開".to_owned(),
+        None => format!("無法判斷：{state}"),
+    }
+}
+
+/// The codes a card waits on, each once.
+pub(super) fn waited(codes: &[String]) -> String {
+    let mut once = BTreeSet::new();
+    let codes = codes.iter().filter(|c| once.insert(c.as_str()));
+    codes.map(String::as_str).collect::<Vec<_>>().join("、")
 }

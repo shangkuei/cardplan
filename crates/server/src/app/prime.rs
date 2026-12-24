@@ -372,7 +372,7 @@ async fn plan_of<S: ReadStore>(store: &S, project: &str, id: i64) -> Result<Plan
 
 /// The data schemas the card's type applies, merged in its plan; `Err` (logged) when
 /// they do not merge.
-fn applied_schemas(
+pub(super) fn applied_schemas(
     rows: &[&SchemaRow],
     head: &CardHead,
     def: Option<&TypeDef>,

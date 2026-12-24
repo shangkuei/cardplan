@@ -12,10 +12,11 @@ use common::web::{
 use serde_json::{Value, json};
 
 /// The web routes this module serves.
-const ROUTES: [&str; 8] = [
+const ROUTES: [&str; 9] = [
     "/",
     "/static/app.css",
     "/static/board.js",
+    "/static/card.js",
     "/plans/demo/p1",
     "/plans/demo/p1/flow",
     "/cards/demo/A1",
@@ -48,11 +49,7 @@ async fn the_owner_s_token_opens_every_route() {
     for route in ROUTES {
         let page = owner_get(&s.router, route).await;
         // The pages later work adds say so for now.
-        let expected = if route.ends_with("/flow")
-            || route.starts_with("/cards")
-            || route == "/inbox"
-            || route == "/events"
-        {
+        let expected = if route.ends_with("/flow") || route == "/inbox" || route == "/events" {
             StatusCode::NOT_FOUND
         } else {
             StatusCode::OK

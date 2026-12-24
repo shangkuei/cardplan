@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% block title %}{{ code }} {{ title }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/app.css">
+<script src="/static/card.js" defer></script>{% endblock %}
+{% block wrap %}wrap wide{% endblock %}
+{% block body %}
+<header class="masthead">
+<nav class="nav" aria-label="網站">
+<a href="/">總覽</a>
+<a href="/plans/{{ project }}/{{ plan }}">{{ plan_title }}</a>
+<a href="/inbox">你要做 {{ inbox }} 項</a>
+</nav>
+<div class="card-title">
+<span class="mark lg" data-class="{{ class }}" aria-hidden="true">{{ code }}</span>
+<div><p class="kicker">{{ project }}/{{ code }}</p><h1>{{ title }}</h1>
+{% if let Some(title) = title_en %}<p class="muted" lang="en">{{ title }}</p>{% endif %}</div>
+</div>
+<p class="badges"><span class="badge plain">{{ type_name }}</span>
+{% if let Some(lane) = lane %}<span class="badge plain">{{ lane }}</span>{% endif %}
+{% if archived %}<span class="badge">已封存</span>{% endif %}</p>
+<ol class="steps" aria-label="流程">
+{% for s in steps %}<li data-step="{{ s.stand }}"{% if s.stand == "now" || s.stand == "end" %} aria-current="step"{% endif %}><span>{{ s.label }}</span></li>
+{% endfor %}
+</ol>
+<p>下一步：{{ next }}</p>
+{% if let Some(prompt) = prompt %}
+<div class="prompt" data-prompt>
+<button type="button" hidden>複製開場指令</button>
+<span class="muted small" role="status"></span>
+<details><summary>開場指令全文</summary>
+<pre tabindex="0">{{ prompt }}</pre>
+</details>
+</div>
+{% endif %}
+</header>
+
+<div class="cols">
+<div class="side">
+<section class="box first" data-box="now" aria-labelledby="now-h">
+<h2 id="now-h">現況</h2>
+<dl class="facts">
+<dt>開工條件</dt><dd><span class="why" data-kind="{{ kind }}">{{ condition }}</span></dd>
+{% for f in facts %}<dt>{{ f.name }}</dt><dd>{% if let Some(href) = f.href %}<a href="{{ href }}">{{ f.value }}</a>{% else %}{{ f.value }}{% endif %}</dd>
+{% endfor %}
+</dl>
+</section>
+{% for (name, heading, cards) in around %}
+<section class="box near" data-box="{{ name }}" aria-labelledby="{{ name }}-h">
+<h2 id="{{ name }}-h">{{ heading }}</h2>
+<ul class="list">
+{% for c in cards %}<li><a href="/cards/{{ project }}/{{ c.code }}" data-near="{{ c.code }}">
+<span class="mark" data-class="{{ c.class }}">{{ c.code }}</span>
+<span class="about"><span class="name">{{ c.title }}</span><span class="why" data-kind="{{ c.kind }}">{{ c.stand }}</span></span></a></li>
+{% endfor %}
+</ul>
+</section>
+{% endfor %}
+</div>
+<div class="story">
+{% if let Some(d) = decision %}
+<section class="box decided" data-box="decision" aria-labelledby="decision-h">
+<h2 id="decision-h">決定</h2>
+<p class="long">{{ d.body }}</p>
+<p class="muted small">{% if d.reopened %}<span class="badge">重新討論中</span> {% endif %}{% if let Some(when) = d.when %}{{ when }} 決定，{% endif %}是計畫已定的第 {{ d.ord }} 項。</p>
+</section>
+{% endif %}
+{% if summary.is_some() || source.is_some() %}
+<section class="box" data-box="summary" aria-labelledby="summary-h">
+<h2 id="summary-h">摘要</h2>
+{% if let Some(text) = summary %}<p class="long">{{ text }}</p>{% endif %}
+{% if let Some(source) = source %}<p class="muted small long">來自：{{ source }}</p>{% endif %}
+</section>
+{% endif %}
+{% if let Some(text) = done_when %}
+<section class="box" data-box="done_when" aria-labelledby="done-h">
+<h2 id="done-h">完成條件</h2>
+<p class="long">{{ text }}</p>
+</section>
+{% endif %}
+{% for (name, heading, lines) in lists %}
+<section class="box" data-box="{{ name }}" aria-labelledby="{{ name }}-h">
+<h2 id="{{ name }}-h">{{ heading }}</h2>
+<ul class="lines">
+{% for l in lines %}<li class="long">{% if l.link %}<a href="{{ l.text }}">{{ l.text }}</a>{% else %}{{ l.text }}{% endif %}</li>
+{% endfor %}
+</ul>
+</section>
+{% endfor %}
+{% if !other.is_empty() %}
+<section class="box" data-box="other" aria-labelledby="other-h">
+<h2 id="other-h">其他欄位</h2>
+<dl class="facts">
+{% for (name, value) in other %}<dt>{{ name }}</dt><dd>{{ value }}</dd>
+{% endfor %}
+</dl>
+</section>
+{% endif %}
+<section class="box last" data-box="events" aria-labelledby="events-h">
+<h2 id="events-h">事件</h2>
+{% if events.is_empty() %}<p class="empty">還沒有事件。</p>{% else %}
+<ol class="list">
+{% for e in events %}<li class="event">
+<span>{{ e.what }}{% if let Some(pr) = e.pr %} · PR #{{ pr }}{% endif %}</span>
+{% if let Some(note) = e.note %}<span class="note">{{ note }}</span>{% endif %}
+<span class="meta"><time datetime="{{ e.at }}">{{ e.when }}</time> · {{ e.actor }} · {{ e.via }}</span>
+</li>
+{% endfor %}
+</ol>
+{% endif %}
+</section>
+</div>
+</div>
+{% endblock %}

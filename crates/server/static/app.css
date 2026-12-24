@@ -124,3 +124,33 @@ section { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .fold > summary { cursor: pointer; font-size: 19px; font-weight: 700; min-height: var(--touch); align-content: center; }
 .chip:focus-visible, .switch a:focus-visible, .filters :focus-visible, .table:focus-visible, .table a:focus-visible, .fold > summary:focus-visible { outline: 2px solid var(--pen); outline-offset: 2px; }
 .switch a:focus-visible { outline-offset: -4px; outline-color: currentColor; }
+/* The card page. */
+.card-title { display: flex; gap: 18px; align-items: center; } .card-title > div { min-width: 0; overflow-wrap: anywhere; }
+.mark.lg { min-width: 48px; height: 48px; border-radius: 24px; padding: 0 9px; font-size: 16px; }
+.badges { display: flex; flex-wrap: wrap; gap: 6px 8px; } .badge.plain { color: var(--ink-2); background: var(--code-bg); }
+.steps { display: flex; flex-wrap: wrap; gap: 6px 0; list-style: none; margin: 0; padding: 0; font-size: 14px; }
+.steps li { display: flex; align-items: center; color: var(--ink-2); }
+.steps li + li::before { content: ""; width: 18px; height: 1px; background: var(--ink-3); margin: 0 6px; }
+.steps span { padding: 3px 12px; border: 1px solid var(--rule); border-radius: 999px; background: var(--panel); }
+.steps [data-step="past"] span { border-color: var(--done); color: var(--done); }
+.steps [data-step="now"] span { background: var(--pen); border-color: var(--pen); color: var(--on-pen); font-weight: 700; }
+.steps [data-step="end"] span { background: var(--done); border-color: var(--done); color: var(--on-pen); font-weight: 700; }
+.prompt { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; } .prompt details { flex-basis: 100%; min-width: 0; }
+.prompt button { font: inherit; font-weight: 500; min-height: var(--touch); padding: 0 16px; color: var(--on-pen); background: var(--pen); border: 0; border-radius: 4px; cursor: pointer; }
+.prompt summary { cursor: pointer; min-height: var(--touch); align-content: center; font-size: 14px; }
+.prompt pre { margin: 0; font: 13px/1.6 var(--font-mono); background: var(--code-bg); border-radius: 4px; padding: 12px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cols { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 20px; align-items: start; }
+.cols h2 { font-size: 16px; } .side { grid-column: 2; } .story { grid-column: 1; grid-row: 1; }
+.side, .story { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+.facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 16px; margin: 0; font-size: 14px; }
+.facts dt { color: var(--ink-2); } .facts dd { margin: 0; overflow-wrap: anywhere; white-space: pre-line; } .facts .why { font-size: 14px; }
+.long { white-space: pre-line; overflow-wrap: anywhere; }
+.lines { margin: 0; padding-left: 1.2em; display: flex; flex-direction: column; gap: 6px; }
+.decided { border-color: var(--done); background: var(--done-soft); } .decided .long { font-size: 17px; font-weight: 500; }
+.near .list a { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 16px; align-items: center; min-height: var(--touch); padding: 8px 0; color: var(--ink); text-decoration: none; }
+.near .about { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; line-height: 1.45; } .near a:hover .name { color: var(--pen); }
+.near a:focus-visible, .prompt :focus-visible, .facts a:focus-visible, .lines a:focus-visible { outline: 2px solid var(--pen); outline-offset: 2px; }
+@media (max-width: 820px) {
+  .cols { display: flex; flex-direction: column; align-items: stretch; } .side, .story { display: contents; }
+  .cols .first { order: -1; } .cols .near { order: 1; } .cols .last { order: 2; }
+}
