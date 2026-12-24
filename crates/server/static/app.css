@@ -73,3 +73,35 @@ section { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .event .note { color: var(--ink-2); overflow-wrap: anywhere; }
 .refused { max-width: 36em; }
 .box.list { padding: 0 18px; gap: 0; }
+.wrap.wide { max-width: 1240px; }
+.lede { color: var(--ink-2); max-width: 62ch; white-space: pre-line; }
+/* A card's round mark: the outline tells its state class, the arrow points at its text. */
+.mark { position: relative; flex: none; min-width: 36px; height: 36px; padding: 0 6px; border-radius: 18px; display: inline-grid; place-items: center; font-weight: 700; font-size: 12px; line-height: 1; border: 2px dashed var(--ink-3); color: var(--ink-2); background: var(--panel); }
+.mark::after { content: ""; position: absolute; right: -8px; top: 50%; transform: translateY(-50%); border: 5px solid transparent; border-right: 0; border-left: 7px solid var(--ink-3); }
+.mark[data-class="active"] { border: 2px solid var(--pen); color: var(--pen); }
+.mark[data-class="active"]::after { border-left-color: var(--pen); }
+.mark[data-class="done"] { border: 2px solid var(--done); background: var(--done); color: var(--panel); }
+.mark[data-class="done"]::after { border-left-color: var(--done); }
+.mark[data-class="parked"] { border-style: dotted; background: var(--code-bg); }
+.mark[data-class="unknown"] { border: 2px solid var(--block); color: var(--block); }
+.mark[data-class="unknown"]::after { border-left-color: var(--block); }
+.mark.dot { min-width: 20px; height: 20px; padding: 0; } .mark.dot::after { right: -7px; border-width: 4px 0 4px 5px; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 13px; color: var(--ink-2); }
+.legend span { display: inline-flex; align-items: center; gap: 12px; }
+.board { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 14px; align-items: start; }
+.lane { background: var(--panel); border: 1px solid var(--rule); border-radius: 4px; padding: 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.lane-head { display: flex; flex-direction: column; gap: 6px; padding-bottom: 10px; margin-bottom: 2px; border-bottom: 1px solid var(--rule); }
+.lane-head p { font-size: 13px; color: var(--ink-2); } .lane-head .bar { height: 6px; }
+.chip { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 16px; align-items: start; padding: 10px; border: 1px solid var(--rule); border-radius: 4px; text-decoration: none; color: var(--ink); background: var(--panel); }
+.chip:hover { border-color: var(--pen); }
+.chip .about { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.chip .name { font-weight: 500; line-height: 1.45; }
+.chip .meta, .chip .family { font-size: 12.5px; line-height: 1.5; } .chip .meta { color: var(--ink-2); }
+.why { font-size: 13px; color: var(--ink-2); line-height: 1.5; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.why[data-kind="ready"] { color: var(--done); font-weight: 500; } .why[data-kind="decide"] { color: var(--warn); font-weight: 500; }
+.why[data-kind="doing"] { color: var(--pen); font-weight: 500; }
+.why[data-kind="wait"], .why[data-kind="unknown"] { color: var(--block); }
+.below { display: flex; flex-direction: column; gap: 6px; margin-left: 18px; padding-left: 12px; border-left: 1px solid var(--rule); }
+.milestone { border-top: 1px solid var(--rule); padding-top: 10px; font-size: 13.5px; display: flex; flex-direction: column; gap: 2px; }
+.fold > summary { cursor: pointer; font-size: 19px; font-weight: 700; min-height: var(--touch); align-content: center; }
+.chip:focus-visible, .fold > summary:focus-visible { outline: 2px solid var(--pen); outline-offset: 2px; }

@@ -3,6 +3,7 @@
 //! ([`access`]); a server without Access settings refuses them all.
 
 pub mod access;
+mod board;
 mod overview;
 
 pub use access::{Access, Refusal};
@@ -11,7 +12,8 @@ use crate::api::{Shared, Store};
 use crate::store::StoreError;
 use askama::Template;
 use axum::Router;
-use axum::extract::{Request, State};
+use axum::extract::rejection::PathRejection;
+use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
@@ -39,9 +41,9 @@ impl<S> Clone for WebState<S> {
 pub fn router<S: Store>(app: Shared<S>, access: Option<Arc<Access>>) -> Router {
     Router::new()
         .route("/", get(overview_page::<S>))
+        .route("/plans/{project}/{plan}", get(board_page::<S>))
         .route("/static/app.css", get(stylesheet))
         // Pages the overview links to that later work adds; until then they say so.
-        .route("/plans/{project}/{plan}", get(not_yet))
         .route("/plans/{project}/{plan}/flow", get(not_yet))
         .route("/cards/{project}/{code}", get(not_yet))
         .route("/inbox", get(not_yet))
@@ -211,6 +213,22 @@ fn page(status: StatusCode, template: &impl Template) -> Response {
 async fn overview_page<S: Store>(State(state): State<WebState<S>>) -> Response {
     match overview::overview(&state.app).await {
         Ok(view) => page(StatusCode::OK, &view),
+        Err(e) => Refused::from(e).into_response(),
+    }
+}
+
+/// `GET /plans/{project}/{plan}`: the plan's board.
+async fn board_page<S: Store>(
+    State(state): State<WebState<S>>,
+    path: Result<Path<(String, String)>, PathRejection>,
+) -> Response {
+    // A path that is not text names no plan.
+    let Ok(Path((project, plan))) = path else {
+        return Refused::NotFound.into_response();
+    };
+    match board::board(&state.app, &project, &plan).await {
+        Ok(Some(view)) => page(StatusCode::OK, &view),
+        Ok(None) => Refused::NotFound.into_response(),
         Err(e) => Refused::from(e).into_response(),
     }
 }

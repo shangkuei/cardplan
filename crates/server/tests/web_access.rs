@@ -47,7 +47,7 @@ async fn the_owner_s_token_opens_every_route() {
     for route in ROUTES {
         let page = owner_get(&s.router, route).await;
         // The pages later work adds say so for now.
-        let expected = if route.starts_with("/plans")
+        let expected = if route.ends_with("/flow")
             || route.starts_with("/cards")
             || route == "/inbox"
             || route == "/events"

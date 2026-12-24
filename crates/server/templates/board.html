@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}{{ detail.row.title }}{% endblock %}
+{% block wrap %}wrap wide{% endblock %}
+{% block body %}
+<header class="masthead">
+<nav class="nav" aria-label="網站">
+<a href="/">總覽</a>
+<a href="/inbox">你要做 {{ inbox }} 項</a>
+<a href="/events">活動</a>
+</nav>
+<p class="kicker">{% if let Some(kicker) = detail.kicker %}{{ kicker }} · {% endif %}{{ project }}/{{ detail.row.slug }}{% if let Some(revision) = detail.revision %} · {{ revision }}{% endif %}</p>
+<h1>{{ detail.row.title }}</h1>
+{% if archived %}<p><span class="badge">已封存</span></p>{% endif %}
+{% if let Some(lede) = detail.lede %}<p class="lede">{{ lede }}</p>{% endif %}
+{% if !detail.links.is_empty() %}
+<nav class="nav" aria-label="計畫的連結">
+{% for (label, url) in detail.links %}<a href="{{ url }}">{{ label }}</a>{% endfor %}
+</nav>
+{% endif %}
+{% let s = stats %}
+{% include "tally.html" %}
+</header>
+
+<section aria-labelledby="next-h">
+<h2 id="next-h">可以開</h2>
+{% include "next_groups.html" %}
+</section>
+
+<section aria-labelledby="board-h">
+<h2 id="board-h">看板（{{ detail.lane_label }}）</h2>
+<p class="legend">
+<span><i class="mark dot" data-class="open"></i>還沒開</span>
+<span><i class="mark dot" data-class="active"></i>進行中</span>
+<span><i class="mark dot" data-class="done"></i>完成</span>
+<span><i class="mark dot" data-class="parked"></i>延後</span>
+</p>
+<div class="board">
+{% for l in columns %}
+<div class="lane" data-lane="{{ l.key }}">
+<div class="lane-head">
+<h3>{{ l.title }}</h3>
+{% if let Some(note) = l.note %}<p>{{ note }}</p>{% endif %}
+{% if let Some(p) = l.progress %}
+<div class="bar" role="progressbar" aria-label="{{ l.title }}：已關 {{ p.closed }}、進行中 {{ p.doing }}，共 {{ p.total }} 張" aria-valuemin="0" aria-valuenow="{{ p.closed }}" aria-valuemax="{{ p.total }}">
+<span class="closed" style="width: {{ p.closed_pct }}%"></span><span class="doing" style="width: {{ p.doing_pct }}%"></span>
+</div>
+<p>已關 {{ p.closed }}、進行中 {{ p.doing }}，共 {{ p.total }} 張</p>
+{% endif %}
+</div>
+{% for c in l.chips %}
+{% include "chip.html" %}
+{% if !c.below.is_empty() %}
+<div class="below">
+{% for c in c.below %}{% include "chip.html" %}{% endfor %}
+</div>
+{% endif %}
+{% endfor %}
+{% for line in l.away %}<p class="muted small">{{ line }}</p>{% endfor %}
+{% if l.chips.is_empty() && l.away.is_empty() %}<p class="empty">沒有還沒關的卡片。</p>{% endif %}
+{% for m in l.milestones %}
+<div class="milestone">
+<b>里程碑：{{ m.title }}</b>
+<span class="muted">{{ m.stand }}</span>
+</div>
+{% endfor %}
+</div>
+{% endfor %}
+</div>
+</section>
+
+{% if !closed.is_empty() %}
+<details class="fold">
+<summary>已關的卡片（{{ closed.len() }}）</summary>
+<ul class="list box">
+{% for c in closed %}
+<li class="item" data-closed="{{ c.code }}">
+<a href="/cards/{{ project }}/{{ c.code }}"><code>{{ c.code }}</code> {{ c.title }}</a>
+<span class="muted small">{{ c.about }}</span>
+</li>
+{% endfor %}
+</ul>
+</details>
+{% endif %}
+{% endblock %}

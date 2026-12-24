@@ -6,7 +6,7 @@ mod common;
 
 use axum::http::StatusCode;
 use cardplan_server::store::AdminStore;
-use common::web::{access, owner_get, web_server};
+use common::web::{access, all, block, owner_get, stat, web_server};
 use common::{Server, follow};
 use serde_json::Value;
 use sqlx::AssertSqlSafe;
@@ -109,46 +109,6 @@ async fn setup() -> Server {
     }
     s.store.rebuild_index(&|_| vec![]).await.unwrap();
     s
-}
-
-/// The part of `html` from the element marked `attr="value"` to the next element marked
-/// with the same attribute (or the end).
-fn block<'a>(html: &'a str, attr: &str, value: &str) -> &'a str {
-    let start = html
-        .find(&format!(r#"{attr}="{value}""#))
-        .unwrap_or_else(|| panic!("no {attr}={value} in {html}"));
-    let rest = &html[start + 1..];
-    let end = rest
-        .find(&format!(r#"{attr}=""#))
-        .map_or(html.len(), |e| start + 1 + e);
-    &html[start..end]
-}
-
-/// The number shown for stat `key` in `html`: the digits after `data-stat="key"`.
-fn stat(html: &str, key: &str) -> u64 {
-    let at = html
-        .find(&format!(r#"data-stat="{key}""#))
-        .unwrap_or_else(|| panic!("no stat {key} in {html}"));
-    let digits: String = html[at..]
-        .split('>')
-        .skip(1)
-        .flat_map(|part| part.split('<').next())
-        .find(|t| !t.trim().is_empty())
-        .unwrap()
-        .chars()
-        .filter(char::is_ascii_digit)
-        .collect();
-    digits.parse().unwrap()
-}
-
-/// The values of attribute `attr` in `html`, in order.
-fn all<'a>(html: &'a str, attr: &str) -> Vec<&'a str> {
-    html.match_indices(&format!(r#"{attr}=""#))
-        .map(|(at, m)| {
-            let rest = &html[at + m.len()..];
-            &rest[..rest.find('"').unwrap()]
-        })
-        .collect()
 }
 
 #[tokio::test]

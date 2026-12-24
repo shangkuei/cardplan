@@ -6,6 +6,7 @@ use super::{Server, seeded};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use cardplan_core::module::CardModule;
 use cardplan_server::app::plugins;
 use cardplan_server::app::secret::Secret;
 use cardplan_server::app::write::App;
@@ -109,8 +110,13 @@ pub fn jwt(claims: &Value) -> String {
 /// The seeded store of [`super::server`], served with the API and the web routes; the
 /// web trusts `access`.
 pub async fn web_server(access: Option<Access>) -> Server {
+    web_server_with(access, vec![]).await
+}
+
+/// [`web_server`], with these plugins.
+pub async fn web_server_with(access: Option<Access>, plugins: Vec<Box<dyn CardModule>>) -> Server {
     let (store, owner) = seeded().await;
-    let registry = plugins::registry(&store.read().await.unwrap(), vec![])
+    let registry = plugins::registry(&store.read().await.unwrap(), plugins)
         .await
         .unwrap();
     let secret = Secret::new("s".repeat(32)).unwrap();
@@ -162,4 +168,44 @@ pub async fn fetch(router: &Router, uri: &str, headers: &[(&str, &str)]) -> Page
 pub async fn owner_get(router: &Router, uri: &str) -> Page {
     let token = jwt(&claims());
     fetch(router, uri, &[("cf-access-jwt-assertion", &token)]).await
+}
+
+/// The part of `html` from the element marked `attr="value"` to the next element marked
+/// with the same attribute (or the end).
+pub fn block<'a>(html: &'a str, attr: &str, value: &str) -> &'a str {
+    let start = html
+        .find(&format!(r#"{attr}="{value}""#))
+        .unwrap_or_else(|| panic!("no {attr}={value} in {html}"));
+    let rest = &html[start + 1..];
+    let end = rest
+        .find(&format!(r#"{attr}=""#))
+        .map_or(html.len(), |e| start + 1 + e);
+    &html[start..end]
+}
+
+/// The number shown for stat `key` in `html`: the digits after `data-stat="key"`.
+pub fn stat(html: &str, key: &str) -> u64 {
+    let at = html
+        .find(&format!(r#"data-stat="{key}""#))
+        .unwrap_or_else(|| panic!("no stat {key} in {html}"));
+    let digits: String = html[at..]
+        .split('>')
+        .skip(1)
+        .flat_map(|part| part.split('<').next())
+        .find(|t| !t.trim().is_empty())
+        .unwrap()
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect();
+    digits.parse().unwrap()
+}
+
+/// The values of attribute `attr` in `html`, in order.
+pub fn all<'a>(html: &'a str, attr: &str) -> Vec<&'a str> {
+    html.match_indices(&format!(r#"{attr}=""#))
+        .map(|(at, m)| {
+            let rest = &html[at + m.len()..];
+            &rest[..rest.find('"').unwrap()]
+        })
+        .collect()
 }

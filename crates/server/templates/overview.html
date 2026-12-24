@@ -21,17 +21,7 @@
 <span class="muted small">{{ p.project }}/{{ p.slug }}</span>
 </div>
 {% let s = p.stats %}
-<div class="tally">
-<span data-stat="open"><b>{{ s.open }}</b> 還沒開</span>
-<span class="ready" data-stat="ready"><b>{{ s.ready }}</b> 可開</span>
-<span class="decide" data-stat="to_decide"><b>{{ s.to_decide }}</b> 待決定</span>
-<span class="block" data-stat="wait"><b>{{ s.wait }}</b> 等待</span>
-<span data-stat="doing"><b>{{ s.doing }}</b> 進行中</span>
-<span class="later" data-stat="later"><b>{{ s.later }}</b> 延後</span>
-<span class="closed" data-stat="closed"><b>{{ s.closed }}</b> 已關</span>
-{% if s.unknown > 0 %}<span class="block" data-stat="unknown"><b>{{ s.unknown }}</b> 無法判斷</span>{% endif %}
-<span class="muted small">（<span data-stat="done">{{ s.done }}</span> 完成、<span data-stat="merged">{{ s.merged }}</span> 已併入）</span>
-</div>
+{% include "tally.html" %}
 {% if s.total > 0 %}
 <div class="bar" role="progressbar" aria-label="已關 {{ s.closed }}、進行中 {{ s.doing }}，共 {{ s.total }}" aria-valuemin="0" aria-valuenow="{{ s.closed }}" aria-valuemax="{{ s.total }}">
 <span class="closed" style="width: {{ s.closed_pct }}%"></span><span class="doing" style="width: {{ s.doing_pct }}%"></span>
@@ -44,24 +34,7 @@
 
 <section aria-labelledby="next-h">
 <h2 id="next-h">可以開</h2>
-<div class="groups">
-<div class="box" data-who="you">
-<h3>要你動手或決定</h3>
-{% if you.is_empty() %}<p class="empty">沒有。</p>{% else %}
-<ul class="list">
-{% for c in you %}{% include "next_card.html" %}{% endfor %}
-</ul>
-{% endif %}
-</div>
-<div class="box" data-who="agent">
-<h3>可以交給 session</h3>
-{% if agent.is_empty() %}<p class="empty">沒有。</p>{% else %}
-<ul class="list">
-{% for c in agent %}{% include "next_card.html" %}{% endfor %}
-</ul>
-{% endif %}
-</div>
-</div>
+{% include "next_groups.html" %}
 </section>
 
 <section aria-labelledby="events-h">
