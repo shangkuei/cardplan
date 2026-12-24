@@ -35,10 +35,17 @@ pub struct PlanBoard {
     /// The cards that can start, as positions in `cards`, in the order `next` lists them;
     /// none when the plan is archived.
     pub next: Vec<usize>,
-    /// Each milestone with the codes of the cards it still waits on.
-    pub milestones: Vec<(MilestoneRow, Vec<String>)>,
+    /// Each milestone with the cards it still waits on.
+    pub milestones: Vec<(MilestoneRow, Vec<Awaited>)>,
     /// The cycles cards of the plan are in, in cycle order.
     pub cycles: Vec<CardGroup>,
+}
+
+/// A card that is not closed and holds a milestone back.
+pub struct Awaited {
+    pub code: String,
+    /// Whether it is archived, so the board does not show it.
+    pub archived: bool,
 }
 
 /// A card as the board shows it.
@@ -83,7 +90,8 @@ pub struct Parent {
     pub title: String,
 }
 
-/// The board of `plan` in `project`; `None` when `caller` reads no such plan.
+/// The board of `plan` in `project`; `None` when `caller` reads no such plan. It is for the
+/// owner, who reads every plan: it names cards of other plans without hiding any.
 pub async fn plan_board<S: ReadStore>(
     store: &S,
     registry: &Registry,
@@ -116,7 +124,7 @@ pub async fn plan_board<S: ReadStore>(
         sweep: &sweep,
         registry,
         labels: labels(&workflows),
-        children: children(&sweep, registry),
+        children: children(&sweep, registry, row.id),
     };
     let mut stats = Stats::default();
     let mut cards = Vec::new();
@@ -162,13 +170,13 @@ pub async fn plan_board<S: ReadStore>(
     }))
 }
 
-/// Each milestone of `detail` with the codes of its cards that are not closed, by card id.
+/// Each milestone of `detail` with its cards that are not closed, by card id.
 /// A card whose state has no class counts as not closed.
 async fn milestones<S: ReadStore>(
     store: &S,
     sweep: &Sweep,
     detail: &PlanDetail,
-) -> Result<Vec<(MilestoneRow, Vec<String>)>, StoreError> {
+) -> Result<Vec<(MilestoneRow, Vec<Awaited>)>, StoreError> {
     let deps = detail.milestones.iter().flat_map(|m| &m.deps);
     let wanted: BTreeSet<i64> = deps.copied().collect();
     let mut heads: HashMap<i64, &CardHead> = sweep
@@ -183,7 +191,13 @@ async fn milestones<S: ReadStore>(
         .collect();
     let rest = store.cards_by_ids(detail.project_id, &missing).await?;
     heads.extend(rest.iter().map(|h| (h.id, h)));
-    let open = |id: &i64| heads.get(id).filter(|h| !closed(h)).map(|h| h.code.clone());
+    let open = |id: &i64| {
+        let head = heads.get(id).filter(|h| !closed(h))?;
+        Some(Awaited {
+            code: head.code.clone(),
+            archived: head.archived,
+        })
+    };
     let milestones = detail.milestones.iter();
     Ok(milestones
         .map(|m| (m.clone(), m.deps.iter().filter_map(open).collect()))
@@ -211,9 +225,14 @@ fn labels(workflows: &PlanWorkflowRows) -> Labels {
 }
 
 /// How many cards that are not archived are directly under each card: the closed ones,
-/// and all of them. Like the rest of the board, it leaves out other archived plans.
-fn children(sweep: &Sweep, registry: &Registry) -> HashMap<i64, (usize, usize)> {
+/// and all of them. Like the rest of the board, it leaves out other archived plans. None
+/// when no type of `plan` has parents.
+fn children(sweep: &Sweep, registry: &Registry, plan: i64) -> HashMap<i64, (usize, usize)> {
     let mut out: HashMap<i64, (usize, usize)> = HashMap::new();
+    let types = sweep.types.get(&plan);
+    if !types.is_some_and(|types| types.iter().any(|(_, def)| def.uses(PARENT.0))) {
+        return out;
+    }
     for head in sweep.heads.iter().filter(|h| !h.archived) {
         if let Some(parent) = plugin_value(sweep, registry, head, PARENT).and_then(card_ref) {
             let (done, all) = out.entry(parent).or_default();

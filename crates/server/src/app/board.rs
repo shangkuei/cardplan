@@ -3,7 +3,7 @@
 
 mod plan;
 
-pub use plan::{BoardCard, Parent, PlanBoard, plan_board};
+pub use plan::{Awaited, BoardCard, Parent, PlanBoard, plan_board};
 
 use super::card::{bad_card, card_json, class, merged, readable, targets};
 use super::prime::{link_targets, unlocked_by};

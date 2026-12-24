@@ -368,6 +368,32 @@ async fn milestones_and_closed_cards_show() {
 }
 
 #[tokio::test]
+async fn a_milestone_says_which_card_it_waits_on_is_archived() {
+    let s = setup().await;
+    s.sql(
+        "UPDATE card SET fields = json_set(fields, '$.lifecycle.archived_at', '2026-12-11T00:00:00.000Z')
+         WHERE id = 10",
+    )
+    .await;
+    let html = board(&s).await;
+    let pay = block(&html, "data-lane", "pay");
+    assert!(pay.contains("等 B1、B2（已封存） 完成"), "{pay}");
+}
+
+#[tokio::test]
+async fn a_deferred_card_shows_what_it_unlocks() {
+    let s = setup().await;
+    s.sql(
+        r#"UPDATE card SET fields = json_set(fields, '$.links.items', json('[{"to": 7, "kind": "start"}]'))
+           WHERE id = 10"#,
+    )
+    .await;
+    let html = board(&s).await;
+    let deferred = chip(&html, "A7");
+    assert!(deferred.contains("完成後可開 B2"), "{deferred}");
+}
+
+#[tokio::test]
 async fn a_child_whose_parent_is_not_shown_stays_in_its_own_lane() {
     let s = setup().await;
     s.sql("UPDATE card SET fields = json_set(fields, '$.workflow.state', 'done') WHERE id = 4")
@@ -448,6 +474,23 @@ async fn a_plan_without_the_plugins_shows_nothing_of_them() {
     for gone in ["子卡", "屬於", "收在", "Week"] {
         assert!(!html.contains(gone), "{gone}");
     }
+}
+
+#[tokio::test]
+async fn a_child_in_a_plan_with_the_plugin_is_not_counted_in_one_without_it() {
+    let s = setup().await;
+    for statement in [
+        "INSERT INTO schema_def (project_id, plan_id, name, body, updated_at)
+           SELECT 1, 2, name, body, updated_at FROM schema_def
+           WHERE name = 'type' AND project_id = 1 AND plan_id IS NULL",
+        r#"UPDATE schema_def SET body = json_remove(body, '$.types.code.modules', '$.types.decide.modules')
+           WHERE name = 'type' AND plan_id IS NULL"#,
+        r#"UPDATE card SET fields = json_set(fields, '$.hierarchy', json('{"_v": 1, "parent": 4}'))
+           WHERE id = 15"#,
+    ] {
+        s.sql(statement).await;
+    }
+    assert!(!board(&s).await.contains("子卡"));
 }
 
 #[tokio::test]

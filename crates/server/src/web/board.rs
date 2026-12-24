@@ -3,7 +3,7 @@
 
 use super::overview::{Counts, NextCard};
 use crate::api::Store;
-use crate::app::board::{self, BoardCard, PlanBoard, Who};
+use crate::app::board::{self, Awaited, BoardCard, PlanBoard, Who};
 use crate::app::inbox;
 use crate::app::token::Caller;
 use crate::app::write::App;
@@ -228,7 +228,12 @@ fn lanes(board: &PlanBoard) -> Vec<Column> {
         .collect()
 }
 
-fn milestone((row, waits): &(MilestoneRow, Vec<String>)) -> Milestone {
+fn milestone((row, waits): &(MilestoneRow, Vec<Awaited>)) -> Milestone {
+    let waits = waits.iter().map(|card| match card.archived {
+        true => format!("{}（已封存）", card.code),
+        false => card.code.clone(),
+    });
+    let waits: Vec<String> = waits.collect();
     Milestone {
         title: row.title.clone(),
         stand: if row.deps.is_empty() {
@@ -345,10 +350,6 @@ fn chip(board: &PlanBoard, card: &BoardCard, under: Option<&BoardCard>) -> Chip 
         card.effort.clone(),
         cycle,
     ];
-    let unlocks = match card.ready {
-        Some(Readiness::Later) => &[][..],
-        _ => &card.unlocks,
-    };
     Chip {
         code: card.code.clone(),
         title: card.title.clone(),
@@ -363,7 +364,7 @@ fn chip(board: &PlanBoard, card: &BoardCard, under: Option<&BoardCard>) -> Chip 
             None => "unknown",
         },
         why: why(card),
-        unlocks: (!unlocks.is_empty()).then(|| unlocks.join("、")),
+        unlocks: (!card.unlocks.is_empty()).then(|| card.unlocks.join("、")),
         children: (card.children.1 > 0).then_some(card.children),
         parent: card
             .parent
