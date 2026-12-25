@@ -10,6 +10,7 @@ use crate::cli::{CardCommand, Command};
 use crate::client::{Failure, Method};
 use crate::commands::{Get, Prepared, args, body, read_body_file};
 use crate::editor::{self, Saved};
+use crate::output;
 use crate::target::{self, CardRef, PlanRef};
 use crate::write::{self, Media, Write};
 use cardplan_core::module::builtin_schema;
@@ -192,6 +193,7 @@ impl Current {
         match self.versions.get(key) {
             None => Ok(0),
             Some(v) => v.as_u64().ok_or_else(|| {
+                let key = output::clean(key);
                 Failure::Local(format!(
                     "the card's {key} version is not a whole number; name the change with flags and pass --if-version {key}=V"
                 ))
@@ -650,6 +652,12 @@ fn patch(
     let mut fields = Map::new();
     let names: std::collections::BTreeSet<&String> =
         old_fields.keys().chain(new_fields.keys()).collect();
+    let not_object = |name: &str| {
+        bad(&format!(
+            "has {} that is not an object",
+            output::clean(name)
+        ))
+    };
     for name in names {
         let old = old_fields.get(name);
         let new = new_fields.get(name);
@@ -695,7 +703,7 @@ fn patch(
                 let new = match new {
                     None => &empty,
                     Some(Value::Object(o)) => o,
-                    Some(_) => return Err(bad(&format!("has {name} that is not an object"))),
+                    Some(_) => return Err(not_object(name)),
                 };
                 let mut changed = Map::new();
                 for (field, v) in old {
@@ -716,7 +724,7 @@ fn patch(
             (_, false) => match new {
                 None => json!({}),
                 Some(v @ Value::Object(_)) => v.clone(),
-                Some(_) => return Err(bad(&format!("has {name} that is not an object"))),
+                Some(_) => return Err(not_object(name)),
             },
         };
         fields.insert(name.clone(), sent);

@@ -714,6 +714,23 @@ fn a_given_version_stands_in_for_one_that_cannot_be_read() {
     assert_eq!(body_of(&p)["ifVersion"], json!({"plan": 2}));
 }
 
+#[test]
+fn a_refusal_names_the_servers_schema_names_cleaned() {
+    let mut prime = primed();
+    prime["card"]["fields"]["x\x1b[2J\u{202E}"] = json!({"a": 1});
+    prime["versions"]["x\x1b[2J\u{202E}"] = json!("two");
+    let server = Server::new(vec![(PRIME, prime), (SCHEMAS, merged())]);
+    let mut edited = projected();
+    edited["fields"]["x\x1b[2J\u{202E}"] = json!({"a": 2});
+    let m = refused_edit(edit_with(&server, &["card", "edit", "C4"], Some(edited)));
+    assert!(m.contains("the card's x?[2J? version"), "{m}");
+    assert!(m.contains("pass --if-version x?[2J?=V"), "{m}");
+    let mut edited = projected();
+    edited["fields"]["x\x1b[2J\u{202E}"] = json!("a");
+    let m = refused_edit(edit_with(&server, &["card", "edit", "C4"], Some(edited)));
+    assert!(m.contains("has x?[2J? that is not an object"), "{m}");
+}
+
 /// [`Server::card`], for a card that holds data of the plugin `sprint`.
 fn planned() -> Server {
     let mut answer = primed();

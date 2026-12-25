@@ -209,6 +209,10 @@ pub fn send(api: &dyn Api, file: &CardFile, report: &Report) -> Result<Reported,
         true => None,
         false => report.claim.clone().or(kept.claim_id.clone()),
     };
+    // `--claim` and CARDPLAN_CLAIM are checked already: only a kept one can be bad.
+    if claim.as_deref().is_some_and(|c| !session::is_claim_id(c)) {
+        return Err(Failure::Local(session::bad_kept_claim(&report.card)));
+    }
     let mut body = report.fields.clone();
     body.insert("ifVersion".into(), json!({ WORKFLOW: version }));
     if let Some(claim) = &claim {
@@ -249,15 +253,21 @@ fn kept_first(
     let mut fields = sent.as_object().cloned().unwrap_or_default();
     fields.remove("ifVersion");
     fields.remove("claimId");
-    // The same write id with other arguments is another command: the kept one goes.
-    if kept.write_id != report.write_id || fields != report.fields || kept.method != "POST" {
+    let claim = sent["claimId"].as_str();
+    // The same write id with other arguments is another command: the kept one goes. So
+    // does one whose claim id cannot stand in a rerun line.
+    if kept.write_id != report.write_id
+        || fields != report.fields
+        || kept.method != "POST"
+        || claim.is_some_and(|c| !session::is_claim_id(c))
+    {
         return replay(api, file, kept);
     }
     let version = sent
         .pointer("/ifVersion/workflow")
         .and_then(Value::as_u64)
         .unwrap_or_default();
-    let rerun = rerun_args(report, version, sent["claimId"].as_str());
+    let rerun = rerun_args(report, version, claim);
     deliver(api, file, report, kept, rerun, true)
 }
 
@@ -462,9 +472,11 @@ fn settle(
             };
             let sent: Value = serde_json::from_str(&pending.body).unwrap_or(Value::Null);
             let to = sent["to"].as_str();
-            let claim = value["claimId"]
-                .as_str()
-                .or(sent["claimId"].as_str())
+            // Only one that can be sent back is kept.
+            let claim = [&value["claimId"], &sent["claimId"]]
+                .into_iter()
+                .filter_map(Value::as_str)
+                .find(|c| session::is_claim_id(c))
                 .map(str::to_owned);
             file.update(|st| {
                 if !owns(st, pending) {
