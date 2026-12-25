@@ -254,24 +254,24 @@ fn kept_first(
     fields.remove("ifVersion");
     fields.remove("claimId");
     let claim = sent["claimId"].as_str();
-    // The same write id with other arguments is another command: the kept one goes. So
-    // does one whose claim id cannot stand in a rerun line.
-    if kept.write_id != report.write_id
-        || fields != report.fields
-        || kept.method != "POST"
-        || claim.is_some_and(|c| !session::is_claim_id(c))
-    {
+    // The same write id with other arguments is another command: the kept one goes.
+    if kept.write_id != report.write_id || fields != report.fields || kept.method != "POST" {
         return replay(api, file, kept);
     }
     let version = sent
         .pointer("/ifVersion/workflow")
         .and_then(Value::as_u64)
         .unwrap_or_default();
-    let rerun = rerun_args(report, version, claim);
+    // No rerun line when the claim id sent cannot stand in one.
+    let rerun = match claim.is_none_or(session::is_claim_id) {
+        true => rerun_args(report, version, claim),
+        false => Vec::new(),
+    };
     deliver(api, file, report, kept, rerun, true)
 }
 
-/// Sends `pending`, kept already, as `report`; `rerun` runs it again.
+/// Sends `pending`, kept already, as `report`; `rerun` runs it again, empty when no line
+/// can.
 fn deliver(
     api: &dyn Api,
     file: &CardFile,
@@ -414,7 +414,7 @@ fn card_of(path: &str) -> Result<CardRef, Failure> {
 /// the claim id and drops the report; a refusal that proves it was not applied drops
 /// it, but a resend answered 401 or 429, or that did not get out, stays kept;
 /// anything else keeps it for the card's next report. `write` is the report as first
-/// sent, for its rerun line; a replay has none.
+/// sent, for its rerun line (none is printed when `rerun` is empty); a replay has none.
 fn settle(
     api: &dyn Api,
     file: &CardFile,
@@ -431,11 +431,11 @@ fn settle(
     let (status, body) = match answer {
         Answer::Unknown { reason } => {
             match write {
-                Some(write) => errln!(
+                Some(write) if !write.rerun.is_empty() => errln!(
                     "The write's outcome is unknown ({reason}). {kept_line} Where this machine's state is gone, run this exact line again with the same token instead:\n  {}",
                     write::rerun_line(api.server().as_str(), write, &pending.write_id, None)
                 ),
-                None => errln!("The write's outcome is still unknown ({reason}). {kept_line}"),
+                _ => errln!("The write's outcome is still unknown ({reason}). {kept_line}"),
             }
             return Err(Failure::Unknown);
         }

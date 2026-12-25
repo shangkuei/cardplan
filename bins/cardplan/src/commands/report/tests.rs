@@ -607,6 +607,13 @@ fn an_answered_claim_id_that_cannot_be_sent_is_not_kept() {
     // A first send, a resend, and a resend behind the kept versions.
     for (claim, args, version, expected) in [
         (Some("c1"), &["note", "C1", "x"][..], 3, Some("c1")),
+        // The claim id sent stands in for the one answered.
+        (
+            Some("c1"),
+            &["note", "C1", "x", "--claim=c2"][..],
+            3,
+            Some("c2"),
+        ),
         (None, &["status", "C1", "doing"][..], 3, None),
         (None, &["note", "C1", "x", "--write-id=w1"][..], 1, None),
     ] {
@@ -648,7 +655,7 @@ fn a_kept_claim_id_that_cannot_be_sent_is_refused_before_anything_goes() {
 }
 
 #[test]
-fn a_kept_write_whose_claim_id_cannot_be_named_goes_alone() {
+fn a_kept_write_whose_claim_id_cannot_be_named_still_settles_as_itself() {
     let k = kept(Some(5), Some("c1"));
     let first = resolved(&["note", "C1", "x"], None);
     send(&scripted(vec![unknown()]), &k.1, &first).unwrap_err();
@@ -663,11 +670,12 @@ fn a_kept_write_whose_claim_id_cannot_be_named_goes_alone() {
     );
     let api = scripted(vec![ok(json!({"versions": {"workflow": 6}}))]);
     let out = send(&api, &k.1, &again).unwrap();
-    // No rerun line could name that claim id, so the write goes as any kept one does.
-    assert!(matches!(out, Reported::Replayed(_)), "{out:?}");
+    assert!(matches!(out, Reported::Sent(_)), "{out:?}");
     let (body, id) = last_sent(&api);
     assert_eq!(body["claimId"], "c\u{1b}[2J");
     assert_eq!(id, Some(first.write_id));
+    let st = k.1.read().unwrap();
+    assert_eq!((st.pending, st.claim_id.as_deref()), (None, Some("c1")));
 }
 
 #[test]
