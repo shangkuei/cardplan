@@ -44,10 +44,26 @@ fn emit(to: &mut impl Write, name: &str, text: Arguments) {
 
 /// Prints `value` as pretty JSON.
 pub fn json(value: &Value) {
-    outln!(
-        "{}",
-        serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
-    );
+    outln!("{}", json_text(value));
+}
+
+/// `value` as pretty JSON, with each hidden character (see `hidden`) written as a
+/// `\uXXXX` escape: the value stays the same, and nothing moves or hides text on a
+/// terminal.
+fn json_text(value: &Value) -> String {
+    let text = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        // A raw line break is the layout's: one inside a string is escaped already.
+        if c == '\n' || !hidden(c) {
+            out.push(c);
+            continue;
+        }
+        for unit in c.encode_utf16(&mut [0; 2]) {
+            out.push_str(&format!("\\u{unit:04x}"));
+        }
+    }
+    out
 }
 
 /// A JSON value as text: strings as they are, null as `-`; characters that would move
@@ -420,6 +436,27 @@ mod tests {
                 r#"{"message":"no\u001b[8m","x":"?"}"#,
             ]
         );
+    }
+
+    #[test]
+    fn json_escapes_hidden_characters_and_keeps_the_value() {
+        let value = serde_json::json!({
+            "k\u{202E}": "a\x1b\x7f\u{9b}\u{200B}\nb 計畫 🚀 👨\u{200D}👩",
+            "tag": ["\u{E0041}"],
+        });
+        let text = json_text(&value);
+        assert_eq!(
+            text,
+            concat!(
+                "{\n",
+                "  \"k\\u202e\": \"a\\u001b\\u007f\\u009b\\u200b\\nb 計畫 🚀 👨\u{200D}👩\",\n",
+                "  \"tag\": [\n",
+                "    \"\\udb40\\udc41\"\n",
+                "  ]\n",
+                "}"
+            )
+        );
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), value);
     }
 
     #[test]

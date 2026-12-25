@@ -603,6 +603,82 @@ fn a_claim_id_that_cannot_be_sent_is_refused_before_anything_goes() {
 }
 
 #[test]
+fn an_answered_claim_id_that_cannot_be_sent_is_not_kept() {
+    // A first send, a resend, and a resend behind the kept versions.
+    for (claim, args, version, expected) in [
+        (Some("c1"), &["note", "C1", "x"][..], 3, Some("c1")),
+        // The claim id sent stands in for the one answered.
+        (
+            Some("c1"),
+            &["note", "C1", "x", "--claim=c2"][..],
+            3,
+            Some("c2"),
+        ),
+        (None, &["status", "C1", "doing"][..], 3, None),
+        (None, &["note", "C1", "x", "--write-id=w1"][..], 1, None),
+    ] {
+        let k = kept(Some(2), claim);
+        let api = scripted(vec![ok(
+            json!({"versions": {"workflow": version}, "claimId": "c\u{1b}[2J"}),
+        )]);
+        send(&api, &k.1, &resolved(args, None)).unwrap();
+        let st = k.1.read().unwrap();
+        assert_eq!(st.claim_id.as_deref(), expected, "{args:?}");
+        assert_eq!(st.pending, None, "{args:?}");
+    }
+}
+
+#[test]
+fn a_kept_claim_id_that_cannot_be_sent_is_refused_before_anything_goes() {
+    let k = kept(Some(2), Some("c\u{1b}[2J"));
+    let api = scripted(vec![]);
+    let Err(Failure::Local(e)) = send(&api, &k.1, &resolved(&["note", "C1", "x"], None)) else {
+        panic!("refused")
+    };
+    assert!(
+        e.starts_with("the claim id kept for this card is not a claim id"),
+        "{e}"
+    );
+    assert!(e.contains("cardplan cache clear demo/C1"), "{e}");
+    assert_eq!(k.1.read().unwrap().pending, None);
+    // A claim id given, or none, goes instead of the kept one.
+    let given = [
+        (&["note", "C1", "x"][..], Some("c-env")),
+        (&["note", "C1", "x", "--no-claim"][..], None),
+    ];
+    for (args, env) in given {
+        let k = kept(Some(2), Some("c\u{1b}[2J"));
+        let api = scripted(vec![ok(json!({"versions": {"workflow": 3}}))]);
+        send(&api, &k.1, &resolved(args, env)).unwrap();
+        assert_eq!(last_sent(&api).0["claimId"].as_str(), env, "{args:?}");
+    }
+}
+
+#[test]
+fn a_kept_write_whose_claim_id_cannot_be_named_still_settles_as_itself() {
+    let k = kept(Some(5), Some("c1"));
+    let first = resolved(&["note", "C1", "x"], None);
+    send(&scripted(vec![unknown()]), &k.1, &first).unwrap_err();
+    k.1.update(|st| {
+        let pending = st.pending.as_mut().unwrap();
+        pending.body = pending.body.replace("c1", "c\\u001b[2J");
+    })
+    .unwrap();
+    let again = resolved(
+        &["note", "C1", "x", &format!("--write-id={}", first.write_id)],
+        None,
+    );
+    let api = scripted(vec![ok(json!({"versions": {"workflow": 6}}))]);
+    let out = send(&api, &k.1, &again).unwrap();
+    assert!(matches!(out, Reported::Sent(_)), "{out:?}");
+    let (body, id) = last_sent(&api);
+    assert_eq!(body["claimId"], "c\u{1b}[2J");
+    assert_eq!(id, Some(first.write_id));
+    let st = k.1.read().unwrap();
+    assert_eq!((st.pending, st.claim_id.as_deref()), (None, Some("c1")));
+}
+
+#[test]
 fn the_rerun_line_that_cannot_get_out_where_its_write_is_kept_keeps_it() {
     let not_sent = || Answer::NotSent {
         reason: "connection refused".into(),

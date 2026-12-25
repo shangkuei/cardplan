@@ -279,13 +279,7 @@ pub fn prime(
             "CARDPLAN_CLAIM is not a claim id: it may hold only visible ASCII characters"
                 .to_owned(),
         )),
-        (None, Some(kept)) => Some((
-            kept.as_str(),
-            format!(
-                "the claim id kept for this card is not a claim id: it may hold only visible ASCII characters; set CARDPLAN_CLAIM to the right one, or run `cardplan cache clear {}/{}` to forget this card's kept state",
-                card.project, card.code
-            ),
-        )),
+        (None, Some(kept)) => Some((kept.as_str(), bad_kept_claim(card))),
         (None, None) => None,
     };
     let mut primed = match sent {
@@ -346,6 +340,14 @@ pub fn prime(
 /// Whether `claim` can go in a header as is: 1 or more visible ASCII characters.
 pub(super) fn is_claim_id(claim: &str) -> bool {
     !claim.is_empty() && claim.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// The refusal of a claim id kept for `card` that is not one (see [`is_claim_id`]).
+pub(super) fn bad_kept_claim(card: &target::CardRef) -> String {
+    format!(
+        "the claim id kept for this card is not a claim id: it may hold only visible ASCII characters; set CARDPLAN_CLAIM to the right one, or run `cardplan cache clear {card}` to forget this card's kept state",
+        card = card.full()
+    )
 }
 
 /// A primed card for people.
