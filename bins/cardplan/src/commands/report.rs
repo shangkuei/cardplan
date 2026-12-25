@@ -472,6 +472,15 @@ fn settle(
             };
             let sent: Value = serde_json::from_str(&pending.body).unwrap_or(Value::Null);
             let to = sent["to"].as_str();
+            if value["claimId"]
+                .as_str()
+                .is_some_and(|c| !session::is_claim_id(c))
+            {
+                errln!(
+                    "warning: the server answered with a claim id that is not one, so it is not kept; if the next write to {} answers already_claimed, ask the owner to take the card over",
+                    card.full()
+                );
+            }
             // Only one that can be sent back is kept.
             let claim = [&value["claimId"], &sent["claimId"]]
                 .into_iter()
