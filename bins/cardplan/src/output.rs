@@ -50,7 +50,7 @@ pub fn json(value: &Value) {
 /// `value` as pretty JSON, with each hidden character (see `hidden`) written as a
 /// `\uXXXX` escape: the value stays the same, and nothing moves or hides text on a
 /// terminal.
-fn json_text(value: &Value) -> String {
+pub fn json_text(value: &Value) -> String {
     let text = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -323,10 +323,11 @@ pub fn table(headers: &[&str], rows: &[Vec<String>]) -> String {
     out
 }
 
-/// Prints a failure on stderr. An unknown outcome has already printed its rerun line.
+/// Prints a failure on stderr, cleaned: a message may name text a server wrote. An
+/// unknown outcome has already printed its rerun line.
 pub fn failure(failure: &Failure) {
     match failure {
-        Failure::Local(message) => errln!("error: {message}"),
+        Failure::Local(message) => errln!("error: {}", clean(message)),
         Failure::Api { status, body } => {
             for line in api_error(*status, body) {
                 errln!("{line}");

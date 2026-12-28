@@ -30,6 +30,23 @@ fn server() -> TcpListener {
     TcpListener::bind("127.0.0.1:0").unwrap()
 }
 
+/// `cardplan ARGS` for the server at `address`, its files kept under `home`.
+fn cardplan(home: &TempDir, address: &str, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cardplan"));
+    command
+        .args(args)
+        .env_clear()
+        .env("HOME", &home.0)
+        .env("XDG_CONFIG_HOME", home.0.join("config"))
+        .env("XDG_CACHE_HOME", home.0.join("cache"))
+        .env("CARDPLAN_SERVER", address)
+        .env("CARDPLAN_TOKEN", "t")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
 /// Runs `cardplan ARGS` against `server`, which answers its one request with `status`
 /// and `body`: the exit code, stdout, stderr and the request's body.
 fn run(
@@ -40,19 +57,7 @@ fn run(
     body: &str,
 ) -> (i32, String, String, String) {
     let address = format!("http://{}", server.local_addr().unwrap());
-    let child = Command::new(env!("CARGO_BIN_EXE_cardplan"))
-        .args(args)
-        .env_clear()
-        .env("HOME", &home.0)
-        .env("XDG_CONFIG_HOME", home.0.join("config"))
-        .env("XDG_CACHE_HOME", home.0.join("cache"))
-        .env("CARDPLAN_SERVER", address)
-        .env("CARDPLAN_TOKEN", "t")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let child = cardplan(home, &address, args).spawn().unwrap();
     // Without a request the test would wait here: the runs below always send one.
     let (stream, _) = server.accept().unwrap();
     let mut reader = BufReader::new(stream);
@@ -145,4 +150,29 @@ fn no_rerun_line_names_a_claim_id_that_is_not_one() {
         !err.contains("--claim=") && !err.contains('\x1b'),
         "{err:?}"
     );
+}
+
+#[test]
+fn a_refusal_of_a_file_prints_its_text_cleaned() {
+    let home = TempDir::new("hidden-file");
+    let file = home.0.join("workflow.json");
+    // As saved from `workflow show --json` and edited: parsing decodes the escapes.
+    for (text, said) in [
+        (r#"{"st\u001b[2J\u202eate": []}"#, "`st?[2J?ate`"),
+        (
+            r#"{"version": "4\u009b\u202e"}"#,
+            r#"version is "4??", not"#,
+        ),
+    ] {
+        std::fs::write(&file, text).unwrap();
+        let args = ["workflow", "edit", "small", "--project=demo", "-f"];
+        let args = [&args[..], &[file.to_str().unwrap()]].concat();
+        // Refused before any request, so no server is needed.
+        let out = cardplan(&home, "http://127.0.0.1:9", &args)
+            .output()
+            .unwrap();
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(1), "{err:?}");
+        assert!(err.contains(said), "{err:?}");
+    }
 }
