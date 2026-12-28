@@ -177,6 +177,20 @@ fn bad_files_and_moves_are_refused_before_a_write() {
     assert!(edit("small", &part, &["--move=a=b", "--move=a=c"]).contains("given twice"));
 }
 
+#[test]
+fn a_refusal_prints_the_files_text_cleaned() {
+    // As `workflow show --json` saved from a hostile server parses: the escapes decoded.
+    let key = temp_file(r#"{"st\u001b[2J\u202eate": []}"#);
+    let version = temp_file(r#"{"version": "4\u009b\u202e", "initial": "new"}"#);
+    let said = |command: &[&str], file: &File| refused(&[command, &["-f", file.path()]].concat());
+    for command in [["workflow", "add", "small"], ["workflow", "edit", "small"]] {
+        let m = said(&command, &key);
+        assert!(m.contains("`st?[2J?ate`"), "{m:?}");
+    }
+    let m = said(&["workflow", "edit", "small"], &version);
+    assert!(m.contains(r#"version is "4??", not"#), "{m:?}");
+}
+
 fn viewed(args: &[&str]) -> View {
     let server = Server::default();
     let mut get = |path: &str| Ok(server.get(path));

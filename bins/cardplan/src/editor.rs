@@ -1,6 +1,7 @@
 //! Editing a JSON value in the user's `$EDITOR`.
 
 use crate::client::Failure;
+use crate::output;
 use crate::settings::Env;
 use serde_json::Value;
 use std::io::Write as _;
@@ -121,14 +122,14 @@ fn temp_path(env: &Env) -> PathBuf {
     dir.join(format!("cardplan-edit-{}.json", uuid::Uuid::now_v7()))
 }
 
-/// Creates `path` (readable by its owner only) holding `value` as indented JSON, and
-/// returns that text.
+/// Creates `path` (readable by its owner only) holding `value` as indented JSON, its
+/// hidden characters escaped so that the editor shows them, and returns that text.
 fn write_new(path: &Path, value: &Value) -> Result<String, Failure> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let text = serde_json::to_string_pretty(value).expect("a JSON value serializes") + "\n";
+    let text = output::json_text(value) + "\n";
     let mut file = options
         .open(path)
         .map_err(|e| Failure::Local(format!("cannot create {}: {e}", path.display())))?;
@@ -200,6 +201,22 @@ printf '{"title": "Rewire it"}' > "$1""#,
         assert_eq!(left_files(&dir).len(), 1);
         remove(&saved.file);
         assert!(left_files(&dir).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn hidden_characters_are_escaped_in_the_file_and_kept_in_the_value() {
+        let dir = scratch("hidden");
+        let value = json!({"title": "a\u{1b}\u{9b}\u{202E}\u{E0041}b 計畫"});
+        // The editor keeps what it was given and changes nothing.
+        let env = env_with(&dir, r#"cp "$1" "$(dirname "$1")/seen""#);
+        let saved = edit(&env, &value).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("seen")).unwrap(),
+            "{\n  \"title\": \"a\\u001b\\u009b\\u202e\\udb40\\udc41b 計畫\"\n}\n"
+        );
+        assert_eq!(saved.value, value);
+        remove(&saved.file);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

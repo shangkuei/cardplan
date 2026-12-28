@@ -50,7 +50,7 @@ pub fn json(value: &Value) {
 /// `value` as pretty JSON, with each hidden character (see `hidden`) written as a
 /// `\uXXXX` escape: the value stays the same, and nothing moves or hides text on a
 /// terminal.
-fn json_text(value: &Value) -> String {
+pub fn json_text(value: &Value) -> String {
     let text = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
