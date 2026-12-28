@@ -323,10 +323,11 @@ pub fn table(headers: &[&str], rows: &[Vec<String>]) -> String {
     out
 }
 
-/// Prints a failure on stderr. An unknown outcome has already printed its rerun line.
+/// Prints a failure on stderr, cleaned: a message may name text a server wrote. An
+/// unknown outcome has already printed its rerun line.
 pub fn failure(failure: &Failure) {
     match failure {
-        Failure::Local(message) => errln!("error: {message}"),
+        Failure::Local(message) => errln!("error: {}", clean(message)),
         Failure::Api { status, body } => {
             for line in api_error(*status, body) {
                 errln!("{line}");

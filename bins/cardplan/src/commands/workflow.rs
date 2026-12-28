@@ -164,15 +164,13 @@ fn from_file(path: &Path) -> Result<Map<String, Value>, Failure> {
 }
 
 /// The parts of `file`; a key that is neither one nor in what `workflow show` prints is
-/// refused, so a misspelt part is not left out in silence. The refusal cleans the key: a
-/// file saved from `workflow show --json` holds the server's text.
+/// refused, so a misspelt part is not left out in silence.
 fn parts(file: Map<String, Value>) -> Result<Map<String, Value>, Failure> {
     let known = ["name", "builtin", "version"];
     let unknown = |k: &&String| !PARTS.contains(&k.as_str()) && !known.contains(&k.as_str());
     if let Some(key) = file.keys().find(unknown) {
         return Err(Failure::Local(format!(
-            "the file has `{}`: a workflow holds initial, states and transitions",
-            output::clean(key)
+            "the file has `{key}`: a workflow holds initial, states and transitions"
         )));
     }
     let part = |(k, _): &(String, Value)| PARTS.contains(&k.as_str());
@@ -237,7 +235,6 @@ pub fn prepare(
             {
                 None => None,
                 Some(v) => Some(v.as_u64().ok_or_else(|| {
-                    let v = output::clean(&v.to_string());
                     Failure::Local(format!("the file's version is {v}, not a whole number"))
                 })?),
             };
