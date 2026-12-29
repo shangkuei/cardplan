@@ -203,6 +203,57 @@ async fn only_the_owner_settles_items() {
 }
 
 #[tokio::test]
+async fn a_session_is_refused_before_the_request_is_read() {
+    let s = setup().await;
+    s.whole_project_session().await;
+    let large = json!({ "note": "x".repeat(3 << 20) });
+    for (what, uri, key, sent, owner) in [
+        (
+            "unknown parameter",
+            "/api/v1/inbox/1/done?x=1",
+            Some("r1"),
+            None,
+            (422, "field_invalid"),
+        ),
+        (
+            "query that does not decode",
+            "/api/v1/inbox/1/done?%FF",
+            Some("r2"),
+            None,
+            (422, "field_invalid"),
+        ),
+        (
+            "body too large",
+            "/api/v1/inbox/1/done",
+            Some("r3"),
+            Some(large),
+            (413, "body_too_large"),
+        ),
+        (
+            "no write id",
+            "/api/v1/inbox/1/done",
+            None,
+            None,
+            (400, "write_id_missing"),
+        ),
+    ] {
+        for token in [SESSION, WHOLE] {
+            let (code, body) = s.send("POST", uri, Some(token), key, sent.clone()).await;
+            assert_eq!(code, StatusCode::FORBIDDEN, "{what}: {body}");
+            assert_eq!(body["code"], "out_of_scope", "{what}");
+        }
+        // The owner still learns what is wrong with the request.
+        let (code, body) = s.send("POST", uri, Some(&s.owner), key, sent).await;
+        assert_eq!(
+            (code.as_u16(), body["code"].as_str()),
+            (owner.0, Some(owner.1)),
+            "{what}: {body}"
+        );
+    }
+    assert!(inbox_events(&s).await.is_empty());
+}
+
+#[tokio::test]
 async fn an_unknown_item_is_not_found() {
     let s = setup().await;
     for id in ["99", "0", "-1", "+1", "01", "%201", "%31"] {

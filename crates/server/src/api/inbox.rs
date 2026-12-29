@@ -38,19 +38,21 @@ pub async fn done<S: Store>(
 ) -> Response {
     let run = async {
         let caller = writer(&app, &headers).await?;
+        // Only owners settle: a session is refused whatever the item, before the query,
+        // the body or the id is read (a path that does not decode is refused before this
+        // runs).
+        if caller.scope == Scope::Session {
+            return Err(ApiError::new(403, "out_of_scope"));
+        }
         query(params, &[])?;
         let raw = body(raw)?;
         // Only the canonical decimal form, written as is (not percent-encoded), names an
-        // item, so one item has one path and one request hash. A session is refused
-        // whatever the id, as for any item.
+        // item, so one item has one path and one request hash.
         let canonical = !id.starts_with('0')
             && id.bytes().all(|b| b.is_ascii_digit())
             && uri.path() == format!("/api/v1/inbox/{id}/done");
         let Some(id) = id.parse::<i64>().ok().filter(|_| canonical) else {
-            return Err(match caller.scope {
-                Scope::Session => ApiError::new(403, "out_of_scope"),
-                _ => ApiError::new(404, "not_found"),
-            });
+            return Err(ApiError::new(404, "not_found"));
         };
         let route = Route {
             inbox: Some(id),
