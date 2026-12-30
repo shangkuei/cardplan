@@ -16,7 +16,7 @@ pub use error::{ApiError, message};
 
 use crate::app::token::{self, Caller};
 use crate::app::write::{App, Incoming, prepare};
-use crate::store::{Outcome, ReadStore, Reads, Route, StoreError, WriteRequest, WriteStore};
+use crate::store::{Outcome, ReadStore, Reads, Route, Scope, StoreError, WriteRequest, WriteStore};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
@@ -208,6 +208,21 @@ pub async fn reader<S: Store>(
 pub async fn writer<S: Store>(app: &Shared<S>, headers: &HeaderMap) -> Result<Caller, ApiError> {
     let secret = bearer(headers)?;
     authenticate(&app.store().read().await?, secret).await
+}
+
+/// The caller of a write only the owner makes. A session is refused right after its token
+/// is checked, whatever the target, so a handler that calls this first tells it nothing
+/// about the query, the body or the write id (a path that does not decode is refused
+/// before any handler runs).
+pub async fn owner_writer<S: Store>(
+    app: &Shared<S>,
+    headers: &HeaderMap,
+) -> Result<Caller, ApiError> {
+    let caller = writer(app, headers).await?;
+    match caller.scope {
+        Scope::Owner => Ok(caller),
+        _ => Err(ApiError::new(403, "out_of_scope")),
+    }
 }
 
 /// The secret of the one bearer token the request carries.

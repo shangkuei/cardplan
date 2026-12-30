@@ -1,10 +1,11 @@
 //! `GET /api/v1/inbox` and `POST /api/v1/inbox/{id}/done`.
 
 use super::{
-    ApiError, Shared, Store, body, json_response, query, reader, write_request, writer, written,
+    ApiError, Shared, Store, body, json_response, owner_writer, query, reader, write_request,
+    written,
 };
 use crate::app::inbox;
-use crate::store::{Route, Scope};
+use crate::store::Route;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -37,13 +38,7 @@ pub async fn done<S: Store>(
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
     let run = async {
-        let caller = writer(&app, &headers).await?;
-        // Only owners settle: a session is refused whatever the item, before the query,
-        // the body or the id is read (a path that does not decode is refused before this
-        // runs).
-        if caller.scope == Scope::Session {
-            return Err(ApiError::new(403, "out_of_scope"));
-        }
+        let caller = owner_writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
         // Only the canonical decimal form, written as is (not percent-encoded), names an

@@ -442,9 +442,23 @@ async fn revoked_tokens_and_other_identities_are_refused() {
         .post("/api/v1/projects", &s.owner, "w1", json!({"slug": "mine"}))
         .await;
     assert_eq!(status, StatusCode::CREATED);
-    // The same write id from another token is not a replay.
+    // A session is refused before the write id is looked up.
     let (status, err) = s
         .post("/api/v1/projects", SESSION, "w1", json!({"slug": "mine"}))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(err["code"], "out_of_scope");
+    // The same write id from another owner token is not a replay.
+    let other = "cpo_other-owner";
+    sqlx::query(
+        "INSERT INTO token (id, actor, hash, scope, created_at) VALUES (11, 'o2', ?, 'owner', 't')",
+    )
+    .bind(token::hash(other))
+    .execute(s.store.pool())
+    .await
+    .unwrap();
+    let (status, err) = s
+        .post("/api/v1/projects", other, "w1", json!({"slug": "mine"}))
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(err["code"], "write_id_reused");
