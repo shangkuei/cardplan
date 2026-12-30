@@ -158,8 +158,8 @@ async fn a_whole_project_session_is_out_of_scope_too() {
         .send("POST", CARDS, Some(WHOLE), Some("w"), Some(body.clone()))
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
-    // It reads every plan, so a missing plan is simply missing.
-    let (status, _) = s
+    // It reads every plan, but it is refused before the plan is looked up.
+    let (status, answer) = s
         .send(
             "POST",
             "/api/v1/plans/demo/nope/cards",
@@ -168,7 +168,8 @@ async fn a_whole_project_session_is_out_of_scope_too() {
             Some(body),
         )
         .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(answer["code"], "out_of_scope");
 }
 
 #[tokio::test]

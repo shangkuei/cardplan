@@ -2,10 +2,11 @@
 //! `POST /api/v1/reservations/{namespace}/{value}/release`.
 
 use super::{
-    ApiError, Shared, Store, body, json_response, query, reader, write_request, writer, written,
+    ApiError, Shared, Store, body, json_response, owner_writer, query, reader, write_request,
+    written,
 };
 use crate::app::reservation;
-use crate::store::{NumberKey, Rejection, Route, Scope};
+use crate::store::{NumberKey, Rejection, Route};
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -46,12 +47,7 @@ pub async fn reserve<S: Store>(
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
     let run = async {
-        let caller = writer(&app, &headers).await?;
-        // Only owners reserve: a session is refused whatever the card, before the card
-        // is looked up, as for releases and inbox items.
-        if caller.scope == Scope::Session {
-            return Err(ApiError::new(403, "out_of_scope"));
-        }
+        let caller = owner_writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
         // A body naming no card routes nowhere; the logic still answers in order (scope,
@@ -80,12 +76,7 @@ pub async fn release<S: Store>(
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
     let run = async {
-        let caller = writer(&app, &headers).await?;
-        // Only owners release: a session is refused before the query, the body or the
-        // number is read (a path that does not decode is refused before this runs).
-        if caller.scope == Scope::Session {
-            return Err(ApiError::new(403, "out_of_scope"));
-        }
+        let caller = owner_writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
         // An empty key names no number.

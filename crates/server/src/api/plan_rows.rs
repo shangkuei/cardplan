@@ -2,7 +2,8 @@
 //! `/findings`, each with `GET` and `POST`, and `PATCH` on `/{id}`.
 
 use super::{
-    ApiError, Shared, Store, body, json_response, query, reader, write_request, writer, written,
+    ApiError, Shared, Store, body, json_response, owner_writer, query, reader, write_request,
+    written,
 };
 use crate::app::{decision, finding, milestone};
 use crate::store::Route;
@@ -61,7 +62,7 @@ pub async fn add<S: Store, const ROWS: u8>(
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
     let run = async {
-        let caller = writer(&app, &headers).await?;
+        let caller = owner_writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
         let route = plan_route(project, slug);
@@ -98,7 +99,7 @@ pub async fn edit<S: Store, const ROWS: u8>(
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
     let run = async {
-        let caller = writer(&app, &headers).await?;
+        let caller = owner_writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
         let route = plan_route(project, slug);

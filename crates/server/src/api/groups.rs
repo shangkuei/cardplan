@@ -2,7 +2,8 @@
 
 use super::plan_rows::id_of;
 use super::{
-    ApiError, Shared, Store, body, json_response, query, reader, write_request, writer, written,
+    ApiError, Shared, Store, body, json_response, owner_writer, query, reader, write_request,
+    written,
 };
 use crate::app::group;
 use crate::store::Route;
@@ -41,7 +42,7 @@ pub async fn add<S: Store>(
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
     let run = async {
-        let caller = writer(&app, &headers).await?;
+        let caller = owner_writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
         let request = write_request(&caller, Route::default(), &method, &uri, &headers, &raw)?;
@@ -61,7 +62,7 @@ pub async fn edit<S: Store>(
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
     let run = async {
-        let caller = writer(&app, &headers).await?;
+        let caller = owner_writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
         let request = write_request(&caller, Route::default(), &method, &uri, &headers, &raw)?;

@@ -1,8 +1,8 @@
 //! `/api/v1/projects` and `/api/v1/plans`.
 
 use super::{
-    ApiError, Shared, Store, body, check_request, json_response, query, reader, write_request,
-    writer, written,
+    ApiError, Shared, Store, body, check_request, json_response, owner_writer, query, reader,
+    write_request, written,
 };
 use crate::app::{apply, export, plan, project, stats};
 use crate::store::Route;
@@ -42,7 +42,7 @@ pub async fn add<S: Store>(
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
     let run = async {
-        let caller = writer(&app, &headers).await?;
+        let caller = owner_writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
         let request = write_request(&caller, Route::default(), &method, &uri, &headers, &raw)?;
@@ -126,7 +126,7 @@ pub async fn apply<S: Store>(
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
     let run = async {
-        let caller = writer(&app, &headers).await?;
+        let caller = owner_writer(&app, &headers).await?;
         let params = query(params, &["check", "ifVersion"])?;
         let refused = |path: &str, reason: &str| {
             ApiError::new(422, "field_invalid").with_detail(json!({"path": path, "reason": reason}))
@@ -174,7 +174,7 @@ pub async fn edit<S: Store>(
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
     let run = async {
-        let caller = writer(&app, &headers).await?;
+        let caller = owner_writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
         let route = Route {
@@ -200,7 +200,7 @@ pub async fn add_plan<S: Store>(
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
     let run = async {
-        let caller = writer(&app, &headers).await?;
+        let caller = owner_writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
         let route = Route {

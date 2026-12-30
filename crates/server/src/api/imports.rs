@@ -1,9 +1,9 @@
 //! Imports: `POST /api/v1/import/artifact/{project}`.
 
-use super::{ApiError, Shared, Store, body, query, write_request, writer, written};
+use super::{ApiError, Shared, Store, body, owner_writer, query, write_request, written};
 use crate::app::import;
 use crate::app::token::Caller;
-use crate::store::{IMPORT_VIA, Route, Scope};
+use crate::store::{IMPORT_VIA, Route};
 use axum::body::Bytes;
 use axum::extract::Request;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
@@ -80,12 +80,11 @@ pub async fn authenticated<S: Store>(
     mut request: Request,
     next: Next,
 ) -> Response {
-    match writer(&app, request.headers()).await {
-        Ok(caller) if caller.scope == Scope::Owner => {
+    match owner_writer(&app, request.headers()).await {
+        Ok(caller) => {
             request.extensions_mut().insert(caller);
             next.run(request).await
         }
-        Ok(_) => ApiError::new(403, "out_of_scope").into_response(),
         Err(e) => e.into_response(),
     }
 }
