@@ -2,14 +2,14 @@
 //! `/findings`, each with `GET` and `POST`, and `PATCH` on `/{id}`.
 
 use super::{
-    ApiError, Shared, Store, body, json_response, owner_writer, query, reader, write_request,
-    written,
+    ApiError, Segments, Shared, Store, body, json_response, owner_writer, query, reader, segments,
+    write_request, written,
 };
 use crate::app::{decision, finding, milestone};
 use crate::store::Route;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::{IntoResponse, Response};
 
@@ -24,13 +24,14 @@ pub const FINDINGS: u8 = 2;
 /// `GET …/{rows}`: every row of the plan.
 pub async fn list<S: Store, const ROWS: u8>(
     State(app): State<Shared<S>>,
-    Path((project, slug)): Path<(String, String)>,
+    path: Segments<(String, String)>,
     raw: Result<Query<Vec<(String, String)>>, QueryRejection>,
     headers: HeaderMap,
 ) -> Response {
     let run = async {
         let (read, caller) = reader(&app, &headers).await?;
         query(raw, &[])?;
+        let (project, slug) = segments(path, &caller)?;
         let found = match ROWS {
             DECISIONS => decision::list(&read, &caller, &project, &slug).await?,
             MILESTONES => milestone::list(&read, &caller, &project, &slug).await?,
@@ -54,7 +55,7 @@ fn plan_route(project: String, plan: String) -> Route {
 /// `POST …/{rows}`: adds a row (owner).
 pub async fn add<S: Store, const ROWS: u8>(
     State(app): State<Shared<S>>,
-    Path((project, slug)): Path<(String, String)>,
+    path: Segments<(String, String)>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -65,6 +66,7 @@ pub async fn add<S: Store, const ROWS: u8>(
         let caller = owner_writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
+        let (project, slug) = segments(path, &caller)?;
         let route = plan_route(project, slug);
         let request = write_request(&caller, route, &method, &uri, &headers, &raw)?;
         let outcome = match ROWS {
@@ -91,7 +93,7 @@ pub(super) fn id_of(segment: &str) -> Option<i64> {
 /// with an edited copy or with another decision of the plan (owner).
 pub async fn edit<S: Store, const ROWS: u8>(
     State(app): State<Shared<S>>,
-    Path((project, slug, id)): Path<(String, String, String)>,
+    path: Segments<(String, String, String)>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -102,6 +104,7 @@ pub async fn edit<S: Store, const ROWS: u8>(
         let caller = owner_writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
+        let (project, slug, id) = segments(path, &caller)?;
         let route = plan_route(project, slug);
         let request = write_request(&caller, route, &method, &uri, &headers, &raw)?;
         let id = id_of(&id);

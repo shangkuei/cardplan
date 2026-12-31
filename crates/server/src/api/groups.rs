@@ -2,14 +2,14 @@
 
 use super::plan_rows::id_of;
 use super::{
-    ApiError, Shared, Store, body, json_response, owner_writer, query, reader, write_request,
-    written,
+    ApiError, Segments, Shared, Store, body, json_response, owner_writer, query, reader, segments,
+    write_request, written,
 };
 use crate::app::group;
 use crate::store::Route;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::{IntoResponse, Response};
 
@@ -54,7 +54,7 @@ pub async fn add<S: Store>(
 /// `PATCH /api/v1/groups/{id}`: edits a group (owner).
 pub async fn edit<S: Store>(
     State(app): State<Shared<S>>,
-    Path(id): Path<String>,
+    path: Segments<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -65,6 +65,7 @@ pub async fn edit<S: Store>(
         let caller = owner_writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
+        let id = segments(path, &caller)?;
         let request = write_request(&caller, Route::default(), &method, &uri, &headers, &raw)?;
         Ok::<_, ApiError>(written(group::edit(&app, &request, id_of(&id)).await))
     };

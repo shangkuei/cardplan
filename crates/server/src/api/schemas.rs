@@ -1,8 +1,8 @@
 //! `/api/v1/schemas/{project}[/plans/{plan}]` and their `PUT …/{name}`.
 
 use super::{
-    ApiError, Shared, Store, body, json_response, owner_writer, query, reader, write_request,
-    written,
+    ApiError, Segments, Shared, Store, body, json_response, owner_writer, query, reader, segments,
+    write_request, written,
 };
 use crate::app::schema;
 use crate::store::Route;
@@ -19,8 +19,7 @@ async fn listing<S: Store>(
     app: Shared<S>,
     headers: HeaderMap,
     params: Params,
-    project: String,
-    plan: Option<String>,
+    path: Segments<(String, Option<String>)>,
 ) -> Response {
     let run = async {
         let (read, caller) = reader(&app, &headers).await?;
@@ -33,6 +32,7 @@ async fn listing<S: Store>(
                     .with_detail(json!({"path": "?raw", "reason": "expected 0 or 1"})));
             }
         };
+        let (project, plan) = segments(path, &caller)?;
         let listed = schema::list(
             &read,
             app.registry(),
@@ -51,24 +51,25 @@ async fn listing<S: Store>(
 /// `GET /api/v1/schemas/{project}`: the project's merged schemas.
 pub async fn of_project<S: Store>(
     State(app): State<Shared<S>>,
-    Path(project): Path<String>,
+    path: Segments<String>,
     params: Params,
     headers: HeaderMap,
 ) -> Response {
-    listing(app, headers, params, project, None).await
+    let path = path.map(|Path(project)| Path((project, None)));
+    listing(app, headers, params, path).await
 }
 
 /// `GET /api/v1/schemas/{project}/plans/{plan}`: a plan's merged schemas.
 pub async fn of_plan<S: Store>(
     State(app): State<Shared<S>>,
-    Path((project, plan)): Path<(String, String)>,
+    path: Segments<(String, String)>,
     params: Params,
     headers: HeaderMap,
 ) -> Response {
-    listing(app, headers, params, project, Some(plan)).await
+    let path = path.map(|Path((project, plan))| Path((project, Some(plan))));
+    listing(app, headers, params, path).await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn writing<S: Store>(
     app: Shared<S>,
     method: Method,
@@ -76,14 +77,13 @@ async fn writing<S: Store>(
     headers: HeaderMap,
     params: Params,
     raw: Result<Bytes, BytesRejection>,
-    project: String,
-    plan: Option<String>,
-    name: String,
+    path: Segments<(String, Option<String>, String)>,
 ) -> Response {
     let run = async {
         let caller = owner_writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
+        let (project, plan, name) = segments(path, &caller)?;
         let route = Route {
             project: Some(project),
             card: None,
@@ -104,37 +104,28 @@ async fn writing<S: Store>(
 /// project's type settings for the name `type` (owner).
 pub async fn put_project<S: Store>(
     State(app): State<Shared<S>>,
-    Path((project, name)): Path<(String, String)>,
+    path: Segments<(String, String)>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     params: Params,
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
-    writing(app, method, uri, headers, params, raw, project, None, name).await
+    let path = path.map(|Path((project, name))| Path((project, None, name)));
+    writing(app, method, uri, headers, params, raw, path).await
 }
 
 /// `PUT /api/v1/schemas/{project}/plans/{plan}/{name}`: writes a plan's extension, or the plan's
 /// own type settings for the name `type` (owner).
 pub async fn put_plan<S: Store>(
     State(app): State<Shared<S>>,
-    Path((project, plan, name)): Path<(String, String, String)>,
+    path: Segments<(String, String, String)>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     params: Params,
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
-    writing(
-        app,
-        method,
-        uri,
-        headers,
-        params,
-        raw,
-        project,
-        Some(plan),
-        name,
-    )
-    .await
+    let path = path.map(|Path((project, plan, name))| Path((project, Some(plan), name)));
+    writing(app, method, uri, headers, params, raw, path).await
 }

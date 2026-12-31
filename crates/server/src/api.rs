@@ -19,8 +19,8 @@ use crate::app::write::{App, Incoming, prepare};
 use crate::store::{Outcome, ReadStore, Reads, Route, Scope, StoreError, WriteRequest, WriteStore};
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::rejection::{BytesRejection, QueryRejection};
-use axum::extract::{DefaultBodyLimit, Query};
+use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
+use axum::extract::{DefaultBodyLimit, Path, Query};
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post, put};
@@ -212,8 +212,7 @@ pub async fn writer<S: Store>(app: &Shared<S>, headers: &HeaderMap) -> Result<Ca
 
 /// The caller of a write only the owner makes. A session is refused right after its token
 /// is checked, whatever the target, so a handler that calls this first tells it nothing
-/// about the query, the body or the write id (a path that does not decode is refused
-/// before any handler runs).
+/// about the path, the query, the body or the write id.
 pub async fn owner_writer<S: Store>(
     app: &Shared<S>,
     headers: &HeaderMap,
@@ -253,6 +252,24 @@ pub fn body(body: Result<Bytes, BytesRejection>) -> Result<Bytes, ApiError> {
         413 => ApiError::new(413, "body_too_large"),
         status => ApiError::new(status, "body_invalid"),
     })
+}
+
+/// The segments of a request's path, or why they could not be read.
+pub type Segments<T> = Result<Path<T>, PathRejection>;
+
+/// The path's segments. One that does not decode to UTF-8 names nothing: the owner gets
+/// `not_found`, and a session, whatever its scope, `out_of_scope`, as reads answer a
+/// target that does not exist.
+pub fn segments<T>(path: Segments<T>, caller: &Caller) -> Result<T, ApiError> {
+    match path {
+        Ok(Path(segments)) => Ok(segments),
+        // The route and its handler disagree about the segments: not the client's fault.
+        Err(e) if e.status().is_server_error() => Err(StoreError::Internal(e.body_text()).into()),
+        Err(_) => Err(match caller.scope {
+            Scope::Owner => ApiError::new(404, "not_found"),
+            _ => ApiError::new(403, "out_of_scope"),
+        }),
+    }
 }
 
 /// The query parameters, refusing any not in `allowed`, any given twice and any that do
