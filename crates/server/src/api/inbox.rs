@@ -1,14 +1,14 @@
 //! `GET /api/v1/inbox` and `POST /api/v1/inbox/{id}/done`.
 
 use super::{
-    ApiError, Shared, Store, body, json_response, owner_writer, query, reader, write_request,
-    written,
+    ApiError, Segments, Shared, Store, body, json_response, owner_writer, query, reader, segments,
+    write_request, written,
 };
 use crate::app::inbox;
 use crate::store::Route;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::{IntoResponse, Response};
 
@@ -30,7 +30,7 @@ pub async fn list<S: Store>(
 /// `POST /api/v1/inbox/{id}/done`: settles the item (owner).
 pub async fn done<S: Store>(
     State(app): State<Shared<S>>,
-    Path(id): Path<String>,
+    path: Segments<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -41,6 +41,7 @@ pub async fn done<S: Store>(
         let caller = owner_writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
+        let id = segments(path, &caller)?;
         // Only the canonical decimal form, written as is (not percent-encoded), names an
         // item, so one item has one path and one request hash.
         let canonical = !id.starts_with('0')

@@ -1,14 +1,14 @@
 //! `/api/v1/projects` and `/api/v1/plans`.
 
 use super::{
-    ApiError, Shared, Store, body, check_request, json_response, owner_writer, query, reader,
-    write_request, written,
+    ApiError, Segments, Shared, Store, body, check_request, json_response, owner_writer, query,
+    reader, segments, write_request, written,
 };
 use crate::app::{apply, export, plan, project, stats};
 use crate::store::Route;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, Method, Uri, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
@@ -79,13 +79,14 @@ pub async fn plans<S: Store>(
 /// milestones, decisions and cards.
 pub async fn one<S: Store>(
     State(app): State<Shared<S>>,
-    Path((project, slug)): Path<(String, String)>,
+    path: Segments<(String, String)>,
     raw: Result<Query<Vec<(String, String)>>, QueryRejection>,
     headers: HeaderMap,
 ) -> Response {
     let run = async {
         let (read, caller) = reader(&app, &headers).await?;
         query(raw, &[])?;
+        let (project, slug) = segments(path, &caller)?;
         let found = plan::plan(&read, app.registry(), &caller, &project, &slug)
             .await?
             .map_err(ApiError::from)?;
@@ -97,13 +98,14 @@ pub async fn one<S: Store>(
 /// `GET /api/v1/plans/{project}/{plan}/export`: the plan's content as YAML.
 pub async fn export<S: Store>(
     State(app): State<Shared<S>>,
-    Path((project, slug)): Path<(String, String)>,
+    path: Segments<(String, String)>,
     raw: Result<Query<Vec<(String, String)>>, QueryRejection>,
     headers: HeaderMap,
 ) -> Response {
     let run = async {
         let (read, caller) = reader(&app, &headers).await?;
         query(raw, &[])?;
+        let (project, slug) = segments(path, &caller)?;
         let text = export::export(&read, app.registry(), &caller, &project, &slug)
             .await?
             .map_err(ApiError::from)?;
@@ -118,7 +120,7 @@ pub async fn export<S: Store>(
 /// `?ifVersion=N`, a plan whose version is not N answers 409 `version_conflict`.
 pub async fn apply<S: Store>(
     State(app): State<Shared<S>>,
-    Path((project, slug)): Path<(String, String)>,
+    path: Segments<(String, String)>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -146,6 +148,7 @@ pub async fn apply<S: Store>(
             ),
         };
         let raw = body(raw)?;
+        let (project, slug) = segments(path, &caller)?;
         let route = Route {
             project: Some(project),
             card: None,
@@ -166,7 +169,7 @@ pub async fn apply<S: Store>(
 /// `PATCH /api/v1/plans/{project}/{plan}`: edits the plan's settings (owner).
 pub async fn edit<S: Store>(
     State(app): State<Shared<S>>,
-    Path((project, slug)): Path<(String, String)>,
+    path: Segments<(String, String)>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -177,6 +180,7 @@ pub async fn edit<S: Store>(
         let caller = owner_writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
+        let (project, slug) = segments(path, &caller)?;
         let route = Route {
             project: Some(project),
             card: None,

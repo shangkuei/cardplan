@@ -2,14 +2,14 @@
 //! `POST /api/v1/reservations/{namespace}/{value}/release`.
 
 use super::{
-    ApiError, Shared, Store, body, json_response, owner_writer, query, reader, write_request,
-    written,
+    ApiError, Segments, Shared, Store, body, json_response, owner_writer, query, reader, segments,
+    write_request, written,
 };
 use crate::app::reservation;
 use crate::store::{NumberKey, Rejection, Route};
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::{IntoResponse, Response};
 use cardplan_core::reservation::normalize_key;
@@ -68,7 +68,7 @@ pub async fn reserve<S: Store>(
 /// Any spelling of the number with the same key names it.
 pub async fn release<S: Store>(
     State(app): State<Shared<S>>,
-    Path((namespace, value)): Path<(String, String)>,
+    path: Segments<(String, String)>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -79,6 +79,7 @@ pub async fn release<S: Store>(
         let caller = owner_writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
+        let (namespace, value) = segments(path, &caller)?;
         // An empty key names no number.
         let Some(key) = normalize_key(&value) else {
             return Err(ApiError::new(404, "not_found"));

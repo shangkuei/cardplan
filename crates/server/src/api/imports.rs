@@ -1,13 +1,15 @@
 //! Imports: `POST /api/v1/import/artifact/{project}`.
 
-use super::{ApiError, Shared, Store, body, owner_writer, query, write_request, written};
+use super::{
+    ApiError, Segments, Shared, Store, body, owner_writer, query, segments, write_request, written,
+};
 use crate::app::import;
 use crate::app::token::Caller;
 use crate::store::{IMPORT_VIA, Route};
 use axum::body::Bytes;
 use axum::extract::Request;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
-use axum::extract::{Extension, Path, Query, State};
+use axum::extract::{Extension, Query, State};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -24,7 +26,7 @@ pub const MAX_BODY: usize = 32 * 1024 * 1024;
 pub async fn artifact<S: Store>(
     State(app): State<Shared<S>>,
     Extension(caller): Extension<Caller>,
-    Path(project): Path<String>,
+    path: Segments<String>,
     (method, uri): (Method, Uri),
     headers: HeaderMap,
     params: Result<Query<Vec<(String, String)>>, QueryRejection>,
@@ -34,6 +36,7 @@ pub async fn artifact<S: Store>(
         let params = query(params, &["statusOnly", "plan"])?;
         let plan = status_only(&params)?;
         let raw = body(raw)?;
+        let project = segments(path, &caller)?;
         let route = Route {
             project: Some(project),
             card: None,

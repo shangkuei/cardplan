@@ -1,14 +1,14 @@
 //! `/api/v1/workflows/{project}` and the workflows under it.
 
 use super::{
-    ApiError, Shared, Store, body, json_response, owner_writer, query, reader, write_request,
-    written,
+    ApiError, Segments, Shared, Store, body, json_response, owner_writer, query, reader, segments,
+    write_request, written,
 };
 use crate::app::workflow;
 use crate::store::Route;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::{IntoResponse, Response};
 
@@ -17,13 +17,14 @@ type Params = Result<Query<Vec<(String, String)>>, QueryRejection>;
 /// `GET /api/v1/workflows/{project}`: the built-in workflows and the project's own.
 pub async fn list<S: Store>(
     State(app): State<Shared<S>>,
-    Path(project): Path<String>,
+    path: Segments<String>,
     params: Params,
     headers: HeaderMap,
 ) -> Response {
     let run = async {
         let (read, caller) = reader(&app, &headers).await?;
         query(params, &[])?;
+        let project = segments(path, &caller)?;
         let listed = workflow::list(&read, &caller, &project)
             .await?
             .map_err(ApiError::from)?;
@@ -35,7 +36,7 @@ pub async fn list<S: Store>(
 /// `POST /api/v1/workflows/{project}`: adds a workflow to the project (owner).
 pub async fn add<S: Store>(
     State(app): State<Shared<S>>,
-    Path(project): Path<String>,
+    path: Segments<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -46,6 +47,7 @@ pub async fn add<S: Store>(
         let caller = owner_writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
+        let project = segments(path, &caller)?;
         let route = Route {
             project: Some(project),
             ..Route::default()
@@ -60,7 +62,7 @@ pub async fn add<S: Store>(
 /// `PATCH /api/v1/workflows/{project}/{name}`: changes a workflow of the project (owner).
 pub async fn edit<S: Store>(
     State(app): State<Shared<S>>,
-    Path((project, name)): Path<(String, String)>,
+    path: Segments<(String, String)>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -71,6 +73,7 @@ pub async fn edit<S: Store>(
         let caller = owner_writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
+        let (project, name) = segments(path, &caller)?;
         let route = Route {
             project: Some(project),
             ..Route::default()

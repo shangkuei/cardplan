@@ -1,8 +1,8 @@
 //! `/api/v1/plans/{project}/{plan}/cards` and `/api/v1/cards/{project}/{code}`.
 
 use super::{
-    ApiError, Shared, Store, body, json_response, owner_writer, query, reader, write_request,
-    writer, written,
+    ApiError, Segments, Shared, Store, body, json_response, owner_writer, query, reader, segments,
+    write_request, writer, written,
 };
 use crate::app::card::{self, Filters};
 use crate::app::{
@@ -12,7 +12,7 @@ use crate::app::{
 use crate::store::Route;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, Method, Uri, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
@@ -52,13 +52,14 @@ fn filters(raw: Result<Query<Vec<(String, String)>>, QueryRejection>) -> Result<
 /// `GET /api/v1/plans/{project}/{plan}/cards`: the plan's cards that pass the filters.
 pub async fn list<S: Store>(
     State(app): State<Shared<S>>,
-    Path((project, plan)): Path<(String, String)>,
+    path: Segments<(String, String)>,
     raw: Result<Query<Vec<(String, String)>>, QueryRejection>,
     headers: HeaderMap,
 ) -> Response {
     let run = async {
         let (read, caller) = reader(&app, &headers).await?;
         let filters = filters(raw)?;
+        let (project, plan) = segments(path, &caller)?;
         let listed = card::plan_cards(&read, app.registry(), &caller, &project, &plan, &filters)
             .await?
             .map_err(ApiError::from)?;
@@ -70,13 +71,14 @@ pub async fn list<S: Store>(
 /// `GET /api/v1/cards/{project}/{code}`: one card.
 pub async fn one<S: Store>(
     State(app): State<Shared<S>>,
-    Path((project, code)): Path<(String, String)>,
+    path: Segments<(String, String)>,
     raw: Result<Query<Vec<(String, String)>>, QueryRejection>,
     headers: HeaderMap,
 ) -> Response {
     let run = async {
         let (read, caller) = reader(&app, &headers).await?;
         query(raw, &[])?;
+        let (project, code) = segments(path, &caller)?;
         let card = card::card(&read, app.registry(), &caller, &project, &code)
             .await?
             .map_err(ApiError::from)?;
@@ -88,7 +90,7 @@ pub async fn one<S: Store>(
 /// `POST /api/v1/plans/{project}/{plan}/cards`: adds a card to the plan (owner).
 pub async fn add<S: Store>(
     State(app): State<Shared<S>>,
-    Path((project, plan)): Path<(String, String)>,
+    path: Segments<(String, String)>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -99,6 +101,7 @@ pub async fn add<S: Store>(
         let caller = owner_writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
+        let (project, plan) = segments(path, &caller)?;
         let route = Route {
             project: Some(project),
             card: None,
@@ -116,7 +119,7 @@ pub async fn add<S: Store>(
 /// `PATCH /api/v1/cards/{project}/{code}`: edits the card's content (owner).
 pub async fn edit<S: Store>(
     State(app): State<Shared<S>>,
-    Path((project, code)): Path<(String, String)>,
+    path: Segments<(String, String)>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -127,6 +130,7 @@ pub async fn edit<S: Store>(
         let caller = owner_writer(&app, &headers).await?;
         query(params, &[])?;
         let raw = body(raw)?;
+        let (project, code) = segments(path, &caller)?;
         let route = Route {
             project: Some(project),
             card: Some(code),
@@ -144,7 +148,7 @@ pub async fn edit<S: Store>(
 /// `POST /api/v1/cards/{project}/{code}/archive`: archives the card (owner).
 pub async fn archive<S: Store>(
     State(app): State<Shared<S>>,
-    Path((project, code)): Path<(String, String)>,
+    path: Segments<(String, String)>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -153,8 +157,7 @@ pub async fn archive<S: Store>(
 ) -> Response {
     card_op(
         app,
-        project,
-        code,
+        path,
         method,
         uri,
         headers,
@@ -168,7 +171,7 @@ pub async fn archive<S: Store>(
 /// `POST /api/v1/cards/{project}/{code}/unarchive`: unarchives the card (owner).
 pub async fn unarchive<S: Store>(
     State(app): State<Shared<S>>,
-    Path((project, code)): Path<(String, String)>,
+    path: Segments<(String, String)>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -177,8 +180,7 @@ pub async fn unarchive<S: Store>(
 ) -> Response {
     card_op(
         app,
-        project,
-        code,
+        path,
         method,
         uri,
         headers,
@@ -192,7 +194,7 @@ pub async fn unarchive<S: Store>(
 /// `POST /api/v1/cards/{project}/{code}/links`: adds a link from the card (owner).
 pub async fn add_link<S: Store>(
     State(app): State<Shared<S>>,
-    Path((project, code)): Path<(String, String)>,
+    path: Segments<(String, String)>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -201,8 +203,7 @@ pub async fn add_link<S: Store>(
 ) -> Response {
     card_op(
         app,
-        project,
-        code,
+        path,
         method,
         uri,
         headers,
@@ -216,7 +217,7 @@ pub async fn add_link<S: Store>(
 /// `DELETE /api/v1/cards/{project}/{code}/links`: removes a link from the card (owner).
 pub async fn remove_link<S: Store>(
     State(app): State<Shared<S>>,
-    Path((project, code)): Path<(String, String)>,
+    path: Segments<(String, String)>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -225,8 +226,7 @@ pub async fn remove_link<S: Store>(
 ) -> Response {
     card_op(
         app,
-        project,
-        code,
+        path,
         method,
         uri,
         headers,
@@ -251,8 +251,7 @@ enum CardOp {
 #[allow(clippy::too_many_arguments)]
 async fn card_op<S: Store>(
     app: Shared<S>,
-    project: String,
-    code: String,
+    path: Segments<(String, String)>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -267,6 +266,7 @@ async fn card_op<S: Store>(
         };
         query(params, &[])?;
         let raw = body(raw)?;
+        let (project, code) = segments(path, &caller)?;
         let route = Route {
             project: Some(project),
             card: Some(code),
@@ -292,7 +292,7 @@ async fn card_op<S: Store>(
 /// PR (`to` omitted), through the status write.
 pub async fn status<S: Store>(
     State(app): State<Shared<S>>,
-    Path((project, code)): Path<(String, String)>,
+    path: Segments<(String, String)>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -300,7 +300,7 @@ pub async fn status<S: Store>(
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
     let op = CardOp::Status;
-    card_op(app, project, code, method, uri, headers, params, raw, op).await
+    card_op(app, path, method, uri, headers, params, raw, op).await
 }
 
 /// The header a session sends its claim id in, so that prime can tell whether it holds
@@ -328,7 +328,7 @@ fn claim_id(headers: &HeaderMap) -> Result<Option<&str>, ApiError> {
 /// a session that holds an active card sends its claim id in the `claim-id` header.
 pub async fn prime<S: Store>(
     State(app): State<Shared<S>>,
-    Path((project, code)): Path<(String, String)>,
+    path: Segments<(String, String)>,
     raw: Result<Query<Vec<(String, String)>>, QueryRejection>,
     headers: HeaderMap,
 ) -> Response {
@@ -336,6 +336,7 @@ pub async fn prime<S: Store>(
         let (read, caller) = reader(&app, &headers).await?;
         query(raw, &[])?;
         let claim = claim_id(&headers)?;
+        let (project, code) = segments(path, &caller)?;
         let prime = session_read::prime(&read, app.registry(), &caller, &project, &code, claim)
             .await?
             .map_err(ApiError::from)?;
@@ -347,13 +348,14 @@ pub async fn prime<S: Store>(
 /// `GET /api/v1/cards/{project}/{code}/prompt`: the card's opening prompt as plain text.
 pub async fn prompt<S: Store>(
     State(app): State<Shared<S>>,
-    Path((project, code)): Path<(String, String)>,
+    path: Segments<(String, String)>,
     raw: Result<Query<Vec<(String, String)>>, QueryRejection>,
     headers: HeaderMap,
 ) -> Response {
     let run = async {
         let (read, caller) = reader(&app, &headers).await?;
         query(raw, &[])?;
+        let (project, code) = segments(path, &caller)?;
         let text = session_read::prompt(
             &read,
             app.registry(),
