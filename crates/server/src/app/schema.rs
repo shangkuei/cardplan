@@ -622,7 +622,7 @@ impl PutLogic<'_> {
                         reason: IncompatibleReason::CardsDoNotConform(codes),
                     })
                     .collect();
-                return refuse(Error::SchemaIncompatible(issues));
+                return refuse(Error::schema_incompatible(issues));
             }
         }
 

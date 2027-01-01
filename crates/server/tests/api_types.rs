@@ -555,6 +555,28 @@ async fn more_refusals_name_their_scope() {
         .collect();
     assert_eq!(plans, [&json!("p1"), &json!("p2")]);
 
+    // Clashes of several plans come in path order, whichever plan they are from.
+    s.sql(r#"UPDATE schema_def SET body = '{"types": {"y": {}}}' WHERE plan_id = 1 AND name = 'type'"#)
+        .await;
+    let mut types = seeded();
+    types["x"] = json!({});
+    types["y"] = json!({});
+    let (status, err) = s.put_types("type", "w1b", types, 1).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    let found: Vec<(&Value, &Value)> = err["detail"]["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (&i["path"], &i["plan"]))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (&json!("/types/x"), &json!("p2")),
+            (&json!("/types/y"), &json!("p1"))
+        ]
+    );
+
     // A role clash at the project layer itself.
     s.sql(
         r#"UPDATE schema_def SET body = '{"properties": {"model": {"type": "string", "x-role": "model"}}}'

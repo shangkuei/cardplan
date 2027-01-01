@@ -417,15 +417,15 @@ fn only_the_project_layer_sets_title_and_description() {
         reasons(err),
         vec![
             (
-                "/title".into(),
-                IncompatibleReason::KeywordNotForLayer("title".into())
-            ),
-            (
                 "/properties/a/description".into(),
                 IncompatibleReason::KeywordNotForLayer("description".into())
             ),
             (
                 "/properties/a/title".into(),
+                IncompatibleReason::KeywordNotForLayer("title".into())
+            ),
+            (
+                "/title".into(),
                 IncompatibleReason::KeywordNotForLayer("title".into())
             ),
         ]
@@ -543,6 +543,38 @@ fn a_plan_field_may_write_items_without_types() {
                 IncompatibleReason::UnsupportedKeyword("type".into())
             ),
             ("/properties/b/items".into(), IncompatibleReason::Malformed),
+        ]
+    );
+}
+
+#[test]
+fn issues_come_in_path_order_with_array_indexes_as_numbers() {
+    let mut options = vec![json!("x"); 11];
+    options[2] = json!(1);
+    options[10] = json!(2);
+    let err = SchemaDef::parse(
+        &json!({
+            "zz": 1,
+            "properties": {
+                "b": {"type": "integer", "maxLength": 3, "enum": []},
+                "a": {"type": "string", "enum": options}
+            },
+            "required": ["a", "gone"]
+        }),
+        Layer::Project,
+        &[],
+    )
+    .unwrap_err();
+    let paths: Vec<String> = reasons(err).into_iter().map(|(path, _)| path).collect();
+    assert_eq!(
+        paths,
+        [
+            "/properties/a/enum/2",
+            "/properties/a/enum/10",
+            "/properties/b/enum",
+            "/properties/b/maxLength",
+            "/required/1",
+            "/zz",
         ]
     );
 }

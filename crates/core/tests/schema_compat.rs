@@ -72,16 +72,16 @@ fn loosening_changes_outside_the_allowed_list_are_refused() {
                 IncompatibleReason::LimitChanged("maxItems".into())
             ),
             (
+                "/properties/s/description".into(),
+                IncompatibleReason::ChangeNotAllowed("description".into())
+            ),
+            (
                 "/properties/s/maxLength".into(),
                 IncompatibleReason::LimitChanged("maxLength".into())
             ),
             (
                 "/properties/s/title".into(),
                 IncompatibleReason::ChangeNotAllowed("title".into())
-            ),
-            (
-                "/properties/s/description".into(),
-                IncompatibleReason::ChangeNotAllowed("description".into())
             ),
             (
                 "/required/s".into(),
@@ -358,12 +358,12 @@ fn schema_level_title_and_description_may_not_change() {
         got,
         vec![
             (
-                "/title".into(),
-                IncompatibleReason::ChangeNotAllowed("title".into())
-            ),
-            (
                 "/description".into(),
                 IncompatibleReason::ChangeNotAllowed("description".into())
+            ),
+            (
+                "/title".into(),
+                IncompatibleReason::ChangeNotAllowed("title".into())
             ),
         ]
     );
@@ -629,5 +629,35 @@ fn a_project_may_not_put_a_format_on_a_field_a_plan_defines() {
             "/properties/due/format".into(),
             IncompatibleReason::ChangeNotAllowed("format".into())
         )]
+    );
+}
+
+#[test]
+fn issues_across_plans_come_in_path_order_and_keep_the_plan_order_on_one_path() {
+    let old = project(json!({"properties": {"z": {"type": "string"}}}));
+    let new = project(json!({"properties": {
+        "a": {"type": "string"},
+        "b": {"type": "string"}
+    }}));
+    let on_b = plan(json!({"properties": {"b": {"type": "integer"}}}));
+    let on_both = plan(json!({"properties": {
+        "a": {"type": "integer"},
+        "b": {"type": "integer"}
+    }}));
+    let plans = [("2", &on_b), ("1", &on_both)];
+    let err = check_project_change("extra", Some(&old), &new, &plans).unwrap_err();
+    let got: Vec<(Option<String>, String)> = reasons(err)
+        .into_iter()
+        .map(|(plan, path, _)| (plan, path))
+        .collect();
+    let named = |plan: Option<&str>, path: &str| (plan.map(str::to_owned), path.to_owned());
+    assert_eq!(
+        got,
+        [
+            named(Some("1"), "/properties/a/type"),
+            named(Some("2"), "/properties/b/type"),
+            named(Some("1"), "/properties/b/type"),
+            named(None, "/properties/z"),
+        ]
     );
 }

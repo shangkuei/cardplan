@@ -2,7 +2,7 @@ use serde_json::Value;
 
 use super::LinkKind;
 use crate::card::{Card, VERSION_KEY, stored_version};
-use crate::error::{Error, FieldError, FieldReason, VersionMismatch};
+use crate::error::{Error, FieldError, FieldReason, VersionMismatch, path_key};
 use crate::schema::{CODE_KEY, FieldType, ScalarType, token};
 
 /// A schema defined in code by a module.
@@ -217,7 +217,7 @@ impl ModuleSchema {
             }
         }
         if !errors.is_empty() {
-            errors.sort_by(|a, b| path_order(&a.path, &b.path));
+            errors.sort_by_cached_key(|e| path_key(&e.path));
             return Err(invalid(errors));
         }
         let missing: Vec<FieldError> = self
@@ -318,12 +318,6 @@ fn check_link_items(value: &Value, at: &str) -> Vec<(String, FieldReason)> {
         }
     }
     out
-}
-
-/// Orders JSON pointers segment by segment, array indices as numbers.
-fn path_order(a: &str, b: &str) -> std::cmp::Ordering {
-    let key = |s: &str| -> (Option<u64>, String) { (s.parse().ok(), s.to_owned()) };
-    a.split('/').map(key).cmp(b.split('/').map(key))
 }
 
 fn scalar_fits(ty: ScalarType, value: &Value) -> bool {

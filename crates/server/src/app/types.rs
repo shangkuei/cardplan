@@ -89,7 +89,7 @@ pub(super) fn decide(
         }
     }
     if !clashes.is_empty() {
-        return refuse(Error::SchemaIncompatible(clashes));
+        return refuse(Error::schema_incompatible(clashes));
     }
 
     // Types that have cards keep their rules.

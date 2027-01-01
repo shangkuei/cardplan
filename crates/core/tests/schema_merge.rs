@@ -385,3 +385,14 @@ fn layers_that_disagree_on_items_or_format_do_not_merge() {
         );
     }
 }
+
+#[test]
+fn clashes_come_in_path_order() {
+    let p = project(json!({"properties": {"a": {"type": "integer"}}}));
+    let pl = plan(json!({"properties": {"a": {"maxLength": 3, "enum": []}}}));
+    let paths: Vec<String> = reasons(merge("extra", Some(&p), Some(&pl)).unwrap_err())
+        .into_iter()
+        .map(|(_, path, _)| path)
+        .collect();
+    assert_eq!(paths, ["/properties/a/enum", "/properties/a/maxLength"]);
+}
