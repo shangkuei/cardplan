@@ -18,8 +18,8 @@ pub enum Error {
 }
 
 impl Error {
-    /// [`Error::SchemaIncompatible`] with its issues sorted by path, as every schema refusal
-    /// lists them. Issues at one path keep the order they came in.
+    /// Builds [`Error::SchemaIncompatible`] with its issues sorted by path; use it instead of
+    /// the bare variant. Issues at one path keep the order they came in.
     pub fn schema_incompatible(mut issues: Vec<Incompatibility>) -> Error {
         issues.sort_by_cached_key(|issue| path_key(&issue.path));
         Error::SchemaIncompatible(issues)
