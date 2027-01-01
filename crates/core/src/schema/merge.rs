@@ -39,7 +39,7 @@ pub fn merge(
     plan: Option<&SchemaDef>,
 ) -> Result<DataSchema, Error> {
     let Some(project) = project else {
-        return Err(incompatible(vec![issue_at(
+        return Err(Error::schema_incompatible(vec![issue_at(
             String::new(),
             IncompatibleReason::NoProjectSchema,
         )]));
@@ -104,7 +104,7 @@ pub fn merge(
         ));
     }
     if !issues.is_empty() {
-        return Err(incompatible(issues));
+        return Err(Error::schema_incompatible(issues));
     }
     Ok(DataSchema {
         name: name.to_owned(),
@@ -265,10 +265,6 @@ fn exact_int(n: &serde_json::Number) -> Option<i128> {
     (f.fract() == 0.0 && f.abs() < 2f64.powi(100)).then_some(f as i128)
 }
 
-pub(crate) fn incompatible(issues: Vec<Incompatibility>) -> Error {
-    Error::SchemaIncompatible(issues)
-}
-
 /// Checks that each role appears at most once across the schemas one type applies.
 pub fn check_type_roles(schemas: &[&DataSchema]) -> Result<(), Error> {
     let mut seen = BTreeSet::new();
@@ -292,6 +288,6 @@ pub fn check_type_roles(schemas: &[&DataSchema]) -> Result<(), Error> {
     if issues.is_empty() {
         Ok(())
     } else {
-        Err(incompatible(issues))
+        Err(Error::schema_incompatible(issues))
     }
 }

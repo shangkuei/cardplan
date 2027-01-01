@@ -55,14 +55,14 @@ impl SchemaDef {
         if issues.is_empty() {
             Ok(def)
         } else {
-            Err(Error::SchemaIncompatible(issues))
+            Err(Error::schema_incompatible(issues))
         }
     }
 }
 
 /// Checks a data schema name: `[a-z][a-z0-9_]*`, not reserved and not a plugin's.
 pub fn check_schema_name(name: &str, plugins: &[&str]) -> Result<(), Error> {
-    check_field_name(name, plugins).map_err(|issue| Error::SchemaIncompatible(vec![issue]))
+    check_field_name(name, plugins).map_err(|issue| Error::schema_incompatible(vec![issue]))
 }
 
 /// Checks a field name; the same rule as schema names. The returned issue

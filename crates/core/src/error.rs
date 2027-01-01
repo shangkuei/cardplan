@@ -18,6 +18,13 @@ pub enum Error {
 }
 
 impl Error {
+    /// Builds [`Error::SchemaIncompatible`] with its issues sorted by path; use it instead of
+    /// the bare variant. Issues at one path keep the order they came in.
+    pub fn schema_incompatible(mut issues: Vec<Incompatibility>) -> Error {
+        issues.sort_by_cached_key(|issue| path_key(&issue.path));
+        Error::SchemaIncompatible(issues)
+    }
+
     /// The stable error code sent to clients.
     pub fn code(&self) -> &'static str {
         match self {
@@ -37,6 +44,22 @@ impl Error {
             Error::VersionConflict(_) => 409,
         }
     }
+}
+
+/// Sorts JSON Pointer paths segment by segment: array indexes first, as numbers, then keys as
+/// text. An index is `0` or ASCII digits without a leading zero.
+pub(crate) fn path_key(path: &str) -> Vec<(bool, usize, String)> {
+    path.split('/')
+        .map(|segment| {
+            let is_index = segment == "0"
+                || (!segment.is_empty()
+                    && !segment.starts_with('0')
+                    && segment.bytes().all(|b| b.is_ascii_digit()));
+            // Without leading zeros, the longer number is the larger one.
+            let digits = if is_index { segment.len() } else { 0 };
+            (!is_index, digits, segment.to_owned())
+        })
+        .collect()
 }
 
 impl fmt::Display for Error {
@@ -173,4 +196,47 @@ pub struct VersionMismatch {
     pub key: String,
     pub expected: u64,
     pub actual: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sorted(paths: &[&str]) -> Vec<String> {
+        let issues = paths.iter().map(|path| Incompatibility {
+            plan: None,
+            path: (*path).to_owned(),
+            reason: IncompatibleReason::Malformed,
+        });
+        match Error::schema_incompatible(issues.collect()) {
+            Error::SchemaIncompatible(issues) => issues.into_iter().map(|i| i.path).collect(),
+            other => panic!("expected schema_incompatible, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn paths_sort_by_segment_with_indexes_as_numbers_before_keys() {
+        let want = [
+            "",
+            "/a",
+            "/a/0",
+            "/a/2",
+            "/a/10",
+            "/a/99999999999999999999",
+            "/a/100000000000000000000",
+            "/a/b",
+            "/a-b",
+        ];
+        let mut shuffled = want;
+        shuffled.reverse();
+        assert_eq!(sorted(&shuffled), want);
+    }
+
+    #[test]
+    fn only_plain_digits_without_a_leading_zero_are_indexes() {
+        assert_eq!(
+            sorted(&["/١", "/01", "/+1", "/", "/10", "/2"]),
+            ["/2", "/10", "/", "/+1", "/01", "/١"]
+        );
+    }
 }

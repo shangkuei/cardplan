@@ -195,6 +195,6 @@ fn refuse(issues: Vec<Incompatibility>) -> Result<(), Error> {
     if issues.is_empty() {
         Ok(())
     } else {
-        Err(Error::SchemaIncompatible(issues))
+        Err(Error::schema_incompatible(issues))
     }
 }

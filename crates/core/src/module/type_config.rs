@@ -414,22 +414,12 @@ fn names(value: &Value, at: &str, issues: &mut Vec<Incompatibility>) -> Vec<Stri
     out
 }
 
-/// The issues sorted by path, array indexes as numbers, each naming `plan`.
+/// The refusal for `issues`, each naming `plan`.
 fn incompatible(plan: Option<&str>, mut issues: Vec<Incompatibility>) -> Error {
     for issue in &mut issues {
         issue.plan = plan.map(str::to_owned);
     }
-    issues.sort_by_cached_key(|issue| {
-        issue
-            .path
-            .split('/')
-            .map(|seg| match seg.parse::<u64>() {
-                Ok(n) => (0, n, String::new()),
-                Err(_) => (1, 0, seg.to_owned()),
-            })
-            .collect::<Vec<_>>()
-    });
-    Error::SchemaIncompatible(issues)
+    Error::schema_incompatible(issues)
 }
 
 fn issue(path: &str, reason: IncompatibleReason) -> Incompatibility {

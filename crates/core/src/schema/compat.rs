@@ -1,7 +1,7 @@
 use serde_json::Value;
 
 use super::def::{issue_at, token};
-use super::merge::{contains, incompatible};
+use super::merge::contains;
 use super::{DataSchema, FieldDef, Format, SchemaDef, merge};
 use crate::error::{Error, Incompatibility, IncompatibleReason};
 
@@ -15,7 +15,7 @@ pub fn check_compatible_change(old: &SchemaDef, new: &SchemaDef) -> Result<(), E
     if issues.is_empty() {
         Ok(())
     } else {
-        Err(incompatible(issues))
+        Err(Error::schema_incompatible(issues))
     }
 }
 
@@ -137,7 +137,7 @@ pub fn check_plan_change(
     if issues.is_empty() {
         Ok(after)
     } else {
-        Err(incompatible(issues))
+        Err(Error::schema_incompatible(issues))
     }
 }
 
@@ -223,7 +223,7 @@ pub fn check_project_change(
     if issues.is_empty() {
         Ok(())
     } else {
-        Err(incompatible(issues))
+        Err(Error::schema_incompatible(issues))
     }
 }
 
@@ -262,7 +262,7 @@ pub fn check_initial_extension(
     if failing.is_empty() {
         Ok(merged)
     } else {
-        Err(incompatible(vec![issue_at(
+        Err(Error::schema_incompatible(vec![issue_at(
             String::new(),
             IncompatibleReason::CardsDoNotConform(failing),
         )]))
